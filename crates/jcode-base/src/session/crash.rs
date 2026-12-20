@@ -86,7 +86,6 @@ fn recover_crashed_sessions_matching(allowed_ids: Option<&HashSet<String>>) -> R
         }
     }
 
-    // Track existing recovery sessions to avoid duplicates
     let recovered_parents = recovered_parents(&sessions);
     let mut crashed: Vec<Session> = sessions
         .into_iter()
@@ -247,8 +246,6 @@ pub fn detect_crashed_sessions() -> Result<Option<CrashedSessionsInfo>> {
         }
     }
 
-    // Track existing recovery sessions to avoid showing already-recovered crashes
-    // Filter to crashed sessions that haven't been recovered
     let recovered_parents = recovered_parents(&sessions);
     let mut crashed: Vec<Session> = sessions
         .into_iter()
@@ -266,7 +263,6 @@ pub fn detect_crashed_sessions() -> Result<Option<CrashedSessionsInfo>> {
         return Ok(None);
     }
 
-    // Sort by most recent first
     crashed.sort_by_key(|session| std::cmp::Reverse(session.last_seen_at()));
 
     let session_ids: Vec<String> = crashed.iter().map(|s| s.id().to_owned()).collect();
@@ -544,8 +540,6 @@ fn find_crashed_legacy_scan() -> Vec<(String, String)> {
 ///   "session_recovery_1772405007295.json"
 fn extract_timestamp_from_filename(filename: &str) -> Option<u64> {
     let stem = filename.strip_suffix(".json").unwrap_or(filename);
-    // Walk the underscore-separated parts and find the first one that
-    // looks like a plausible epoch-ms (13+ digits, starts with '1').
     for part in stem.split('_') {
         if part.len() >= 13 && part.starts_with('1') && part.chars().all(|c| c.is_ascii_digit()) {
             return part.parse::<u64>().ok();
@@ -557,14 +551,6 @@ fn extract_timestamp_from_filename(filename: &str) -> Option<u64> {
 pub(super) fn is_pid_running(pid: u32) -> bool {
     crate::platform::is_process_running(pid)
 }
-
-// ---------------------------------------------------------------------------
-// Active PID tracking
-// ---------------------------------------------------------------------------
-// Lightweight files in ~/.jcode/active_pids/<session_id> containing the PID.
-// Written on mark_active(), removed on mark_closed()/mark_crashed().
-// On startup we only need to scan this tiny directory (usually 0-5 files)
-// instead of the entire sessions/ directory (tens of thousands of files).
 
 fn normalize_resume_lookup_text(text: &str) -> String {
     text.split_whitespace()
@@ -598,7 +584,6 @@ fn resume_title_matches(title: Option<&str>, normalized_query: &str) -> bool {
 /// Pi sessions are intentionally excluded: their imported id is a hash of the
 /// session *path*, not the provider id, so there is no bare-id mapping.
 fn resolve_imported_snapshot_id(provider_id: &str) -> Option<String> {
-    // Don't double-prefix an id that is already an imported stem.
     if provider_id.starts_with("imported_") {
         return None;
     }
@@ -619,15 +604,10 @@ fn resolve_imported_snapshot_id(provider_id: &str) -> Option<String> {
 /// Otherwise scan recent session snapshots for the newest matching name/title.
 /// Returns the full session ID if found.
 pub fn find_session_by_name_or_id(name_or_id: &str) -> Result<String> {
-    // IDs are filename stems, never paths. Titles containing separators remain
-    // searchable, but cannot escape the sessions directory via exact lookup.
     let is_stem = !name_or_id.is_empty()
         && name_or_id != "."
         && name_or_id != ".."
         && !name_or_id.contains(['/', '\\', '\0']);
-    // Resolution is not validation. Reading a multi-MB snapshot here repeats
-    // startup metadata reads and server restore, and can trigger client-side
-    // backup recovery. Leave corruption detection to the authoritative load.
     if is_stem && session_path(name_or_id)?.is_file() {
         return Ok(name_or_id.to_string());
     }
@@ -692,7 +672,6 @@ fn find_session_by_metadata(name_or_id: &str) -> Result<String> {
 }
 
 fn find_session_by_metadata_impl(name_or_id: &str, use_cache: bool) -> Result<String> {
-    // Otherwise, search for a session with matching short name or title.
     let sessions_dir = storage::jcode_dir()?.join("sessions");
     if !sessions_dir.exists() {
         anyhow::bail!("No sessions found");
@@ -757,7 +736,6 @@ fn find_session_by_metadata_impl(name_or_id: &str, use_cache: bool) -> Result<St
         anyhow::bail!("No session found matching '{}'", name_or_id);
     }
 
-    // Sort by updated_at descending and return the most recent match.
     matches.sort_by(|a, b| b.1.cmp(&a.1));
     Ok(matches[0].0.clone())
 }

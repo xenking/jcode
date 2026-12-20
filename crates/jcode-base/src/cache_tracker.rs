@@ -100,7 +100,6 @@ impl CacheTracker {
     ) -> Option<CacheViolation> {
         self.turn_count += 1;
 
-        // First turn - just record the baseline
         if self.turn_count == 1 || self.previous_prefix_hash.is_none() {
             let hash = current_full_hash.unwrap_or(0);
             self.previous_prefix_hash = Some(hash);
@@ -116,10 +115,7 @@ impl CacheTracker {
         let previous_hash = self.previous_prefix_hash.as_ref()?;
         let previous_count = self.previous_message_count;
 
-        // For append-only caching, the current messages should START with
-        // all the previous messages (same prefix)
         if current_count < previous_count {
-            // Messages were removed - definite violation
             let current_hash = current_full_hash.unwrap_or(0);
             let violation = CacheViolation {
                 turn: self.turn_count,
@@ -132,7 +128,6 @@ impl CacheTracker {
                 ),
             };
 
-            // Update state
             self.previous_prefix_hash = Some(current_hash);
             self.previous_message_count = current_count;
             self.hash_history.push_back(current_hash);
@@ -143,11 +138,9 @@ impl CacheTracker {
             return Some(violation);
         }
 
-        // Check if the prefix (first N messages) matches
         let prefix_hash = prefix_hash_at_previous_count.unwrap_or(0);
 
         if prefix_hash != *previous_hash {
-            // Prefix changed - violation
             let violation = CacheViolation {
                 turn: self.turn_count,
                 message_count: current_count,
@@ -161,7 +154,6 @@ impl CacheTracker {
                 ),
             };
 
-            // Update state
             let current_hash = current_full_hash.unwrap_or(0);
             self.previous_prefix_hash = Some(current_hash);
             self.previous_message_count = current_count;
@@ -173,7 +165,6 @@ impl CacheTracker {
             return Some(violation);
         }
 
-        // No violation - update state with new full message list
         let full_hash = current_full_hash.unwrap_or(0);
         self.previous_prefix_hash = Some(full_hash);
         self.previous_message_count = current_count;
@@ -232,8 +223,6 @@ mod tests {
         let mut streaming = CacheTracker::new();
         let mut materialized = CacheTracker::new();
         let mut messages = Vec::new();
-        // Cover empty input, growth, mutation, shrink, repeated empty input,
-        // reset, and more than MAX_HISTORY turns with identical state/results.
         for turn in 0..40 {
             match turn {
                 0 | 14 | 15 => messages.clear(),
@@ -275,11 +264,9 @@ mod tests {
     fn test_append_only_no_violation() {
         let mut tracker = CacheTracker::new();
 
-        // First request
         let msgs1 = vec![make_message(Role::User, "Hello")];
         assert!(tracker.record_request(&msgs1).is_none());
 
-        // Second request - append assistant response and new user message
         let msgs2 = vec![
             make_message(Role::User, "Hello"),
             make_message(Role::Assistant, "Hi there!"),
@@ -287,7 +274,6 @@ mod tests {
         ];
         assert!(tracker.record_request(&msgs2).is_none());
 
-        // Third request - append more
         let msgs3 = vec![
             make_message(Role::User, "Hello"),
             make_message(Role::Assistant, "Hi there!"),
@@ -302,11 +288,9 @@ mod tests {
     fn test_prefix_modification_violation() {
         let mut tracker = CacheTracker::new();
 
-        // First request
         let msgs1 = vec![make_message(Role::User, "Hello")];
         assert!(tracker.record_request(&msgs1).is_none());
 
-        // Second request - modify the first message (violation!)
         let msgs2 = vec![
             make_message(Role::User, "Hello MODIFIED"),
             make_message(Role::Assistant, "Hi there!"),
@@ -320,7 +304,6 @@ mod tests {
     fn test_message_removal_violation() {
         let mut tracker = CacheTracker::new();
 
-        // First request with multiple messages
         let msgs1 = vec![
             make_message(Role::User, "Hello"),
             make_message(Role::Assistant, "Hi there!"),
@@ -328,7 +311,6 @@ mod tests {
         ];
         assert!(tracker.record_request(&msgs1).is_none());
 
-        // Second request - remove messages (violation!)
         let msgs2 = vec![make_message(Role::User, "Hello")];
         let violation = tracker.record_request(&msgs2);
         assert!(violation.is_some());
@@ -342,7 +324,6 @@ mod tests {
         let msgs1 = vec![make_message(Role::User, "Hello")];
         tracker.record_request(&msgs1);
 
-        // Reset and start fresh - no violation
         tracker.reset();
 
         let msgs2 = vec![make_message(Role::User, "Different message")];
@@ -356,14 +337,12 @@ mod tests {
     fn test_no_false_positive_on_normal_growth() {
         let mut tracker = CacheTracker::new();
 
-        // Turn 1: initial user message (no memory)
         let turn1 = vec![make_message(Role::User, "Q1")];
         assert!(
             tracker.record_request(&turn1).is_none(),
             "Turn 1: no violation"
         );
 
-        // Turn 2: assistant replied, user sent follow-up (base messages without memory)
         let turn2 = vec![
             make_message(Role::User, "Q1"),
             make_message(Role::Assistant, "A1"),
@@ -374,7 +353,6 @@ mod tests {
             "Turn 2: no violation"
         );
 
-        // Turn 3: another exchange appended
         let turn3 = vec![
             make_message(Role::User, "Q1"),
             make_message(Role::Assistant, "A1"),
@@ -387,7 +365,6 @@ mod tests {
             "Turn 3: no violation"
         );
 
-        // Turn 4: another exchange appended
         let turn4 = vec![
             make_message(Role::User, "Q1"),
             make_message(Role::Assistant, "A1"),
@@ -416,7 +393,6 @@ mod tests {
         let base1 = vec![make_message(Role::User, "Q1")];
         assert!(tracker.record_request(&base1).is_none());
 
-        // Turn 2: conversation grew, no memory → no violation
         let base2 = vec![
             make_message(Role::User, "Q1"),
             make_message(Role::Assistant, "A1"),

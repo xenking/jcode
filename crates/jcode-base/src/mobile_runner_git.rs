@@ -84,8 +84,6 @@ pub(super) fn cached(root: &Path) -> Option<Summary> {
     {
         return sample.map(|(_, summary)| summary.clone());
     }
-    // Reserve the worktree before spawning, including on a cold miss. The
-    // deadline includes waiting for a slot and is shorter than the cooldown.
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return None;
     };
@@ -105,7 +103,6 @@ pub(super) fn cached(root: &Path) -> Option<Summary> {
             && let Some(entry) = cache.get_mut(&root)
             && entry.requested == requested
         {
-            // Fail closed and throttle failures too.
             entry.sample = result.map(|summary| (Instant::now(), summary));
         }
     });
@@ -201,7 +198,6 @@ async fn probe_status(root: &Path) -> Result<(Summary, Option<String>)> {
     .await?;
     let (mut summary, oid) = parse_status(&status).context("invalid Git status")?;
     if let Some(oid) = oid {
-        // Compare staged + unstaged changes with the same HEAD as status.
         summary.lines = Some(if summary.changed == 0 {
             Lines::default()
         } else {
@@ -226,8 +222,6 @@ async fn probe_status(root: &Path) -> Result<(Summary, Option<String>)> {
 }
 
 async fn recent_commits(root: &Path, oid: &str) -> Result<Vec<Commit>> {
-    // One walk from the exact object status reported. No author, message
-    // body, filenames or notes. Count merges against their first parent.
     let log = git(
         root,
         &[

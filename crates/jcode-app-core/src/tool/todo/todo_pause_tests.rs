@@ -238,7 +238,6 @@ async fn completion_automatically_queues_all_non_optional_directions() {
     }
     assert!(!poke.message.contains("Polish charts"));
     let directions = snapshot.plan.future_work;
-    // No intermediate add call. The remaining work is already on the checklist.
     tool.execute(
         json!({"update":[
             {"name":"Check readback", "status":"completed"},
@@ -437,7 +436,6 @@ fn waiting_on_accepts_object_or_list_and_keeps_the_reason_with_its_ids() {
     let todo = patched(json!(r#"{"ids":["build"],"reason":"Worker reports back"}"#));
     assert_eq!(todo.waiting_on, vec!["build"]);
     assert_eq!(todo.waiting_reason.as_deref(), Some("Worker reports back"));
-    // A bare list is still accepted, and replacing the IDs drops the old reason.
     let todo = patched(json!(["new"]));
     assert_eq!(todo.waiting_on, vec!["new"]);
     assert_eq!(todo.waiting_reason, None);
@@ -449,7 +447,6 @@ fn waiting_on_accepts_object_or_list_and_keeps_the_reason_with_its_ids() {
         let todo = patched(cleared);
         assert!(todo.waiting_on.is_empty());
     }
-    // An unrelated edit leaves the stored wait alone.
     let input = apply_todo_patch(json!({"update":[{"id":"a", "priority":"low"}]}), || {
         initial.clone()
     })
@@ -535,7 +532,6 @@ async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string()
         "{}",
         output.output
     );
-    // Omitting the field on a later assessment keeps the declaration.
     tool.execute(write(Value::Null), context()).await.unwrap();
     assert!(load_goals(SESSION).unwrap()[0].cannot_complete.is_some());
     tool.execute(write(json!("")), context()).await.unwrap();
@@ -569,8 +565,6 @@ async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
     let goals = load_goals(SESSION).unwrap();
     assert!(goals.iter().all(|g| g.cannot_complete.is_some()));
 
-    // Updating the active todo in `resolution` without re-declaring `cannot_complete`
-    // clears `resolution`'s stale stop while leaving `acceptance` untouched.
     tool.execute(
         json!({
             "update": [
@@ -596,7 +590,6 @@ async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
         Some("Nothing to publish yet")
     );
 
-    // Adding a new open todo in `acceptance` clears `acceptance`'s stale `cannot_complete`.
     tool.execute(
         json!({
             "add": [
@@ -641,7 +634,6 @@ fn pause_schema_is_shared_strict_and_carries_the_guidance() {
     ] {
         assert!(update.get(removed).is_none(), "{removed}");
     }
-    // Pause rules live on the fields, not in the one-sentence tool description.
     let description = TodoTool::new().description().to_string();
     assert!(!description.contains("block"), "{description}");
     let auth = update["requires_user_auth"]["description"]

@@ -76,7 +76,6 @@ async fn steering_recovery_filters_committed_ids_after_crash_window() {
     *queue.lock().unwrap() = initial.clone();
     crate::soft_interrupt_store::overwrite(agent.session_id(), &initial).unwrap();
     assert_eq!(agent.inject_soft_interrupts().len(), 1);
-    // Crash immediately after the session commit, before the queue rename.
     crate::soft_interrupt_store::overwrite(agent.session_id(), &initial).unwrap();
     queue.lock().unwrap().clear();
     assert_eq!(agent.restore_persisted_soft_interrupts(), 1);

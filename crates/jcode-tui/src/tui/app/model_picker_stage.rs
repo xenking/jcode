@@ -93,8 +93,6 @@ pub(super) fn effort_entries(
             is_current: on_current_model && current_effort == Some(effort),
             is_default: false,
             is_favorite: false,
-            // A level is not a recommendation: "high" of one model is not more
-            // recommended than "high" of another.
             recommended: false,
             recommendation_rank: usize::MAX,
             usage_score: 0,
@@ -152,7 +150,6 @@ mod tests {
             "llama3",
             "openai-compatible"
         )));
-        // An effort row is already a choice.
         let mut chosen = openai.clone();
         chosen.effort = Some("high".into());
         assert!(!opens_effort_step(&chosen));
@@ -196,7 +193,6 @@ mod tests {
             assert!(row.effort.is_some());
             assert_eq!(model_name_without_effort(&row.name), "gpt-5.3-codex");
         }
-        // The same model on a different session level marks nothing as current.
         assert!(
             effort_entries(&parent, "gpt-5.3-codex", Some("nonesuch"))
                 .iter()

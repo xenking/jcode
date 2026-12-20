@@ -25,8 +25,6 @@ pub(in super::super) fn render_message_into(
     let centered = ctx.centered;
     let diff_mode = ctx.diff_mode;
     let role = msg.effective_role();
-    // Keep routine await notices and pinned todo tool messages in
-    // display_messages for history fidelity, but omit their transcript cards.
     if super::super::messages::is_swarm_await_started(msg)
         || super::super::messages::is_routine_swarm_await_result(msg)
         || (role == "tool"
@@ -39,9 +37,6 @@ pub(in super::super) fn render_message_into(
                 .as_ref()
                 .is_some_and(|tool| tools_ui::canonical_tool_name(&tool.name) == "todo"))
     {
-        // Hidden messages still occupy a position in the transcript cache.
-        // Without this zero-length boundary, incremental updates compare later
-        // messages against the wrong indices and can truncate earlier content.
         acc.segments.push((
             msg.stable_cache_hash(),
             acc.lines.len(),
@@ -116,11 +111,6 @@ pub(in super::super) fn render_message_into(
                 raw_base,
             );
             if let Some(maps) = content_maps {
-                // Content lines map back into the logical markdown lines for
-                // text selection; seed those raws contiguously. Trailing
-                // tool-summary lines (idx >= content_line_count) and any line
-                // the mapping could not cover fall back to self-raws via
-                // `push_auto`, keeping `raw_plain_lines` message-contiguous.
                 acc.raw_plain_lines
                     .extend(logical_plain_lines.iter().cloned());
                 for (idx, line) in cached.into_iter().enumerate() {
@@ -168,7 +158,6 @@ pub(in super::super) fn render_message_into(
                 Span::styled(content, Style::default().fg(dim_color())),
             ])
             .alignment(align);
-            // Match the non-user row width in wrap_lines_with_map.
             let row_width = width.saturating_sub(1) as usize;
             acc.lines.push(if raw_width + prefix_width > row_width {
                 jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, row_width)
@@ -184,8 +173,6 @@ pub(in super::super) fn render_message_into(
         }
         "tool" => {
             let tool_start_line = acc.lines.len();
-            // Both copy targets and the header need the raw output status. A
-            // cache miss should not scan the entire result a second time.
             let status = tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content);
             let failed = status.failed();
             let mut cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
@@ -288,10 +275,6 @@ pub(in super::super) fn render_message_into(
                 acc.push_auto(align_if_unset(line, align));
             }
         }
-        // Terminal-style clear spacer (Ctrl+L): N blank rows that push the
-        // prior transcript up out of the viewport while keeping it in
-        // scrollback. The separator blank already pushed above counts toward
-        // the requested height.
         "spacer" => {
             let rows: usize = msg.content.trim().parse().unwrap_or(0);
             for _ in 0..rows.saturating_sub(1) {
@@ -450,8 +433,6 @@ pub(in super::super) fn render_message_into(
                 acc.copy_targets
                     .push(offset_copy_target(target, error_start_line));
             }
-            // Multi-line diagnostics (cloud failures, error chains) keep one
-            // logical line per row instead of collapsing into a single row.
             let prefix = if centered { "✗ " } else { "  ✗ " };
             let continuation = if centered { "  " } else { "    " };
             let prefix_width = unicode_width::UnicodeWidthStr::width(prefix);

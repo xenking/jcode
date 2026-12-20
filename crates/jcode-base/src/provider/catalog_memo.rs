@@ -14,7 +14,6 @@ pub fn unmatched_configured_models() -> Vec<String> {
 /// time (short TTL), the auth generation at build time (bumped by
 /// `AuthStatus::invalidate_cache()` on login/logout/credential edits), and the
 /// catalog generation (bumped by prefetch/refresh completions).
-// Deep cloning is only retained for the benchmark's pre-Arc baseline.
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct RoutesMemoEntry {
     pub(super) built_at: std::time::Instant,
@@ -114,7 +113,6 @@ impl MultiProvider {
     }
 
     fn routes_memo_key_with_scope(&self, catalog_scope: Option<u64>) -> String {
-        // Observe edits before using the config generation as a cache key.
         crate::config::config();
         let active = self.active_provider();
         let credential_mode = self.credential_mode();
@@ -123,7 +121,6 @@ impl MultiProvider {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        // Preserve absence in the key rather than conflating it with an empty profile.
         let mut compat_profiles: Vec<String> = self
             .openai_compatible_profiles
             .read()
@@ -217,7 +214,6 @@ impl MultiProvider {
                     && entry.built_at.elapsed() < ROUTES_MEMO_TTL
             };
 
-            // Fast path: this instance already built (or copied) a fresh catalog.
             if let Ok(memo) = self.routes_memo.lock()
                 && let Some(entry) = memo.as_ref()
                 && fresh(entry)
@@ -251,8 +247,6 @@ impl MultiProvider {
                 return entry;
             }
 
-            // Single-flight: serialize builds so a connect burst produces one
-            // build and N-1 memo hits instead of N parallel builds.
             let _build_guard = GLOBAL_ROUTES_BUILD_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -262,8 +256,6 @@ impl MultiProvider {
             {
                 continue;
             }
-            // Re-check after acquiring the lock: the leader that held it may have
-            // just published exactly the entry this instance needs.
             if let Some(entry) = try_shared() {
                 return entry;
             }

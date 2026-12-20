@@ -18,7 +18,6 @@ OUT="${1:-${JCODE_SCRATCH_DIR:-/tmp}/webfetch-corpus}"
 mkdir -p "$OUT"
 UA="Mozilla/5.0 (compatible; JCode/1.0)"
 
-# name|url
 CORPUS=$(cat <<'EOF'
 wikipedia_rust|https://en.wikipedia.org/wiki/Rust_(programming_language)
 wikipedia_short|https://en.wikipedia.org/wiki/Ferris_wheel

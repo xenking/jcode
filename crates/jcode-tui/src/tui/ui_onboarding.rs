@@ -28,8 +28,6 @@ fn welcome_accent() -> Color {
 fn rounded_pill_caps_supported() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        // Golden/eval tests assert the canonical rounded glyphs; keep test
-        // renders deterministic regardless of the terminal running the tests.
         if cfg!(test) {
             return true;
         }
@@ -217,7 +215,6 @@ fn import_summary_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'sta
     let check_style = Style::default()
         .fg(rgb(126, 211, 159))
         .add_modifier(Modifier::BOLD);
-    // Pad every row to the widest so the centered block is left-aligned.
     use unicode_width::UnicodeWidthStr;
     let row_width = |row: &crate::tui::LoginImportRow| {
         2 + row.provider_summary.width() + 3 + row.source_name.width()
@@ -268,9 +265,6 @@ fn import_two_column_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'
         .unwrap_or(0)
         .max(12);
 
-    // Fixed-width Yes/No columns so the header labels sit directly above the
-    // circles. Each column is `COL_W` cells with the glyph centered; a small gap
-    // separates the two columns.
     const COL_W: usize = 5;
     const GAP: &str = "  ";
     let center_cell = |s: &str| {
@@ -301,9 +295,7 @@ fn import_two_column_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'
     );
 
     for (i, row) in prompt.rows.iter().enumerate() {
-        // While the Continue pill is focused, no login row shows the `>` gutter.
         let is_cursor = !prompt.continue_focused && i == prompt.cursor;
-        // A `> ` gutter marks the row the arrow keys act on.
         let cursor_marker = if is_cursor { "> " } else { "  " };
         let cursor_style = Style::default().fg(welcome_accent());
         let label_style = if row.checked {
@@ -320,7 +312,6 @@ fn import_two_column_lines(prompt: &crate::tui::LoginImportPrompt) -> Vec<Line<'
         );
         let pad = left_width.saturating_sub(left_text.chars().count());
 
-        // Filled circle marks the chosen column; the other is a hollow outline.
         let (yes_glyph, yes_style, no_glyph, no_style) = if row.checked {
             ("●", filled, "○", empty)
         } else {
@@ -383,9 +374,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
         } => {
             match import {
                 None if importing => {
-                    // The user committed the import; it's running. Show progress
-                    // instead of the manual-login recovery copy so we never tell
-                    // the user to "log in again" right after they chose to import.
                     lines.push(
                         Line::from(Span::styled(
                             "Importing your logins…",
@@ -404,8 +392,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     );
                 }
                 None if error.is_some() => {
-                    // A prior import failed. Explain what happened and give a
-                    // concrete, guaranteed next step (Enter opens the picker).
                     let reason = error.unwrap_or_default();
                     lines.push(
                         Line::from(Span::styled(
@@ -479,10 +465,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                         ));
                         return lines;
                     }
-                    // Summary screen (default): show what we detected as a
-                    // read-only checkmarked list, then land the user on a
-                    // preselected "Continue" pill that imports everything.
-                    // "Import less" opens the per-login list.
                     let found = prompt.rows.len();
                     lines.push(
                         Line::from(Span::styled(
@@ -514,10 +496,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     );
                 }
                 Some(prompt) => {
-                    // Choose mode: a short "Import:" label, the Continue pill,
-                    // then the per-login rows. The interactive pill + rows show
-                    // what is selectable, so we drop the old instruction prose
-                    // and countdown sentence to keep the screen uncluttered.
                     lines.push(
                         Line::from(Span::styled(
                             "Import:",
@@ -529,8 +507,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     );
                     lines.push(Line::from(""));
 
-                    // Continue pill: arrowing up out of the first row (or down
-                    // past the last) focuses it; Enter commits the import.
                     lines.push(continue_pill_line(prompt.continue_focused, align));
                     lines.push(Line::from(""));
 
@@ -553,8 +529,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             );
             lines.push(Line::from(""));
 
-            // Rounded lozenge pills for the 4 primary choices; selection is
-            // carried by fill + BOLD so monochrome terminals stay legible.
             lines.extend(login_choice_pill_lines(choice, width, align));
             return lines;
         }
@@ -575,8 +549,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             );
             lines.push(Line::from(""));
 
-            // Rounded Yes/No pills; selection shown visually so the hint stays
-            // short. The countdown line below already explains the default.
             lines.push(yes_no_pill_line(yes_highlighted, align));
             lines.push(Line::from(""));
             lines.push(
@@ -648,7 +620,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
 /// import summary owns that, which keeps the first page clean.
 pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     if area.width < 4 || area.height < 6 {
-        // Too small for the full treatment: fall back to a minimal welcome.
         let mut lines = vec![welcome_title_line()];
         lines.extend(welcome_body_lines(app, area.width));
         frame.render_widget(Paragraph::new(lines), area);
@@ -660,8 +631,6 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
     const TITLE_H: u16 = 1;
     const HINT_H: u16 = 1;
 
-    // The title/hint block is dropped first when the area is short so the
-    // phase body (the actionable part) always fits.
     let show_title_block = area.height > TITLE_H + HINT_H + body_h + GAP;
 
     let used = if show_title_block {
@@ -685,7 +654,6 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
         .constraints(constraints)
         .split(area);
 
-    // chunks[0] = top pad, then optional title/hint/gap, then body.
     let mut idx = 1;
     if show_title_block {
         frame.render_widget(
@@ -696,7 +664,7 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
             Paragraph::new(keyboard_hint_line()).alignment(Alignment::Center),
             chunks[idx + 1],
         );
-        idx += 3; // title, hint, gap
+        idx += 3;
     }
     frame.render_widget(
         Paragraph::new(body).alignment(Alignment::Center),
@@ -745,7 +713,6 @@ fn serverless_page_lines(
             use unicode_width::UnicodeWidthStr;
             const MAX_CAPTION: usize = 36;
             const MIN_CAPTION: usize = 8;
-            // Pill caps and the padding around a label.
             const PILL_CHROME: usize = 4;
             const CAPTION_GAP: usize = 2;
             let width = usize::from(width);

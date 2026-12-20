@@ -408,7 +408,6 @@ pub fn parse_credential(bytes: &[u8]) -> Option<GrokCredential> {
     }
     let access_token = str_field("key")?.to_string();
     let expires_at = match str_field("expires_at") {
-        // An unparseable expiry is treated as already expired so we refresh.
         Some(raw) => Some(
             chrono::DateTime::parse_from_rfc3339(raw)
                 .map(|value| value.with_timezone(&chrono::Utc))
@@ -712,7 +711,6 @@ mod tests {
         trust_cli_auth_for_future_use().unwrap();
         assert_eq!(load_credential().unwrap().access_token, "cli-token");
 
-        // A jcode-owned login takes precedence and is where new logins land.
         let own = jcode_auth_path().unwrap();
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, scoped(r#"{"key":"own-token"}"#)).unwrap();

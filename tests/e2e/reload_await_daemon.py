@@ -262,8 +262,6 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
 
             def restart(id, at_boundary=False, ask_request_id=None):
                 nonlocal sock
-                # Dispatch the same non-selfdev pinned exec handler as rollout,
-                # without staging or promoting a different installed version.
                 response = debug_command('reload:verify-boundary' if at_boundary else 'server:reload:verify-exec')
                 assert response['ok'], response
                 reload_id = json.loads(response['output'])['request_id']
@@ -296,7 +294,6 @@ def main(binary, stop_tree=False, boundary=False, pending_wake=False, pending_us
                               and 'Choose your option? -> B' in str(e.get('output')), 'ask result before checkpoint', 3)
                         assert not requests_with('Choose your option? -> B', include_history=True)
                     (controls / 'new.release').touch()
-                # Keep the old connection attached until exec is committed.
                 eventually('exec marker', lambda: trace.exists() and '"exec_start"' in trace.read_text())
                 stream.close()
                 sock.close()

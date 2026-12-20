@@ -58,7 +58,6 @@ fn prefix_cache_matches_legacy_after_reload_append_edits_and_truncation() {
     check(&mut cache, &session, &SessionProgress::default());
     let uploaded = progress(&session);
     check(&mut cache, &session, &uploaded);
-    // Mobile sync reloads a new allocation from disk on each changed pass.
     session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
     session.set_custom_title_for_tests(Some("metadata-only".into()));
     check(&mut cache, &session, &uploaded);

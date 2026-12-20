@@ -451,7 +451,6 @@ pub async fn sign_in_with_local_identity(
         }
     };
 
-    // 1. Unexpired id tokens already on disk.
     let codex_cli = crate::storage::user_home_path(".codex/auth.json")
         .ok()
         .and_then(|path| std::fs::read(path).ok())
@@ -481,7 +480,6 @@ pub async fn sign_in_with_local_identity(
         }
     }
 
-    // 2. Refresh Jcode's own logins for a new id token.
     for account in &accounts {
         if let Ok(tokens) = crate::auth::oauth::refresh_openai_tokens_for_account(
             &account.refresh_token,

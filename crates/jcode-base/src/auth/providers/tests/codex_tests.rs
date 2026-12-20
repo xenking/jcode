@@ -602,7 +602,6 @@ fn serving_account_label_follows_credentials_not_active_login() {
         account_label_for_credentials(&accounts, &creds("stale", "r-fox", None)).as_deref(),
         Some("fox")
     );
-    // Both tokens rotated since load: the stable account id still identifies it.
     assert_eq!(
         account_label_for_credentials(&accounts, &creds("old", "old", Some("acct-team")))
             .as_deref(),

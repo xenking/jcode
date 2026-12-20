@@ -91,7 +91,6 @@ fn describe_action(b: &DiscoveredBinding) -> String {
 /// navigation keys accept a comma-separated list) expand into one entry per
 /// chord.
 pub fn jcode_bindings(cfg: &KeybindingsConfig) -> Vec<JcodeBinding> {
-    // (field, action, raw-value) for single-chord fields.
     let single: &[(&str, &str, &str)] = &[
         ("scroll_up", "Scroll up", cfg.scroll_up.as_str()),
         ("scroll_down", "Scroll down", cfg.scroll_down.as_str()),
@@ -220,7 +219,6 @@ pub fn jcode_bindings(cfg: &KeybindingsConfig) -> Vec<JcodeBinding> {
         }
     }
 
-    // Multi-binding (comma-separated list) fields.
     let multi: [(&str, &str, &str); 4] = [
         (
             "workspace_left",
@@ -272,8 +270,6 @@ pub fn jcode_bindings(cfg: &KeybindingsConfig) -> Vec<JcodeBinding> {
     ];
     for (field, raw) in fallbacks {
         if let Some(chord) = KeyChord::parse(raw) {
-            // Skip if a configured single-chord field already produced this exact
-            // chord, to avoid duplicate conflict rows for the same keys.
             if out.iter().any(|b| b.chord == chord) {
                 continue;
             }
@@ -291,9 +287,6 @@ pub fn jcode_bindings(cfg: &KeybindingsConfig) -> Vec<JcodeBinding> {
         }
     }
 
-    // Built-in alternate-enter chords (not configurable). Terminals commonly
-    // claim them (Ghostty binds `super+enter` to toggle_fullscreen), which
-    // silently disables the queue/interleave shortcut, so enumerate them too.
     for raw in ["ctrl+enter", "cmd+enter"] {
         if let Some(chord) = KeyChord::parse(raw) {
             if out.iter().any(|b| b.chord == chord) {
@@ -319,7 +312,6 @@ pub fn jcode_bindings(cfg: &KeybindingsConfig) -> Vec<JcodeBinding> {
 /// a single overlap is reported once even if the snapshot lists the same chord
 /// multiple times (Ghostty, for example, lists `super+1` and `super+digit_1`).
 pub fn detect_conflicts(cfg: &KeybindingsConfig, snapshot: &KeymapSnapshot) -> Vec<Conflict> {
-    // Index discovered bindings by chord for O(1) lookup.
     let mut by_chord: HashMap<&KeyChord, Vec<&DiscoveredBinding>> = HashMap::new();
     for b in &snapshot.bindings {
         by_chord.entry(&b.chord).or_default().push(b);
@@ -413,7 +405,6 @@ mod tests {
     fn enumerates_default_bindings() {
         let cfg = KeybindingsConfig::default();
         let binds = jcode_bindings(&cfg);
-        // The defaults include model_switch_next = ctrl+tab.
         assert!(
             binds
                 .iter()
@@ -421,7 +412,6 @@ mod tests {
                     && b.chord.canonical() == "ctrl+tab"),
             "expected model_switch_next ctrl+tab in {binds:#?}"
         );
-        // Workspace nav defaults are alt+h/j/k/l.
         assert!(
             binds
                 .iter()
@@ -456,7 +446,6 @@ mod tests {
         ]);
         let conflicts = detect_conflicts(&cfg, &snapshot);
         assert_eq!(conflicts.len(), 2, "both Cmd+J and Cmd+K should conflict");
-        // The interceptor is attributed to the specific tool, not a generic label.
         let summary = conflicts[0].summary();
         assert!(summary.contains("OmniWM"), "summary was: {summary}");
         assert!(summary.contains("prompt"), "summary was: {summary}");
@@ -493,7 +482,6 @@ mod tests {
             side_panel_toggle: "cmd+1".to_string(),
             ..Default::default()
         };
-        // Ghostty lists both super+1 and super+digit_1 for goto_tab:1.
         let snapshot = snapshot_with(vec![
             term_binding("cmd+1", "goto_tab:1"),
             term_binding("cmd+1", "goto_tab:1"),
@@ -524,7 +512,6 @@ mod tests {
             term_binding("ctrl+tab", "next_tab"),
             term_binding("ctrl+shift+tab", "previous_tab"),
         ]);
-        // Same conflicts, reversed discovery order.
         let snap_b = snapshot_with(vec![
             term_binding("ctrl+shift+tab", "previous_tab"),
             term_binding("ctrl+tab", "next_tab"),

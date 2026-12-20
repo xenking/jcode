@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn test_model_picker_copilot_selection_prefixes_model() {
-    // Enter persists picker usage. Do not write into another test's home.
     with_temp_jcode_home(check_copilot_selection_prefix);
 }
 
@@ -24,17 +23,14 @@ fn check_copilot_selection_prefix() {
         .position(|m| m.name == "grok-code-fast-1")
         .expect("grok-code-fast-1 should be in picker");
 
-    // Navigate to it and select
     let filtered_pos = picker
         .filtered
         .iter()
         .position(|&i| i == grok_idx)
         .expect("grok-code-fast-1 should be in filtered list");
 
-    // Set the selected position to grok's position
     app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
 
-    // Press Enter to select
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
 
@@ -46,6 +42,5 @@ fn check_copilot_selection_prefix() {
             spec
         );
     }
-    // Picker should be closed
     assert!(app.inline_interactive_state.is_none());
 }

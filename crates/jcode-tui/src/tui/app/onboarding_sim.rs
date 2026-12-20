@@ -75,7 +75,6 @@ impl App {
 
     /// Start (or restart) the real first-run flow as if this were a new user.
     pub(super) fn start_onboarding_simulator(&mut self) {
-        // Don't fight a genuine first-run flow that is already in progress.
         if self.onboarding_flow_active() && !self.onboarding_sim {
             self.set_status_notice("Onboarding flow already active; can't start the rehearsal now");
             return;
@@ -93,9 +92,6 @@ impl App {
         self.onboarding_auto_model_selection_active
             .store(false, std::sync::atomic::Ordering::Release);
 
-        // The shortcut is routed ahead of modal handlers. Clear transient
-        // overlays too, otherwise a help/picker/copy modal could stay painted
-        // above the onboarding card and make Alt+5 appear to do nothing.
         self.changelog_scroll = None;
         self.help_scroll = None;
         self.model_status_scroll = None;
@@ -134,15 +130,11 @@ impl App {
             self.pending_account_input.is_some(),
             self.onboarding_welcome_active(),
         ));
-        // Repaint every cell in place. A hard clear (ED2) blanks the whole
-        // terminal for a frame before redrawing, which reads as a flash.
         self.request_full_repaint();
     }
 
     /// Leave the rehearsal and return to the normal session screen.
     pub(super) fn stop_onboarding_simulator(&mut self) {
-        // `/onboarding-sim off` is also callable while a real onboarding flow is
-        // active. Never let that command erase genuine onboarding progress.
         if !self.onboarding_sim {
             return;
         }
@@ -153,8 +145,6 @@ impl App {
         self.session_picker_overlay = None;
         self.session_picker_mode = SessionPickerMode::Resume;
         self.onboarding_preview_mode = false;
-        // Repaint every cell in place. A hard clear (ED2) blanks the whole
-        // terminal for a frame before redrawing, which reads as a flash.
         self.request_full_repaint();
         self.set_status_notice("Onboarding rehearsal: off");
     }

@@ -39,7 +39,6 @@ fn queue_transcript_input(app: &mut App) {
 }
 
 fn submit_transcript_input(app: &mut App) {
-    // An armed new-session prompt takes precedence over steering or queueing.
     if input::route_prompt_to_new_session_local(app) {
         return;
     }

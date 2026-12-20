@@ -268,7 +268,6 @@ async fn callback_paths_honor_custom_and_disabled_budgets() {
                 finished.task.status,
                 crate::bus::BackgroundTaskStatus::Completed
             );
-            // The intent names the task, so waits do not read "Waiting for bg".
             assert_eq!(
                 finished.task.display_name.as_deref(),
                 Some("Run parser tests")
@@ -520,7 +519,6 @@ async fn background_wait_is_not_automatically_backgrounded() {
         }
         _ = tokio::time::sleep(Duration::from_secs(30)) => {}
     }
-    // Reloads still interrupt a wait safely, without waiting for its deadline.
     shutdown.fire();
     assert!(!wait_for_tool_handoff(&bg, &shutdown, None, None).await);
 }
@@ -694,7 +692,6 @@ async fn cancel_stops_a_bash_call_promoted_to_background() {
         "echo $$ > {}; while :; do sleep 0.1; done",
         pid_file.display()
     );
-    // A tiny budget promotes the call while the command is still running.
     let promoted = execute_with_background_budget(
         registry,
         "bash".into(),

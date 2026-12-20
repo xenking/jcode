@@ -92,9 +92,6 @@ fn released_claim_makes_member_pickable_again() {
 
     let first = select_and_claim_auto_target(swarm_id, &candidates, &loads).expect("first pick");
     assert_eq!(first, "worker-a");
-    // The assign path releases the claim once the plan write records (or
-    // abandons) the assignment; with the plan still showing zero load, the
-    // member is genuinely reusable again.
     release_auto_assign_claim(swarm_id, &first);
     let again = select_and_claim_auto_target(swarm_id, &candidates, &loads).expect("re-pick");
     assert_eq!(again, "worker-a");
@@ -124,8 +121,6 @@ async fn assign_task_does_not_stack_on_busy_worker() {
         }),
         (
             busy_worker.to_string(),
-            // "ready" lifecycle status but with an incomplete plan assignment:
-            // exactly the state the stacked worker was in.
             owned_member(busy_worker, swarm_id, "ready", requester),
         ),
     ])));

@@ -16,7 +16,7 @@ fn clip() -> (String, String) {
 
 fn enable_video(remote: &mut RemoteConnection) {
     remote.note_server_capabilities(&[crate::protocol::VIDEO_INPUT_CAPABILITY.into()]);
-    remote.note_server_capabilities(&[]); // streaming keepalive
+    remote.note_server_capabilities(&[]);
 }
 
 #[tokio::test]
@@ -48,7 +48,6 @@ async fn video_does_not_reach_an_image_only_daemon() {
         .send_message_with_images_and_reminder("mixed".into(), mixed.clone(), None)
         .await
         .unwrap();
-    // No rejected frame was written ahead of the two valid messages.
     for (expected, count) in [("image", 1), ("mixed", 2)] {
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut line))
@@ -174,8 +173,6 @@ fn video_drop_submits_local_mixed_blocks_without_inline_video() {
             .last_message()
             .expect("submitted conversation message");
         let image_id = crate::session::image_id(app.session.id(), &stored.id, 0);
-        // The transcript annotates image slots with persistent IDs. Video is
-        // still a payload and keeps its composer marker, not an inline image ID.
         let stored_text = text.replacen("[image 1]", &format!("[#{image_id}]"), 1);
         let blocks = &stored.content;
         assert!(matches!(blocks.as_slice(), [
@@ -353,7 +350,6 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
                 let split = app.pending_split_prompt.unwrap();
                 assert_eq!(split.content, "[video 1]");
                 assert_eq!(split.images, [clip()]);
-                // Restore the actual child submission, not just the parent-side queue.
                 let id = format!("video-split-{}-{busy}", std::process::id());
                 App::save_startup_submission_for_session(&id, split.content, split.images);
                 let mut child = App::new_for_remote(Some(id));

@@ -233,7 +233,6 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // The server dies with its stdin; only the home override needs undoing.
         if let Some((_lock, previous)) = self.disk.take() {
             match previous {
                 Some(value) => crate::env::set_var("JCODE_HOME", value),
@@ -319,8 +318,6 @@ fn attach_ui_noting(session: &str, answer: &'static str, note: Option<&'static s
     }
 }
 
-// ---- typed results -------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn declared_output_schema_types_the_result_and_returns_structured_content() {
     let Some(f) = Fixture::new(json!(null), &[]).await else {
@@ -353,7 +350,6 @@ async fn declared_output_schema_types_the_result_and_returns_structured_content(
     assert!(out.contains("\"junkStaysAny\": true"), "{out}");
     assert!(out.contains("\"via\": \"structured\""), "{out}");
     assert!(out.contains("\"value\": \"v7\""), "{out}");
-    // No outputSchema: today's behaviour, the parsed text and not structuredContent.
     assert!(out.contains("\"untypedViaText\": \"text\""), "{out}");
 }
 
@@ -373,8 +369,6 @@ async fn model_facing_text_is_unchanged_by_structured_content() {
         Some(json!({"value": "v3", "via": "structured"}))
     );
 }
-
-// ---- approval matrix -----------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn approval_off_never_asks_and_runs_headless() {
@@ -446,7 +440,6 @@ async fn the_prompt_carries_the_call_as_data_with_long_text_whole() {
     assert_eq!(approval.tool, "write-item");
     assert_eq!(approval.server, "fake");
     assert_eq!(approval.worker, None);
-    // The whole value, real newlines and all; the harness's own flag is gone.
     assert_eq!(approval.arguments, json!({"dryRun": true, "text": text}));
     assert_eq!(
         approval.choices,
@@ -491,7 +484,6 @@ async fn headless_run_or_worker_is_refused_with_a_clear_error() {
     let Some(f) = Fixture::new(json!("annotations"), &[]).await else {
         return;
     };
-    // No attached UI and no stdin channel: a `jcode run` or a swarm worker.
     let error = f
         .call("headless", "write-item", json!({"n": 1}))
         .await
@@ -512,8 +504,6 @@ async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
     let Some(f) = Fixture::new(json!("server"), &["*"]).await else {
         return;
     };
-    // The server says ask: "*" does not apply, and with no client the call is
-    // refused before it reaches the server. A failed check asks too.
     for to in ["#channel", "broken"] {
         assert!(
             f.call("rule-headless", "write-item", json!({"to": to}))
@@ -523,7 +513,6 @@ async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
         );
     }
     assert!(f.writes().is_empty());
-    // The server says free: runs without asking.
     f.call("rule-headless", "write-item", json!({"to": "own-dm"}))
         .await
         .unwrap();
@@ -532,7 +521,6 @@ async fn server_approval_asks_the_server_per_call_and_no_grant_skips_it() {
         .unwrap();
     assert_eq!(f.writes().len(), 2);
 
-    // A forged wider answer is denied. An explicit one-time answer still works.
     let forged = attach_ui("rule-forged", ALWAYS_SERVER);
     assert!(
         f.call("rule-forged", "write-item", json!({"to": "#channel"}))
@@ -597,14 +585,11 @@ async fn a_misspelled_approval_value_fails_closed() {
     assert!(f.writes().is_empty());
 }
 
-// ---- no bypass -----------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn codemode_calls_meet_the_same_gate() {
     let Some(f) = Fixture::new(json!("annotations"), &[]).await else {
         return;
     };
-    // Headless: the write is refused inside the program, the read still runs.
     let out = f
         .script(
             "script-headless",
@@ -622,7 +607,6 @@ async fn codemode_calls_meet_the_same_gate() {
     assert!(out.contains("no attached client"), "{out}");
     assert!(f.writes().is_empty(), "{out}");
 
-    // With a person attached each nested write asks on its own.
     let ui = attach_ui("script-ui", "Allow once");
     let out = f
         .script(
@@ -751,7 +735,6 @@ async fn batch_cannot_launder_a_write() {
     let Some(f) = Fixture::new(json!("annotations"), &[]).await else {
         return;
     };
-    // `batch` runs its children through the registry like any caller.
     f.registry.tools.write().await.insert(
         "batch".into(),
         Arc::new(crate::tool::batch::BatchTool::new(f.registry.downgrade())),
@@ -852,8 +835,6 @@ async fn a_live_refresh_replaces_a_cached_proxy_that_lacks_the_new_metadata() {
     assert_eq!(registry.output_schemas().await.len(), 1);
 }
 
-// ---- always allow --------------------------------------------------------
-
 fn on_disk_config(f: &Fixture) -> serde_json::Value {
     let home = f
         .disk
@@ -914,7 +895,6 @@ fn the_card_offers_five_one_line_options_and_nothing_else_counts() {
 
 #[test]
 fn every_option_line_fits_an_80_column_terminal() {
-    // Picker row: "› 4. <label> - <description>" inside a 2-column border.
     const INNER_WIDTH: usize = 80 - 2;
     for option in card_choices(false).into_iter().map(card_option) {
         let line = format!(
@@ -935,7 +915,6 @@ async fn always_allow_tool_is_saved_and_the_next_call_is_not_asked() {
     f.call("always-tool", "write-item", json!({"n": 1}))
         .await
         .unwrap();
-    // Same daemon run, no reload: the second call and another session run free.
     f.call("always-tool", "write-item", json!({"n": 2}))
         .await
         .unwrap();
@@ -954,10 +933,8 @@ async fn always_allow_tool_is_saved_and_the_next_call_is_not_asked() {
     assert_eq!(saved["keep"], "me");
     assert_eq!(saved["servers"]["bystander"]["enabled"], false);
 
-    // An un-approved destructive tool of the same server still asks.
     f.call("always-tool", "bare", json!({})).await.unwrap();
     assert_eq!(ui.prompts.lock().unwrap().len(), 2);
-    // This UI says "always" to everything, so the new tool is recorded next to the first.
     assert_eq!(
         on_disk_config(&f)["servers"]["live"]["approve_free"],
         json!(["write-item", "bare"])
@@ -984,7 +961,6 @@ async fn always_allow_server_covers_every_tool_and_revoke_restores_the_gate() {
     );
 
     crate::mcp::approvals::revoke(None, "live", None).unwrap();
-    // The very next call, in the same run, asks again (and is refused headless).
     assert!(f.call("headless-other", "bare", json!({})).await.is_err());
     f.call("always-server", "bare", json!({})).await.unwrap();
     assert_eq!(ui.prompts.lock().unwrap().len(), 2);
@@ -1024,18 +1000,15 @@ async fn a_server_gated_tool_allowed_for_the_session_stops_asking_in_that_sessio
             ApprovalChoice::AllowForSession,
         ])
     );
-    // The server still says "ask", but this session's grant answers for it.
     f.call("gated-session", "write-item", json!({"to": "#other"}))
         .await
         .unwrap();
     assert_eq!(ui.prompts.lock().unwrap().len(), 1);
     assert_eq!(f.writes().len(), 2);
-    // Another tool of the same server still asks in this session.
     f.call("gated-session", "bare", json!({"to": "#channel"}))
         .await
         .unwrap();
     assert_eq!(ui.prompts.lock().unwrap().len(), 2);
-    // Another session is not covered, and nothing reached the config file.
     assert!(
         f.call("gated-headless", "write-item", json!({"to": "#channel"}))
             .await

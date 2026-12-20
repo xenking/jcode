@@ -157,7 +157,6 @@ fn compact_usage_height(data: &InfoWidgetData) -> u16 {
     {
         return 1;
     }
-    // Mirror render_usage_compact without formatting bars during measurement.
     u16::from(!info.provider.label().is_empty())
         + u16::from(info.primary_limit_label.is_some())
         + u16::from(info.secondary_limit_label.is_some())

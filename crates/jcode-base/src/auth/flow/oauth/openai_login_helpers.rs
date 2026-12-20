@@ -193,7 +193,6 @@ pub async fn poll_openai_device_login_at(
         .send()
         .await?;
     let status = resp.status();
-    // Pending approval is reported as 403 or 404.
     if status.as_u16() == 403 || status.as_u16() == 404 {
         return Ok(None);
     }

@@ -311,9 +311,6 @@ pub(super) async fn handle_client_with_peer(
     let writer = Arc::new(Mutex::new(writer));
     let mut line = String::new();
 
-    // A first attach that names no loadable session is answered with an error
-    // and the connection waits for its next first request: a harness client
-    // keeps its channel and can attach elsewhere.
     let (initial_request, initial_working_dir) = 'initial: loop {
         let mut initial_request = loop {
             line.clear();
@@ -508,8 +505,6 @@ pub(super) async fn handle_client_with_peer(
         }
     );
     let initialization_activity = Some(crate::runtime_activity::global().try_enter()?);
-    // Wait before publishing a provisional client or agent. Cancellation here
-    // only drops a reservation waiter, never a partially attached session.
     let first_resume_slot = match &initial_request {
         Request::Subscribe {
             target_session_id: Some(target),
@@ -526,8 +521,6 @@ pub(super) async fn handle_client_with_peer(
                     if next?.is_empty() {
                         return Ok(());
                     }
-                    // Preserve pipelined input. With unread bytes, EOF is not
-                    // observable here, so the reservation deadline bounds the wait.
                     reserve.await
                 }
                 slot = &mut reserve => slot,

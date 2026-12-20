@@ -469,7 +469,6 @@ fn an_error_mid_turn_fails_the_run_instead_of_hanging() {
 /// a reply that can never arrive.
 #[test]
 fn a_lost_connection_fails_requests_in_flight() {
-    // A server that reads the request and then hangs up without replying.
     let (ours, theirs) = UnixStream::pair().expect("socket pair");
     std::thread::spawn(move || {
         let mut reader = BufReader::new(theirs.try_clone().expect("clone"));
@@ -673,7 +672,6 @@ fn send_system_reminder_is_hidden_and_does_not_wait_for_acceptance() {
     let (sent, received) = channel();
     let client = fake_harness(move |frame, _writer| {
         sent.send(frame.request.clone()).unwrap();
-        // Deliberately no reply or message_accepted event.
     });
     client
         .send_system_reminder("mine", "continue task")

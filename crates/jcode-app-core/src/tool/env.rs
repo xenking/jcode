@@ -181,7 +181,6 @@ mod tests {
         assert_eq!(envs.len(), 1);
         assert!(envs[0].active && envs[0].online);
 
-        // Laptop dies.
         drop(_a_worker);
         let waiter = tokio::spawn(async move {
             remote_exec::wait_for_env(sid, Some("laptop"), Duration::from_secs(5)).await
@@ -190,7 +189,6 @@ mod tests {
         assert!(!remote_exec::list_envs(sid)[0].online);
         assert!(!waiter.is_finished());
 
-        // Cloud attaches: takes over as active because laptop is offline.
         let (c_rt, _c_worker) = tokio::io::duplex(1024);
         let (cr, cw) = tokio::io::split(c_rt);
         remote_exec::attach_named_session_worker_stream(
@@ -209,7 +207,6 @@ mod tests {
         assert_eq!(active[0].name, "cloud");
         assert!(remote_exec::switch_env(sid, "laptop").await.is_err());
 
-        // Laptop comes back: the waiter wakes.
         let (b_rt, _b_worker) = tokio::io::duplex(1024);
         let (br, bw) = tokio::io::split(b_rt);
         remote_exec::attach_named_session_worker_stream(

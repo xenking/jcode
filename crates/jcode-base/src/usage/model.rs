@@ -66,8 +66,6 @@ pub(super) fn openai_provider_display_name(
     if account_count <= 1 {
         format!("OpenAI (ChatGPT){}", email_suffix)
     } else {
-        // The user's name, or the email, plus the plan. The internal label is
-        // the last resort, never the only thing shown.
         let who = crate::auth::account_identity::oauth_identity("openai", label).map_or_else(
             || format!("{label}{email_suffix}"),
             |identity| identity.display_name,
@@ -256,8 +254,6 @@ pub(super) struct ExtraUsageResponse {
     #[serde(default)]
     pub(super) decimal_places: Option<u32>,
 }
-
-// ─── Combined usage for /usage command ───────────────────────────────────────
 
 /// Normalized OpenAI/Codex usage window info used by the TUI widget.
 #[derive(Debug, Clone, Default)]
@@ -639,7 +635,7 @@ pub fn usage_error_retry_at(error: &str) -> Option<&str> {
     let at = &rest[..end];
     match chrono::DateTime::parse_from_rfc3339(at) {
         Ok(_) => Some(at),
-        Err(_) => None, // Malformed annotations are not usable retry deadlines.
+        Err(_) => None,
     }
 }
 

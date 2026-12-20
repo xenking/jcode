@@ -89,7 +89,6 @@ async fn main() -> Result<()> {
         "export exceeds the 20-million-cell memory budget"
     );
     let positions: Vec<u64> = (0..count).map(|i| i * 1000 / u64::from(args.fps)).collect();
-    // Reject an existing destination rather than overwrite prior footage.
     fs::create_dir(&args.output).context("create new output directory")?;
     #[cfg(unix)]
     {

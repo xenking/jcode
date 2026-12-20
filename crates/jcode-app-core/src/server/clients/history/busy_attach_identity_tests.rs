@@ -62,8 +62,6 @@ async fn assert_busy_attach_identity() {
     let (stream_a, mut stream_b) = crate::transport::stream_pair().expect("stream pair");
     let (_reader, writer_half) = stream_a.into_split();
     let writer = Arc::new(Mutex::new(writer_half));
-    // A previous attach's model prefetch holds the agent for a moment; an attach
-    // arriving then is answered from the persisted record.
     let busy = agent.lock().await;
     handle_get_history(
         7,

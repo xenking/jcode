@@ -158,7 +158,6 @@ fn tool_reference_renders_as_reference_only_tool_result() {
         "references to unavailable tools must be dropped (400 otherwise), and \
          the tool_result must not mix references with other content"
     );
-    // The original result text is preserved right after the tool_results.
     assert_eq!(content[1]["type"], "text");
     assert!(
         content[1]["text"]

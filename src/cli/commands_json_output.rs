@@ -28,8 +28,6 @@ impl RunUsage {
     }
 
     fn from_session(session: &session::Session, start: usize) -> Option<Self> {
-        // The CLI records start before appending the prompt. The session check
-        // takes the count *including* that prompt, not the last resumed row.
         if session.has_omitted_response_since(start.checked_add(1)?) {
             return None;
         }
@@ -51,7 +49,6 @@ impl RunUsage {
             cache_creation_input_tokens: Some(0),
             metered_cost_nanos: Some(0),
         };
-        // A partial sum is not a total. Preserve unknowns independently per metric.
         let add = |total: Option<u64>, count: Option<u64>| total?.checked_add(count?);
         for row in rounds {
             // A later provider change cannot fill missing rounds on a relay.

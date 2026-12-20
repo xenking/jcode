@@ -148,7 +148,6 @@ fn exchange_bounded(
 ) -> Result<Vec<u8>> {
     #[cfg(not(unix))]
     {
-        // Release the unused command and private input on unsupported platforms.
         drop((command, bytes, timeout));
         bail!("private transport unsupported");
     }
@@ -372,8 +371,6 @@ fn validate_payload(payload: &Payload) -> Result<(PathBuf, Vec<Vec<u8>>)> {
     };
     let root = repository_root(Path::new(&destination))?;
     anyhow::ensure!(root.to_str() == Some(&destination), "noncanonical root");
-    // Validate every entry, every decoded value and every destination before any
-    // filesystem writes, including metadata writes.
     let mut decoded = Vec::new();
     let mut seen = Vec::new();
     for resource in &payload.requirements {
@@ -424,7 +421,6 @@ fn validate_payload(payload: &Payload) -> Result<(PathBuf, Vec<Vec<u8>>)> {
             .all(|r| payload.entries.iter().any(|e| &e.resource == r)),
         "missing resource"
     );
-    // Preflight the manifest and private environment state as well.
     let mut existing = env::load_manifest(&root)?.requirements;
     for resource in &payload.requirements {
         if !existing.contains(resource) {

@@ -208,7 +208,6 @@ mod tests {
         assert!(learned_for("gemini").is_empty());
 
         assert!(record_keyword("gemini", "propertyNames"));
-        // Learning the same thing twice is not news, so no retry is triggered.
         assert!(!record_keyword("gemini", "propertyNames"));
         assert!(record_format("openai", "uri"));
 
@@ -216,7 +215,6 @@ mod tests {
         assert_eq!(learned.rejected_keywords, vec!["propertyNames".to_string()]);
         assert!(learned.rejected_formats.is_empty());
 
-        // Survives a process restart.
         reset_cache_for_tests();
         assert_eq!(
             learned_for("openai").rejected_formats,

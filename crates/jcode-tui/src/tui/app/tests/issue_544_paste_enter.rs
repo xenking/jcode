@@ -23,7 +23,6 @@ fn bare_enter_immediately_after_paste_does_not_submit() {
         "input should be preserved after paste"
     );
 
-    // A later, human-timed Enter still submits.
     crate::tui::app::input::paste_guard_expire_for_test();
     app.handle_key_press_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         .unwrap();
@@ -88,7 +87,7 @@ fn escaped_double_backslash_is_literal_text_and_still_submits() {
 fn backslash_continuation_only_applies_at_the_end_of_the_draft() {
     let mut app = create_test_app();
     app.set_input_for_test("a\\b");
-    app.cursor_pos = 2; // just after the backslash, not at end
+    app.cursor_pos = 2;
 
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .expect("enter should be handled");

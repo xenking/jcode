@@ -54,7 +54,6 @@ fn non_prefill_repair_appends_the_continuation_user_turn() {
         Some(ApiContentBlock::Text { text, .. }) => assert_eq!(text, CONTINUATION_USER_TURN),
         _ => panic!("expected a text block in the continuation turn"),
     }
-    // The repair is idempotent: the conversation now ends on a user turn.
     assert!(!repair_trailing_assistant(&mut formatted));
 }
 
@@ -78,8 +77,6 @@ fn transcript_already_ending_on_user_is_left_alone() {
 
 #[test]
 fn dangling_tool_use_is_answered_with_a_tool_result() {
-    // An assistant turn with an unanswered tool_use gets a synthetic user
-    // tool_result, so the conversation already ends on a user turn.
     let messages = vec![
         text_msg(Role::User, "Q1"),
         Message {

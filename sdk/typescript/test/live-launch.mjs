@@ -80,11 +80,6 @@ await step("close() stops the instance and removes its home", async () => {
   await client.close();
   assert.ok(!fs.existsSync(home), "an ephemeral instance home must be cleaned up");
 
-  // Gone once is not gone. Background work started before shutdown (the
-  // session-search indexer writes a multi-megabyte file) can finish seconds
-  // later and recreate the directory behind a delete that already succeeded.
-  // That is exactly how this leaked in the first place, so wait and re-check
-  // rather than trusting the instant after close().
   await new Promise((resolve) => setTimeout(resolve, 5000));
   assert.ok(
     !fs.existsSync(home),
@@ -144,8 +139,6 @@ await step("an exit without close() does not leak the daemon", async () => {
   const after = countDaemons();
   assert.equal(after, before, `a crashed consumer leaked ${after - before} daemon(s)`);
 
-  // Reaping the daemon is only half of it: a temp directory per crash is the
-  // same unbounded growth in a different resource.
   assert.ok(
     !fs.existsSync(abandonedHome),
     `a crashed consumer leaked its instance home: ${abandonedHome}`,

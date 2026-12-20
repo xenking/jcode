@@ -171,7 +171,7 @@ def collect(directory):
                 for key, value in feats[k][0].items():
                     row[key] += value
                 images += feats[k][1]
-            if images:  # images are costed per image, not fitted
+            if images:
                 continue
             pairs.setdefault(family, []).append((digest, sid, row, images, delta))
     return pairs

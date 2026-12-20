@@ -251,7 +251,6 @@ fn message_phase(message: &Message) -> Option<Phase> {
     let role = message.role.as_deref().unwrap_or_default();
     let parts = match message.content.as_ref()? {
         serde_json::Value::Array(parts) => parts.as_slice(),
-        // Older records stored the message as one string.
         serde_json::Value::String(_) => &[],
         _ => return None,
     };
@@ -269,8 +268,6 @@ fn message_phase(message: &Message) -> Option<Phase> {
         }
         kinds.push(kind);
     }
-    // An unanswered tool call is the worker's tool running right now. A tool
-    // result in the newest message means the model is about to see it again.
     if kinds.contains(&"tool_use") {
         return Some(Phase {
             phase: WorkerPhase::Tool,
@@ -337,7 +334,6 @@ fn read_checked(home: &Path, session_id: &str) -> std::io::Result<Option<WorkerM
     if snapshot.is_none() && journal.is_empty() {
         return Ok(None);
     }
-    // Journal-only records are supported; a missing snapshot is not a read error.
     let snapshot = snapshot.unwrap_or_default();
     let mut meta = WorkerMeta {
         model: clean(snapshot.meta.model),
@@ -349,8 +345,6 @@ fn read_checked(home: &Path, session_id: &str) -> std::io::Result<Option<WorkerM
     for message in &snapshot.messages {
         totals.add(message);
     }
-    // The journal is newer than the snapshot: its metadata wins, and its
-    // appended messages extend the totals.
     let mut closed = snapshot
         .meta
         .status
@@ -377,7 +371,6 @@ fn read_checked(home: &Path, session_id: &str) -> std::io::Result<Option<WorkerM
             meta.cache_creation_tokens = Some(totals.cache_creation);
         }
     }
-    // A closed session is not doing anything, whatever its last message was.
     let (phase, tool) = if closed {
         (WorkerPhase::Idle, None)
     } else {
@@ -388,8 +381,6 @@ fn read_checked(home: &Path, session_id: &str) -> std::io::Result<Option<WorkerM
     };
     meta.phase = Some(phase);
     meta.tool = tool;
-    // The record's own write time is the newest activity: the journal is
-    // appended as messages arrive, so its mtime moves with the turn.
     meta.last_activity_ms = stamp_millis(home, session_id);
     Ok(Some(meta))
 }

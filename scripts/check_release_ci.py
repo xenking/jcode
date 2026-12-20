@@ -94,7 +94,6 @@ def preview_job_status(job, label):
                 and step.get("name") in PREVIEW_ADVISORY_JOBS[job["name"]]):
             failures.append(step["name"])
         else:
-            # Correctness skips, cancellations and timeouts are not waivers.
             reason = status_reason(step, f"{label}: {step.get('name')}")
             if reason:
                 raise Rejected(f"{label} has incomplete step evidence")
@@ -229,7 +228,6 @@ def check_event(base, sha, event, mandatory_jobs, api, preview=False):
         if run.get("conclusion") == "failure" and not any(
                 job.get("conclusion") == "failure" for job in jobs):
             raise Rejected("Failed CI run has no failed-job evidence")
-        # Do not hide unrelated workflow failures behind an advisory quality job.
         for job in jobs:
             if job.get("name") not in mandatory_jobs:
                 job_reason = preview_job_status(job, job.get("name", "unnamed job"))

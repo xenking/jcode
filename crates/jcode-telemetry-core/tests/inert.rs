@@ -50,7 +50,6 @@ fn entry_points_neither_write_files_nor_start_threads() {
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     assert_eq!(thread_count(), threads_before);
 
-    // Values callers branch on keep their control flow on the "disabled" path.
     assert!(!telemetry::is_enabled());
     assert!(!telemetry::content_sharing_enabled());
     assert!(!telemetry::opt_out_forced_by_env());

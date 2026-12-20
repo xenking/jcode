@@ -20,14 +20,12 @@ TOKEN = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\b(?:r#+"[\s\S]*?
 
 
 def check(path, text):
-    # Mask comments and strings but retain offsets and line numbers.
     def mask(match):
         value = match.group()
         if value.startswith(("//", "/*", '"', 'r#')):
             return ''.join('\n' if c == '\n' else ' ' for c in value)
         return value
     code = TOKEN.sub(mask, text)
-    # Test modules intentionally construct lock contention schedules.
     for module in reversed(list(re.finditer(r'#\[cfg\(test\)\]\s*mod\s+\w+\s*\{', code))):
         level = 1
         end = module.end()
@@ -35,7 +33,7 @@ def check(path, text):
             level += (code[end] == '{') - (code[end] == '}')
             end += 1
         code = code[:module.start()] + re.sub(r'[^\n]', ' ', code[module.start():end]) + code[end:]
-    guards = []  # (name, rank, lexical depth, acquisition line)
+    guards = []
     depth = 0
     start = 0
     errors = []
@@ -55,13 +53,10 @@ def check(path, text):
             if acquire:
                 prefix = before[:acquire.start()]
                 binding = BIND.search(prefix)
-                # Only a bare acquisition is a guard; chained access snapshots.
                 suffix = code[token.end():].lstrip()
                 if binding and suffix.startswith(';'):
                     guards.append((binding.group(1), rank, depth, line))
                 elif re.search(r'\b(?:if|while)\s+let\b|\bmatch\b', prefix):
-                    # Rust extends temporaries in a pattern scrutinee through
-                    # the body, even when the expression clones the value.
                     next_brace = suffix.find('{')
                     next_semi = suffix.find(';')
                     if next_brace >= 0 and (next_semi < 0 or next_brace < next_semi):

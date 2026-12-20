@@ -24,7 +24,6 @@ use crate::config::Config;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(750);
 const PROBE_TTL: Duration = Duration::from_secs(5);
-// Expire a failed probe before the turn's first (1s) retry.
 const FAILED_PROBE_TTL: Duration = Duration::from_millis(500);
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_PROXY_HEAD: usize = 16 * 1024;
@@ -296,7 +295,6 @@ async fn http_connect(
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).await?;
 
-    // Read byte by byte so no tunnelled data is consumed with the response head.
     let mut head = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -422,8 +420,6 @@ async fn select(
     let Some((name, spec)) = assignment(config, provider, label) else {
         return Ok(Transport::default());
     };
-    // Even an unrelated validation error in [routing] must not remove an
-    // account's transport restriction. Never include the proxy URL in errors.
     let Some(spec) = spec else {
         bail!("egress proxy '{name}' is not configured");
     };

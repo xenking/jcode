@@ -120,7 +120,6 @@ impl Agent {
         }
         let agents_md_ms = lap.elapsed().as_millis();
         let lap = Instant::now();
-        // The restored session carries its own agent profile.
         self.refresh_profile_tool_policy();
         crate::tool::install_creation_ceiling(
             self.session.id(),
@@ -149,7 +148,6 @@ impl Agent {
         let model_ms = model_start.elapsed().as_millis();
 
         let mark_active_start = Instant::now();
-        // begin_concurrency_tracking writes the presence markers.
         if !self.attached_for_view {
             self.session.mark_active_unregistered();
             self.begin_concurrency_tracking();
@@ -167,7 +165,6 @@ impl Agent {
         let compaction_ms = compaction_start.elapsed().as_millis();
 
         let env_snapshot_start = Instant::now();
-        // The save just below persists this snapshot too.
         if !self.attached_for_view {
             self.log_env_snapshot_unsaved("resume");
             self.start_session_hooks("resume");

@@ -74,7 +74,6 @@ fn private_directory() -> Result<tempfile::TempDir> {
         .prefix("jcode-ssh-")
         .permissions(permissions.clone())
         .tempdir()?;
-    // Restore owner access even under an unusually restrictive owner umask.
     std::fs::set_permissions(directory.path(), permissions)?;
     Ok(directory)
 }
@@ -124,7 +123,6 @@ impl NativeSsh {
         options.working_dir = remote_working_dir.map(str::to_owned);
         let probe = SshConnection::connect(&options).await?;
         let handshake = probe.handshake.clone();
-        // Keep reconnects on the workspace already resolved and verified by remote --cwd.
         options.working_dir = Some(handshake.working_dir.clone());
 
         let directory = private_directory()?;
@@ -166,7 +164,6 @@ impl NativeSsh {
         match tokio::time::timeout(Duration::from_secs(5), &mut manager).await {
             Ok(result) => result.context("native SSH cleanup task failed"),
             Err(_) => {
-                // Dropping the manager's JoinSet drops every owned-child guard.
                 manager.abort();
                 let _ = manager.await;
                 bail!("native SSH cleanup timed out; owned child tasks were aborted")
@@ -520,7 +517,6 @@ async fn accept_connections(
                 if connections.len() >= MAX_CONNECTIONS { continue; }
                 let user_requested_retry = crate::tui::take_immediate_ssh_reconnect_request();
                 if backoff.lock().map(|b| b.should_defer(std::time::Instant::now(), user_requested_retry)).unwrap_or(false) {
-                    // Drop the stream: the client sees a closed connection and retries later.
                     continue;
                 }
                 let backoff = backoff.clone();
@@ -697,7 +693,6 @@ mod tests {
         .await
         .unwrap();
         let pid = probe.child.0.id().unwrap();
-        // Ensure bytes past the handshake are already in the BufReader.
         assert!(!probe.reader.fill_buf().await.unwrap().is_empty());
         let directory = private_directory().unwrap();
         let socket = directory.path().join("native.sock");
@@ -1077,7 +1072,6 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        // client_write deliberately remains open: daemon EOF must still exit.
         drop(client_write);
     }
 

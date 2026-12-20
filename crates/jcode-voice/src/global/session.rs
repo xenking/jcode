@@ -31,7 +31,6 @@ async fn within(check: impl Future<Output = bool>, deadline: impl Future) -> boo
     let mut check = std::pin::pin!(check);
     let mut deadline = std::pin::pin!(deadline);
     std::future::poll_fn(|cx| {
-        // Expiration wins even if a late reply is available in the same poll.
         if deadline.as_mut().poll(cx).is_ready() {
             Poll::Ready(false)
         } else {

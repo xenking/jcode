@@ -182,7 +182,6 @@ impl ElevenLabsSession {
                 _ = tokio::time::sleep_until(deadline) => return Err(VoiceError::Timeout),
                 chunk = async {
                     if samples >= limit_samples {
-                        // Segment is full: leave the rest queued for the next session.
                         more = true;
                         None
                     } else {

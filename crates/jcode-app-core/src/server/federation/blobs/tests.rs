@@ -149,8 +149,6 @@ async fn admitted_pull_can_complete_after_the_permits_deadline() {
     crate::storage::write_text_secret(&permit_path, &serde_json::to_string(&grant).unwrap())
         .unwrap();
 
-    // Open with a test clock. Disk reads then run after the real expiry, with
-    // an object that needs more than RETENTION seconds at the chosen rate.
     let mut source = store
         .open_pull_at(TARGET, pull, expired_at - RETENTION.as_secs())
         .unwrap();

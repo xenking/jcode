@@ -51,7 +51,6 @@ impl Justification {
         if text.len() < MIN_JUSTIFICATION_LEN {
             return false;
         }
-        // Reject pure affirmations, which carry no information about intent.
         const EMPTY_AFFIRMATIONS: &[&str] = &[
             "yes",
             "ok",

@@ -236,8 +236,6 @@ impl BridgeState {
             )];
         }
         if matches!(req, "configure_tools" | "list_tools" | "tool_result") {
-            // Validate the typed surface even though this bridge accepts raw JSON.
-            // Never coerce a malformed result/configuration into a valid mutation.
             if let Err(error) =
                 serde_json::from_value::<jcode_harness_api::ApiRequest>(request.clone())
             {
@@ -423,19 +421,11 @@ impl BridgeState {
                         subscribe["selfdev"] = json!(true);
                     }
                 } else if let Some(target) = request["session_id"].as_str() {
-                    // The daemon owns both live and persisted session roots.
-                    // Empty panels have no file yet, and a cached disk cwd may
-                    // be older than the live Agent. Never override either with
-                    // the bridge's process cwd just to bootstrap attachment.
                     subscribe["target_session_id"] = json!(target);
                     if self.require_live {
                         subscribe["require_live"] = json!(true);
                     }
                 }
-                // The daemon assigns the session during subscribe but reports
-                // the id via `state`, so chase the subscribe with get_state.
-                // The model identity arrives the same way, via the catalog
-                // reply, so ask for it now rather than making the client poll.
                 vec![
                     Outbound::Legacy(subscribe),
                     Outbound::Legacy(json!({"type": "state", "id": state_id})),
@@ -1263,7 +1253,6 @@ impl BridgeState {
                     );
                 }
                 let id = self.legacy_id();
-                // The daemon reports done, or an error when no gate is waiting.
                 self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
                 vec![Outbound::Legacy(json!({
                     "type": "routing_gate_answer",
@@ -1302,7 +1291,6 @@ impl BridgeState {
             }
             "ask_response" => {
                 let id = self.legacy_id();
-                // Receipt is not acceptance. Wait for the registry's decision.
                 self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
                 vec![Outbound::Legacy(json!({
                     "type": "ask_user_response",
@@ -1315,7 +1303,6 @@ impl BridgeState {
             | "update_client_ask"
             | "withdraw_client_ask"
             | "list_client_asks" => {
-                // Typed parsing rejects a malformed card here, not in the daemon.
                 let parsed =
                     serde_json::from_value::<jcode_harness_api::ApiRequest>(request.clone());
                 let id = self.legacy_id();

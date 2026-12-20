@@ -514,7 +514,6 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     use crate::message::StreamEvent as S;
     use jcode_serverless::gateway::{LiveTurnEvent as L, LiveTurnProgress};
     let mut relay = LiveRelay::default();
-    // An older-style text snapshot arrives before the first event.
     let mut p = LiveTurnProgress {
         text: "Let me ".into(),
         ..Default::default()
@@ -552,7 +551,6 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     let out = relay.progress(Progress::Snapshot(p.clone()), "test");
     assert!(matches!(&out[0], S::ThinkingDelta(t) if t == "hmm"));
     assert!(matches!(&out[1], S::ThinkingDone { duration_secs } if *duration_secs == 1.5));
-    // Only the not-yet-shown part of the text event is emitted.
     assert!(matches!(&out[2], S::TextDelta(t) if t == "look."));
     assert!(matches!(&out[3], S::ToolUseStart { id, name } if id == "t1" && name == "read"));
     assert!(matches!(&out[4], S::ToolInputDeltaFor { id, .. } if id == "t1"));
@@ -562,13 +560,11 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     );
     assert!(matches!(&out[7], S::TextDelta(t) if t == "Done"));
     assert_eq!(out.len(), 8);
-    // Replayed snapshots are not re-rendered.
     assert!(
         relay
             .progress(Progress::Snapshot(p.clone()), "test")
             .is_empty()
     );
-    // The final reply is the last assistant message: no duplicate append.
     assert_eq!(relay.final_rest("Done, all good".into()), ", all good");
 }
 

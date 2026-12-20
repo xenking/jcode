@@ -179,7 +179,6 @@ fn count_legacy_messages(messages: &[Value]) -> SessionEditStats {
                                     .as_str()
                                     .unwrap_or("")
                                     .trim_start_matches("functions.");
-                                // Nested batches are unsupported by the tool itself.
                                 if tool == "batch" {
                                     continue;
                                 }

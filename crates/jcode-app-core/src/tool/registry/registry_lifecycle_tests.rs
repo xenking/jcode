@@ -92,8 +92,6 @@ fn lifecycle_hook_input_matches_legacy_utf8_prefix() {
     }
 }
 
-// Explicit optimized benchmark, not a timing assertion in the regular suite:
-// justrust test -p jcode-app-core --release --lib lifecycle_size_efficiency_probe -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "explicit alternating CPU/wall-time probe"]
 fn lifecycle_size_efficiency_probe() {

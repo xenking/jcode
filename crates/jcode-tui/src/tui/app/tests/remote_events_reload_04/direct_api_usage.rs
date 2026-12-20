@@ -44,7 +44,6 @@ fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
 
     let home = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", home.path());
-    // Unknown rates are not spend. Give the non-native routes explicit prices.
     let rate = serde_json::json!({"input_usd_per_mtok":1.0, "output_usd_per_mtok":2.0});
     crate::storage::write_json(
         &home.path().join("cache/models_dev_pricing.json"),

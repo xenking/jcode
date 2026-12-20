@@ -103,7 +103,6 @@ fn find(
         let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
         };
-        // Future timestamps are treated as fresh after a clock adjustment.
         if now.duration_since(modified).is_ok_and(|age| age > FRESH) {
             continue;
         }
@@ -143,9 +142,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "100.json", Duration::from_secs(2));
         touch(dir.path(), "200.json", Duration::from_secs(1));
-        // Newest, but its process is gone.
         touch(dir.path(), "300.json", Duration::ZERO);
-        // Long dead, never rewritten.
         touch(dir.path(), "400.json", Duration::from_secs(3600));
         touch(dir.path(), "500.tmp", Duration::ZERO);
         touch(dir.path(), "capture.lock", Duration::ZERO);

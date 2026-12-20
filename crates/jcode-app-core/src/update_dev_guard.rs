@@ -111,7 +111,6 @@ fn resolve_commit(repo: &Path, revision: &str) -> Option<String> {
 }
 
 fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Option<bool> {
-    // Both arguments are resolved full hexadecimal IDs, never user options.
     let output = git(repo)
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .output()

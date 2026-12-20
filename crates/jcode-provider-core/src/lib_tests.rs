@@ -304,7 +304,6 @@ fn simple_completion_usage_keeps_latest_reported_values() {
     assert!(usage.is_empty());
     // Start event: input only.
     usage.observe(Some(1_000), None, Some(700), None);
-    // Final event: output and a refreshed input snapshot.
     usage.observe(Some(1_050), Some(90), None, Some(12));
     assert_eq!(usage.input_tokens, Some(1_050));
     assert_eq!(usage.output_tokens, Some(90));

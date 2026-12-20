@@ -15,7 +15,6 @@ a choice, a form, a table or progress to watch. express is compact: \
 root = Card(\"Deploy\", [Text(\"Ready?\"), Button(\"Ship\", \"ship\")]); wait=true returns the click. \
 Also Stack, Input, Select, Toggle, Table, Progress, List; action=catalog lists all.";
 
-// The catalog advertises exactly the calls this dispatcher accepts.
 macro_rules! catalog {
     ($($name:ident($($arg:ident),+) => $expand:ident);+ $(;)?) => {
 

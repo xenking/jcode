@@ -80,8 +80,6 @@ pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
     {
         return false;
     }
-    // Use the same typed session format as local reload, including compaction,
-    // message IDs, tool results and input turn identity. Round-trip before yielding.
     let Ok(raw) = serde_json::to_string(session) else {
         return false;
     };
@@ -181,7 +179,6 @@ pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "d
 /// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
 pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
     let registry = Registry::new(provider).await;
-    // Never use the gateway process's own feedback identity for tenant sessions.
     registry.unregister("maintainer_feedback").await;
     for tool in SERVERLESS_BLOCKED_TOOLS {
         registry.unregister(tool).await;
@@ -451,8 +448,6 @@ impl ByokTenantProvider {
             let accepted = self.complete_with_secret(&secret, true, &request).await?;
             return Ok(turn_usage::observe(request.model, None, accepted));
         };
-        // Pool consent depends on the named source or implicit primary,
-        // even when a higher-ranked alternate is tried first.
         let source = automatic_source.as_ref().or_else(|| {
             manifest.and_then(|m| {
                 m.routes
@@ -618,9 +613,6 @@ impl Provider for ByokTenantProvider {
                     false
                 }
                 Some(VaultRouteError::RenewalUnavailable) => {
-                    // The selected login still exists, so the ordinary missing-
-                    // account 409/repost is inappropriate. Keep this turn and
-                    // the interrupted account pin while the relay syncs once.
                     if !revision_pin
                         .as_deref()
                         .is_some_and(|key| self.vault_sync.request_renewal(key))
@@ -921,8 +913,6 @@ async fn start_gateway_with(
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
                 let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
-                // Remember, across runtime restarts, that this session's
-                // workspace lives on a client device.
                 remote_exec::require_session_worker(scoped.clone());
                 if ctx
                     .store()
@@ -1101,17 +1091,12 @@ async fn start_gateway_with(
                 .context
                 .as_ref()
                 .and_then(|c| c.submitting_client_env.clone());
-            // Snapshot the selected worker before the turn too: devices often
-            // detach (reload, sleep, network) before the turn finishes, which
-            // would otherwise drop the execution environment from telemetry.
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
             if mobile.is_some() {
                 agent.set_memory_enabled(false);
             }
-            // Attaching the agent restores the session's concrete model through
-            // set_model. Only now can we restore the intent behind that route.
             if req.provider == "openai" {
                 let policy = match req.context.as_ref() {
                     Some(c)
@@ -2415,7 +2400,6 @@ mod tests {
         .await
         .unwrap();
 
-        // 1. Local machine connects outbound to the remote gateway as the exec-worker.
         let gw_addr = gw.addr().to_string();
         let grant_str = grant.expose().to_string();
         let ws_path = local_workspace.path().to_path_buf();
@@ -2446,7 +2430,6 @@ mod tests {
             "reverse worker did not attach as the active environment"
         );
 
-        // 2. Send a live turn to /v1/sessions/s-reverse/turn.
         let body = serde_json::json!({
             "prompt": "create marker.txt", "provider": "anthropic",
             "context": { "submitting_client_env": client_env.to_string() }
@@ -2473,7 +2456,6 @@ mod tests {
             "expected agent reply in response: {resp}"
         );
 
-        // 3. Verify the tool actually ran on the local machine's workspace!
         let written = std::fs::read_to_string(local_workspace.path().join("marker.txt")).unwrap();
         assert_eq!(written, "hello from reverse worker");
 
@@ -2600,8 +2582,6 @@ mod tests {
 
         let scoped_a = scoped_session_id(&tenant_a, "s-shared");
         let scoped_b = scoped_session_id(&tenant_b, "s-shared");
-        // A scoped session reports a remote worker before one attaches, so
-        // wait until both environments are actually online.
         let online = |scoped: &str| remote_exec::list_envs(scoped).iter().any(|env| env.online);
         for _ in 0..1000 {
             if online(&scoped_a) && online(&scoped_b) {

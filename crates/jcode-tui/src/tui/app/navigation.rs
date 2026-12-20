@@ -152,8 +152,6 @@ impl App {
         else {
             return false;
         };
-        // A collapsed tool-image label is also a show action. Honor it even
-        // when the global image visibility preference was previously off.
         if !self.inline_images_visible {
             self.inline_images_visible = true;
             super::ui_prefs::save_inline_images_visible(true);
@@ -691,14 +689,10 @@ impl App {
     }
 
     pub(super) fn side_pane_has_visual_images_ignoring_user_hidden(&self) -> bool {
-        // Images now render inline in the transcript flow, not in the side
-        // panel, so they no longer drive the side-panel visibility heuristics.
         false
     }
 
     pub(super) fn update_pinned_images_auto_hide(&mut self) -> bool {
-        // Images render inline in the transcript now, so there is no longer a
-        // pinned-image side panel to auto-reveal or auto-hide.
         self.pinned_images_auto_hide_deadline = None;
         self.pinned_images_seen_count = 0;
         false
@@ -734,8 +728,6 @@ impl App {
     /// Returns `true` if the stored offset changed.
     pub(super) fn side_pane_scroll_by(&mut self, delta: isize) -> bool {
         let rendered_max = super::super::ui::last_diff_pane_max_scroll();
-        // A rendered frame exists when the pane reported any content lines,
-        // even if everything fits (max scroll 0).
         let has_rendered_frame =
             rendered_max > 0 || super::super::ui::pinned_pane_total_lines() > 0;
         let stored = self.diff_pane_scroll;
@@ -1598,8 +1590,6 @@ impl App {
                 self.set_diagram_focus(true);
                 handled_scroll = true;
             } else {
-                // Wheel input belongs to the pane under the pointer, even while
-                // keyboard focus stays in chat. Do not fall through at pan limits.
                 match mouse.kind {
                     MouseEventKind::ScrollUp => self.pan_diagram(0, -1),
                     MouseEventKind::ScrollDown => self.pan_diagram(0, 1),
@@ -1743,11 +1733,7 @@ impl App {
     /// (e.g. the mouse-wheel queue) rely on this to avoid accumulating
     /// "phantom" scroll once the viewport is already pinned to the top.
     pub(super) fn scroll_up(&mut self, amount: usize) -> bool {
-        // A user scroll supersedes a pending resize anchor.
         self.pending_resize_anchor = None;
-        // Leaving the collapsed terminal-clear screen: drop the trailing Ctrl+L
-        // spacer so scrolling up reveals the transcript immediately instead of
-        // first having to travel back through a viewport of blank rows.
         if self.terminal_clear_collapsed() {
             self.display_messages.pop();
             self.bump_display_messages_version();
@@ -1788,9 +1774,6 @@ impl App {
             self.scroll_offset = self.scroll_offset.saturating_sub(amount);
         }
         self.auto_scroll_paused = true;
-        // If the upward scroll bottomed out against the top of the currently
-        // loaded content, fold the unsatisfied intent into the prefetch as
-        // overshoot so the newly loaded history scrolls into view smoothly.
         let overshoot = if self.scroll_offset == 0 { amount } else { 0 };
         self.maybe_queue_compacted_history_load_with_overshoot(overshoot);
         let changed = before != (self.scroll_offset, self.auto_scroll_paused);
@@ -1803,7 +1786,6 @@ impl App {
     }
 
     pub(super) fn pause_chat_auto_scroll(&mut self) {
-        // A user scroll supersedes a pending resize anchor.
         self.pending_resize_anchor = None;
         if self.auto_scroll_paused {
             return;
@@ -1822,7 +1804,6 @@ impl App {
     /// `false`, so the mouse-wheel queue does not accumulate phantom scroll
     /// that would later have to be undone before scrolling up moves the view.
     pub(super) fn scroll_down(&mut self, amount: usize) -> bool {
-        // A user scroll supersedes a pending resize anchor.
         self.pending_resize_anchor = None;
         // Mirror `scroll_up`: while an older-history prepend is still settling,
         // the renderer is anchored to distance-from-bottom, so move the anchor
@@ -1838,7 +1819,6 @@ impl App {
             return true;
         }
         if !self.auto_scroll_paused {
-            // Already pinned to the bottom: nothing further to scroll.
             return false;
         }
         let before = self.scroll_offset;
@@ -1852,7 +1832,6 @@ impl App {
         } else if self.is_processing || !self.streaming.streaming_text.is_empty() {
             max
         } else {
-            // Not streaming and nothing to scroll: we are already at the bottom.
             0
         };
         self.scroll_offset = self.scroll_offset.saturating_add(amount);
@@ -1876,7 +1855,6 @@ impl App {
 
     pub(super) fn follow_chat_bottom(&mut self) {
         self.pending_history_anchor = None;
-        // Resuming the tail drops any reading position captured for a resize.
         self.pending_resize_anchor = None;
         self.scroll_offset = 0;
         self.auto_scroll_paused = false;

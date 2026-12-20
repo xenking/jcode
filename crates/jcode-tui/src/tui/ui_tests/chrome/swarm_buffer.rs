@@ -83,7 +83,6 @@ fn fact_test_state(input: String, scheduled: bool) -> TestState {
 fn swarm_full_draw_has_no_bottom_worker_strip_even_when_focused_without_todos() {
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
-    // Clear process-global placement state so this frame is self-contained.
     crate::tui::info_widget::clear_widget_placements_for_tests();
     let mut state = TestState {
         display_messages: vec![DisplayMessage::assistant("hello from the coordinator")],
@@ -156,7 +155,6 @@ fn swarm_chat_full_draw_handles_wide_glyph_member_names() {
         strip_member("s2", "🦊🦊🦊 fox-agent 🦊🦊🦊", "completed"),
     ];
 
-    // Chat remains safe with stale focus state and wide-glyph worker data.
     for focused in [false, true] {
         let state = TestState {
             display_messages: vec![DisplayMessage::assistant("wide glyph check")],
@@ -370,8 +368,6 @@ fn overscroll_line_row(state: &TestState, width: u16) -> String {
             .expect("overscroll frame");
     });
     let rows = buffer_rows(&terminal);
-    // The status line is pinned directly below the input, so it is the last
-    // non-blank row of the frame (rows below it are unused viewport).
     rows.iter()
         .rev()
         .find(|row| !row.trim().is_empty())
@@ -608,8 +604,6 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     }
 
     let mut terminal = Terminal::new(TestBackend::new(160, 40)).expect("test terminal");
-    // The Updates box is a widget box too and lists the build's latest commit
-    // subjects; pin it empty so a subject like "… main …" cannot fail the scan.
     crate::tui::ui::header::set_unseen_changelog_entries_override_for_tests(Some(Vec::new()));
     for _ in 0..3 {
         terminal

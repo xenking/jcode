@@ -116,7 +116,6 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
         Some("personal@example.com")
     );
 
-    // A concurrently rotated access token still matches the held refresh identity.
     auth::claude::update_account_tokens(
         &personal,
         "rotated-access",
@@ -194,8 +193,6 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         Some(personal.as_str())
     );
 
-    // Another request already rotated personal's refresh token. Forced refresh
-    // must join that account's transaction, not the globally active work login.
     save_account(&personal, "personal-access-rotated", "personal-refresh-new");
     let token = force_refresh_oauth_token(
         Arc::clone(&provider.credentials),

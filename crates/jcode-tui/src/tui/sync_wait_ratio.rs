@@ -174,7 +174,6 @@ mod tests {
         let mut tracker = Tracker::default();
         let mut t = Instant::now();
 
-        // 15s sync wait, 15s thinking -> 50% (below 60% and below 20s wait)
         advance(
             &mut tracker,
             &ProcessingStatus::RunningTool("bg".into()),
@@ -190,7 +189,6 @@ mod tests {
         let mut tracker = Tracker::default();
         let mut t = Instant::now();
 
-        // 24s sync wait, 10s thinking -> 71% -> Warning
         advance(
             &mut tracker,
             &ProcessingStatus::RunningTool("bash".into()),
@@ -202,7 +200,6 @@ mod tests {
         assert_eq!(row.severity, Severity::Warning);
         assert!(row.label.contains("71%"), "label={}", row.label);
 
-        // Add 30s more editing -> 24 / 64 = 37.5% -> clears
         advance(
             &mut tracker,
             &ProcessingStatus::RunningTool("edit".into()),

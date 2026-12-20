@@ -10,7 +10,6 @@ impl Agent {
 
         let mut new_session = Session::create(None, None);
         new_session.tool_allowlist = self.session.tool_allowlist.clone();
-        // begin_concurrency_tracking below writes the presence markers.
         new_session.mark_active_unregistered();
         new_session.apply_route(crate::session::Route {
             model: Some(self.provider_model()),
@@ -21,14 +20,12 @@ impl Agent {
             ..new_session.route()
         });
         new_session.capture_route(self.provider.as_ref());
-        // A cleared conversation keeps the kind of agent it was and where it ran.
         new_session.inherit_from(
             &self.session,
             crate::session::Inherit::BUILD_UNDER_TEST
                 | crate::session::Inherit::WORKING_DIR
                 | crate::session::Inherit::AGENT_PROFILE,
         );
-        // Unlike a plain copy, this also tells presence the session is internal.
         new_session.set_debug(self.session.is_debug());
         new_session.ensure_initial_session_context_message();
 
@@ -132,7 +129,6 @@ impl Agent {
             .message_at(stored_len)
             .map(|message| message.timestamp)
         {
-            // The last todo result the model saw may be in the discarded suffix.
             crate::tool::todo::output::invalidate_model_view(self.session.id())
                 .map_err(|error| format!("Could not reset the todo receipt baseline: {error:#}"))?;
             if snapshot
@@ -145,7 +141,6 @@ impl Agent {
             // A later compaction can display a discarded summary or occupancy.
             let removed = self.session.drain_compaction_replay_events_since(cutoff);
             snapshot.removed_compaction_events.extend(removed);
-            // Truncation forces a full snapshot, including the pruned replay.
             self.session.truncate_messages(stored_len);
             self.refresh_tool_call_snapshot();
         }

@@ -226,12 +226,9 @@ fn resume_bench_disk_preview_and_search() {
             // Keep sandbox ownership until the optional worker has finished too.
             // This drain is outside transcript-data-readiness measurement.
             if let Some(workspace) = picker.pending_workspace_load.take() {
-                // Fixture work is strictly local and finite. Drain to disconnect
-                // even after a measured timeout so no worker outlives JCODE_HOME.
                 let _ = workspace.receiver.recv();
             }
 
-            // A new picker keeps preview text from satisfying full-text queries in memory.
             let mut picker = SessionPicker::new(vec![session.clone()]);
             let start = Instant::now();
             type_query(&mut picker, "session");
@@ -259,9 +256,6 @@ fn resume_bench_disk_preview_and_search() {
                 timeout,
             );
 
-            // Real query replacement before the old scan is polled.
-            // Historical metric names retain "debounce" for comparison.
-            // This measures UI cancellation state, not worker termination latency.
             let start = Instant::now();
             picker.search_query = "absentoldquery".into();
             picker.rebuild_items();

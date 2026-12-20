@@ -41,7 +41,6 @@ impl BackgroundTaskManager {
             let window = Duration::from_secs(stall_wake_seconds);
             let mut poll = tokio::time::interval(Self::STALL_POLL_INTERVAL);
             poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
-            // interval fires immediately on first tick; consume it.
             poll.tick().await;
 
             loop {
@@ -113,9 +112,6 @@ impl BackgroundTaskManager {
                         running_secs,
                         output_tail,
                         output_file: output_path.clone(),
-                        // Arming a stall watchdog is an explicit "wake me if
-                        // this goes quiet" request, independent of the task's
-                        // completion-delivery flags.
                         notify: true,
                         wake: true,
                     },
@@ -125,7 +121,6 @@ impl BackgroundTaskManager {
             watchdogs.write().await.remove(&task_id_owned);
         });
 
-        // Replace any existing watchdog for this task.
         if let Some(prior) = self
             .stall_watchdogs
             .write()
@@ -142,7 +137,6 @@ impl BackgroundTaskManager {
     /// and with no output or task event for its whole window. A task that
     /// recovered makes a stall warning about it stale.
     pub fn is_still_stalled(&self, task_id: &str) -> bool {
-        // A missing or unreadable status means the task is gone, not stalled.
         let Ok(content) = std::fs::read_to_string(self.status_path_for(task_id)) else {
             return false;
         };
@@ -155,7 +149,6 @@ impl BackgroundTaskManager {
         else {
             return false;
         };
-        // No output file yet means no output activity yet.
         let output_at = match std::fs::metadata(self.output_path_for(task_id))
             .and_then(|meta| meta.modified())
         {

@@ -635,7 +635,6 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
     .expect("provider turn did not complete");
 
     let stop_op = OpId::from_bytes([6; 16]);
-    // Simulate process loss after the durable claim, before the Stop fence.
     gov.store
         .save_claim(
             &"controller".parse().unwrap(),
@@ -686,7 +685,6 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
     activity.resume(&session).unwrap();
     let op = OpId::from_bytes([11; 16]);
     let service = "controller".parse().unwrap();
-    // The fence committed but its receipt did not. The owner resumes first.
     gov.store
         .save_claim(
             &service,

@@ -115,11 +115,6 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
         let message_count = agent.lock().await.message_count();
         let event_count = event_counter.load(std::sync::atomic::Ordering::Relaxed);
 
-        // A stale History continuation arriving after the final answer is a
-        // no-op even if it carries an invalid skill. No turn/skill/status edits.
-        // The replay is reminder-only: a delivered reminder that arrives with
-        // real content is stripped and the content runs as a new prompt (see
-        // delivered_replay_is_reminder_only), so it is not a no-op.
         start_processing_message(
             ProcessingMessage {
                 inline_html: false,
@@ -170,8 +165,6 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
         ));
         assert!(client_event_rx.try_recv().is_err());
 
-        // Unrelated reminders and ordinary prompts (even the exact body) are
-        // not replays. A fresh intent in this session is accepted as well.
         for (id, reminder) in [
             (79, Some("ordinary reminder")),
             (80, None),

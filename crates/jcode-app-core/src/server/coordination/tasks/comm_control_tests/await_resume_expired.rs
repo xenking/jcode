@@ -15,7 +15,6 @@ async fn resume_background_awaits_finalizes_states_expired_while_down() {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    // A background await whose deadline passed "while the server was down".
     crate::server::await_members_state::save_state(
         &crate::server::await_members_state::PersistedAwaitMembersState {
             key: key.clone(),

@@ -167,7 +167,7 @@ fn protected_window_is_untouched() {
 
 #[test]
 fn below_savings_threshold_is_no_change() {
-    let mut m = session(3, 1000, 1200); // ~3000 < 4096
+    let mut m = session(3, 1000, 1200);
     let before = json(&m);
     assert_eq!(shake(&mut m, &cfg()), ShakeOutcome::NoChange);
     assert_eq!(json(&m), before);
@@ -175,7 +175,7 @@ fn below_savings_threshold_is_no_change() {
 
 #[test]
 fn small_regions_are_not_elided() {
-    let mut m = session(40, 300, 1200); // 12k total but each < 400
+    let mut m = session(40, 300, 1200);
     assert_eq!(shake(&mut m, &cfg()), ShakeOutcome::NoChange);
 }
 
@@ -420,7 +420,6 @@ fn unterminated_fence_is_never_elided() {
 /// protect window.
 #[test]
 fn aggressive_preset_elides_below_the_default_savings_gate() {
-    // ~2950 savable tokens: under the 4000 default gate nothing happens.
     let mut messages = session(3, 1000, 1200);
     assert_eq!(shake(&mut messages, &cfg()), ShakeOutcome::NoChange);
     let no_gate = ShakeConfig {

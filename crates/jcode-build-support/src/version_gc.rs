@@ -90,7 +90,7 @@ fn channel_target_version(channel_dir: &Path) -> Option<String> {
 
 fn version_from_binary_path(path: &Path) -> Option<String> {
     let mut components = path.components().rev();
-    components.next()?; // binary file name
+    components.next()?;
     let version = components.next()?.as_os_str().to_str()?.to_string();
     let parent = components.next()?.as_os_str();
     (parent == "versions").then_some(version)
@@ -106,7 +106,6 @@ fn running_versions() -> HashSet<String> {
         .flatten()
         .filter_map(|entry| std::fs::read_link(entry.path().join("exe")).ok())
         .filter_map(|exe| {
-            // A deleted-but-running binary reads as "<path> (deleted)".
             let text = exe.to_string_lossy();
             let trimmed = text.strip_suffix(" (deleted)").unwrap_or(&text);
             version_from_binary_path(Path::new(trimmed))
@@ -185,7 +184,6 @@ pub fn prune_old_versions_in(
             .unwrap_or(now);
         candidates.push((modified, name, entry.path()));
     }
-    // Newest first.
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
     let mut report = VersionPruneReport::default();
@@ -252,7 +250,6 @@ mod tests {
     fn keeps_protected_recent_and_fresh_versions() {
         let temp = tempfile::tempdir().unwrap();
         let versions = temp.path();
-        // v0 is newest (installed an hour ago), v9 is oldest.
         make_version(versions, "v0", Duration::from_secs(3600));
         for i in 1..10u64 {
             make_version(versions, &format!("v{i}"), DAY * (i as u32 + 1));
@@ -261,7 +258,6 @@ mod tests {
 
         let report = prune_old_versions_in(versions, &protected, 3, SystemTime::now()).unwrap();
 
-        // v0 too fresh, v1-v3 recent, v9 protected.
         for kept in ["v0", "v1", "v2", "v3", "v9"] {
             assert!(versions.join(kept).exists(), "{kept} should be kept");
         }

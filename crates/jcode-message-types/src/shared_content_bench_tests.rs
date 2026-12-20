@@ -1,7 +1,6 @@
 use super::*;
 use std::{hint::black_box, time::Instant};
 
-// Retain the exact former representation for paired, same-process measurements.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 struct Original(Arc<Vec<ContentBlock>>, #[serde(skip)] Arc<ContentMetrics>);
@@ -200,7 +199,6 @@ fn consuming_unique_payload_releases_metrics_without_retaining_blocks() {
     let weak = Arc::downgrade(&value.0);
     value.record_serialized_json_bytes(1_000_000);
     value.cached_message_hash(b"metadata", || 9);
-    // Weak pointers are not public, but exercise the Arc uniqueness edge too.
     value.extend([]);
     assert!(weak.upgrade().is_none());
     assert_eq!(value.as_ptr(), pointer);

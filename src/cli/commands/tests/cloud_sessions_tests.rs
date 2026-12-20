@@ -187,7 +187,6 @@ fn cloud_sessions_sync_dry_run_reports_without_uploading_or_writing_state() {
     })
     .expect("dry run sync");
 
-    // Dry run must not persist any sync state.
     assert!(!cloud_sessions_sync_state_path().unwrap().exists());
 }
 
@@ -212,14 +211,12 @@ fn cloud_sessions_sync_respects_min_interval_throttle() {
     std::fs::create_dir_all(&sessions_dir).unwrap();
     std::fs::write(sessions_dir.join("session_gamma.json"), b"{\"id\":\"g\"}").unwrap();
 
-    // Seed sync state with a very recent last_sync_at so throttle should trigger.
     let state = CloudSessionsSyncState {
         last_sync_at: Some(chrono::Utc::now().to_rfc3339()),
         ..Default::default()
     };
     save_cloud_sessions_sync_state(&state).expect("seed state");
 
-    // Should be skipped (not error) because last sync was just now.
     run_cloud_sessions_sync(CloudSessionsSyncRequest {
         sessions_dir: Some(sessions_dir.display().to_string()),
         since_days: None,
@@ -237,7 +234,6 @@ fn cloud_sessions_sync_respects_min_interval_throttle() {
     })
     .expect("throttled sync returns ok without running helper");
 
-    // The session should NOT be recorded as uploaded.
     let reloaded = load_cloud_sessions_sync_state().expect("reload state");
     assert!(!reloaded.sessions.contains_key("session_gamma"));
 }
@@ -262,7 +258,6 @@ fn render_cloud_sessions_dashboard_html_escapes_and_lists_rows() {
     // Raw title must be escaped (no live markup, quotes escaped).
     assert!(!html.contains("Hello <b>"));
     assert!(html.contains("Hello &lt;b&gt; &amp; &quot;world&quot;"));
-    // Numeric and string message counts both render.
     assert!(html.contains(">12<"));
     assert!(html.contains(">3<"));
 }
@@ -290,9 +285,7 @@ fn render_cloud_sessions_dashboard_html_links_rows_with_view_files() {
     );
 
     let html = render_cloud_sessions_dashboard_html("alice", &items, &links);
-    // Linked session gets an anchor to its relative viewer file.
     assert!(html.contains("<a href='dash-views/session_x.html'>session_x</a>"));
-    // Session without a generated viewer stays plain text (no anchor).
     assert!(html.contains("<td class='id'>session_y</td>"));
 }
 
@@ -330,7 +323,6 @@ fn parse_cloud_session_list_json_accepts_array_and_object_wrappers() {
     assert_eq!(array.len(), 1);
     assert_eq!(array[0].session_id.as_deref(), Some("session_a"));
 
-    // Tolerated object wrappers.
     let items = parse_cloud_session_list_json(r#"{"items":[{"session_id":"session_b"}]}"#)
         .expect("parse items wrapper");
     assert_eq!(items[0].session_id.as_deref(), Some("session_b"));
@@ -339,7 +331,6 @@ fn parse_cloud_session_list_json_accepts_array_and_object_wrappers() {
         .expect("parse sessions wrapper");
     assert_eq!(sessions[0].session_id.as_deref(), Some("session_c"));
 
-    // Empty array stays empty.
     assert!(
         parse_cloud_session_list_json("[]")
             .expect("parse empty")
@@ -349,12 +340,10 @@ fn parse_cloud_session_list_json_accepts_array_and_object_wrappers() {
 
 #[test]
 fn parse_cloud_session_list_json_rejects_unexpected_shapes() {
-    // A bare object without a recognized array key is an error.
     let err = parse_cloud_session_list_json(r#"{"unexpected":true}"#)
         .expect_err("object without items/sessions");
     assert!(err.to_string().contains("items"));
 
-    // A scalar is also rejected with a descriptive message.
     let err = parse_cloud_session_list_json("42").expect_err("scalar");
     assert!(err.to_string().contains("a number"));
 }

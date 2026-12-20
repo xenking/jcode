@@ -138,8 +138,6 @@ impl SpeechPlayer {
                 return Self::with_backend(Arc::new(move |text| {
                     jcode_env::command(executable)
                         .args(["-b", "1"])
-                        // A leading space makes arbitrary text a positional argument,
-                        // even when the supplied utterance starts with an option.
                         .arg(format!(" {text}"))
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())

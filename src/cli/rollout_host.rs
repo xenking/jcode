@@ -145,9 +145,6 @@ impl MacHost {
                 shaders: toolchain.shaders,
                 jcode_repo: projects.join("jcode"),
                 desktop_repo: projects.join("jcode-desktop"),
-                // Sibling directories: the Desktop workspace depends on
-                // `../jcode/crates/*`, so this pairing is what makes the
-                // package compile against the same jcode commit.
                 jcode_worktree,
                 dist_dir: desktop_worktree.join("dist/macos"),
                 desktop_worktree,
@@ -538,8 +535,6 @@ impl Host for MacHost {
     }
 
     fn deployed(&self) -> Deployed {
-        // Missing/broken installed artifacts remain unknown in the report.
-        // The durable executor separately preflights every required artifact.
         let daemon = self.daemon();
         let desktop = output(
             Command::new(self.layout.app.join("Contents/MacOS/jcode-desktop")).arg("--version"),
@@ -586,8 +581,6 @@ impl Host for MacHost {
     }
 
     fn built_cli(&self, pair: &Pair) -> Option<PathBuf> {
-        // A missing, unexecutable, or malformed cached binary is a cache miss.
-        // After rebuilding, the same failed probe becomes a build_cli error.
         let binary = self.built_binary();
         let json = output(Command::new(&binary).args(["version", "--json"])).ok()?;
         let hash = serde_json::from_str::<serde_json::Value>(&json).ok()?["git_hash"]
@@ -629,8 +622,6 @@ impl Host for MacHost {
     }
 
     fn package_desktop(&mut self, pair: &Pair) -> Result<PathBuf> {
-        // The CLI worktree is already at the pair's commit; the Desktop
-        // workspace resolves `../jcode` to it.
         self.checkout(Repo::Jcode, &pair.cli)?;
         self.checkout(Repo::Desktop, &pair.desktop)?;
         let worktree = self.layout.desktop_worktree.clone();

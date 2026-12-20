@@ -50,7 +50,6 @@ fn draw_notice() {
     let rows = crossterm::terminal::size()
         .map(|(_, rows)| rows)
         .unwrap_or(1);
-    // Save cursor, move to the bottom row, clear it, dim text, restore cursor.
     let mut out = std::io::stdout().lock();
     let _ = write!(
         out,
@@ -60,21 +59,17 @@ fn draw_notice() {
 }
 
 fn wait_for_input() {
-    // Raw mode is inherited from the exited client. Ensure it anyway so a
-    // single key wakes us instead of waiting for Enter.
     let _ = crossterm::terminal::enable_raw_mode();
     #[cfg(unix)]
     {
         let mut byte = [0u8; 1];
         loop {
             match jcode_sys::read(std::io::stdin(), &mut byte) {
-                // stdin closed (terminal went away): nothing to resume into.
                 Ok(0) => std::process::exit(0),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 _ => break,
             }
         }
-        // Drop the rest of an escape sequence so it is not typed into the draft.
         std::thread::sleep(std::time::Duration::from_millis(30));
         if let Err(error) = jcode_sys::tcflush_input(std::io::stdin()) {
             crate::logging::debug(&format!(

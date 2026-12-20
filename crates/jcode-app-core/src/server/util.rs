@@ -9,7 +9,6 @@ use tokio::sync::OnceCell;
 const EMBEDDING_IDLE_UNLOAD_DEFAULT_SECS: u64 = 60;
 
 pub(crate) fn debug_control_allowed() -> bool {
-    // Check config file setting
     if crate::config::config().display.debug_socket {
         return true;
     }
@@ -20,7 +19,6 @@ pub(crate) fn debug_control_allowed() -> bool {
     {
         return true;
     }
-    // Check for file-based toggle (allows enabling without restart)
     if let Ok(jcode_dir) = crate::storage::jcode_dir()
         && jcode_dir.join("debug_control").exists()
     {
@@ -115,15 +113,11 @@ mod running_server_binary_tests {
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&old, &link).unwrap();
 
-        // Server start: what running_server_binary pins.
         let pinned = super::resolve_launch_path(link.clone());
-        // An install repoints the channel.
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&new, &link).unwrap();
 
         assert_eq!(pinned, std::fs::canonicalize(&old).unwrap());
-        // Re-resolving the launch path now (the old behavior) lands on the new
-        // build, which is why reload thought nothing was newer.
         assert_eq!(
             super::resolve_launch_path(link),
             std::fs::canonicalize(&new).unwrap()
@@ -433,7 +427,6 @@ mod newest_reload_candidate_integration_tests {
             Some(new_release),
             "self-dev daemon should reload into the freshly installed release"
         );
-        // The normal session is unaffected (already healed to stable/release).
         assert_eq!(
             candidate_version_for(false).as_deref(),
             Some(new_release),
@@ -540,8 +533,6 @@ mod newest_reload_candidate_integration_tests {
         build::update_stable_symlink(new_release).expect("stable new");
         build::update_current_symlink(new_release).expect("current new");
 
-        // (1) The daemon (still the OLD binary) must now SEE the update so it
-        // reports server_has_update = true to reconnecting clients.
         assert!(
             daemon_reports_update(&old_path, base),
             "normal-user daemon should report a server update after /update advanced the channels"
@@ -608,7 +599,6 @@ mod newest_reload_candidate_integration_tests {
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        // Wrapper written strictly AFTER the payload (the bad copy order).
         let (wrapper, payload) =
             install_release_style_binary("0.25.1", base + Duration::from_secs(5), base);
         build::update_stable_symlink("0.25.1").expect("stable");

@@ -95,7 +95,6 @@ pub fn guarded_files() -> Vec<PathBuf> {
 /// The session's environment plus the hook environment, for one tool process.
 pub fn session_env(session_id: &str) -> std::collections::HashMap<String, String> {
     let mut environment_pairs = crate::session_env::session_env(session_id);
-    // Settings the session itself supplies come first; the hook is appended.
     let session_count = environment_pairs
         .get("GIT_CONFIG_COUNT")
         .map(|count| count.parse().unwrap_or(0));

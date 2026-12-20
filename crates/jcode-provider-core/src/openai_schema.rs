@@ -397,14 +397,11 @@ mod tests {
 
         let normalized = strict_normalize_schema(&schema);
 
-        // Unsupported format "uri" is dropped.
         assert_eq!(normalized["properties"]["url"], json!({ "type": "string" }));
-        // Supported format is preserved.
         assert_eq!(
             normalized["properties"]["when"],
             json!({ "type": "string", "format": "date-time" })
         );
-        // A property literally named "format" is untouched.
         assert_eq!(
             normalized["properties"]["format"],
             json!({ "type": "string" })
@@ -589,7 +586,6 @@ mod tests {
 
         assert!(normalized["properties"]["ids"].get("uniqueItems").is_none());
         assert!(normalized.get("minProperties").is_none());
-        // Supported array constraints survive.
         assert_eq!(normalized["properties"]["ids"]["minItems"], json!(1));
         assert_eq!(normalized["properties"]["ids"]["maxItems"], json!(50));
         assert_eq!(
@@ -598,7 +594,6 @@ mod tests {
         );
         assert_eq!(normalized["required"], json!(["ids"]));
 
-        // Strict normalization keeps it clean too.
         let strict = strict_normalize_schema(&normalized);
         assert!(strict["properties"]["ids"].get("uniqueItems").is_none());
     }
@@ -719,8 +714,6 @@ mod tests {
                 }),
             ),
             (
-                // `$defs` is stripped on some paths, so a surviving `$ref`
-                // cannot be resolved by the validator.
                 "unresolvable $ref",
                 serde_json::json!({
                     "type": "object",

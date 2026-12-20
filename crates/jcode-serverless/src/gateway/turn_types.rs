@@ -99,8 +99,6 @@ impl TurnRequest {
                 }
             }
         }
-        // Some clients include failed attempts in their next submission. Don't
-        // forward a prior paste or force the user to abandon the conversation.
         for message in &mut context.history {
             if message["role"] == "user"
                 && let Some(blocks) = message.get_mut("content").and_then(|v| v.as_array_mut())

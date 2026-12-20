@@ -77,7 +77,6 @@ fn parse_kv_token_count(s: &str) -> Option<f64> {
     };
     match num.replace(',', "").parse::<f64>() {
         Ok(tokens) => Some(tokens * mult),
-        // Malformed optional diagnostics retain the original notice and warning color.
         Err(_) => None,
     }
 }
@@ -134,7 +133,6 @@ fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
     };
     let hit = hit.map(|pct| format!("{pct:.0}% hit"));
     let mut parts = vec![lead.as_str()];
-    // Put connection and hit rate before verbose evidence on narrow terminals.
     if let Some(socket) = socket {
         parts.push(socket);
         parts.extend(hit.as_deref());

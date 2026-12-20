@@ -54,8 +54,6 @@ fn isolated_test_dir(prefix: &str) -> std::path::PathBuf {
             Err(error) => last_error = format!("{}: {error}", dir.display()),
         }
     }
-    // Only test/test-support builds compile this fail-closed guard. Never
-    // fall back to the real home when every isolated temp base is unavailable.
     panic!(
         "no temporary directory outside the real jcode home is available for test isolation ({last_error})"
     );

@@ -411,7 +411,6 @@ fn test_websocket_completion_timeout_extends_with_configured_idle_budget() {
         remaining >= 595,
         "expected near-full 600s idle budget, got {remaining}"
     );
-    // And an exhausted custom budget still expires.
     let stale_activity = Instant::now() - Duration::from_secs(601);
     assert!(
         websocket_next_activity_timeout_secs_with_completion(

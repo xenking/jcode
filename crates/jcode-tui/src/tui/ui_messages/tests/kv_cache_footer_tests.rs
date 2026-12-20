@@ -153,7 +153,6 @@ fn cache_miss_footer_colors_only_the_label_by_absolute_token_loss() {
         ("inf", super::warning_color()),
         ("-1", super::warning_color()),
     ] {
-        // Hit percentage is intentionally identical across severities.
         let message = super::DisplayMessage::system(format!(
             "ℹ️ KV cache miss [low read] [prefix unchanged]: 4K cached / 20K expected tokens: ~{amount} tokens resent"
         ));

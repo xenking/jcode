@@ -141,7 +141,6 @@ export class ToolCallbacks {
     for (const entry of this.active.values()) {
       if (sessionId === undefined || entry.sessionId === sessionId) entry.controller.abort("cancelled");
     }
-    // Call IDs are unique within a turn. Bound deduplication memory to that turn.
     for (const key of this.seen) {
       if (sessionId === undefined || JSON.parse(key)[0] === sessionId) this.seen.delete(key);
     }

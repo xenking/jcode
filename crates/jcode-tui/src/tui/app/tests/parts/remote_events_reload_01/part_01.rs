@@ -321,16 +321,6 @@ fn test_handle_server_event_history_preserves_reasoning_effort_for_same_session_
 
 #[test]
 fn test_handle_server_event_history_session_change_clears_streaming_preview_diagram() {
-    // Regression pin: a mermaid preview registered mid-stream (via
-    // set_streaming_preview_diagram from the streaming markdown render) must
-    // not leak into a different session when a session-changing History event
-    // arrives while the stream is still in flight. The History handler's
-    // session_changed branch (remote/server_events.rs) calls
-    // clear_streaming_render_state() (app/input.rs), which clears the
-    // streaming preview slot.
-    //
-    // Serialize with the other tests that mutate the process-global mermaid
-    // preview slot / ACTIVE_DIAGRAMS registry.
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -338,7 +328,6 @@ fn test_handle_server_event_history_session_change_clears_streaming_preview_diag
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
     app.remote_session_id = Some("session_old".to_string());
-    // Simulate a mid-stream turn: in-flight streaming text and processing on.
     app.streaming.streaming_text = ("```mermaid\ngraph TD; A-->B\n```".to_string()).into();
     app.is_processing = true;
     // The streaming markdown renderer registered a preview for the in-flight
@@ -424,16 +413,6 @@ fn test_handle_server_event_history_session_change_clears_streaming_preview_diag
 
 #[test]
 fn test_handle_server_event_history_same_session_rewind_reapply_clears_streaming_preview_diagram() {
-    // Regression pin: a remote /rewind (or /rewind undo) triggers a History
-    // redelivery for the SAME session id, so the session_changed branch of the
-    // History handler (and its clear_streaming_render_state call) never runs.
-    // The forced re-apply path (replace_display_messages) must still drop any
-    // registered streaming preview diagram, otherwise a preview registered
-    // mid-stream keeps rendering a mermaid block from a message that was just
-    // rewound away (it sits at index 0 of get_active_diagrams in Margin mode).
-    //
-    // Serialize with the other tests that mutate the process-global mermaid
-    // preview slot / ACTIVE_DIAGRAMS registry.
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -442,8 +421,6 @@ fn test_handle_server_event_history_same_session_rewind_reapply_clears_streaming
 
     app.remote_session_id = Some("session_rewind_preview".to_string());
     remote.set_session_id("session_rewind_preview".to_string());
-    // A stale streaming preview is still registered (e.g. the turn ended via a
-    // path that did not clear it, or the rewind raced the end of the stream).
     let preview_hash: u64 = 0xDEAD_BEEF_5EAF_0002;
     crate::tui::mermaid::set_streaming_preview_diagram(
         preview_hash,
@@ -457,15 +434,12 @@ fn test_handle_server_event_history_same_session_rewind_reapply_clears_streaming
             .any(|d| d.hash == preview_hash),
         "test setup: streaming preview should be visible before the History event"
     );
-    // The client-side /rewind path arms a pending notice before the server's
-    // History redelivery arrives (remote/key_handling.rs).
     app.pending_remote_rewind_notice = Some(crate::tui::app::PendingRemoteRewindNotice {
         undo: false,
         message_index: Some(1),
         changed_messages: 2,
     });
 
-    // Truncated payload after the rewind: same session id, fewer messages.
     app.handle_server_event(
         crate::protocol::ServerEvent::History {
             messages_base_count: None,
@@ -528,12 +502,10 @@ fn test_handle_server_event_history_same_session_rewind_reapply_clears_streaming
         &mut remote,
     );
 
-    // Same session id: this exercised the !session_changed re-apply path.
     assert_eq!(
         app.remote_session_id.as_deref(),
         Some("session_rewind_preview")
     );
-    // Payload was applied (transcript rebuilt + rewind notice consumed).
     assert!(
         app.display_messages()
             .iter()
@@ -580,7 +552,6 @@ fn test_handle_server_event_history_same_session_midstream_duplicate_is_dropped_
     remote.set_session_id("session_midstream_dup".to_string());
     remote.mark_history_loaded();
 
-    // Mid-stream state on this (non-rewinding) client.
     app.push_display_message(DisplayMessage::user("kept local message".to_string()));
     app.streaming.streaming_text = ("```mermaid\ngraph TD; A-->B\n```".to_string()).into();
     app.is_processing = true;
@@ -655,7 +626,6 @@ fn test_handle_server_event_history_same_session_midstream_duplicate_is_dropped_
         &mut remote,
     );
 
-    // Payload dropped: local transcript untouched, unsolicited truncation not applied.
     assert!(
         app.display_messages()
             .iter()
@@ -668,14 +638,6 @@ fn test_handle_server_event_history_same_session_midstream_duplicate_is_dropped_
             .contains("truncated payload from another client's rewind")),
         "unsolicited same-session History payload should be dropped, not applied"
     );
-    // Live stream state preserved: preview and streaming text survive.
-    //
-    // The preview slot is process-global and several event paths in OTHER
-    // tests clear it without the render lock (Done handlers call
-    // clear_streaming_render_state). If the slot looks cleared, re-run the
-    // set -> handle_server_event -> check sequence: a genuine regression in
-    // should_apply_history_payload clears the preview deterministically on
-    // every iteration, while a parallel wipe is transient.
     let preview_survives = || {
         crate::tui::mermaid::get_active_diagrams()
             .iter()
@@ -764,7 +726,6 @@ fn test_handle_server_event_history_same_session_midstream_duplicate_is_dropped_
         !app.streaming.streaming_text.is_empty(),
         "a dropped duplicate History must not clear in-flight streaming text"
     );
-    // Cleanup the global preview slot for other tests.
     crate::tui::mermaid::clear_streaming_preview_diagram();
 }
 
@@ -792,8 +753,6 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
     app.handle_server_event(corrected_report(700, 8), &mut remote);
     assert_eq!(app.current_stream_context_tokens(), Some(700));
     assert!(app.kv_cache.kv_cache_baseline.is_some());
-    // Stale streaming state left over from the turn whose Done is still queued
-    // behind the History payload.
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
     app.current_message_id = Some(7);
@@ -805,15 +764,12 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
         intent: None,
         thought_signature: None,
     });
-    // The client-side /rewind path arms the pending notice before the server's
-    // History redelivery arrives (remote/key_handling.rs).
     app.pending_remote_rewind_notice = Some(crate::tui::app::PendingRemoteRewindNotice {
         undo: false,
         message_index: Some(1),
         changed_messages: 2,
     });
 
-    // Truncated payload after the rewind: same session id, fewer messages.
     app.handle_server_event(
         crate::protocol::ServerEvent::History {
             messages_base_count: None,
@@ -1620,10 +1576,8 @@ fn test_handle_server_event_reasoning_delta_shows_thinking_status() {
         &mut remote,
     );
 
-    // Live reasoning should read as "thinking", not "streaming".
     assert!(matches!(app.status, ProcessingStatus::Thinking(_)));
 
-    // Real output text flips the status back to streaming.
     app.handle_server_event(
         crate::protocol::ServerEvent::TextDelta {
             text: "Here is the answer".to_string(),
@@ -1672,7 +1626,6 @@ fn test_pending_startup_notice_survives_history_bootstrap_for_fresh_session() {
         "card should be visible before bootstrap"
     );
 
-    // The bootstrap for a brand-new session clears the transcript.
     app.handle_server_event(
         crate::protocol::ServerEvent::History {
             id: 1,
@@ -1745,8 +1698,6 @@ fn test_reload_recovery_notice_does_not_block_queued_user_followup() {
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     remote.mark_history_loaded();
 
-    // A user follow-up was queued before a mid-turn reload, and History
-    // reports the turn was interrupted, so a recovery continuation is queued.
     app.queued_messages.push("queued before reload".to_string());
     let directive = crate::tool::selfdev::ReloadRecoveryDirective {
         reconnect_notice: None,

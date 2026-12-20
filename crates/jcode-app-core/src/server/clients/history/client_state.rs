@@ -345,8 +345,6 @@ async fn build_model_catalog(
         provider_oauth_account_label: identity.oauth_account_label,
         provider_account_label: identity.account_label,
         reasoning_effort,
-        // Catalog replies still use History, so the TUI applies this field as
-        // authoritative. Omitting it falsely turns off /fast status and its badge.
         service_tier,
         subagent_model: None,
         pinned_skill: None,
@@ -370,9 +368,6 @@ pub(super) async fn handle_get_model_catalog(
     writer: &Arc<Mutex<WriteHalf>>,
 ) -> Result<()> {
     let started = Instant::now();
-    // Catalog discovery is ancillary to this attachment. A refresh racing the
-    // build (or a failed blocking worker) must not close the transport and
-    // revoke an otherwise healthy cloud session's owner.
     let built = build_model_catalog(id, session_id, agent, provider).await;
     let (event, source, build_ms) = match built {
         Ok(built) => built,
@@ -459,7 +454,6 @@ pub(super) fn recent_history_window(
         matches!(message.role.as_str(), "user" | "jarvis_user")
             && !crate::session::is_attached_image_label_text(&message.content)
     };
-    // Image anchors use ordinals of actual user rows, not decision cards.
     let excluded_prompts = messages[..start].iter().filter(is_prompt).count();
     let excluded_ask_answers = messages[..start]
         .iter()
@@ -994,14 +988,8 @@ async fn send_history_with_guard(
         provider_oauth_account_label.as_deref(),
     );
 
-    // Only snapshot preparation needs the agent. Never hold it across session
-    // metadata locks or socket backpressure.
     drop(agent_guard);
 
-    // The model-name catalog is fetched after the agent is released: on a
-    // cold memo it can take far longer than the rest of the snapshot, and it
-    // must neither block a racing turn nor (beyond a short budget) the client's
-    // first real frame.
     let (available_models, available_models_ms) = match catalog_provider {
         Some(provider) => {
             let start = Instant::now();
@@ -1171,8 +1159,6 @@ async fn send_history_with_guard(
     }
     timing.result(&result);
     drop(writer_guard);
-    // Release the serialized payload before any further work (logging below
-    // only needs the captured length).
     drop(json);
     let write_ms = write_start.elapsed().as_millis();
 

@@ -18,7 +18,6 @@ fn reload_field<T: serde::de::DeserializeOwned + Default>(
     field: &str,
 ) -> serde_json::Result<T> {
     match value.get(field) {
-        // Older reload files predate these optional fields.
         None | Some(serde_json::Value::Null) => Ok(T::default()),
         Some(value) => serde_json::from_value(value.clone()),
     }
@@ -119,8 +118,6 @@ impl App {
     pub(super) fn note_client_interaction(&mut self) {
         self.wake_idle_hibernation();
         self.record_rex_turn_outcome(None);
-        // Every key/mouse/paste event routes through here, which makes this the
-        // one place that reliably knows the user is actively driving the UI.
         self.last_user_interaction = Some(std::time::Instant::now());
         // A terminal only delivers key/mouse/paste events to the focused window,
         // so receiving one is proof this window is focused *right now*. Adopt that
@@ -158,7 +155,6 @@ impl App {
     /// backend here. Doing so sends an ED2 clear followed by every terminal cell on
     /// each tab switch, which makes focus changes visibly lag on large terminals.
     pub(super) fn set_client_focused(&mut self, focused: bool) -> bool {
-        // Every caller acts on a focus report or an input event.
         if !self.client_focus_confirmed {
             self.client_focus_confirmed = true;
             crate::tui::focus_carryover::confirm();
@@ -173,7 +169,6 @@ impl App {
             // Schedule an immediate differential frame so a newly-focused window
             // catches up and resumes animation timing from "now".
             self.note_client_focus(true);
-            // The todo poll runs slowly while unfocused, so catch up now.
             self.request_remote_todos_refresh_soon();
             true
         } else {
@@ -630,17 +625,14 @@ impl App {
     /// or restore stashed position if already at bottom.
     pub(super) fn toggle_scroll_bookmark(&mut self) {
         if let Some(saved) = self.scroll_bookmark.take() {
-            // We have a bookmark - teleport back to it
             self.scroll_offset = saved;
             self.auto_scroll_paused = saved > 0;
             self.set_status_notice("📌 Returned to bookmark");
         } else if self.auto_scroll_paused && self.scroll_offset > 0 {
-            // We're scrolled up - save position and jump to bottom
             self.scroll_bookmark = Some(self.scroll_offset);
             self.follow_chat_bottom();
             self.set_status_notice("📌 Bookmark set - press again to return");
         }
-        // If already at bottom with no bookmark, do nothing
     }
 
     pub(super) fn follow_chat_bottom_for_typing(&mut self) {
@@ -733,7 +725,6 @@ impl App {
 
     pub(super) fn refresh_side_panel_linked_content_if_due(&mut self) -> bool {
         if crate::tui::is_ssh_remote() {
-            // Linked paths in server snapshots belong to the remote filesystem.
             return false;
         }
         let refresh_interval = crate::perf::tui_policy().linked_side_panel_refresh_interval;
@@ -844,8 +835,6 @@ impl App {
         );
     }
 
-    // ==================== Debug Socket Methods ====================
-
     /// Enable debug socket and return the broadcast receiver
     /// Call this before run() to enable debug event broadcasting
     pub fn enable_debug_socket(&mut self) -> tokio::sync::broadcast::Receiver<backend::DebugEvent> {
@@ -857,7 +846,7 @@ impl App {
     /// Broadcast a debug event to connected clients (if debug socket enabled)
     pub(super) fn broadcast_debug(&self, event: backend::DebugEvent) {
         if let Some(ref tx) = self.debug_tx {
-            let _ = tx.send(event); // Ignore errors (no receivers)
+            let _ = tx.send(event);
         }
     }
 
@@ -920,7 +909,6 @@ impl App {
         let initial_snapshot = self.create_debug_snapshot();
 
         tokio::spawn(async move {
-            // Clean up old socket
             let _ = std::fs::remove_file(&socket_path);
 
             #[cfg(windows)]
@@ -940,16 +928,13 @@ impl App {
                 }
             };
 
-            // Restrict TUI debug socket to owner-only.
             let _ = crate::platform::set_permissions_owner_only(&socket_path);
 
-            // Accept connections and forward events
             let clients: std::sync::Arc<tokio::sync::Mutex<Vec<crate::transport::WriteHalf>>> =
                 std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
 
             let clients_clone = clients.clone();
 
-            // Spawn event broadcaster
             let broadcast_handle = tokio::spawn(async move {
                 while let Ok(event) = rx.recv().await {
                     let json = match serde_json::to_string(&event) {
@@ -967,14 +952,12 @@ impl App {
                         }
                     }
 
-                    // Remove disconnected clients (reverse order to preserve indices)
                     for i in to_remove.into_iter().rev() {
                         clients.swap_remove(i);
                     }
                 }
             });
 
-            // Accept new connections
             while let Ok((stream, _)) = listener.accept().await {
                 let (_, writer) = stream.into_split();
                 let mut writer = writer;

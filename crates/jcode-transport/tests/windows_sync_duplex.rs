@@ -88,8 +88,6 @@ fn sync_stream_reader_before_writer_does_not_deadlock() {
         write_tx.send(writer.write_all(b"ping")).unwrap();
     });
 
-    // Never unconditionally join a blocked I/O thread. Every receive is
-    // bounded, including cleanup of the intentionally broken baseline.
     write_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("writer deadline")

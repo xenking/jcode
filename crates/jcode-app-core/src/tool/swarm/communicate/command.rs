@@ -669,7 +669,6 @@ impl CommunicateInput {
                     .take()
                     .ok_or_else(|| anyhow::anyhow!("'role' is required for assign_role action"))?;
                 Command::AssignRole {
-                    // "current" names the caller's own session.
                     target: if target == "current" {
                         current_session.to_string()
                     } else {

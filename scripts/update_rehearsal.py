@@ -93,7 +93,6 @@ def git_short_hash() -> str:
 
 
 def wrapper_script(version: str, payload_name: str) -> str:
-    # Mirrors the fast-release wrapper produced by scripts/quick-release.sh.
     return f"""#!/usr/bin/env sh
 set -eu
 export JCODE_RUNTIME_RELEASE_SEMVER="{version}"
@@ -254,7 +253,7 @@ def make_handler(sc: Scenario):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, fmt, *a):  # keep the TUI terminal clean
+        def log_message(self, fmt, *a):
             with open(sc.args.server_log, "a") as f:
                 f.write(f"{time.strftime('%H:%M:%S')} {self.address_string()} {fmt % a}\n")
 

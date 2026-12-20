@@ -526,7 +526,6 @@ impl TurnCancellations {
                 signal.subscribe()
             })
         };
-        // Removal drops the only sender. A repeated Stop is not removal.
         if let Some(mut stale) = stale {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
             while let Ok(Ok(())) = tokio::time::timeout_at(deadline, stale.changed()).await {}
@@ -1013,7 +1012,7 @@ mod tests {
     async fn live_progress_is_reported_per_turn_and_cleared_on_finish() {
         let registry = Arc::new(TurnCancellations::default());
         let active = registry.register("a", "s", "t").unwrap();
-        report_live_usage(Some(1), Some(1)); // outside a turn: no-op
+        report_live_usage(Some(1), Some(1));
         assert_eq!(registry.progress("a", "s", "t").unwrap().seq, 0);
         with_live_progress(Arc::clone(&active.progress), async {
             report_live_usage(Some(1200), Some(40));

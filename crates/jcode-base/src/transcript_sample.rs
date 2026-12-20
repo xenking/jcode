@@ -147,7 +147,6 @@ pub fn recent_external_transcripts_in(home: &Path, limit: usize) -> Vec<Transcri
             },
         ));
     }
-    // Longest first. The replay is capped, the ranking is not.
     parsed.sort_by(|a, b| b.0.total.cmp(&a.0.total).then(b.1.cmp(&a.1)));
     let mut picked = Vec::with_capacity(limit);
     let mut rest = Vec::new();
@@ -295,10 +294,6 @@ fn anthropic_blocks(
         Some(serde_json::Value::Array(blocks)) => blocks,
         _ => return,
     };
-    // Jcode persists a message's text before its reasoning trace even though
-    // the model thought first. Move each reasoning block ahead of the text
-    // blocks directly before it (never past a tool call) so replays think
-    // before they answer.
     let is_reasoning = |block: &serde_json::Value| {
         matches!(
             block.get("type").and_then(|kind| kind.as_str()),
@@ -373,7 +368,6 @@ fn claude_turns(path: &Path) -> Option<Parsed> {
         .filter_map(|line| serde_json::from_str(&line).ok())
         .collect();
     let mut parsed = Parsed::new();
-    // Tool results arrive in the following user message, keyed by call id.
     let mut pending = Pending::default();
     for entry in ordered_claude_code_message_entries(&entries) {
         let Some(message) = &entry.message else {
@@ -862,7 +856,6 @@ mod tests {
             serde_json::json!({}),
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
-        // Newer, but short.
         let mut lines = Vec::new();
         for n in 0..3 {
             lines.push(codex_line(
@@ -878,7 +871,6 @@ mod tests {
         write(&home.path().join(".codex/sessions/new.jsonl"), &lines);
         let sample = recent_external_transcript_in(home.path()).expect("sample");
         assert_eq!(sample.source, "Jcode");
-        // The replay is capped, the ranking is not.
         assert_eq!(sample.turns.len(), MAX_TURNS);
     }
 
@@ -964,7 +956,6 @@ mod tests {
         }
         let root = home.path().join(".cursor/projects/p/agent-transcripts/s");
         write(&root.join("s.jsonl"), &cursor);
-        // Subagent runs are not whole sessions, even when longer.
         let mut sub = cursor.clone();
         sub.extend(cursor.clone());
         write(&root.join("subagents/c.jsonl"), &sub);

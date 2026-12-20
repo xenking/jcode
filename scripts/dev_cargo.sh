@@ -212,7 +212,6 @@ build_is_incremental() {
   case "$(selected_profile "$@")" in
     # Non-incremental profiles (see Cargo.toml): sccache can produce hits here.
     release-lto) return 1 ;;
-    # selfdev/dev/release/test and unknown profiles default to incremental.
     *) return 0 ;;
   esac
 }
@@ -479,7 +478,6 @@ cpu_count() {
 # wins. Linux reads MemAvailable; macOS conservatively sums reclaimable vm_stat
 # pages. Unsupported hosts and failed probes fall back to Cargo's configuration.
 select_build_jobs() {
-  # Respect an explicit override from either env var.
   local override="${JCODE_BUILD_JOBS:-${CARGO_BUILD_JOBS:-}}"
   if [[ -n "$override" ]]; then
     if [[ "$override" =~ ^[0-9]+$ && "$override" -ge 1 ]]; then
@@ -487,7 +485,6 @@ select_build_jobs() {
       build_jobs_status="override:$override"
       return
     fi
-    # Invalid override: warn and fall through to adaptive sizing.
     log "ignoring invalid job override '$override' (expected a positive integer); using adaptive sizing"
     unset CARGO_BUILD_JOBS
   fi
@@ -514,7 +511,6 @@ select_build_jobs() {
   jobs_by_mem=$(( mem_available_mib / mib_per_job ))
   (( jobs_by_mem < 1 )) && jobs_by_mem=1
 
-  # Final job count is the smaller of "fits in memory" and core count.
   jobs="$jobs_by_mem"
   (( jobs > cpus )) && jobs="$cpus"
   (( jobs < 1 )) && jobs=1
@@ -566,7 +562,6 @@ export_git_build_metadata() {
       export JCODE_BUILD_CHANGELOG_RAW="$changelog"
     fi
   fi
-  # Respect any value the caller already set (e.g. release/CI pipelines).
   if [[ -n "${JCODE_BUILD_GIT_HASH:-}" ]]; then
     git_meta_status="external:${JCODE_BUILD_GIT_HASH}"
     return
@@ -686,10 +681,6 @@ configure_linux_linker() {
 
   case "$mode" in
     auto)
-      # Prefer mold over lld: on this repo's large statically-linked binary
-      # (~300 MB .text), mold links the jcode bin in ~2.0s vs lld's ~2.9s
-      # (measured, warm, selfdev profile). The bin relinks on every build, so
-      # that ~0.8s is a per-build win. Both need clang as the linker driver.
       if command -v mold >/dev/null 2>&1 && command -v clang >/dev/null 2>&1; then
         mode="mold"
       elif command -v ld.lld >/dev/null 2>&1 && command -v clang >/dev/null 2>&1; then
@@ -891,9 +882,6 @@ remote_cargo_preflight() {
     return 1
   fi
 
-  # Choose probe timeout: while a host was recently seen down, use a short
-  # recovery timeout so downtime builds stay cheap. An up host answers in a few
-  # ms regardless, so recovery is still detected on the very next build.
   local tcp_timeout
   if remote_down_cache_fresh; then
     tcp_timeout="$(remote_recovery_tcp_timeout)"

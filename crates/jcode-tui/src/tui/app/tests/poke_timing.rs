@@ -42,8 +42,6 @@ fn daemon_pokes_share_one_clock_and_one_final_footer() {
     app.handle_server_event(notice("worker", &progress), &mut remote);
     assert!(!app.has_auto_pokes());
 
-    // This is an adopted turn with no client send timestamp. Each identical
-    // notice is an actual continuation, not a duplicate status update.
     for seconds in [20, 45] {
         app.processing_started = Some(Instant::now() - Duration::from_secs(seconds));
         app.handle_server_event(notice("daemon continuation", &progress), &mut remote);
@@ -84,7 +82,6 @@ fn queued_pokes_sum_completed_and_live_time_until_the_next_user_prompt() {
         app.visible_turn_started = Some(Instant::now() - Duration::from_secs(65));
         app.handle_server_event(ServerEvent::Done { id: 99 }, &mut connection);
 
-        // Simulate the normal follow-up dispatcher and the idle tick path.
         for (index, expected) in [85, 105].into_iter().enumerate() {
             app.queued_messages
                 .push(crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.into());

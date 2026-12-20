@@ -7,7 +7,6 @@ use super::*;
 #[tokio::test]
 async fn test_timeout_promoted_command_reports_intermediate_progress() {
     let tool = BashTool::new();
-    // Emits 10% before the 300ms foreground timeout, then 80% about 2s in.
     let input = json!({
         "command": "echo 'progress 10% done'; sleep 2; echo 'progress 80% done'; sleep 1",
         "timeout": 300,
@@ -25,8 +24,6 @@ async fn test_timeout_promoted_command_reports_intermediate_progress() {
         .expect("task_id should be present")
         .to_string();
 
-    // The pre-promotion update (10%) must be attached at promotion time, and
-    // the post-promotion update (80%) must stream in while still running.
     let mut observed: Vec<f32> = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {

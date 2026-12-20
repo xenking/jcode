@@ -7,8 +7,6 @@ pub(super) fn handle_kv_cache_miss(
     message: String,
     notices_enabled: bool,
 ) -> bool {
-    // TokenUsage normally records the local classification first. Do not
-    // duplicate that notice, but do not require a baseline after reconnect.
     if let Some(turn_number) = app.kv_cache.kv_cache_turn_number {
         let call_index = app.kv_cache.kv_cache_turn_call_index;
         if let Some(sample) = app
@@ -96,10 +94,7 @@ pub(super) fn handle_kv_cache_miss(
             let authoritative = match reason {
                 "compaction" => Some(KvCacheMissReason::Compaction),
                 "daily_rollover" => Some(KvCacheMissReason::DailyRollover),
-                // The daemon knows the account actually used after a failover.
                 "account_switch" => Some(KvCacheMissReason::AccountSwitch),
-                // Never retain a provisional unchanged-prefix tag when the
-                // daemon detected a real change in its request fingerprints.
                 "system_changed" => Some(KvCacheMissReason::HarnessSystemChanged),
                 "tools_changed" => Some(KvCacheMissReason::HarnessToolsChanged),
                 "prefix_changed" => Some(KvCacheMissReason::HarnessPrefixChanged),
@@ -155,7 +150,6 @@ pub(super) fn handle_kv_cache_miss(
         app.kv_cache.kv_cache_miss_samples.drain(..overflow);
     }
     if notices_enabled {
-        // Use the normal transcript insertion path for chronological insertion.
         app.push_kv_cache_notice(message);
         return true;
     }

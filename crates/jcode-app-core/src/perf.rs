@@ -320,9 +320,6 @@ fn detect() -> SystemProfile {
         &terminal,
     );
 
-    // Highest priority: explicit env override (used by tests/CI to keep the
-    // tier deterministic regardless of host load, and by users to force a
-    // tier for one invocation without editing config).
     let env_tier = jcode_env::var("JCODE_PERF_TIER").ok().and_then(|raw| {
         match raw.trim().to_ascii_lowercase().as_str() {
             "full" => Some(PerformanceTier::Full),
@@ -365,7 +362,6 @@ fn detect() -> SystemProfile {
 /// surfaces it. GPU-robust terminals (Ghostty, iTerm2, kitty, WezTerm,
 /// Alacritty) are unaffected and excluded.
 fn detect_fragile_glyph_cache(terminal: &str) -> bool {
-    // Opt-out / opt-in override for users who want to force the behavior.
     if let Ok(raw) = jcode_env::var("JCODE_GLYPH_SAFE_MODE") {
         match raw.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => return true,
@@ -874,7 +870,6 @@ mod tests {
         assert_eq!(policy.tier, PerformanceTier::Full);
         assert!(policy.enable_decorative_animations);
         assert_eq!(policy.redraw_fps, 30);
-        // Interactive features stay on; this is purely a rendering mitigation.
         assert!(policy.enable_focus_change);
         assert_eq!(policy.enable_keyboard_enhancement, !cfg!(windows));
     }

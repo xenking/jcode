@@ -75,7 +75,6 @@ pub(in crate::server) async fn handle_history_page(
     };
     let page_built = matches!(&event, ServerEvent::HistoryPage { .. });
     let sent = super::super::client_writer::write_direct_event(writer, &event).await;
-    // The initial page answers an attach; scrollback pages carry no new state.
     if page_built
         && before.is_none()
         && sent.is_ok()
@@ -328,7 +327,6 @@ pub(in crate::server) async fn handle_prompt_previews(
     let result = if requested_session_id != session_id {
         Err("session is not attached".to_owned())
     } else if let Ok(guard) = agent.try_lock() {
-        // Live session: includes the turn in flight.
         Ok(Agent::read_session(&guard, |session| {
             bounded::prompt_previews(session, from, limit)
         }))

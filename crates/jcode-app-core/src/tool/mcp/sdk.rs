@@ -49,7 +49,6 @@ impl Drop for ConnectionGuard {
                 }))
         });
         for overlay in state.overlays.values_mut().filter(|o| o.owner == self.0) {
-            // Retain definitions and denies, but never fall back to a built-in override.
             overlay.sender = None;
         }
         state.pending.retain(|_, pending| pending.owner != self.0);

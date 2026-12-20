@@ -208,8 +208,6 @@ fn bounded_chunks_downmix_and_fail_on_backpressure() {
 }
 #[test]
 fn stop_unparks_capture_thread_immediately() {
-    // A long park stands in for the capture loop. stop() must wake it
-    // rather than waiting out the timeout.
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
     let worker = thread::spawn(move || {

@@ -59,7 +59,6 @@ member="justrust-$target/$binary"
 tar -xOzf "$work/$archive" -- "$member" > "$work/$binary"
 [[ -s "$work/$binary" ]] || fail 'empty binary'
 chmod 755 "$work/$binary"
-# Validate before touching an existing installation.
 "$work/$binary" --version
 mkdir -p -- "$install_dir"
 staged=$(mktemp "$install_dir/.justrust-install.XXXXXX")

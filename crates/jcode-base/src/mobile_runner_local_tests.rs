@@ -544,7 +544,6 @@ async fn idle_heartbeat_claims_nothing_and_no_live_sessions_means_no_request() {
     assert!(host.delivered.lock().unwrap().is_empty());
     assert_eq!(host.usage_reads.load(Ordering::Relaxed), 0);
 
-    // An unroutable base proves no request is attempted without live sessions.
     let nothing = FakeHost::default();
     assert!(
         !run_local_once(&client, "http://127.0.0.1:1", "k", "laptop", &nothing)

@@ -66,9 +66,6 @@ pub(super) fn names() -> String {
         .join(", ")
 }
 
-// Every error names where it is: the node chain (`Card children[1] Select`)
-// and the line:column in the source the agent wrote.
-
 /// `line:column` of a byte offset in `source`, both counted from 1.
 pub(super) fn position(source: &str, offset: usize) -> String {
     let mut offset = offset.min(source.len());

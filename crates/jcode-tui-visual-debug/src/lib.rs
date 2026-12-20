@@ -313,8 +313,6 @@ pub fn record_frame(frame: FrameCapture) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    // Skip duplicate frames - only capture when something changes
-    // Always capture frames with anomalies
     if let Some(last) = buffer.frames.back() {
         let dominated = frame.state == last.state
             && frame.rendered_text == last.rendered_text
@@ -342,7 +340,6 @@ fn debug_path() -> PathBuf {
 pub fn dump_to_file() -> std::io::Result<PathBuf> {
     let path = debug_path();
 
-    // Ensure parent directory exists
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -358,7 +355,6 @@ pub fn dump_to_file() -> std::io::Result<PathBuf> {
     writeln!(file, "Frames in buffer: {}", buffer.frames.len())?;
     writeln!(file)?;
 
-    // First, show frames with anomalies
     let anomaly_frames = buffer.frames_with_anomalies();
     if !anomaly_frames.is_empty() {
         writeln!(
@@ -372,7 +368,6 @@ pub fn dump_to_file() -> std::io::Result<PathBuf> {
         writeln!(file)?;
     }
 
-    // Then show recent frames
     writeln!(file, "=== RECENT FRAMES (last 20) ===")?;
     for frame in buffer.recent(20) {
         write_frame(&mut file, frame)?;
@@ -449,11 +444,9 @@ fn normalize_json_value(value: serde_json::Value) -> serde_json::Value {
         Value::Object(map) => {
             let mut new_map = serde_json::Map::new();
             for (k, v) in map {
-                // Skip timestamp fields entirely or normalize them
                 if k == "timestamp" || k == "created_at" || k == "updated_at" {
                     new_map.insert(k, Value::String("<TIMESTAMP>".to_string()));
                 } else if k == "frame_id" {
-                    // Keep frame_id but note it's sequential
                     new_map.insert(k, v);
                 } else {
                     new_map.insert(k, normalize_json_value(v));
@@ -548,7 +541,6 @@ fn normalize_string(s: &str) -> String {
 
     let mut result = s.to_string();
 
-    // Replace in order of specificity (most specific first)
     result = uuid_re.replace_all(&result, "<UUID>").to_string();
     result = session_id_re
         .replace_all(&result, "<SESSION_ID>")
@@ -559,7 +551,6 @@ fn normalize_string(s: &str) -> String {
     result = duration_re.replace_all(&result, "<DURATION>").to_string();
     result = path_re.replace_all(&result, "<HOME>").to_string();
 
-    // Only replace long timestamps that aren't part of other patterns
     if result.len() < 20 {
         result = timestamp_re.replace_all(&result, "<TIMESTAMP>").to_string();
     }
@@ -583,7 +574,6 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
         frame.terminal_size.0, frame.terminal_size.1
     )?;
 
-    // State
     writeln!(file, "State:")?;
     writeln!(file, "  is_processing: {}", frame.state.is_processing)?;
     writeln!(file, "  input_len: {}", frame.state.input_len)?;
@@ -600,7 +590,6 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
     writeln!(file, "  has_suggestions: {}", frame.state.has_suggestions)?;
     writeln!(file, "  status: {}", frame.state.status)?;
 
-    // Layout
     writeln!(file, "Layout:")?;
     writeln!(file, "  use_packed: {}", frame.layout.use_packed)?;
     writeln!(
@@ -662,7 +651,6 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
         }
     }
 
-    // Rendered text
     writeln!(file, "Rendered:")?;
     writeln!(file, "  status_line: {:?}", frame.rendered_text.status_line)?;
     if let Some(hint) = &frame.rendered_text.input_hint {
@@ -703,7 +691,6 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
         }
     }
 
-    // Render timing
     if let Some(timing) = &frame.render_timing {
         writeln!(
             file,
@@ -716,7 +703,6 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
         )?;
     }
 
-    // Info widget summary
     if let Some(info) = &frame.info_widgets {
         writeln!(file, "InfoWidgets:")?;
         writeln!(
@@ -751,7 +737,6 @@ fn write_frame(file: &mut File, frame: &FrameCapture) -> std::io::Result<()> {
         writeln!(file, "Theme: {}", theme)?;
     }
 
-    // Anomalies
     if !frame.anomalies.is_empty() {
         writeln!(file, "ANOMALIES:")?;
         for anomaly in &frame.anomalies {
@@ -888,7 +873,7 @@ impl FrameCaptureBuilder {
     /// Build the final frame capture
     pub fn build(self) -> FrameCapture {
         FrameCapture {
-            frame_id: 0, // Will be set by buffer
+            frame_id: 0,
             timestamp: std::time::SystemTime::now(),
             terminal_size: self.terminal_size,
             layout: self.layout,

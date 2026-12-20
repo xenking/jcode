@@ -1,5 +1,3 @@
-// Voice is an input method: a finished transcript goes to the composer unless
-// the user explicitly asked for `[dictation] mode = "send"`.
 
 /// The default mode drops the transcript at the caret so the user edits and
 /// sends it themselves. Nothing is submitted, and the draft keeps its words.

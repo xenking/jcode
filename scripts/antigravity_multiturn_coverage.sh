@@ -25,8 +25,6 @@ JC=${JC:-./target/selfdev/jcode}
 TURN_TIMEOUT=${TURN_TIMEOUT:-120}
 MODELS_OVERRIDE=${MODELS:-}
 
-# The magic word is checked verbatim, so a model that drops history fails loudly
-# instead of producing a plausible-looking answer.
 MAGIC="ZEBRA42"
 TOOL_TOKEN="TOOLOUT77"
 
@@ -51,8 +49,6 @@ if [[ -n "$MODELS_OVERRIDE" ]]; then
   read -r -a MODELS <<<"$MODELS_OVERRIDE"
 fi
 
-# Run one turn. Echoes the assistant text; sets TURN_SESSION on turn 1.
-# usage: run_turn <model> <session-or-empty> <prompt>
 run_turn() {
   local model=$1 session=$2 prompt=$3 out
   if [[ -z "$session" ]]; then
@@ -85,7 +81,6 @@ except Exception:
   [[ -n "$TURN_TEXT" ]]
 }
 
-# Short, greppable reason for a failed turn.
 failure_note() {
   grep -oiE "thought_signature[^\"]{0,40}|HTTP [0-9]{3}[^\"]{0,40}|400[^\"]{0,30}|schema[^\"]{0,30}|error[^\"]{0,40}" \
     <<<"$TURN_RAW" | head -1 | tr -d '\n' | cut -c1-70
@@ -114,7 +109,6 @@ for m in "${MODELS[@]}"; do
     [[ $TURN_RC -eq 124 ]] && note="turn1 timeout"
   fi
 
-  # Turn 2: plain context replay across a resume.
   if [[ $t1 == PASS && -n $session ]]; then
     if run_turn "$m" "$session" "What was the magic word? Reply with only the word."; then
       if grep -q "$MAGIC" <<<"$TURN_TEXT"; then t2=PASS; else t2=NOTOK; note="turn2 lost context"; fi

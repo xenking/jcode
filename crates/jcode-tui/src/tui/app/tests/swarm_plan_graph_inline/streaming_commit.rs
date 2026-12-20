@@ -7,9 +7,6 @@ fn test_commit_with_emptied_stream_buffer_clears_streaming_preview_diagram() {
     let hash: u64 = 0x0005_17EA_11ED_0004;
     seed_streaming_preview(&mut app, hash);
 
-    // Simulate a TextReplace-style rewrite that drops the fenced block the
-    // preview was rendered from, leaving the buffer empty while the preview
-    // slot is still occupied.
     app.replace_streaming_text(String::new());
     assert_eq!(
         crate::tui::mermaid::get_active_diagrams()

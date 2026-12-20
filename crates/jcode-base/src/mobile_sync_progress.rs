@@ -63,7 +63,6 @@ impl Serialize for MergedSessions<'_> {
         let mut map = serializer.serialize_map(None)?;
         let mut current = self.current.iter().peekable();
         let mut updates = self.updates.iter().peekable();
-        // Preserve BTreeMap order, including keys inserted between existing ones.
         loop {
             match (current.peek(), updates.peek()) {
                 (Some(&(id, old)), Some(&(update_id, progress))) if id == update_id => {

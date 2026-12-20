@@ -1,6 +1,5 @@
 use super::*;
 
-// Assert actual NTFS ACL semantics, not the spelling/count of inherited ACEs.
 fn powershell(root: &Path, script: &str) {
     let output = jcode_env::command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &format!(r#"

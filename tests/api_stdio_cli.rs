@@ -25,9 +25,6 @@ fn exercise_stdio(close_daemon_first: bool, cleanup_case: Option<(bool, bool)>) 
     std::fs::create_dir_all(&runtime).unwrap();
     let socket = runtime.join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    // The bridge dials the daemon for a readiness probe, a capability ping and
-    // the session itself, before it greets the client. The fake answers every
-    // ping like a daemon that advertises no optional capability.
     let connections = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let accepted = connections.clone();
     let (cleanup_tx, cleanup_rx) = mpsc::channel();

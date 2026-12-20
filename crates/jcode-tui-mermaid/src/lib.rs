@@ -786,8 +786,6 @@ impl ImageStateCache {
         self.total_source_bytes = self.total_source_bytes.saturating_add(state.source_bytes);
         self.entries.insert(hash, state);
         self.order.push_back(hash);
-        // Keep one oversized image rather than immediately evicting the state
-        // that the caller is about to draw and entering a decode/rebuild loop.
         while (self.order.len() > IMAGE_STATE_MAX
             || self.total_source_bytes > IMAGE_STATE_MAX_SOURCE_BYTES)
             && self.order.len() > 1
@@ -1177,8 +1175,6 @@ impl FittedSourceCache {
         image: DynamicImage,
         decoded_bytes: usize,
     ) -> Arc<DynamicImage> {
-        // Only one placeholder geometry per image is useful after a resize. Drop
-        // older variants immediately rather than waiting for global LRU pressure.
         self.remove_hash(key.hash);
         let image = Arc::new(image);
         self.total_decoded_bytes = self.total_decoded_bytes.saturating_add(decoded_bytes);
@@ -1191,8 +1187,6 @@ impl FittedSourceCache {
             },
         );
         self.order.push_back(key);
-        // Preserve one oversized fitted source so the image remains drawable
-        // instead of cycling through scale -> immediate eviction on every frame.
         while (self.order.len() > FITTED_SOURCE_CACHE_MAX
             || self.total_decoded_bytes > FITTED_SOURCE_CACHE_MAX_BYTES)
             && self.order.len() > 1
@@ -1560,7 +1554,6 @@ pub fn evict_old_cache() {
         }
     }
 
-    // Sort by modification time (oldest first)
     files.sort_by_key(|(_, _, modified)| *modified);
 
     let mut deleted_bytes: u64 = 0;

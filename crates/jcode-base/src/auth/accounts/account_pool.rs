@@ -253,7 +253,6 @@ impl AccountPool {
         let key = account_for_route(route, members.iter().copied(), &active)
             .map(str::to_owned)
             .or_else(|| {
-                // A never-placed account that is auto-switch by default.
                 let (key, api_key) = key_for_route(route, &active)?;
                 (default_member(&key, api_key) && !self.excluded.contains(&key)).then_some(key)
             });
@@ -734,7 +733,6 @@ mod tests {
         let (members, others) = pool.partition(&list);
         assert_eq!(members, ["claude:claude-otter", "copilot", "jcode"]);
         assert_eq!(others, ["openai-api"]);
-        // Once the user places it, their order wins.
         let pool = AccountPool {
             members: vec!["jcode".into(), "claude:claude-otter".into()],
             excluded: vec![],
@@ -799,7 +797,6 @@ mod tests {
     #[test]
     fn editing_the_default_route_in_config_toml_reorders_the_pool_on_reload() {
         let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-        // Settle the cache on this home so the edit below is compared with it.
         crate::config::invalidate_config_cache();
         let _ = crate::config::config();
         pool_with_api_key_second().save().unwrap();
@@ -845,7 +842,6 @@ mod tests {
         let (members, others) = pool.partition(&list);
         assert_eq!(members, ["key", "b"]);
         assert_eq!(others, ["a"]);
-        // Reordering within the pool.
         let visible: Vec<String> = members.iter().map(|s| s.to_string()).collect();
         let visible: Vec<&str> = visible.iter().map(String::as_str).collect();
         pool.place("b", true, 0, &visible);

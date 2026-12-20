@@ -131,13 +131,11 @@ fn feeding_capture(
                 thread::sleep(Duration::from_millis(1));
             }
             if boundary != 0 && index != 0 && index % boundary == 0 {
-                // Let the session notice a close that was sent with the last answer.
                 thread::sleep(Duration::from_millis(60));
             }
             let mut chunk = vec![1i16; CHUNK];
             chunk[0] = index as i16;
             if tx.blocking_send(chunk).is_err() {
-                // Like the real microphone: nobody is reading it any more.
                 return Err(VoiceError::CaptureFailed);
             }
         }
@@ -217,7 +215,6 @@ async fn run_dictation_keeping(
         }
     })
     .await;
-    // Let a chunk that follows the last answer reach the queue.
     tokio::time::sleep(Duration::from_millis(100)).await;
     wait_for_audio.expect("every chunk was answered");
     recording.stop();
@@ -346,7 +343,6 @@ async fn a_failed_dictation_keeps_all_its_audio_and_names_the_file() {
             .to_string()
             .contains(&path.display().to_string())
     );
-    // Everything spoken is in the WAV, including the 20 chunks nobody transcribed.
     let wav = std::fs::read(path).unwrap();
     let audio = 40 * CHUNK * 2;
     assert_eq!(&wav[..4], b"RIFF");

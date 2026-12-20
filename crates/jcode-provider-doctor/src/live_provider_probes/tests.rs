@@ -10,7 +10,6 @@ fn gemini_openai_compat_strips_models_prefix_from_catalog_ids() {
         normalize_openai_compatible_model_id(&resolved, "models/gemini-2.5-flash"),
         "gemini-2.5-flash"
     );
-    // Already-bare ids pass through unchanged.
     assert_eq!(
         normalize_openai_compatible_model_id(&resolved, "gemini-2.5-pro"),
         "gemini-2.5-pro"
@@ -187,7 +186,6 @@ async fn synthetic_native_stale_snapshots_cannot_rewind_or_reclassify_usage() {
         "bedrock:api-key",
         vec![
             native_usage(Some(20), Some(6), Some(7), Some(4)),
-            // Output advanced. The input zero is a placeholder, the cache correction is real.
             native_usage(Some(0), Some(8), Some(3), Some(0)),
             MessageEnd { stop_reason: None },
             InputIncludesCache(true),

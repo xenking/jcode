@@ -191,12 +191,10 @@ async fn silent_stall_batches_but_await_completion_publishes_idle_and_queued_con
             .await
             .unwrap();
             assert_eq!(delivered, 1, "idle wake input must create one entry");
-            // Join the reservation before the next dispatch.
             drop(agent.lock().await);
         }
     }
 
-    // General context interrupts still create one transcript entry.
     let nudge = super::super::swarm_watchdog::nudge_message(600);
     assert!(
         super::super::queue_soft_interrupt_for_session(

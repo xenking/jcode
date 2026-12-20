@@ -87,7 +87,6 @@ fn test_handle_key_super_backspace_deletes_previous_word() {
     app.handle_key(KeyCode::Backspace, KeyModifiers::SUPER)
         .unwrap();
 
-    // Cmd+Backspace deletes the previous word, leaving the cursor at the new boundary.
     assert_eq!(app.input(), "hello again");
     assert_eq!(app.cursor_pos(), "hello ".len());
 }
@@ -196,7 +195,6 @@ fn test_handle_key_alt_left_right_move_by_word() {
     app.handle_key(KeyCode::Left, KeyModifiers::ALT).unwrap();
     assert_eq!(app.cursor_pos(), 0);
 
-    // Forward lands at the start of the next word, matching Alt+F.
     app.handle_key(KeyCode::Right, KeyModifiers::ALT).unwrap();
     assert_eq!(app.cursor_pos(), "hello ".len());
 

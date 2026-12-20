@@ -504,7 +504,6 @@ impl SessionPicker {
         session.server_name.hash(&mut h);
         session.server_icon.hash(&mut h);
         session.is_canary.hash(&mut h);
-        // Transcript and selected-session header inputs invalidate this cache.
         let is_loading = session.messages_preview.is_empty()
             && self
                 .pending_preview_load
@@ -671,7 +670,6 @@ impl SessionPicker {
 
     /// Create a picker with server grouping
     pub fn new_grouped(server_groups: Vec<ServerGroup>, orphan_sessions: Vec<SessionInfo>) -> Self {
-        // Count totals before filtering
         let _total_session_count: usize = server_groups
             .iter()
             .map(|g| g.sessions.len())
@@ -684,7 +682,6 @@ impl SessionPicker {
             .filter(|s| s.is_debug)
             .count();
 
-        // Gather all sessions for crash detection
         let all_for_crash: Vec<SessionInfo> = server_groups
             .iter()
             .flat_map(|g| g.sessions.iter())
@@ -913,8 +910,6 @@ impl SessionPicker {
         mut server_groups: Vec<ServerGroup>,
         mut orphan_sessions: Vec<SessionInfo>,
     ) {
-        // Remember what the user was looking at so we can restore it after the
-        // data swap + item rebuild.
         let selected_id = self.selected_session().map(|session| session.id.clone());
         let preview_scroll = self.scroll_offset;
         let auto_scroll_preview = self.auto_scroll_preview;
@@ -960,8 +955,6 @@ impl SessionPicker {
         self.hidden_test_count = hidden_test_count;
         self.loading_message = None;
         self.transcript_search.restart_for_refreshed_list();
-        // Invalidate the cached search pass so the rebuild re-evaluates matches
-        // against the new data instead of stale session refs.
         self.cached_search_query.clear();
         self.cached_search_refs.clear();
         // Clear the stale selection/items before rebuilding: the old
@@ -977,8 +970,6 @@ impl SessionPicker {
         self.refresh_live_presence();
         self.rebuild_items();
 
-        // Restore the highlighted session by id (not index) so it follows the
-        // session across a reordered/extended refresh.
         let restored = selected_id
             .as_deref()
             .filter(|_| !self.search_selection.following())
@@ -1477,7 +1468,6 @@ impl SessionPicker {
     fn delete_search_word_back(&mut self) {
         let query = &self.search_query;
         let mut end = query.len();
-        // Skip trailing whitespace.
         while end > 0 {
             let prev = super::core::prev_char_boundary(query, end);
             let ch = query[prev..].chars().next().unwrap_or(' ');
@@ -1486,7 +1476,6 @@ impl SessionPicker {
             }
             end = prev;
         }
-        // Skip the word characters.
         while end > 0 {
             let prev = super::core::prev_char_boundary(query, end);
             let ch = query[prev..].chars().next().unwrap_or(' ');
@@ -1512,8 +1501,6 @@ impl SessionPicker {
         }
         self.pending_search_submission = None;
         if self.transcript_search.pending() && self.search_selection.holding() {
-            // Nothing matched within the wait. The rows on screen belong to
-            // the previous query, so keep editing instead of resuming one.
             return None;
         }
         self.rebuild_items_following();
@@ -1531,7 +1518,6 @@ impl SessionPicker {
 
     fn queue_search_submission(&mut self, modifiers: KeyModifiers) -> bool {
         if !self.search_query.trim().is_empty()
-            // Held rows belong to the previous query: never resume one of them.
             && (self.search_selection.following() || self.search_selection.holding())
             && self.transcript_search.pending()
         {
@@ -1557,9 +1543,6 @@ impl SessionPicker {
                 self.search_query.clear();
                 self.rebuild_items();
             }
-            // Do not submit or erase a query before any sessions are available.
-            // In particular, never queue Enter to unexpectedly resume a session
-            // when the background load eventually completes.
             KeyCode::Enter if self.loading_message.is_some() => {}
             KeyCode::Enter if self.search_edit_pending => {
                 self.pending_search_submission = Some(modifiers);
@@ -1581,8 +1564,6 @@ impl SessionPicker {
                     }
                 }
             }
-            // Ctrl+W / Ctrl+Backspace (and the \u{8} BS alias some terminals
-            // send for Ctrl+Backspace) delete the previous word in the query.
             KeyCode::Backspace if ctrl => {
                 self.delete_search_word_back();
                 self.search_edit_pending = true;
@@ -1595,12 +1576,10 @@ impl SessionPicker {
                 self.search_query.pop();
                 self.search_edit_pending = true;
             }
-            // Ctrl+U clears the whole query (like readline's kill-to-start).
             KeyCode::Char('u') if ctrl => {
                 self.search_query.clear();
                 self.search_edit_pending = true;
             }
-            // Vim-style / readline navigation that keeps working while typing.
             KeyCode::Char('j') | KeyCode::Char('n') if ctrl => self.next(),
             KeyCode::Char('k') | KeyCode::Char('p') if ctrl => self.previous(),
             KeyCode::Char('w') if ctrl => {
@@ -1611,8 +1590,6 @@ impl SessionPicker {
                 if ctrl && c == 'c' {
                     return Ok(OverlayAction::Close);
                 }
-                // Ignore other control-modified characters so they don't get
-                // inserted as literal text in the search bar.
                 if ctrl {
                     return Ok(OverlayAction::Continue);
                 }
@@ -1660,8 +1637,6 @@ impl SessionPicker {
         if let Some(action) = self.handle_claude_takeover_confirmation_key(code, modifiers) {
             return Ok(action);
         }
-        // Alt+S / Alt+Shift+S cycle filters from any mode, including while
-        // typing a search query where plain `s` must stay literal text.
         if modifiers.contains(KeyModifiers::ALT) {
             match code {
                 KeyCode::Char('s') if !modifiers.contains(KeyModifiers::SHIFT) => {
@@ -1696,10 +1671,6 @@ impl SessionPicker {
             return Ok(OverlayAction::Continue);
         }
 
-        // The first-run choice is deliberately simpler than the full session
-        // picker: Enter or Space submits, and every other key rotates between
-        // its two actions. This makes the page work without requiring users to
-        // discover a particular navigation key.
         let code = if self.onboarding_banner_active() && code == KeyCode::Char(' ') {
             KeyCode::Enter
         } else {
@@ -1841,7 +1812,6 @@ impl SessionPicker {
         let mut terminal = jcode_tui_style::init_terminal().map_err(|error| {
             anyhow::anyhow!("failed to initialize session picker terminal: {error}")
         })?;
-        // Initialize mermaid image picker (fast default, optional probe via env)
         super::mermaid::init_picker();
         let perf_policy = crate::perf::tui_policy();
         let keyboard_enhanced = if perf_policy.enable_keyboard_enhancement {
@@ -1857,7 +1827,6 @@ impl SessionPicker {
 
         let mut no_sessions_found = false;
         let result = 'picker: loop {
-            // Keep live working/ready badges current while the picker idles.
             self.maybe_refresh_live_presence();
             terminal.draw(|frame| {
                 self.render(frame);
@@ -1884,8 +1853,6 @@ impl SessionPicker {
                                     break 'picker Ok(None);
                                 }
                             }
-                            // Give queued keys a turn between cached and fresh
-                            // updates, then repaint immediately without idling.
                             input_poll_timeout = Duration::ZERO;
                         }
                         Err(err) => break 'picker Err(err),

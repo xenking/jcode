@@ -56,16 +56,14 @@ fn test_new_message_after_restore_reenables_compaction() {
 fn test_token_estimate() {
     let _lock = crate::storage::lock_test_env();
     let manager = CompactionManager::new();
-    // 100 chars = ~25 tokens (plus 18k overhead for full budget)
     let messages = vec![make_text_message(Role::User, &"x".repeat(100))];
     let estimate = manager.token_estimate_with(&messages);
-    // With DEFAULT_TOKEN_BUDGET and 18k overhead: 25 + 18000 = 18025
     assert!((18_000..19_000).contains(&estimate));
 }
 
 #[test]
 fn test_should_compact() {
-    let mut manager = CompactionManager::new().with_budget(100); // Very small budget
+    let mut manager = CompactionManager::new().with_budget(100);
 
     let mut messages = Vec::new();
     for i in 0..20 {
@@ -222,7 +220,6 @@ async fn test_force_compact_applies_summary() {
         "summary should be applied after compaction task completes"
     );
 
-    // After compaction, compacted_count should be > 0
     assert!(manager.compacted_count > 0);
 
     let msgs = manager.messages_for_api_with(&messages);
@@ -245,7 +242,6 @@ async fn test_guard_below_80_does_nothing() {
         messages.push(make_text_message(Role::User, &format!("msg {}", i)));
         manager.notify_message_added();
     }
-    // Char estimate is tiny, observed tokens well below 80%
     manager.update_observed_input_tokens(5_000);
 
     let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
@@ -270,7 +266,6 @@ async fn test_guard_between_80_and_95_starts_background_only() {
         messages.push(make_text_message(Role::User, &format!("msg {}", i)));
         manager.notify_message_added();
     }
-    // 85% usage — above 80% threshold but below 95% critical
     manager.update_observed_input_tokens(850);
 
     let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);

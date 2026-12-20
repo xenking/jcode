@@ -40,8 +40,6 @@ pub fn hide_app(app: &str) -> Result<ToolOutput> {
 }
 
 pub fn quit_app(app: &str) -> Result<ToolOutput> {
-    // `quit` blocks if the app shows a modal (e.g. an unsaved-changes sheet), so
-    // use a short timeout and report that case instead of hanging the agent.
     match osa::run_applescript_timeout(
         &format!("tell application {} to quit", osa::as_quote(app)),
         std::time::Duration::from_secs(8),
@@ -99,7 +97,6 @@ pub fn focus_window(app: &str) -> Result<ToolOutput> {
         "tell application \"System Events\" to perform action \"AXRaise\" of (front window of (first process whose name is {}))",
         osa::as_quote(app)
     ))?;
-    // also bring app forward
     let _ = activate_app(app);
     Ok(ToolOutput::new(format!("focused front window of {app}")))
 }

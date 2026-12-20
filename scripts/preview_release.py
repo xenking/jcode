@@ -78,7 +78,6 @@ def inventory(directory):
 def publish(repository, sha, tag, directory, pinned=False):
     validate(repository, sha, tag)
     files = inventory(directory)
-    # Recheck CI after the builds as well as before them. No stale/rerun evidence.
     authorize(repository, sha, timeout=0, preview=True)
     require_preview_window(repository)
     require_snapshot(repository, sha, pinned)
@@ -86,8 +85,6 @@ def publish(repository, sha, tag, directory, pinned=False):
     checksum = Path(directory) / "SHA256SUMS"
     checksum.write_text("".join(f"{hashlib.sha256(files[name].read_bytes()).hexdigest()}  {name}\n"
                                 for name in sorted(files)))
-    # Never overwrite or reuse a tag/draft from an interrupted attempt. Every
-    # workflow run has its own monotonically increasing preview number.
     tags = json.loads(gh("api", "--paginate", "--slurp",
                          f"repos/{repository}/git/matching-refs/tags/{tag}"))
     if any(ref.get("ref") == f"refs/tags/{tag}" for page in tags for ref in page):

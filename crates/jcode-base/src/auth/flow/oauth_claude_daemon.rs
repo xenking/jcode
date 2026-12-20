@@ -6,7 +6,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-// The daemon waits up to 40s for the refresh lock, then one 15s exchange.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `Ok(false)`: no daemon is listening. `Ok(true)`: it renewed the login; the

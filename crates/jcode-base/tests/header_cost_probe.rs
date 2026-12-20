@@ -11,7 +11,6 @@
 fn measure_auth_status_probe_cost() {
     use std::time::Instant;
 
-    // Warm lazy statics and the page cache so we measure steady-state cost.
     let _ = jcode_base::auth::AuthStatus::check_fast();
 
     let mut samples: Vec<f64> = Vec::new();
@@ -30,7 +29,6 @@ fn measure_auth_status_probe_cost() {
         samples[samples.len() - 1],
     );
 
-    // Cached reads are the common path; confirm they are effectively free.
     let mut cached: Vec<f64> = Vec::new();
     for _ in 0..25 {
         let started = Instant::now();

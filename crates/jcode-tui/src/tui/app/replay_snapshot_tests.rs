@@ -262,9 +262,7 @@ async fn dashboard_polling_tracks_idle_live_completion_and_later_activity() {
     app.set_replay_facts(serde_json::from_value(file["replay_facts"].clone()).unwrap());
     let mut updates = start(&mut app, &mut events).unwrap();
     assert!(events.is_empty() && app.centered && !app.is_processing);
-    updates.poll(&mut app); // No replacement yet.
-    // Exercise the production frame cache for the one-row placeholder and
-    // its one-row replacement. Tests otherwise bypass prepared-frame caches.
+    updates.poll(&mut app);
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -288,8 +286,6 @@ async fn dashboard_polling_tracks_idle_live_completion_and_later_activity() {
         "{idle}"
     );
 
-    // As in the dashboard, publish replacements atomically. Use a distinct
-    // clock tick for each so this test also works on coarse file systems.
     let mut stamp = SystemTime::UNIX_EPOCH;
     let mut publish = |file: &Value| {
         stamp += Duration::from_secs(2);
@@ -484,7 +480,7 @@ async fn dashboard_refresh_preserves_scroll_and_an_explicit_matching_override() 
     std::fs::write(&path, file.to_string()).unwrap();
     assert!(refresh(&mut app, &path));
     assert!(app.centered);
-    app.set_centered(true); // CLI override equals the first reported value.
+    app.set_centered(true);
     let bottom = screen(&app, 80);
     assert!(
         bottom.contains("record 35") && bottom.contains("Read-only replay"),

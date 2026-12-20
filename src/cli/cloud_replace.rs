@@ -46,7 +46,6 @@ pub(super) fn run(target: &Target, yes: bool, dry_run: bool, json: bool) -> Resu
         let synced = match environment::sync_saved(Path::new(&repo.root), target) {
             Ok(()) => true,
             Err(_) => {
-                // Do not format private environment failures or retry the replacement.
                 step(
                     "environment",
                     "repository replaced, but saved environment requirements need attention; use cloud env push to retry",
@@ -449,7 +448,7 @@ mod tests {
         assert!(reject_lease(cloud.path(), &lease).is_err());
         assert!(complete_return(id, 1).is_err());
         complete_return(id, 2).unwrap();
-        complete_return(id, 2).unwrap(); // Lost completion response is retryable.
+        complete_return(id, 2).unwrap();
         let lease = storage::read_session_lease(id).unwrap();
         assert!(reject_lease(cloud.path(), &lease).is_ok());
         let (_source, stage, mut repo) = source();

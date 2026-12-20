@@ -14,7 +14,6 @@ fn empty_post_tool_response_gets_more_than_one_retry() {
             Agent::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS > 1,
             "a single retry lets one transient empty response end a long run"
         );
-        // Bounded, so a genuinely finished agent still exits instead of looping.
         assert!(Agent::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS <= 10);
     }
 }
@@ -46,8 +45,6 @@ fn output_budget_truncation_requests_a_continuation() {
 
 #[test]
 fn anthropic_pause_turn_is_resumed() {
-    // Long server-tool (web search) turns stop with `pause_turn`; the turn
-    // must be resent to continue rather than treated as finished.
     assert!(Agent::should_continue_after_stop_reason("pause_turn"));
     assert!(Agent::is_pause_turn_stop_reason(" PAUSE_TURN "));
     assert!(!Agent::is_pause_turn_stop_reason("max_tokens"));
@@ -156,18 +153,15 @@ fn guardrail_notice_for_refusal_stop() {
         "notice should name the stop reason: {notice}"
     );
     assert!(notice.to_lowercase().contains("guardrail"));
-    // Guardrail stop with visible text still surfaces (partial output then refusal).
     assert!(Agent::provider_guardrail_notice(Some("refusal"), false, false).is_some());
 }
 
 #[test]
 fn guardrail_notice_for_silent_empty_turn() {
-    // end_turn with zero visible output and reasoning-only content: surface it.
     let notice = Agent::provider_guardrail_notice(Some("end_turn"), true, true)
         .expect("empty visible output must produce a notice");
     assert!(notice.contains("internal reasoning"), "{notice}");
     assert!(notice.contains("end_turn"), "{notice}");
-    // Unknown stop reason, empty output, no reasoning.
     let notice = Agent::provider_guardrail_notice(None, true, false)
         .expect("empty visible output must produce a notice");
     assert!(notice.contains("unknown"), "{notice}");
@@ -176,7 +170,6 @@ fn guardrail_notice_for_silent_empty_turn() {
 
 #[test]
 fn guardrail_notice_absent_for_normal_turns() {
-    // Normal turn with visible text: no notice.
     assert!(Agent::provider_guardrail_notice(Some("end_turn"), false, false).is_none());
     assert!(Agent::provider_guardrail_notice(None, false, true).is_none());
 }
@@ -244,7 +237,6 @@ async fn empty_post_tool_response_is_retried_in_shared_helper() {
     let mut agent = Agent::new(provider, registry);
 
     let mut attempts = 0u32;
-    // Empty response right after tool results: inject continuation.
     let retried = agent
         .maybe_continue_empty_post_tool_response(true, true, Some("stop"), &mut attempts)
         .expect("helper must not error");
@@ -267,13 +259,11 @@ async fn empty_post_tool_response_is_retried_in_shared_helper() {
         "synthetic recovery instruction must be hidden from the transcript"
     );
 
-    // A guardrail refusal is deliberate and must not be retried.
     let retried = agent
         .maybe_continue_empty_post_tool_response(true, true, Some("refusal"), &mut attempts)
         .expect("helper must not error");
     assert!(!retried);
 
-    // Visible output or no recent tool result: no retry.
     assert!(
         !agent
             .maybe_continue_empty_post_tool_response(false, true, Some("stop"), &mut attempts)
@@ -285,7 +275,6 @@ async fn empty_post_tool_response_is_retried_in_shared_helper() {
             .unwrap()
     );
 
-    // Retry budget is bounded.
     attempts = Agent::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS;
     assert!(
         !agent

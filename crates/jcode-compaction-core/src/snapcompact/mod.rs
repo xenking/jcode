@@ -91,7 +91,6 @@ impl Variant {
 
 /// Eval-validated shape table. Names are stable identifiers.
 pub const SHAPES: &[Shape] = &[
-    // Redundancy-coded double-print (line_repeat=2).
     Shape {
         name: "8x8r-bw",
         font: Font::EightByEight,
@@ -142,7 +141,6 @@ pub const SHAPES: &[Shape] = &[
         line_repeat: 1,
         frame_size: 1568,
     },
-    // Squeezed 8x8 (Lanczos-scaled to 6x6 cell).
     Shape {
         name: "6x6u-bw",
         font: Font::EightByEight,
@@ -167,7 +165,6 @@ pub const SHAPES: &[Shape] = &[
         line_repeat: 1,
         frame_size: 1568,
     },
-    // 5x8 at 2576px frame edge.
     Shape {
         name: "5x8-bw",
         font: Font::FiveByEight,
@@ -192,7 +189,6 @@ pub const SHAPES: &[Shape] = &[
         line_repeat: 1,
         frame_size: 2576,
     },
-    // 6x12-dim: dim stopwords in gray ink.
     Shape {
         name: "6x12-dim",
         font: Font::SixByTwelve,
@@ -218,7 +214,6 @@ pub const SHAPES: &[Shape] = &[
         line_repeat: 1,
         frame_size: 1568,
     },
-    // 8x13 on extra-leading pitches.
     Shape {
         name: "8on16-bw",
         font: Font::EightByThirteen,
@@ -243,7 +238,6 @@ pub const SHAPES: &[Shape] = &[
         line_repeat: 1,
         frame_size: 1568,
     },
-    // 11on16-bw: extra tracking (11px advance) on 8x13.
     Shape {
         name: "11on16-bw",
         font: Font::EightByThirteen,
@@ -461,8 +455,6 @@ fn lookup_owned(name: &str) -> Option<Shape> {
     SHAPES.iter().find(|s| s.name == name).cloned()
 }
 
-// ── Text normalization ────────────────────────────────────────────────
-
 /// Normalize conversation text for rasterization.
 pub fn normalize(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -500,8 +492,6 @@ pub fn normalize(input: &str) -> String {
     }
     out
 }
-
-// ── Preparation ──────────────────────────────────────────────────────
 
 /// Newline glyph used inside normalized archive text.
 pub const NEWLINE_GLYPH: char = '\u{2588}';
@@ -646,8 +636,6 @@ fn bounded_slice(s: &str, max_chars: usize) -> String {
     }
     s.chars().take(max_chars).collect()
 }
-
-// ── Compaction envelope ──────────────────────────────────────────────
 
 /// Options for [`compact`].
 #[derive(Debug, Clone)]
@@ -1068,7 +1056,6 @@ fn render_kept_source(
             cursor += marker.chars().count();
             out.push_str(&marker);
         } else if previous_end < range.source_start {
-            // An older foveation marker is not part of any rendered page.
             let gap = &text[boundaries[previous_end]..boundaries[range.source_start]];
             cursor += range.source_start - previous_end;
             out.push_str(gap);
@@ -1489,7 +1476,6 @@ mod tests {
             "{}",
             result.source_text
         );
-        // `prepare` keeps the serialized turn's trailing newline.
         assert!(
             result.source_text.trim_end().ends_with("TAIL"),
             "{}",
@@ -1681,7 +1667,6 @@ Assistant: noted",
 
     #[test]
     fn chars_per_frame_scales_with_frame_size_and_cell() {
-        // 11on16-bw: 1568px / 11 cell_width.
         let s = lookup_owned("11on16-bw").unwrap();
         assert_eq!(s.chars_per_frame(), (1568 / 11) * (1568 / 16));
     }
@@ -1787,9 +1772,6 @@ Assistant: noted",
     }
     #[test]
     fn compact_frame_ranges_are_disjoint_and_cover_source() {
-        // Each frame holds `chars_per_frame` characters; with max_frames=5
-        // and an unbounded text the frames cover exactly the first
-        // `max_frames * chars_per_frame` characters.
         let long: String = (0..50).map(|i| format!("x{i}\n")).collect();
         let prep = prepare(&long, 5000, 5000);
         let opts = CompactOptions {
@@ -1799,7 +1781,6 @@ Assistant: noted",
         };
         let result = compact(&prep, &opts).unwrap();
         assert!(!result.frames.is_empty());
-        // Frame 0 starts at 0; frames are contiguous and disjoint.
         let mut prev_end = 0;
         for (i, f) in result.frames.iter().enumerate() {
             assert_eq!(f.index, i as u32);
@@ -1807,9 +1788,6 @@ Assistant: noted",
             assert!(f.source_end > f.source_start);
             prev_end = f.source_end;
         }
-        // The frames cover the first `max_frames * chars_per_frame`
-        // characters of the bounded text — less than the full length
-        // when `max_frames * chars_per_frame` is small.
         let chars_per_frame = result.shape.chars_per_frame() as usize;
         assert_eq!(prev_end, prep.bounded_text.chars().count());
         assert!(prev_end <= (opts.max_frames as usize) * chars_per_frame);
@@ -1830,10 +1808,6 @@ Assistant: noted",
 
     #[test]
     fn compact_renders_real_png_bytes_per_frame() {
-        // The compact() path used to go through a NoopRenderer that
-        // emitted empty bytes; this guards against regressions to
-        // that fake-success path by asserting each frame carries a
-        // non-empty PNG payload.
         let long: String = "a".repeat(500);
         let prep = prepare(&long, 2000, 501);
         let opts = CompactOptions {
@@ -1845,7 +1819,6 @@ Assistant: noted",
         assert!(!result.frames.is_empty(), "compact must produce ≥1 frame");
         for f in &result.frames {
             assert!(!f.bytes.is_empty(), "frame {} has empty bytes", f.index);
-            // PNG magic header.
             assert_eq!(
                 &f.bytes[..8],
                 &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],

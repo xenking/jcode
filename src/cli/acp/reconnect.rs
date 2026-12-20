@@ -209,8 +209,6 @@ async fn maintain<F, Fut>(
                                     if events.send(Ok(event)).await.is_err() { return; }
                                     if complete { pending = None; }
                                 } else {
-                                    // No request owns this event. The idle mapper is
-                                    // optional, so keep reading if its client is gone.
                                     let _ = idle_events.send(IdleEvent::Daemon(Box::new(event))).await;
                                 }
                             }

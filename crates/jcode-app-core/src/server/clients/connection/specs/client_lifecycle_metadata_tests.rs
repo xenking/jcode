@@ -83,8 +83,6 @@ fn wrapped(event: ServerEvent) -> ServerEvent {
     .unwrap()
 }
 
-// Independent copy of the original forwarder transitions, including its single
-// wrapper unwrap and unconditional ToolDone clear regardless of tool identity.
 fn old_transition(event: &ServerEvent, state: &mut (bool, Option<String>)) {
     let observed = match event {
         ServerEvent::TurnEvent { event, .. } => event.as_ref(),
@@ -122,8 +120,6 @@ fn metadata_transition_equivalence_all_states_wrappers_and_event_pairs() {
         events.push(wrapped(event.clone()));
         events.push(wrapped(wrapped(event)));
     }
-    // Exhaust all processing/tool-presence combinations, including inconsistent
-    // states. Names include empty and nonempty values to catch accidental guards.
     for processing in [false, true] {
         for tool in [None, Some(String::new()), Some("prior-tool".to_owned())] {
             for first in &events {

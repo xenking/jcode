@@ -33,18 +33,15 @@ async fn anthropic_usage_follows_the_accounts_egress() {
         }
     };
 
-    // (a) The assigned account reads its meter through its proxy.
     let _ = fetch("team").await;
     assert!(
         proxy.saw(&format!("GET {url}/usage?")),
         "proxy saw {:?}",
         proxy.seen()
     );
-    // Both reads of the reset programs leave through the proxy.
     assert_eq!(proxy.seen().len(), 2, "proxy saw {:?}", proxy.seen());
     assert_eq!(upstream.count(), 2);
 
-    // (b) Another account reads it directly.
     let _ = fetch("solo").await;
     assert_eq!(proxy.seen().len(), 2);
     assert_eq!(upstream.count(), 4);

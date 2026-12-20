@@ -588,17 +588,12 @@ fn parse_openai_response_event_inner(
                 let first =
                     handle_openai_output_item(item, saw_text_delta, saw_thinking_delta, pending);
                 if is_message {
-                    // Follow the text (including late citation corrections) with
-                    // its phase without saving a second copy of the answer.
                     if let Some(phase) = phase {
                         pending.push_back(StreamEvent::ProviderNative {
                             provider: PROVIDER_NATIVE_OPENAI.into(),
                             item: serde_json::json!({"type":OPENAI_MESSAGE_PHASE, "phase":phase}),
                         });
                     }
-                    // output_item.done, not reasoning or response.completed, is
-                    // the actual assistant-message boundary. Preserve fallback
-                    // text before the marker and reset deduplication per message.
                     pending.push_back(StreamEvent::TextDone);
                     *saw_text_delta = false;
                 }
@@ -645,8 +640,6 @@ fn parse_openai_response_event_inner(
                 "OpenAI stream error event (type={}, body omitted)",
                 event.kind
             ));
-            // Decode uncommon error frames in full without allocating for
-            // arbitrary extra fields on every token or tool-argument delta.
             let (message, retry_after_secs) = match serde_json::from_str(data) {
                 Ok(frame) => extract_error_with_retry(&frame),
                 // The typed event may have skipped an invalid diagnostic
@@ -893,9 +886,6 @@ pub fn handle_openai_output_item(
                 });
             }
 
-            // Only replay the full summary when it was NOT already streamed
-            // live via `response.reasoning_summary_text.delta`; otherwise the
-            // thinking text renders twice (once streamed, once from item.done).
             if !*saw_thinking_delta {
                 for part in summary.into_iter().filter(|part| !part.is_empty()) {
                     pending.extend([

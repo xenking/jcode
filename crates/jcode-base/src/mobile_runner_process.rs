@@ -101,7 +101,6 @@ pub(super) async fn run(
             }
         }
     };
-    // No spawned reader tasks: cancellation drops both readers before reaping.
     if result.is_err()
         && let Err(error) = child.kill().await
     {

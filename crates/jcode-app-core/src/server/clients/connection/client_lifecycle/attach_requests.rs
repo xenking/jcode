@@ -316,11 +316,6 @@ impl ClientConnection {
                 {
                     return Ok(Outcome::Close);
                 }
-                // Follow the History payload with the current swarm plan: a
-                // session-changing History clears the client's plan snapshot
-                // (and the inline plan graph), so re-send it afterwards
-                // instead of leaving the graph blank until the next plan
-                // mutation broadcast.
                 send_swarm_plan_to_session(
                     &self.client_session_id,
                     &self.env.swarm_members,

@@ -7,8 +7,6 @@ impl RemoteConnection {
         self.next_request_id += 1;
         tokio::time::timeout(deadline, async {
             self.send_request(Request::Ping { id }).await?;
-            // Before Subscribe, only our Pong is valid. Bound the frame and
-            // preserve bytes buffered after its newline for the event reader.
             let mut frame = Vec::new();
             loop {
                 let available = self.reader.fill_buf().await?;

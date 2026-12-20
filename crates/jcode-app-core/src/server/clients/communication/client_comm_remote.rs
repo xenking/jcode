@@ -69,7 +69,6 @@ pub(in crate::server) async fn handle_comm_message(
     if let Some(link) = remote {
         let sent = send_remote(id, &link, &message, delivery, tldr, client_event_tx).await;
         if sent {
-            // Keep the swarm's own history of what this session sent.
             jcode_base::swarm_traffic::record(
                 &from_session,
                 &link.address.to_string(),
@@ -143,7 +142,6 @@ async fn send_remote(
     tldr: Option<String>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> bool {
-    // A DM wakes its recipient unless `delivery` says otherwise, as locally.
     let result = if delivery.is_some_and(|mode| mode != CommDeliveryMode::Wake) {
         Err(anyhow::anyhow!(
             "A message to {} always wakes its recipient. Omit delivery or use delivery=wake.",

@@ -33,7 +33,6 @@ fn test_improve_mode_persists_in_session_file() {
             improve_mode: Some(crate::session::SessionImproveMode::ImprovePlan),
             ..session.autonomy()
         });
-        // Untouched sessions are not persisted (783c979a0); give it a real turn.
         session.add_message(
             crate::message::Role::User,
             vec![crate::message::ContentBlock::Text {
@@ -298,7 +297,6 @@ fn remote_refactor_disconnected_enter_preserves_command_and_turn() {
                     .any(|m| m.content.to_lowercase().contains("starting refactor plan"))
             );
 
-            // Press Enter again on a healthy connection, without retyping.
             let mut online = crate::tui::backend::RemoteConnection::dummy();
             online.mark_history_loaded();
             let mut peer = tokio::io::BufReader::new(online.take_dummy_peer().unwrap());
@@ -431,7 +429,6 @@ fn test_plan_command_is_plan_only_and_presents_plan_card() {
     app.input = "/plan add a compact message mode".to_string();
     app.submit_input();
 
-    // /plan is a one-shot, not a resumable improve/refactor loop.
     assert_eq!(app.improve_mode, None);
     assert!(app.is_processing());
 
@@ -658,15 +655,12 @@ fn test_fix_resets_provider_session() {
 #[test]
 fn test_turn_error_restores_prompt_to_input() {
     let mut app = create_test_app();
-    // Simulate a submitted prompt that started a turn.
     app.last_submitted_input = Some("explain this bug".to_string());
     app.input.clear();
 
     app.handle_turn_error("Token refresh needed");
 
-    // The typed prompt should be restored to the input box so it is not lost.
     assert_eq!(app.input, "explain this bug");
-    // And the saved copy is consumed once restored.
     assert!(app.last_submitted_input.is_none());
 }
 
@@ -674,11 +668,9 @@ fn test_turn_error_restores_prompt_to_input() {
 fn test_turn_error_does_not_clobber_new_input() {
     let mut app = create_test_app();
     app.last_submitted_input = Some("old prompt".to_string());
-    // User already started typing a new prompt.
     app.input = "new prompt".to_string();
 
     app.handle_turn_error("Token refresh needed");
 
-    // We must not overwrite text the user already started.
     assert_eq!(app.input, "new prompt");
 }

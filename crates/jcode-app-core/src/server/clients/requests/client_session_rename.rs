@@ -187,8 +187,6 @@ pub(super) async fn rename_swarm_member_session(
                 .and_then(|member| member.swarm_id.clone());
         }
 
-        // Keep the spawn tree intact across the rename: children that reported
-        // back to the old session id must follow it.
         for member in members.values_mut() {
             if member.report_back_to_session_id.as_deref() == Some(old_session_id) {
                 member.report_back_to_session_id = Some(new_session_id.to_string());
@@ -213,8 +211,6 @@ pub(super) async fn rename_swarm_member_session(
             swarms.remove(old_swarm_id);
         }
     }
-    // The resumed session belongs to exactly one swarm. Drop it from every
-    // other swarm index entry so no persisted swarm keeps reporting it.
     swarms.retain(|swarm_id, session_ids| {
         if rename.new_swarm_id.as_deref() != Some(swarm_id.as_str()) {
             session_ids.remove(new_session_id);

@@ -45,7 +45,6 @@ fn multi_client_shared_encoding_cost_probe() {
                         } else {
                             for (index, buffer) in buffers.iter_mut().enumerate() {
                                 if index + 1 == recipients {
-                                    // Production moves the original to the final recipient.
                                     encode_event_into(black_box(&event), buffer);
                                 } else {
                                     let owned = black_box(&event).clone();
@@ -132,7 +131,6 @@ fn todos_request_and_snapshot_roundtrip() {
     let request: Request = serde_json::from_str(r#"{"type":"get_todos","id":41}"#).unwrap();
     assert!(matches!(request, Request::GetTodos { id: 41 }));
     assert_eq!(request.id(), 41);
-    // A todo snapshot needs an attached session, unlike one-shot control requests.
     assert!(!request.is_lightweight_control_request());
     let payload = serde_json::json!({"todos": [], "plan": {}, "goals": []}).to_string();
     let event = ServerEvent::Todos {
@@ -265,7 +263,6 @@ fn client_focus_report_roundtrip() {
         }
     ));
     assert_eq!(request.id(), 7);
-    // It belongs to an attached connection, so it is not a one-shot control.
     assert!(!request.is_lightweight_control_request());
     let encoded = serde_json::to_value(Request::ClientFocus {
         id: 8,

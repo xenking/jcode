@@ -329,7 +329,6 @@ fn side_panel_mermaid_probe_reports_full_utilization_for_nearly_matching_diagram
 
 #[test]
 fn side_panel_mermaid_probe_reports_viewport_fill_for_underutilized_fit() {
-    // Serialized: see side_panel_mermaid_probe_reports_full_utilization_for_nearly_matching_diagram.
     let probe = with_serialized_mermaid_state(|| {
         debug_probe_side_panel_mermaid(
             "flowchart TD\n    A[Start] --> B[Get Idea]\n    B --> C[Research Topic]\n    B --> D[Talk to Team]\n    B --> E[Look at Examples]\n    C --> F[Pick Best Option]\n    D --> F\n    E --> F\n    F --> G[Create Plan]\n    G --> H[Gather Tools]\n    G --> I[Set Timeline]\n    H --> J[Start Work]\n    I --> J\n    J --> K[Build First Draft]\n    J --> L[Test Progress]\n    K --> M[Review Results]\n    L --> M\n    M --> N{Good Enough?}\n    N -->|Yes| O[Finalize]\n    N -->|No| P[Make Changes]\n    P --> Q[Improve Draft]\n    Q --> R[Test Again]\n    R --> M\n    O --> S[Finish]\n",
@@ -783,9 +782,6 @@ fn render_side_panel_markdown_live_syncs_file_content() {
 #[test]
 fn render_side_panel_height_change_reuses_markdown_render_cache() {
     clear_side_panel_render_caches();
-    // Use the thread-local render counter: the process-global
-    // debug_stats().total_renders races markdown renders on other test
-    // threads, making "no extra render" assertions order-dependent.
     let before = markdown::thread_render_count();
     let page = crate::side_panel::SidePanelPage {
         id: "height_cache_demo".to_string(),
@@ -866,7 +862,6 @@ fn render_side_panel_content_change_with_same_revision_invalidates_cache() {
 #[test]
 fn prewarm_focused_side_panel_reuses_markdown_cache_on_first_draw() {
     clear_side_panel_render_caches();
-    // Thread-local counter: see render_side_panel_height_change test.
     let before = markdown::thread_render_count();
     let snapshot = crate::side_panel::SidePanelSnapshot {
         focus_revision: 0,

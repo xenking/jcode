@@ -128,7 +128,6 @@ fn copy_image_wl(png: &[u8]) -> bool {
         && stdin.write_all(png).is_ok()
     {
         drop(child.stdin.take());
-        // wl-copy forks a server and exits; treat a clean spawn+write as success.
         return child.wait().map(|s| s.success()).unwrap_or(true);
     }
     false

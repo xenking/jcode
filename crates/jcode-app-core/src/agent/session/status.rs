@@ -24,7 +24,6 @@ fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -
                 .iter()
                 .filter_map(|block| match block {
                     ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    // Never include tool activity, private reasoning, or results.
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -316,8 +315,6 @@ impl Agent {
     }
 
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
-        // This is only for newly created sessions. Saved route/account pins
-        // remain untouched and must pass the inference capability guard.
         if self.provider.name() == "serverless" {
             return Some("serverless".to_string());
         }

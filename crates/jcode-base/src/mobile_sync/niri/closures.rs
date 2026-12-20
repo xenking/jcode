@@ -50,8 +50,6 @@ impl Tracker {
             if clients.iter().any(|(_, current)| current == id) {
                 return false;
             }
-            // An in-place switch keeps the client alive. Do not infer one
-            // later if the old client disappeared and its PID was reused.
             if watch.missing_since.is_none() {
                 watch.sole_client = watch
                     .sole_client
@@ -60,7 +58,6 @@ impl Tracker {
             let missing = watch.missing_since.get_or_insert(now);
             let (since, limit) = match &watch.confirmed {
                 Some(claim) => (claim.at, RETRY),
-                // Allow the server's 30s idle reconnect grace and a late save.
                 None => (watch.seen, SETTLE),
             };
             *missing <= now && (now - since).to_std().is_ok_and(|age| age <= limit)
@@ -81,8 +78,6 @@ impl Tracker {
                 },
             );
         }
-        // Require two separate successful scans without the client. Never
-        // scan old closures or read session files on steady-state refreshes.
         let due: Vec<_> = self
             .0
             .iter()
@@ -127,7 +122,7 @@ impl Tracker {
                 Ok(None) => {
                     self.0.remove(&id);
                 }
-                Err(_) => {} // Incomplete evidence. Try again on a later scan.
+                Err(_) => {}
             }
         }
     }
@@ -158,11 +153,9 @@ impl Watch {
         {
             return Ok(None);
         }
-        ensure!(!active); // May still be in disconnect grace.
+        ensure!(!active);
         let path = session::session_path(id)?;
         let at = if let Some(claim) = &self.confirmed {
-            // A reattach clears the EOF marker even if it never writes a
-            // transcript. Never re-stamp a retry or reuse a changed snapshot.
             if claim.transport != transport
                 || SessionFingerprint::read(&path).as_ref() != Some(&claim.version)
             {
@@ -180,8 +173,6 @@ impl Watch {
             if saved.status != SessionStatus::Closed {
                 return Ok(None);
             }
-            // EOF may precede a final live heartbeat during disconnect grace.
-            // Use the first confirmed close, not EOF or transcript activity.
             self.confirmed = Some(Confirmation {
                 at: now,
                 version,

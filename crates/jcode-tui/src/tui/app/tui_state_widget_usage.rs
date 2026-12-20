@@ -279,8 +279,6 @@ impl App {
                     ));
                 }
 
-                // The selected route is session-bound, unlike the global
-                // active account. Never borrow another login's quota headroom.
                 let openai_usage = self
                     .openai_widget_account_email()
                     .map(|email| crate::usage::get_openai_usage_for_email_sync(&email))

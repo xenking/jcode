@@ -338,9 +338,6 @@ fn apply_startup_hints(app: &mut tui::App, hints: setup_hints::StartupHints) {
         app.set_status_notice(status_notice);
     }
     if let Some((title, message)) = hints.display_message {
-        // Stash the card so it survives the remote History bootstrap, which
-        // clears the transcript for a brand-new session and would otherwise make
-        // the hint flash for a moment and then disappear on the idle screen.
         app.set_pending_startup_notice(title, message);
     }
     if let Some(message) = hints.auto_send_message {
@@ -578,9 +575,6 @@ pub async fn run_replay_command(
     Ok(())
 }
 
-// Session-launching helpers live in the core `session_launch` module so that
-// lower layers (server, restart_snapshot, tool) can relaunch sessions without
-// depending on `cli`. Re-exported here for the CLI's own callers.
 pub use crate::session_launch::{
     spawn_resume_in_new_terminal, spawn_resume_in_new_terminal_with_provider,
     spawn_selfdev_in_new_terminal, spawn_selfdev_in_new_terminal_with_provider,

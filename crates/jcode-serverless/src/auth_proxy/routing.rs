@@ -95,8 +95,6 @@ impl TenantSecretVault {
         let locks = self.tenant_locks(tenant.as_key());
         let _write = locks.snapshot.write().await;
         let count = self.publish_import(tenant, request)?;
-        // The exclusive guard excludes both running and queued slot readers.
-        // Don't retain arbitrary slot names from old uploads indefinitely.
         locks
             .slots
             .lock()
@@ -137,8 +135,6 @@ impl TenantSecretVault {
                 hex::encode(Sha256::digest(credentials[slot].as_bytes())),
                 incoming.refresh_fingerprint(),
             );
-            // Read every source from the unchanged snapshot, even on a swap.
-            // A new login replaces the old one even if only one token changed.
             let previous = stored
                 .routing
                 .get(&tenant)
@@ -195,8 +191,6 @@ impl TenantSecretVault {
     pub fn routing_snapshot(&self, tenant: &str) -> serde_json::Value {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         let routing = state.routing.get(tenant);
-        // Derive membership under the same read lock as the revision. Never
-        // include token values, fingerprints, expiry or another tenant's slots.
         let oauth_slots: Vec<_> = routing
             .into_iter()
             .flat_map(|manifest| &manifest.routes)
@@ -210,7 +204,6 @@ impl TenantSecretVault {
         serde_json::json!({
             "routing": routing,
             "routing_revision": state.revisions.get(tenant).copied().unwrap_or(0),
-            // Authenticated proxy response, never a flag supplied by a client.
             "oauth_reorder_v1": true,
             "oauth_slots_v1": oauth_slots,
         })

@@ -75,7 +75,6 @@ pub async fn run_provider_doctor_command(
 
     emit_report(&report, emit_json);
 
-    // Non-zero exit when the chosen tier did not fully pass, so scripts/CI can gate on it.
     if report.tier_passed {
         Ok(())
     } else {
@@ -109,9 +108,9 @@ fn status_symbol(status: LiveVerificationStageStatus) -> &'static str {
 
 fn status_color(status: LiveVerificationStageStatus) -> &'static str {
     match status {
-        LiveVerificationStageStatus::Passed => "32", // green
-        LiveVerificationStageStatus::Failed | LiveVerificationStageStatus::Blocked => "31", // red
-        LiveVerificationStageStatus::Skipped => "90", // dim
+        LiveVerificationStageStatus::Passed => "32",
+        LiveVerificationStageStatus::Failed | LiveVerificationStageStatus::Blocked => "31",
+        LiveVerificationStageStatus::Skipped => "90",
         LiveVerificationStageStatus::NotRun => "90",
     }
 }

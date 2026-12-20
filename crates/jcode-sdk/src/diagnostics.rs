@@ -81,9 +81,6 @@ pub fn describe_disconnect(
         )
     } else if stream_closed {
         match socket_state {
-            // The socket answers but our stream is gone: the bridge we were
-            // talking to is not the one on the pathname any more, which is
-            // what a second bridge taking the socket looks like from here.
             SocketState::Listening => format!(
                 "the harness API bridge dropped our connection while {} \
                  (its socket {} still accepts, so a replacement bridge most \

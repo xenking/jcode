@@ -791,8 +791,6 @@ impl App {
 
         let diagram_mode = cfg.diagram_mode.unwrap_or(self.diagram.view().mode);
         let expectations = ScrollTestExpectations {
-            // Diagrams flow inline (via the inline-image fit pipeline) in every
-            // mode; Pinned additionally mirrors them into the side pane.
             expect_inline: cfg.expect_inline.unwrap_or(true),
             expect_pane: cfg
                 .expect_pane
@@ -874,13 +872,11 @@ impl App {
             }
         };
 
-        // Baseline render (bottom) for metrics
         self.follow_chat_bottom();
         if let Err(e) = terminal.draw(|f| crate::tui::ui::draw(f, self)) {
             errors.push(format!("baseline draw error: {}", e));
         }
 
-        // Derive scroll positions using the latest frame
         let baseline_frame = crate::tui::visual_debug::latest_frame();
         let (visible_height, total_lines, image_regions) = if let Some(frame) = baseline_frame {
             let visible_height = frame
@@ -1205,7 +1201,6 @@ impl App {
             }
         };
 
-        // Establish total content height from a baseline (bottom) render.
         self.follow_chat_bottom();
         let mut errors: Vec<String> = Vec::new();
         if let Err(e) = terminal.draw(|f| crate::tui::ui::draw(f, self)) {
@@ -1224,8 +1219,6 @@ impl App {
         };
         let max_scroll = total_lines.saturating_sub(visible_height);
 
-        // Walk from top to bottom one (or `step`) content lines at a time, recording
-        // the widget placements at each scroll position.
         let mut frames: Vec<Vec<PlacedRect>> = Vec::new();
         // Absolute transcript line shown on the first visible row of each frame, so
         // the analyzer can subtract the scroll-ride and report content-relative

@@ -497,7 +497,6 @@ class LoginPTY:
         self.wait(f"No logins are configured on {host}. Import a local login first?")
         self.pump(0.2)
         mark = len(self.output)
-        # Enter alone exercises default No. Yes opens a chooser, not a transfer.
         os.write(self.master, b"yes\r" if accept else b"\r")
         self.repaint()
         self.wait(f"Login on {host}:", mark)
@@ -527,7 +526,7 @@ class LoginPTY:
             self.repaint()
             for label in labels:
                 self.wait(label, mark)
-            os.write(self.master, b"\x1b")  # Clear nonempty filter, keep picker open.
+            os.write(self.master, b"\x1b")
             self.pump(0.2)
 
     def private_url(self, call, since=0):

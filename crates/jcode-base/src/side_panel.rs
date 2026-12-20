@@ -505,7 +505,6 @@ fn read_page_content(path: &Path, format: SidePanelPageFormat) -> Result<(String
                 "PDF exceeds 20 MiB limit: {}",
                 path.display()
             );
-            // Bound the actual read too, in case the source grows after metadata.
             let mut bytes = Vec::new();
             file.take(MAX_PDF_BYTES + 1)
                 .read_to_end(&mut bytes)

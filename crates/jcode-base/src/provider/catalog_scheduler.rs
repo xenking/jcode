@@ -35,8 +35,6 @@ const INITIAL_SWEEP_DELAY: Duration = Duration::from_secs(10);
 
 static SCHEDULER_STARTED: OnceLock<()> = OnceLock::new();
 
-// ModelsUpdated is debounced and can arrive before the last refresh finishes.
-// Settlement is independent of whether the catalog changed or the fetch failed.
 static AUTH_SETTLED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Subscribe before checking the participating providers' pending counters.
@@ -108,7 +106,6 @@ pub(crate) fn profile_catalog_cache_needs_refresh(
     let resolved = crate::provider_catalog::resolve_openai_compatible_profile(profile);
     match super::cached_live_models_for_openai_compatible_profile(&resolved) {
         Some((_, cache_is_stale)) => cache_is_stale,
-        // Missing or endpoint-mismatched cache: nothing usable to serve.
         None => true,
     }
 }
@@ -172,7 +169,6 @@ mod tests {
         });
         drop(first);
         assert_eq!(count.load(Ordering::Acquire), 1);
-        // A failed or cancelled refresh need not publish ModelsUpdated.
         let a = auth_refresh_settled();
         let b = auth_refresh_settled();
         task.abort();
@@ -185,7 +181,6 @@ mod tests {
 
     #[test]
     fn ensure_started_is_a_noop_without_a_runtime() {
-        // Must not panic when called from a synchronous context.
         ensure_started();
         assert!(SCHEDULER_STARTED.get().is_none());
     }

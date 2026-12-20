@@ -13,7 +13,6 @@
 //! This keeps the daemon untouched while the API surface stabilizes. Once
 //! proven, the same translation can move in-process behind a `hello` sniff on
 //! the main socket.
-// Tests hold the std env/home serialization lock across awaits on purpose.
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 /// Diagnostics to stderr that can never panic. The bridge also runs inside the
@@ -151,8 +150,6 @@ impl TaskWatch {
 
 async fn daemon_draft_models(socket: &std::path::Path) -> ApiEvent {
     let query = async {
-        // A first-frame lightweight command closes its daemon stream after the
-        // reply. Give it its own connection, never the client's session stream.
         let mut stream = Stream::connect(socket).await?;
         write_json_line(
             &mut stream,
@@ -341,7 +338,6 @@ pub async fn run_bridge(api_socket: PathBuf, legacy_socket: PathBuf) -> Result<(
             }
         }
     }
-    // Withdraw discovery before draining, without interrupting existing streams.
     drop(listener);
     #[cfg(unix)]
     {
@@ -580,7 +576,6 @@ where
         return Ok(());
     }
     let hello_at = std::time::Instant::now();
-    // Do not claim a usable connection before the native daemon is reachable.
     let mut legacy = Stream::connect(&legacy_socket)
         .await
         .with_context(|| format!("connect legacy socket {}", legacy_socket.display()))?;
@@ -685,8 +680,6 @@ where
     state.client_name = daemon_client_name(&hello);
     state.require_live = mode == BridgeMode::LiveHandoff;
 
-    // 3. Pump both directions in one select loop so translation state stays
-    //    single-threaded.
     let mut api_frame = Vec::new();
     let mut legacy_frame = Vec::new();
     let mut task_watch: Option<TaskWatch> = None;
@@ -703,8 +696,6 @@ where
             n = read_frame_bytes(&mut reader, &mut api_frame) => {
                 let n = match n {
                     Ok(n) => n,
-                    // An oversized frame is unrecoverable: the stream is now
-                    // mid-frame with no way to resynchronise. Report and close.
                     Err(error) => {
                         let frame = ServerFrame::event(ApiEvent::Error {
                             code: ErrorCode::InvalidRequest,
@@ -734,8 +725,6 @@ where
                 let request: Value = match parsed {
                     Ok(value) => value,
                     Err(error) => {
-                        // No `reply_to`: the id lived in the frame that failed
-                        // to parse, so there is nothing to correlate against.
                         let frame = ServerFrame::event(ApiEvent::Error {
                             code: ErrorCode::InvalidRequest,
                             message: error.to_string(),
@@ -766,8 +755,6 @@ where
                         }
                     }
                 }
-                // Older TUI daemons ignore require_live. Probe the exact socket
-                // with a fresh control connection, never cached or persisted sessions.
                 if state.require_live && !live_attach_supported && request["req"] == "attach_session" {
                     let target = request["session_id"].as_str().unwrap_or("");
                     let presence = DaemonControl::default().user_connections(&legacy_socket).await;
@@ -862,8 +849,6 @@ where
                     write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
                     continue;
                 }
-                // Never wait on a task poll here: it is driven by this same
-                // select loop. Use the last presence snapshot until it finishes.
                 if request["req"] == "list_sessions" && daemon.user_connections()
                     && let Ok(mut control) = control.try_lock()
                 {
@@ -1011,11 +996,6 @@ where
                         continue;
                     }
                 };
-                // Only a few replies read persisted session files. Streaming
-                // deltas are pure translation, and routing each one through
-                // block_in_place handed the worker core to a fresh blocking
-                // thread per event: a busy session grew the bridge to 69 idle
-                // threads, each pinning its own allocator arena.
                 let translate_started = std::time::Instant::now();
                 let frames = if translate::legacy_event_may_block(&event) {
                     tokio::task::block_in_place(|| state.legacy_event_to_api(&event))
@@ -1070,8 +1050,6 @@ where
     writer.write_all(line.as_bytes()).await?;
     writer.flush().await?;
     if let Some(reply_to) = frame.reply_to {
-        // Avoid a second serialization of large replies just for the name.
-        // Missing event names remain empty timing labels, not request failures.
         let event = line
             .split_once("\"ev\":\"")
             .and_then(|(_, rest)| rest.split('"').next())
@@ -1362,7 +1340,6 @@ mod socket_permission_tests {
             let _ = super::run_bridge(bridge_socket, legacy_socket).await;
         });
 
-        // Wait for the bind, which happens before the accept loop.
         let mut mode = None;
         for _ in 0..100 {
             if let Ok(meta) = std::fs::metadata(&api_socket) {

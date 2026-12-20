@@ -27,7 +27,6 @@ fn active_assignment_conflict_detects_only_assigned_and_fresh_items() {
         ..Default::default()
     };
 
-    // Unassigned -> allow, regardless of progress freshness.
     assert!(
         super::active_assignment_conflict(
             "queued",
@@ -40,7 +39,6 @@ fn active_assignment_conflict_detects_only_assigned_and_fresh_items() {
         "unassigned items are always assignable"
     );
 
-    // Assigned + fresh heartbeat -> reject, naming the assignee and age.
     let conflict = super::active_assignment_conflict(
         "running",
         Some("snail"),
@@ -60,7 +58,6 @@ fn active_assignment_conflict_detects_only_assigned_and_fresh_items() {
         "error must name the task, assignee, activity age, and takeover path: {message}"
     );
 
-    // Assigned + queued (dispatch pending) also counts as actively worked.
     assert!(
         super::active_assignment_conflict(
             "queued",
@@ -86,8 +83,6 @@ fn active_assignment_conflict_detects_only_assigned_and_fresh_items() {
         "stale assignments stay reassignable"
     );
 
-    // Assigned with no progress record or no timestamps -> allow (treated
-    // stale, mirroring refresh_swarm_task_staleness).
     assert!(
         super::active_assignment_conflict("running", Some("snail"), None, now, window).is_none()
     );
@@ -102,7 +97,6 @@ fn active_assignment_conflict_detects_only_assigned_and_fresh_items() {
         .is_none()
     );
 
-    // started_at / assigned_at count as activity when no heartbeat landed yet.
     let just_assigned = crate::server::SwarmTaskProgress {
         assigned_session_id: Some("snail".to_string()),
         assigned_at_unix_ms: Some(now - 5_000),
@@ -120,7 +114,6 @@ fn active_assignment_conflict_detects_only_assigned_and_fresh_items() {
         "an assignment made moments ago is active even before its first heartbeat"
     );
 
-    // running_stale and terminal statuses -> allow (existing recovery paths).
     for status in [
         "running_stale",
         "failed",
@@ -397,7 +390,6 @@ async fn task_control_reassign_tells_displaced_worker_to_stand_down() {
                 ..Default::default()
             },
         );
-    // Capture the displaced worker's server-event stream to observe the DM.
     let (holder_tx, mut holder_rx) = mpsc::unbounded_channel();
     swarm_members
         .write()
@@ -471,7 +463,6 @@ async fn task_control_reassign_tells_displaced_worker_to_stand_down() {
         assert_eq!(item.assigned_to.as_deref(), Some(intruder));
     }
 
-    // The displaced worker's soft-interrupt queue carries the stand-down order.
     let stand_down = {
         let queues = soft_interrupt_queues.read().await;
         queues.get(holder).and_then(|queue| {
@@ -493,7 +484,6 @@ async fn task_control_reassign_tells_displaced_worker_to_stand_down() {
         "stand-down order must tell the worker to stop: {stand_down}"
     );
 
-    // And the DM notification reaches its event stream.
     let mut saw_dm = false;
     while let Ok(event) = holder_rx.try_recv() {
         if let ServerEvent::Notification { message, .. } = event

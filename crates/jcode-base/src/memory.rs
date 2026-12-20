@@ -265,7 +265,6 @@ impl MemoryManager {
     }
 
     fn project_memory_path(&self) -> Result<Option<PathBuf>> {
-        // In test mode, use test directory
         if self.test_mode {
             let test_dir = storage::jcode_dir()?.join("memory").join("test");
             std::fs::create_dir_all(&test_dir)?;
@@ -499,7 +498,6 @@ impl MemoryManager {
         threshold: f32,
         limit: usize,
     ) -> Result<Vec<(MemoryEntry, f32)>> {
-        // Generate embedding for query text
         let query_embedding = match crate::embedding_backend::embed_query_active(text) {
             Ok((emb, _model)) => emb,
             Err(e) => {
@@ -632,10 +630,8 @@ impl MemoryManager {
         dense.sort_by(|a, b| b.1.total_cmp(&a.1));
         dense.truncate(pool);
 
-        // Sparse (BM25) ranking over memory search text.
         let sparse = bm25_rank(&entries, query_text, pool);
 
-        // RRF fusion.
         const RRF_K: f32 = 60.0;
         let mut fused: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
         for (rank, (idx, _)) in dense.iter().enumerate() {
@@ -823,7 +819,6 @@ impl MemoryManager {
         let mut generated = 0;
         let mut failed = 0;
 
-        // Process project memories
         if let Ok(mut graph) = self.load_project_graph() {
             let mut changed = false;
             for entry in graph.memories.values_mut() {
@@ -841,7 +836,6 @@ impl MemoryManager {
             }
         }
 
-        // Process global memories
         if let Ok(mut graph) = self.load_global_graph() {
             let mut changed = false;
             for entry in graph.memories.values_mut() {
@@ -929,7 +923,6 @@ impl MemoryManager {
     }
 
     pub fn forget(&self, id: &str) -> Result<bool> {
-        // Try graph-based removal first (new format)
         let mut project_graph = self.load_project_graph()?;
         if project_graph.remove_memory(id).is_some() {
             self.save_project_graph(&project_graph)?;
@@ -944,8 +937,6 @@ impl MemoryManager {
 
         Ok(false)
     }
-
-    // === Sidecar Integration ===
 
     /// The sidecar call and the store, without the checkpoint of `extraction.rs`.
     async fn extract_from_transcript_unchecked(
@@ -1029,8 +1020,6 @@ impl MemoryManager {
                 match decision {
                     Ok(Ok(crate::memory_jev::WriteDecision::Skip)) => continue,
                     Ok(Ok(crate::memory_jev::WriteDecision::Duplicate(index))) => {
-                        // Re-read before reinforcing, so a removed or edited entry
-                        // is not resurrected from the snapshot sent to Decisions.
                         let mut graph = self.load_project_graph()?;
                         let existing = &candidates[index];
                         if let Some(current) = graph.get_memory_mut(&existing.id)
@@ -1052,7 +1041,6 @@ impl MemoryManager {
                     }
                 }
             }
-            // Store in project scope by default
             let id = self.remember_project(entry)?;
             ids.push(id);
         }
@@ -1096,8 +1084,6 @@ impl MemoryManager {
 
         Ok(matches)
     }
-
-    // === Async Memory Checking ===
 
     /// Spawn a background task to check memory relevance for a specific session.
     /// Results are stored in PENDING_MEMORY keyed by session_id and can be retrieved
@@ -1288,7 +1274,6 @@ impl MemoryManager {
         }
 
         if path.exists() {
-            // Try loading as MemoryGraph first
             if let Ok(graph) = storage::read_json::<MemoryGraph>(&path)
                 && graph.graph_version == GRAPH_VERSION
             {
@@ -1310,7 +1295,6 @@ impl MemoryManager {
             let mut graph = MemoryGraph::from_legacy_store(store);
             let _ = self.import_legacy_notes_into_graph(&mut graph)?;
 
-            // Save migrated format (create backup first)
             let backup_path = path.with_extension("json.bak");
             if !backup_path.exists() {
                 let _ = std::fs::copy(&path, &backup_path);
@@ -1350,7 +1334,6 @@ impl MemoryManager {
         }
 
         if path.exists() {
-            // Try loading as MemoryGraph first
             if let Ok(graph) = storage::read_json::<MemoryGraph>(&path)
                 && graph.graph_version == GRAPH_VERSION
             {
@@ -1368,7 +1351,6 @@ impl MemoryManager {
             let store: MemoryStore = storage::read_json(&path)?;
             let graph = MemoryGraph::from_legacy_store(store);
 
-            // Save migrated format (create backup first)
             let backup_path = path.with_extension("json.bak");
             if !backup_path.exists() {
                 let _ = std::fs::copy(&path, &backup_path);
@@ -1415,14 +1397,12 @@ impl MemoryManager {
 
     /// Add a tag to a memory
     pub fn tag_memory(&self, memory_id: &str, tag: &str) -> Result<()> {
-        // Try project first
         let mut graph = self.load_project_graph()?;
         if graph.memories.contains_key(memory_id) {
             graph.tag_memory(memory_id, tag);
             return self.save_project_graph(&graph);
         }
 
-        // Try global
         let mut graph = self.load_global_graph()?;
         if graph.memories.contains_key(memory_id) {
             graph.tag_memory(memory_id, tag);
@@ -1434,21 +1414,18 @@ impl MemoryManager {
 
     /// Link two memories with a RelatesTo edge
     pub fn link_memories(&self, from_id: &str, to_id: &str, weight: f32) -> Result<()> {
-        // Try project first
         let mut graph = self.load_project_graph()?;
         if graph.memories.contains_key(from_id) && graph.memories.contains_key(to_id) {
             graph.link_memories(from_id, to_id, weight);
             return self.save_project_graph(&graph);
         }
 
-        // Try global
         let mut graph = self.load_global_graph()?;
         if graph.memories.contains_key(from_id) && graph.memories.contains_key(to_id) {
             graph.link_memories(from_id, to_id, weight);
             return self.save_global_graph(&graph);
         }
 
-        // Cross-store links not supported for now
         Err(anyhow::anyhow!(
             "Both memories must be in the same store (project or global)"
         ))
@@ -1456,7 +1433,6 @@ impl MemoryManager {
 
     /// Get memories related to a given memory via graph traversal
     pub fn get_related(&self, memory_id: &str, depth: usize) -> Result<Vec<MemoryEntry>> {
-        // Find which store contains the memory
         let (mut graph, _is_project) = {
             let project_graph = self.load_project_graph()?;
             if project_graph.memories.contains_key(memory_id) {
@@ -1471,10 +1447,8 @@ impl MemoryManager {
             }
         };
 
-        // Use cascade retrieval to find related memories
         let results = graph.cascade_retrieve(&[memory_id.to_string()], &[1.0], depth, 20);
 
-        // Collect memory entries (excluding the seed)
         let entries: Vec<MemoryEntry> = results
             .into_iter()
             .filter(|(id, _)| id != memory_id)
@@ -1504,18 +1478,15 @@ impl MemoryManager {
         limit: usize,
         scope: MemoryScope,
     ) -> Result<Vec<(MemoryEntry, f32)>> {
-        // First, do basic embedding search
         let embedding_hits = self.find_similar_scoped(text, threshold, limit, scope)?;
 
         if embedding_hits.is_empty() {
             return Ok(Vec::new());
         }
 
-        // Get seed IDs and scores
         let seed_ids: Vec<String> = embedding_hits.iter().map(|(e, _)| e.id.clone()).collect();
         let seed_scores: Vec<f32> = embedding_hits.iter().map(|(_, s)| *s).collect();
 
-        // Load graphs and perform cascade retrieval
         let mut project_graph = if scope.includes_project() {
             Some(self.load_project_graph()?)
         } else {
@@ -1527,19 +1498,16 @@ impl MemoryManager {
             None
         };
 
-        // Cascade through project graph
         let project_cascade = project_graph
             .as_mut()
             .map(|graph| graph.cascade_retrieve(&seed_ids, &seed_scores, 2, limit * 2))
             .unwrap_or_default();
 
-        // Cascade through global graph
         let global_cascade = global_graph
             .as_mut()
             .map(|graph| graph.cascade_retrieve(&seed_ids, &seed_scores, 2, limit * 2))
             .unwrap_or_default();
 
-        // Merge results, keeping highest score for each memory
         let mut merged: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
 
         for (id, score) in embedding_hits.iter() {

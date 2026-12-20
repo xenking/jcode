@@ -222,8 +222,6 @@ fn running_dependencies(
             && status["session_id"].as_str() == Some(session_id)
             && status["status"].as_str() == Some("running")
         {
-            // Without an identifiable owner a historical running record is
-            // not proof that work still exists. Fail open like the CLI.
             let owner = if status["detached"].as_bool() == Some(true) {
                 status["pid"].as_u64()
             } else {
@@ -522,7 +520,6 @@ mod tests {
         let after = load_snapshot(&dir, "s");
         assert!(after.gate_observations.is_empty());
         assert!(!after.long_session_review_due);
-        // Idempotent.
         apply_effects(
             &dir,
             "s",

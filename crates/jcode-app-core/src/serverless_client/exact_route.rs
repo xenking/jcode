@@ -180,13 +180,11 @@ impl Selection {
             // A model-only change retains the current account policy as well
             // as its credential. Only an explicit route selection pins it.
             allow_account_failover: model_only && self.allow_account_failover,
-            // Even selecting the same model by name is an explicit pin.
             allow_model_fallback: false,
             reasoning_effort: None,
         };
         next.reasoning_effort = self.reasoning_effort.clone().filter(|effort| {
             let levels = next.available_efforts();
-            // Preserve ordinary effort on unknown aliases, never carry Astra mode across routes.
             levels.contains(&effort.as_str()) || (levels.is_empty() && effort != "persistent")
         });
         Ok(next)

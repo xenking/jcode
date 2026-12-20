@@ -499,8 +499,6 @@ fn remote_compaction_notice_follows_buffered_response() {
         app.display_messages[count - 2].content,
         "response before compaction"
     );
-    // The notice is now the transcript divider: automatic trigger, no method
-    // reported, pre-compaction size known and post size unknown.
     let divider = &app.display_messages[count - 1];
     assert_eq!(divider.role, "compaction");
     assert_eq!(

@@ -37,7 +37,6 @@ ssh-keygen -q -t ed25519 -N '' -f "$W/ssh/host_key"
 ssh-keygen -q -t ed25519 -N '' -f "$W/ssh/client_key"
 cp "$W/ssh/client_key.pub" "$W/ssh/authorized_keys"
 chmod 600 "$W/ssh/authorized_keys"
-# Avoid accepting an arbitrary host key, even for a localhost fixture.
 printf '[127.0.0.1]:%s %s\n' "$SSH_PORT" "$(cut -d ' ' -f 1,2 "$W/ssh/host_key.pub")" > "$W/ssh/known_hosts"
 cat > "$W/ssh/config" <<EOF
 Host cloud-git-fixture
@@ -115,7 +114,6 @@ wait_for() {
 }
 wait_for remote-only.txt
 wait_for local-only.txt
-# Assert both were visible in the same frame, rather than on alternating pages.
 grep -Fq remote-only.txt "$W/frame.txt" || fail 'remote state disappeared when local state appeared'
 grep -Fq 'Cloud VM:' "$W/frame.txt" || fail 'cloud source is not labeled'
 grep -Fq "$local_label" "$W/frame.txt" || fail 'local source is not labeled correctly'

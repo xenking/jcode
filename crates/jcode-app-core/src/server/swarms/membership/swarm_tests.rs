@@ -401,15 +401,12 @@ async fn benchmark_swarm_payload_fanout() {
         for optimized in [false, true] {
             let start = Instant::now();
             for _ in 0..100 {
-                // Both paths pay the same cost to supply an owned input.
                 let event = payload.clone();
                 let delivered = if optimized {
                     super::super::state::send_event_to_targets(&targets, event)
                 } else {
                     let mut delivered = 0;
                     for tx in &targets {
-                        // Previous broadcast cloned once per session, then
-                        // generic fanout cloned again into its single queue.
                         let session_event = event.clone();
                         delivered += usize::from(tx.send(session_event.clone()).is_ok());
                     }
@@ -495,8 +492,6 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     assert_eq!(live.connection_type.as_deref(), Some("sse"));
     assert_eq!(live.tool_intent.as_deref(), Some("Check telemetry"));
     let monitor = tokio::spawn(super::monitor_wait_status(members.clone(), swarms.clone()));
-    // Consume the initial timer snapshot, then require a usage transition
-    // to publish before the next one-second refresh.
     tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
         .unwrap()
@@ -652,7 +647,6 @@ fn idle_spawned_worker_reap_selects_only_finished_idle_spawned_agents() {
     reapable.status = "ready".to_string();
     reapable.last_status_change = old;
 
-    // Terminal-status spawned worker: reapable.
     let mut stopped = member_with_parent("stopped", Some("coord"));
     stopped.status = "completed".to_string();
     stopped.last_status_change = old;
@@ -662,16 +656,13 @@ fn idle_spawned_worker_reap_selects_only_finished_idle_spawned_agents() {
     user_owned.status = "ready".to_string();
     user_owned.last_status_change = old;
 
-    // Spawned but still running: not reaped.
     let mut running = member_with_parent("running", Some("coord"));
     running.status = "running".to_string();
     running.last_status_change = old;
 
-    // Spawned and finished, but recently: not reaped yet.
     let mut fresh = member_with_parent("fresh", Some("coord"));
     fresh.status = "ready".to_string();
 
-    // Spawned coordinator (sub-swarm manager): never reaped by role.
     let mut sub_coordinator = member_with_parent("sub-coord", Some("coord"));
     sub_coordinator.role = "coordinator".to_string();
     sub_coordinator.status = "ready".to_string();
@@ -699,9 +690,6 @@ fn idle_spawned_worker_reap_selects_only_finished_idle_spawned_agents() {
 
 #[test]
 fn idle_worker_reap_window_env_zero_disables() {
-    // Note: mutating the process env in tests is racy in general, but this
-    // env var is read on every call (not cached), and no other test touches
-    // it.
     jcode_env::set_var("JCODE_SWARM_IDLE_WORKER_REAP_SECS", "0");
     assert_eq!(swarm_idle_worker_reap_after(), None);
     jcode_env::set_var("JCODE_SWARM_IDLE_WORKER_REAP_SECS", "90");
@@ -729,7 +717,6 @@ fn status_broadcast_keeps_live_and_recently_terminal_members_only() {
     stale_terminal.last_status_change = Instant::now() - Duration::from_secs(901);
     assert!(!member_in_status_broadcast(&stale_terminal, retention));
 
-    // A stale *live* status is never filtered, no matter how old.
     let (mut old_live, _rx) = swarm_member("old-live", "agent", false);
     old_live.last_status_change = Instant::now() - Duration::from_secs(100_000);
     assert!(member_in_status_broadcast(&old_live, retention));
@@ -752,11 +739,9 @@ fn swarm_depth_and_ancestry_follow_report_back_chain() {
     assert_eq!(swarm_spawn_depth(&members, "c"), 3);
     assert_eq!(swarm_ancestors(&members, "c"), vec!["b", "a", "root"]);
 
-    // Ownership: an ancestor (or self) owns the subtree.
     assert!(swarm_is_self_or_ancestor(&members, "a", "c"));
     assert!(swarm_is_self_or_ancestor(&members, "root", "c"));
     assert!(swarm_is_self_or_ancestor(&members, "c", "c"));
-    // A sibling/descendant is not an ancestor.
     assert!(!swarm_is_self_or_ancestor(&members, "c", "a"));
     assert!(!swarm_is_self_or_ancestor(&members, "b", "a"));
 }
@@ -884,8 +869,6 @@ async fn swarm_plan_broadcast_versions_can_invert_on_one_member_channel() {
         VersionedPlan {
             items: vec![plan_item("t1", "task one")],
             version: 5,
-            // Empty participants: broadcast A takes the swarms_by_id
-            // fallback path, which is where we deterministically park it.
             participants: HashSet::new(),
             task_progress: HashMap::new(),
         },
@@ -897,8 +880,6 @@ async fn swarm_plan_broadcast_versions_can_invert_on_one_member_channel() {
         HashSet::from(["worker".to_string()]),
     )])));
 
-    // Hold a write guard on swarms_by_id so broadcast A parks after it
-    // has already snapshotted version 5 from swarm_plans.
     let gate = swarms_by_id.write().await;
 
     let a = tokio::spawn({
@@ -916,15 +897,10 @@ async fn swarm_plan_broadcast_versions_can_invert_on_one_member_channel() {
             .await;
         }
     });
-    // Current-thread test runtime: yielding runs A until it parks on the
-    // contended swarms_by_id.read().await, past its v5 snapshot.
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
 
-    // Mutator B: bump to v6 and register an explicit participant so B's
-    // broadcast skips the swarms_by_id fallback and is not blocked by
-    // the gate. This mirrors real mutators (write, release, broadcast).
     {
         let mut plans = swarm_plans.write().await;
         let vp = plans.get_mut("swarm-1").expect("plan");
@@ -940,8 +916,6 @@ async fn swarm_plan_broadcast_versions_can_invert_on_one_member_channel() {
     )
     .await;
 
-    // Release A: it resumes with its stale v5 snapshot and sends it
-    // after v6 on the same ordered channel.
     drop(gate);
     a.await.expect("broadcast task");
 
@@ -972,7 +946,6 @@ async fn swarm_status_immediate_broadcasts_preserve_snapshot_order() {
         HashSet::from(["worker".to_string()]),
     )])));
 
-    // Broadcast A must enqueue its snapshot before releasing the member lock.
     let a = tokio::spawn({
         let swarm_members = Arc::clone(&swarm_members);
         let swarms_by_id = Arc::clone(&swarms_by_id);
@@ -987,7 +960,6 @@ async fn swarm_status_immediate_broadcasts_preserve_snapshot_order() {
     // Let A run at the old race boundary before changing the member.
     tokio::task::yield_now().await;
 
-    // A concurrent mutation is serialized with snapshot publication.
     {
         let mut members = swarm_members.write().await;
         members.get_mut("worker").expect("worker member").status = "running".to_string();
@@ -1036,14 +1008,10 @@ async fn stale_participants_starve_live_members_of_plan_broadcasts() {
         VersionedPlan {
             items: vec![plan_item("t1", "task one")],
             version: 7,
-            // "ghost" is a participant restored from disk whose session
-            // no longer exists in this server process.
             participants: HashSet::from(["ghost".to_string()]),
             task_progress: HashMap::new(),
         },
     )])));
-    // Ghost member as produced by swarm_persistence restore: present in
-    // the member map but with a closed event channel.
     let (ghost, ghost_rx) = swarm_member("ghost", "agent", true);
     drop(ghost_rx);
     let (live, mut live_rx) = swarm_member("live", "agent", false);
@@ -1220,8 +1188,6 @@ async fn remove_session_reparents_children_to_live_grandparent() {
     )
     .await;
 
-    // Leaf follows the report-back chain up to its grandparent instead of
-    // dangling on the removed session.
     let members = swarm_members.read().await;
     assert_eq!(
         members
@@ -1249,8 +1215,6 @@ async fn remove_session_reparents_children_to_coordinator_when_no_grandparent() 
     )])));
     let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
 
-    // peer_root is itself a root (no parent), so its children have no
-    // grandparent to inherit; they should fall back to the coordinator.
     let (coord, _coord_rx) = swarm_member("coord", "coordinator", false);
     let (peer_root, _peer_rx) = swarm_member("peer_root", "agent", false);
     let (mut child, _child_rx) = swarm_member("child", "agent", true);
@@ -1352,7 +1316,6 @@ fn swarm_detail_preview_redacts_a_credential_at_the_start_of_a_request() {
     );
     assert!(!cut.contains("sk-ant-oat01"), "{cut}");
 
-    // Huge prompts are only scanned at the head, and ordinary text is unchanged.
     let big = format!("refactor the parser {}", "y ".repeat(200_000));
     assert!(super::truncate_detail(&big, 30).starts_with("refactor the parser"));
     assert_eq!(

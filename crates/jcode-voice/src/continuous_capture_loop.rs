@@ -21,14 +21,12 @@ pub(super) async fn run(
     let mut segmenter = Segmenter::default();
     let mut generation = epoch.load(Ordering::SeqCst);
     let mut resume_at = Instant::now();
-    // Randomize the process origin so IDs in persisted logs do not restart at 1.
     static NEXT_ID: std::sync::OnceLock<AtomicU64> = std::sync::OnceLock::new();
     let mut jobs: VecDeque<(
         tokio::task::JoinHandle<Result<Option<ClassifiedCaption>, VoiceError>>,
         Arc<AtomicBool>,
         u64,
     )> = VecDeque::new();
-    // Audio sink of the utterance currently streaming to Nari.
     let mut live: Option<(
         u64,
         tokio::sync::mpsc::UnboundedSender<Vec<i16>>,
@@ -77,7 +75,6 @@ pub(super) async fn run(
                     if next != generation {
                         generation = next; segmenter.reset_utterance(); live = None;
                         for (handle,token,_) in jobs.drain(..) { token.store(true,Ordering::SeqCst); handle.abort(); }
-                        // Drain stale capture buffers and allow loudspeaker decay after TTS.
                         resume_at = Instant::now() + Duration::from_millis(500);
                     }
                     if paused.load(Ordering::SeqCst) || suppressed.load(Ordering::SeqCst) || Instant::now() < resume_at {
@@ -96,7 +93,6 @@ pub(super) async fn run(
                         match seg {
                             Seg::Start(audio) => {
                                 live = None;
-                                // Bounded: drop speech rather than build an upload backlog.
                                 if jobs.len() >= 2 { continue; }
                                 let id = NEXT_ID.get_or_init(|| AtomicU64::new(rand::random())).fetch_add(1, Ordering::Relaxed);
                                 trace_turn(id, "speech_onset");
@@ -129,27 +125,20 @@ pub(super) async fn run(
                                         partial_tx.send_replace(text);
                                     });
                                     tokio::pin!(stream);
-                                    // Gate partials while audio streams. Once the final
-                                    // transcript lands, any in-flight partial gate is stale.
                                     let mut fired: Option<String> = None;
                                     let mut pending_final = PendingFinal(None);
                                     let text = loop {
                                         tokio::select! {
                                             biased;
-                                            // A provisional request is not a successful transcription.
-                                            // On failure the recovery event clears deferred replies.
                                             text = &mut stream => break text?,
                                             trigger = &mut early, if fired.is_none() => {
                                                 match trigger { Some(t) => { pending_final.0 = Some(id); fired = Some(t); }, None => break (&mut stream).await? }
-                                                // Loop again to await the final transcript.
                                             }
                                         }
                                     };
                                     trace_turn(id, "transcription_finished");
                                     if let Some(trigger) = fired {
                                         pending_final.0 = None;
-                                        // Always close a provisional request, even when
-                                        // nothing was added, so Jarvis knows to answer.
                                         let nonempty_final = !text.trim().is_empty();
                                         let full = if text.trim().is_empty() { trigger } else { text };
                                         let mut output = events.lock().unwrap_or_else(|e|e.into_inner());
@@ -212,7 +201,6 @@ pub(super) async fn run(
                         break Ok(());
                     }
                     if Instant::now().duration_since(last_audio) > Duration::from_secs(5) { break Err(VoiceError::CaptureFailed); }
-                    // Warm spare: connected but idle, it carries no audio until speech onset.
                     if config.warm_nari && live.is_none() && jobs.is_empty() {
                         // A spare that failed authentication must not be replaced forever
                         // while the microphone is idle. Observe its typed failure on expiry.
@@ -287,7 +275,6 @@ pub(super) async fn run(
             .await
             .map_err(|_| VoiceError::CaptureFailed)?;
         capturing.store(false, Ordering::SeqCst);
-        // Closing the sink commits whatever was said before the device restart.
         live = None;
         if result.is_err() || capture.is_err() {
             warm = None;
@@ -313,7 +300,6 @@ pub(super) async fn run(
             }
             capture?;
         }
-        // Do not join partial speech across a device restart, but keep the learned noise floor.
         segmenter.reset_utterance();
     }
 }

@@ -188,7 +188,6 @@ fn saved_login_is_private_labelled_and_feeds_the_token_resolver() {
     assert_eq!(mode & 0o777, 0o600);
     assert!(!format!("{login:?}").contains("refresh-secret"));
 
-    // A second login with no name logs in to the same account again.
     assert_eq!(
         save_login(None, &tokens, None).unwrap().label,
         "cursor-otter"

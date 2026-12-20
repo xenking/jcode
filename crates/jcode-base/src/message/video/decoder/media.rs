@@ -114,8 +114,6 @@ impl FramePlan {
         count: usize,
         remaining: &mut usize,
     ) -> Result<Vec<(f64, String)>> {
-        // Select the first *real* frame per requested time bucket. In contrast
-        // to the fps filter this neither duplicates frames nor rewrites PTS.
         let bucket = |t| format!("floor(({t}-{start:.9}+0.0000005)*{:.12})", self.fps);
         let filter = format!(
             "settb=AVTB,trim=start={start:.6}:end={end:.6},select='isnan(prev_selected_t)+gt({},{})',{}",

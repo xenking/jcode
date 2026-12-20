@@ -18,7 +18,6 @@ fn remote_redraw_deadline(
     now: Instant,
 ) -> Option<tokio::time::Instant> {
     if app.restart_local_requested.is_some() {
-        // This is the last frame before exec, not a coalescible idle update.
         return None;
     }
     const UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -27,7 +26,6 @@ fn remote_redraw_deadline(
             .then_some(last_unfocused_draw)
             .flatten()
             .map(|at| at + UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL);
-    // Coalesce event bursts, including the attach, but never delay typing.
     let coalesce_until = (!input_redraw && !app.force_full_redraw && !app.force_full_repaint)
         .then_some(last_full_frame_at)
         .flatten()
@@ -95,11 +93,6 @@ impl App {
                     first_frame_reported = true;
                     report_reload_interaction_gap();
                 }
-                // Close the startup-profile gap: `pre_run_remote` is the last
-                // pre-loop mark, so the first completed paint here is the real
-                // process-to-first-frame point. Logged once via a static guard so
-                // the end-to-end launch cost (including the ~5ms first draw) is
-                // visible in the startup profile without re-marking every frame.
                 {
                     use std::sync::atomic::{AtomicBool, Ordering};
                     static FIRST_FRAME_MARKED: AtomicBool = AtomicBool::new(false);
@@ -146,8 +139,6 @@ impl App {
             status_spinner_renderer.invalidate();
             needs_redraw = true;
             self.queued_prompt_edit_supported = false;
-            // The Pong lists what this server supports. Until it arrives no
-            // focus is reported, which the server treats as focused.
             if let Err(error) = remote_conn.request_capabilities().await {
                 crate::logging::warn(&format!("Cannot request remote capabilities: {error}"));
             }
@@ -160,20 +151,11 @@ impl App {
             let mut input_redraw = true;
             let mut history_redraw = false;
             let mut deferred_redraw_at: Option<tokio::time::Instant> = None;
-            // See `spinner_drives_deadlines`.
             let mut deadlines_were_on_spinner = false;
             let mut last_loop_tick = tokio::time::Instant::now();
-            // While set, server events stay in the socket buffer. An unfocused
-            // client mirroring a turn was woken about 19 times a second by
-            // them, one event per wakeup, and nothing on screen needs that
-            // rate: text is revealed in REDRAW_UNFOCUSED_STREAM batches.
             let mut server_events_held_until: Option<tokio::time::Instant> = None;
-            // The `/btw` side question runs in its own hidden session on this
-            // same daemon. Its connection is polled here so the card streams
-            // without blocking the parent session's events.
             let mut btw_conn: Option<crate::tui::backend::RemoteConnection> = None;
             let mut held_network_wait = None;
-            // Main event loop
             loop {
                 self.sync_sleep_guard();
                 // Sends only when focus or visibility changed since the last report.
@@ -181,14 +163,8 @@ impl App {
                 remote_conn
                     .sync_focus(focused, crate::tui::window_visibility::hidden(focused))
                     .await;
-                // The reload fast-start transcript is rendered off-thread. Show
-                // it as soon as it is ready instead of on the next tick: during
-                // remote startup ticks are 1s apart, which held a ready
-                // transcript back 0.5-0.7s until server History landed anyway.
                 needs_redraw |= self.poll_pending_startup_transcript();
                 let desired_redraw = if self.pending_startup_transcript.is_some() {
-                    // Nothing wakes the loop when the transcript thread
-                    // finishes, so poll briefly until it does (~tens of ms).
                     STARTUP_TRANSCRIPT_POLL
                 } else if self.cloud_job.is_some() {
                     Duration::from_millis(100)
@@ -227,9 +203,6 @@ impl App {
                             }
                             last_unfocused_draw =
                                 (!self.client_focused()).then(std::time::Instant::now);
-                            // The first post-History tick hydrates usage and model
-                            // routes. Let adjacent ModelChanged events coalesce,
-                            // but don't leave /model waiting on a 5s idle tick.
                             if history_redraw && redraw_period > crate::tui::REDRAW_IDLE {
                                 redraw_interval.reset_after(crate::tui::REDRAW_IDLE);
                             }
@@ -237,8 +210,6 @@ impl App {
                             needs_redraw = false;
                         }
                     }
-                    // When unfocused and throttled, leave needs_redraw set so the
-                    // pending update is coalesced into the next allowed frame.
                 }
 
                 refresh_preview_redraw_timer(&self, &mut redraw_period, &mut redraw_interval);
@@ -271,8 +242,6 @@ impl App {
                     }
                     needs_redraw = true;
                 }
-                // A closed card stops its turn and drops the connection; the
-                // hidden session stays on disk until the user promotes it.
                 if btw_conn.is_some() && !self.btw_open() && !self.btw_ui.draining {
                     if let Some(mut connection) = btw_conn.take()
                         && let Err(error) = connection.cancel().await
@@ -294,8 +263,6 @@ impl App {
                     deadlines_were_on_spinner = on_spinner;
                     last_loop_tick = tokio::time::Instant::now();
                     if !on_spinner {
-                        // The runtime timer was not polled meanwhile. Restart
-                        // it so it does not fire at once for the gap.
                         redraw_interval = redraw_timer(redraw_period);
                     }
                 }
@@ -320,10 +287,6 @@ impl App {
                             needs_redraw |= event_redraw;
                             input_redraw |= event_redraw;
                         } else if super::super::terminal_liveness::terminal_abandoned() {
-                            // Input EOF with the controlling terminal gone:
-                            // orphaned client (see local loop). Exit; the
-                            // server-side session keeps running and can be
-                            // reattached with --resume.
                             crate::logging::warn(
                                 "Terminal input closed and controlling terminal is gone; exiting orphaned client",
                             );
@@ -456,8 +419,6 @@ impl App {
                             )
                             .await?;
                             needs_redraw |= event_redraw;
-                            // Catalog refreshes also use History. Only a real
-                            // bootstrap/resume completion bypasses idle pacing.
                             history_redraw |= event_redraw
                                 && waiting_for_history
                                 && remote_conn.has_loaded_history();

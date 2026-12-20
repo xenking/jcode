@@ -467,8 +467,6 @@ mod tests {
 
         clear_gate_observations(session).expect("clear");
         assert!(load_gate_observations(session).expect("reload").is_empty());
-        // Clearing an absent log is not an error, since the digest path clears
-        // unconditionally.
         clear_gate_observations(session).expect("clear again");
 
         match previous_home {
@@ -866,13 +864,11 @@ mod lane_sync_tests {
         initial[0].waiting_on = vec!["boss-task".into()];
         save_todos(boss, &initial).unwrap();
 
-        // Seeding: the worker's todo list becomes exactly its lane.
         let seeded = link_worker_lane(boss, fox, "lane:1:parser").unwrap();
         assert_eq!(seeded.len(), 2);
         assert_eq!(load_todos(fox).unwrap(), seeded);
         assert!(seeded.iter().all(|todo| todo.waiting_on.is_empty()));
 
-        // Worker edits flow back to the coordinator, in place, tagged.
         let mut mine = load_todos(fox).unwrap();
         mine[0].status = "completed".into();
         mine[1].status = "in_progress".into();
@@ -906,10 +902,9 @@ mod lane_sync_tests {
                 .all(|t| t.assigned_to.as_deref() == Some(fox))
         );
 
-        // Coordinator edits to the lane reach the worker (last save wins).
         let mut edited = load_todos(boss).unwrap();
         edited[2].content = "add lexer + parser tests".into();
-        edited[3].status = "completed".into(); // other lane: worker unaffected
+        edited[3].status = "completed".into();
         edited.swap(0, 1); // references must follow IDs, not list positions
         save_todos(boss, &edited).unwrap();
         let worker_view = load_todos(fox).unwrap();
@@ -930,7 +925,6 @@ mod lane_sync_tests {
                 vec![dependency]
             );
         }
-        // No echo: the coordinator list is exactly what it saved.
         assert_eq!(load_todos(boss).unwrap(), edited);
         assert_eq!(
             lane_change_summary(&mine, &worker_view),
@@ -1001,7 +995,6 @@ mod lane_sync_tests {
         save_todos(root, &[assigned.clone(), unrelated.clone()]).unwrap();
         link_worker_lane(root, worker, &stages::lane_id(&assigned)).unwrap();
 
-        // A worker-authored full phases replacement changes ids, lane and phase.
         let mut replacement = vec![
             laned("replacement", 9, "server output reports"),
             laned("added", 10, "another worker lane"),

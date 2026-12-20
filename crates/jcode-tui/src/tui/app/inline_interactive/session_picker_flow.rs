@@ -82,12 +82,6 @@ impl App {
         server_groups: Vec<session_picker::ServerGroup>,
         orphan_sessions: Vec<session_picker::SessionInfo>,
     ) -> bool {
-        // When a picker overlay is already on screen (the common case: the cached
-        // list rendered instantly and this is the async full-refresh landing),
-        // reseed it in place so the user's selection, scroll, search, focus, and
-        // multi-select survive the swap. Rebuilding a fresh picker here used to
-        // yank the view out from under the user a second or two after they opened
-        // `/resume`, which felt like a lag/jump.
         let has_overlay = self.session_picker_overlay.is_some();
         if has_overlay {
             let notice = match self.session_picker_mode {
@@ -102,7 +96,6 @@ impl App {
                 SessionPickerMode::CatchUp => {
                     if let Some(existing) = self.session_picker_overlay.as_ref() {
                         let mut picker = existing.borrow_mut();
-                        // Keep the catch-up filter active; reseed preserves it.
                         picker.activate_catchup_filter();
                         picker.reseed_grouped(server_groups, orphan_sessions);
                     }
@@ -111,8 +104,6 @@ impl App {
                 SessionPickerMode::ActiveSessions => {
                     if let Some(existing) = self.session_picker_overlay.as_ref() {
                         let mut picker = existing.borrow_mut();
-                        // Keep the active filter; reseed preserves it and
-                        // refreshes the live presence snapshot.
                         picker.activate_active_filter();
                         picker.reseed_grouped(server_groups, orphan_sessions);
                     }
@@ -156,8 +147,6 @@ impl App {
                 self.set_status_notice("Active sessions loaded");
                 true
             }
-            // Onboarding constructs its action-only picker synchronously, so it
-            // never flows through this async path.
             SessionPickerMode::Onboarding => false,
         }
     }
@@ -246,10 +235,7 @@ impl App {
             return;
         }
 
-        // Both cached and fresh lists arrive off-thread, just like /resume.
         let mut picker = SessionPicker::loading();
-        // Ensure the filter is applied even on the loading placeholder so the
-        // refreshed list lands in the catch-up view.
         picker.activate_catchup_filter();
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::CatchUp;
@@ -507,16 +493,12 @@ impl App {
                 ));
                 return;
             }
-            // A picker selection consumes no composer command. In particular,
-            // a typed `/cloud` is still an unsent draft, not an accepted command.
             if !self.input.trim().is_empty() {
                 self.push_display_message(DisplayMessage::error(
                     "Cloud attach blocked: send or save the composer draft first. Nothing was removed.".to_string(),
                 ));
                 return;
             }
-            // Reuse the cloud handoff guard before quitting this client. This
-            // covers attachments, queues and unacknowledged interrupts.
             if !super::super::commands_cloud::check_cloud_handoff_input(self, "/cloud") {
                 return;
             }
@@ -531,8 +513,6 @@ impl App {
             return;
         }
 
-        // Selecting the session we are already in (visible in the Active view,
-        // labeled "current") should simply close the picker, not re-resume.
         if session_id == super::super::commands::active_session_id(self) {
             self.session_picker_overlay = None;
             self.session_picker_mode = SessionPickerMode::Resume;
@@ -757,8 +737,6 @@ impl App {
                     }
                     PickerResult::RestoreCrashedGroup(_) => Vec::new(),
                     PickerResult::StartNewSession => {
-                        // User explicitly chose to start fresh; close the picker
-                        // and show the onboarding suggestion cards.
                         self.session_picker_overlay = None;
                         self.session_picker_mode = SessionPickerMode::Resume;
                         self.onboarding_show_suggestions();

@@ -73,7 +73,6 @@ pub(super) fn discover_identity_with(
         if !live {
             return Ok(Check::Gone);
         }
-        // A newly readable live PID may have replaced the unidentifiable row.
         anyhow::ensure!(
             !had_unreadable_initial_generation,
             "cannot confirm bridge process {pid} identity after an unreadable census generation"
@@ -81,8 +80,6 @@ pub(super) fn discover_identity_with(
         expected = Some(observed);
         Ok(Check::Live(observed))
     };
-    // Check failures carry a typed distinction: only unreadable observations
-    // should be retried; contradictory observations are hard failures.
     for attempt in 1..=INSPECTION_ATTEMPTS {
         let attempt_result = match check()? {
             Check::Gone => return Ok(None),

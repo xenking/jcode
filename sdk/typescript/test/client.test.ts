@@ -84,7 +84,6 @@ test("replies are correlated by id even when out of order", async () => {
   const server = await startMockHarness({
     onRequest(request, send) {
       if (request.req === "ping") {
-        // Answer late, after the list_sessions that followed it.
         setTimeout(() => send({ v: 1, reply_to: request.id, ev: "pong" }), 30);
       }
       if (request.req === "list_sessions") {

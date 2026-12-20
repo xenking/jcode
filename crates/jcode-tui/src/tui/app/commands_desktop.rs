@@ -36,7 +36,6 @@ fn desktop_binary_candidates(
     if let Some(path) = env_override {
         out.push(path);
     }
-    // Desktop packages ship the `jcode` CLI next to `jcode-desktop`.
     if let Some(dir) = current_exe.as_deref().and_then(Path::parent) {
         out.push(dir.join(name));
     }
@@ -150,7 +149,6 @@ fn spawn_detached(mut command: Command) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Keep Desktop alive after this terminal closes.
         command.process_group(0);
     }
     #[cfg(windows)]

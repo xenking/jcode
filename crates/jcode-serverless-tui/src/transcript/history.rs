@@ -107,8 +107,6 @@ fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
-// CompactionManager prepends a single untimed user envelope. Do not classify
-// a real prompt by a heading, or expose an opaque native compaction item.
 fn checkpoint(message: &Value) -> Option<String> {
     let [block] = array(&message["content"]) else {
         return None;
@@ -248,8 +246,6 @@ fn captured_rows(body: &str) -> Vec<Value> {
                 .any(|s| s.starts_with("[Used tool: ") && s.ends_with(']'));
         rows.len()
     };
-    // Only whole headers after a row separator count. In particular, leave
-    // role examples in fenced Markdown inside the user's original text.
     let (mut role, mut start, mut offset) = ("user", 0, 0);
     let mut fence = None;
     for line in body.split_inclusive('\n') {
@@ -329,8 +325,6 @@ pub(super) fn for_replay(saved: &Value, session: &str) -> History {
         messages = recovered;
         completed = Completed::Auxiliary;
     }
-    // Keep media, tool results and unrelated text in a mixed message. Do
-    // this before assigning completed ranges, not while inserting failures.
     messages.retain_mut(|m| {
         if m["role"] != "user" {
             return true;
@@ -392,7 +386,6 @@ impl History {
             });
             let prompt_index = match input {
                 Some(i) => prefix.len() + i,
-                // The cut can land inside the oldest retained tool round.
                 None if start == 0 && self.messages[0]["role"] == "system" => {
                     prefix.push(message("user", prompt));
                     prefix.len() - 1

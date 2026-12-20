@@ -115,7 +115,6 @@ async fn a_prompt_queued_after_stop_starts_a_turn() {
         )
         .unwrap();
     }
-    // Stop with nothing running still fences the next automatic turn.
     send(&mut writer, json!({"type":"cancel","id":2})).await;
     until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 2 })).await;
     assert!(crate::turn_activity::session_is_stopped(&session_id));

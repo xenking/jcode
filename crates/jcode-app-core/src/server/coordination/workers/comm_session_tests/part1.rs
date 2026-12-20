@@ -574,8 +574,6 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
         .save_prepared()
         .expect("persist coordinator session");
 
-    // Hold the agent lock to simulate a coordinator mid-turn: the spawn path
-    // must not block and must read the persisted identity instead of defaults.
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::new(),
     ));
@@ -1134,7 +1132,6 @@ async fn spawn_rejected_when_member_limit_reached() {
         let mut members = swarm_members.write().await;
         let (root, _rx) = member("root", Some("swarm-1"), "coordinator");
         members.insert("root".to_string(), root);
-        // Add filler members so the swarm holds exactly MAX_SWARM_MEMBERS total.
         for idx in 1..MAX_SWARM_MEMBERS {
             let id = format!("agent-{idx}");
             let (mut m, _rx) = member(&id, Some("swarm-1"), "agent");

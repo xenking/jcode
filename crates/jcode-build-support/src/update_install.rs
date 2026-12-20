@@ -84,7 +84,7 @@ pub fn selfdev_hold_reason(target_committed_at: Option<SystemTime>) -> Result<Op
         };
         let payload = resolve_binary_payload(&version_binary_path(&marker)?);
         let Ok(built_at) = std::fs::metadata(payload).and_then(|meta| meta.modified()) else {
-            continue; // The build is gone: nothing to protect.
+            continue;
         };
         if target_committed_at.is_none_or(|committed_at| built_at >= committed_at) {
             return Ok(Some(format!(

@@ -120,8 +120,6 @@ pub(in crate::tui::app) fn handle_server_event(
         )));
         return true;
     }
-    // Local capability registration is control traffic, even when a turn is
-    // active. Process its acknowledgment before the scoped-turn terminal fence.
     if let ServerEvent::Ack { id } = &event
         && let Some(jarvis) = remote.finish_local_tools_request(*id, true)
     {
@@ -134,7 +132,6 @@ pub(in crate::tui::app) fn handle_server_event(
     if let ServerEvent::Error { id, message, .. } = &event
         && let Some(jarvis) = remote.finish_local_tools_request(*id, false)
     {
-        // Do not spin on a rejected registration (e.g. another owner).
         if jarvis && crate::tui::jarvis::enabled() {
             app.disable_jarvis();
         }
@@ -143,8 +140,6 @@ pub(in crate::tui::app) fn handle_server_event(
         )));
         return true;
     }
-    // Route mutation errors are control responses, not failed conversation
-    // turns. Handle them before the scoped-turn terminal fence.
     if let ServerEvent::Error { id, message, .. } = &event
         && app.pending_automatic_failover_request_id == Some(*id)
     {
@@ -268,7 +263,6 @@ pub(in crate::tui::app) fn handle_server_event(
             {
                 return false;
             }
-            // Nested scopes could otherwise bypass this one validation boundary.
             if matches!(
                 &*event,
                 ServerEvent::TurnState { .. }
@@ -469,8 +463,6 @@ pub(super) fn should_defer_history_for_runtime_identity_with_allow(
     }
 }
 
-// These gateway rejections require a different route or a later attempt, not
-// another copy of the same prompt. Keep structured failover offers separate.
 pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
     let (_, failure) = message.split_once("turn failed (")?;
     let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;

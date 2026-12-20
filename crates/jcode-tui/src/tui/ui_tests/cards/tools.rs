@@ -176,8 +176,6 @@ fn test_token_badges_survive_full_terminal_draw() {
                         .unwrap_or_else(|| panic!("missing tool row: {rows:#?}"))
                         as u16;
                     let row = &rows[y as usize];
-                    // A standalone patch's summary lives on the inline diff
-                    // header, so only batch subcall rows still carry it.
                     assert_eq!(row.contains("(6 lines)"), batch, "{row}");
                     assert!(row.trim_end().ends_with(&label), "{row}");
                     let x = (0..width)
@@ -735,7 +733,6 @@ fn test_tool_summary_covers_action_shaped_tools_and_fallback() {
             serde_json::json!({ "tool": "bash", "error": "missing command" }),
             "bash: missing command",
         ),
-        // Unknown/unmatched tools fall back to the action field.
         (
             "request_permission",
             serde_json::json!({ "action": "push", "description": "push commits" }),

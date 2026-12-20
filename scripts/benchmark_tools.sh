@@ -13,10 +13,8 @@ echo "Iterations per tool: $ITERATIONS"
 echo "Results file: $RESULTS_FILE"
 echo ""
 
-# CSV header
 echo "tool,iteration,time_ms,input_size_bytes,output_size_bytes" > "$RESULTS_FILE"
 
-# Helper: benchmark a tool via the debug socket
 benchmark_tool() {
     local tool_name="$1"
     local tool_input="$2"
@@ -31,7 +29,6 @@ benchmark_tool() {
     for i in $(seq 1 "$ITERATIONS"); do
         local start_ns=$(date +%s%N)
         
-        # Execute via debug socket
         local output
         output=$(echo "{\"type\":\"debug_command\",\"id\":1,\"command\":\"tool:$tool_name $tool_input\",\"session_id\":\"$SESSION_ID\"}" | \
             socat - UNIX-CONNECT:"$DEBUG_SOCK" 2>/dev/null || echo '{"error":"timeout"}')
@@ -51,7 +48,6 @@ benchmark_tool() {
     
     local avg_ms=$((total_ms / ITERATIONS))
     
-    # Compute p50
     IFS=$'\n' sorted_times=($(sort -n <<<"${times[*]}")); unset IFS
     local p50_idx=$(( ITERATIONS / 2 ))
     local p50_ms=${sorted_times[$p50_idx]}
@@ -60,7 +56,6 @@ benchmark_tool() {
         "$label" "$avg_ms" "$p50_ms" "$min_ms" "$max_ms"
 }
 
-# Find debug socket
 DEBUG_SOCK="${JCODE_DEBUG_SOCK:-/run/user/$(id -u)/jcode-debug.sock}"
 
 if [ ! -S "$DEBUG_SOCK" ]; then
@@ -69,7 +64,6 @@ if [ ! -S "$DEBUG_SOCK" ]; then
     exit 1
 fi
 
-# Get session ID
 echo "Getting session ID..."
 SESSION_RESP=$(echo '{"type":"debug_command","id":1,"command":"state"}' | \
     socat -t5 - UNIX-CONNECT:"$DEBUG_SOCK" 2>/dev/null || echo '{}')
@@ -96,14 +90,12 @@ fi
 echo "Session: $SESSION_ID"
 echo ""
 
-# Create temp files for testing
 TMPDIR=$(mktemp -d)
 echo "hello world" > "$TMPDIR/test.txt"
 echo -e "line 1\nline 2\nline 3\nfoo bar\nbaz qux" > "$TMPDIR/multiline.txt"
 mkdir -p "$TMPDIR/subdir"
 echo "nested" > "$TMPDIR/subdir/nested.txt"
 
-# Large file for read benchmarks
 python3 -c "
 for i in range(1000):
     print(f'Line {i}: This is a test line with some content for benchmarking purposes. The quick brown fox jumps over the lazy dog.')
@@ -122,10 +114,8 @@ echo "=== Write/Edit Tools ==="
 benchmark_tool "write" "{\"file_path\":\"$TMPDIR/write_test.txt\",\"content\":\"hello world\"}" "write (small)"
 benchmark_tool "write" "{\"file_path\":\"$TMPDIR/write_test.txt\",\"content\":\"$(python3 -c "print('x' * 10000)")\"}" "write (10KB)"
 
-# Setup file for edit
 echo "The quick brown fox jumps over the lazy dog" > "$TMPDIR/edit_test.txt"
 benchmark_tool "edit" "{\"file_path\":\"$TMPDIR/edit_test.txt\",\"old_string\":\"quick brown\",\"new_string\":\"slow red\"}" "edit (simple replace)"
-# Reset for next iteration
 for i in $(seq 1 "$ITERATIONS"); do
     echo "The quick brown fox jumps over the lazy dog" > "$TMPDIR/edit_test.txt"
 done
@@ -173,7 +163,6 @@ echo ""
 echo "=== Results Summary ==="
 echo ""
 
-# Parse and summarize
 python3 << 'PYEOF'
 import csv
 from collections import defaultdict
@@ -206,7 +195,6 @@ print(f"\nSlowest tool: {summary[0][0]} ({summary[0][1]:.0f}ms avg)")
 print(f"Fastest tool: {summary[-1][0]} ({summary[-1][1]:.0f}ms avg)")
 PYEOF
 
-# Cleanup
 rm -rf "$TMPDIR"
 
 echo ""

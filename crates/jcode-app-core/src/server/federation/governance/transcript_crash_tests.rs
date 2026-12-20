@@ -139,8 +139,6 @@ async fn truncated_tail_case(mid_record: bool) {
     let gov = Governance::open(home.path(), sessions, context()).unwrap();
     let mut events = insert_member(&gov, &session).await;
 
-    // A subscriber resumes from before the cut and must see the surviving
-    // records, a gap covering exactly the lost positions, then new records.
     let after = Position(1);
     let (mut reader, task) = subscribe_from(&gov, swarm, seat, after).await;
     let expected_survivors: Vec<ReplayItem> = before

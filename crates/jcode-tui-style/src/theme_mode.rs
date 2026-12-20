@@ -105,10 +105,7 @@ fn color_rgb(color: Color) -> Option<(u8, u8, u8)> {
     })
 }
 
-// Use a conservative light surface for terminal-default backgrounds. This
-// covers off-white themes and recessed/inactive panes, not just pure white.
 const LIGHT_SURFACE: (u8, u8, u8) = (224, 224, 224);
-// Enhanced contrast keeps small terminal glyphs and muted labels clearly legible.
 const TARGET_TEXT_CONTRAST: f32 = 7.0;
 
 fn relative_luminance((r, g, b): (u8, u8, u8)) -> f32 {
@@ -270,7 +267,6 @@ fn adapt_buffer_impl(buf: &mut Buffer, mode: ThemeMode, palette: Option<&crate::
     if mode != ThemeMode::Light && palette.is_none() {
         return;
     }
-    // Frames contain few distinct colors; memoize the flip per unique color.
     let mut cache = std::collections::HashMap::new();
     let mut adapt = |c: Color| -> (Color, bool) {
         if c == Color::Reset {
@@ -310,7 +306,6 @@ fn adapt_buffer_impl(buf: &mut Buffer, mode: ThemeMode, palette: Option<&crate::
             continue;
         }
         if cell.modifier.contains(Modifier::REVERSED) {
-            // With reverse video, the logical background is the visible ink.
             let surface = if cell.fg == Color::Reset {
                 Color::Rgb(32, 32, 32)
             } else {
@@ -345,8 +340,6 @@ mod tests {
         }
     }
 
-    // The theme mode and palette are process-global; the crate-level lock
-    // serializes every test that touches them.
     use crate::STYLE_TEST_LOCK as TEST_LOCK;
 
     fn with_light_theme(f: impl FnOnce()) {
@@ -393,8 +386,6 @@ mod tests {
     #[test]
     fn light_mode_darkens_light_palette_colors_preserving_hue() {
         with_light_theme(|| {
-            // user_color: a light blue. Should become a dark blue (blue channel
-            // still dominant) that reads on a white background.
             let adapted = adapt_color_for_theme(Color::Rgb(138, 180, 248));
             let (r, g, b) = as_rgb(adapted);
             assert!(
@@ -411,7 +402,6 @@ mod tests {
     #[test]
     fn light_mode_lightens_dark_backgrounds() {
         with_light_theme(|| {
-            // user_bg: a dark navy panel. Should become a light tint.
             let adapted = adapt_color_for_theme(Color::Rgb(35, 40, 50));
             assert!(luminance(adapted) > 0.7, "dark bg should become light");
         });

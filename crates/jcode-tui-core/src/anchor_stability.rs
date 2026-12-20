@@ -219,8 +219,6 @@ impl AnchorStabilityRecorder {
             }
         };
 
-        // Expected-motion exclusions: resizes rewrap everything; scrolls move
-        // everything deliberately. Track them but do not classify them.
         let mut diff = AnchorDiff::default();
         let comparable = if frame.width != prev.width {
             self.frames_skipped_resize += 1;
@@ -252,7 +250,6 @@ impl AnchorStabilityRecorder {
 
         let at_ms = self.started.elapsed().as_millis() as u64;
 
-        // Blink: rows present two frames ago, missing last frame, back now.
         if let Some(pp) = &self.prev_prev_hashes {
             let prev_unique = unique_nonblank_hashes(&prev.rows);
             let cur_unique = unique_nonblank_hashes(&frame.rows);
@@ -409,7 +406,6 @@ fn align_frames(prev: &[u64], cur: &[u64]) -> AnchorDiff {
     let prev_unique = unique_nonblank_hashes(prev);
     let cur_unique = unique_nonblank_hashes(cur);
 
-    // Offset votes from rows unique in both frames.
     let mut votes: HashMap<i32, usize> = HashMap::new();
     for (h, prev_idx) in &prev_unique {
         if let Some(cur_idx) = cur_unique.get(h) {
@@ -417,7 +413,6 @@ fn align_frames(prev: &[u64], cur: &[u64]) -> AnchorDiff {
             *votes.entry(offset).or_insert(0) += 1;
         }
     }
-    // Dominant offset: most votes, ties broken toward zero (no motion).
     let dominant_shift = votes
         .iter()
         .max_by_key(|(offset, count)| (**count, std::cmp::Reverse(offset.unsigned_abs())))
@@ -446,13 +441,6 @@ fn align_frames(prev: &[u64], cur: &[u64]) -> AnchorDiff {
             matched_cur_rows[dominant_target as usize] = true;
             continue;
         }
-        // Unique-in-both rows found elsewhere are classified by how far they
-        // moved relative to the dominant shift; everything else (changed
-        // content, duplicates) counts as removed. Rows that stayed at the
-        // *same screen position* while everything else shifted are
-        // viewport-pinned UI (footers, status rows). Rows within
-        // SLIDE_TOLERANCE of the dominant shift are smooth animation motion.
-        // Only rows beyond that are true jumps (displaced).
         if prev_unique.contains_key(h)
             && let Some(cur_idx) = cur_unique.get(h)
         {
@@ -470,7 +458,6 @@ fn align_frames(prev: &[u64], cur: &[u64]) -> AnchorDiff {
         diff.removed_rows += 1;
     }
 
-    // Appeared rows and the largest contiguous appeared block.
     let mut run = 0usize;
     for (idx, h) in cur.iter().enumerate() {
         if *h != BLANK_ROW_HASH && !matched_cur_rows[idx] {
@@ -525,10 +512,9 @@ mod tests {
 
     #[test]
     fn tail_append_scrolls_up_without_jarring_events() {
-        // Following the tail: rows shift up by 2, two new rows at the bottom.
         let mut rec = AnchorStabilityRecorder::new();
-        rec.observe(frame(hashes(1..11))); // rows 1..=10
-        let diff = rec.observe(frame(hashes(3..13))).unwrap(); // rows 3..=12
+        rec.observe(frame(hashes(1..11)));
+        let diff = rec.observe(frame(hashes(3..13))).unwrap();
         assert_eq!(diff.dominant_shift, -2);
         assert_eq!(diff.displaced_rows, 0);
         assert_eq!(diff.appeared_rows, 2);
@@ -539,9 +525,6 @@ mod tests {
 
     #[test]
     fn block_jumping_to_bottom_is_a_reposition() {
-        // Rows 1..8 stay anchored; block [100,101] moves from the middle to the
-        // bottom (like a reasoning block jumping below new output). Rows 4/5/6
-        // shift up by only 2 (within slide tolerance), but the block jumps +3.
         let mut rec = AnchorStabilityRecorder::new();
         rec.observe(frame(vec![1, 2, 3, 100, 101, 4, 5, 6]));
         let diff = rec
@@ -556,16 +539,10 @@ mod tests {
 
     #[test]
     fn screen_pinned_footer_rows_are_stationary_not_repositioned() {
-        // While the transcript scrolls up (tail-follow), bottom-pinned UI rows
-        // (status footer, TPS line) stay at the same screen position. That is
-        // intentional viewport-pinned behavior and must not count as a
-        // reposition event.
         let mut rec = AnchorStabilityRecorder::new();
-        // 8 transcript rows + 2 pinned footer rows (900, 901) at the bottom.
         let mut rows = hashes(1..9);
         rows.extend([900, 901]);
         rec.observe(frame(rows));
-        // Transcript scrolls up by 2 (rows 3..=10 now visible); footer stays.
         let mut rows = hashes(3..11);
         rows.extend([900, 901]);
         let diff = rec.observe(frame(rows)).unwrap();
@@ -581,7 +558,6 @@ mod tests {
     fn insertion_above_pushes_content_down() {
         let mut rec = AnchorStabilityRecorder::new();
         rec.observe(frame(hashes(1..11)));
-        // Three new rows appear on top; everything else pushed down.
         let mut rows = vec![100, 101, 102];
         rows.extend(hashes(1..8));
         let diff = rec.observe(frame(rows)).unwrap();
@@ -595,7 +571,7 @@ mod tests {
         let mut rec = AnchorStabilityRecorder::new();
         rec.observe(frame(hashes(1..5)));
         let mut rows = hashes(1..5);
-        rows.extend(hashes(100..108)); // 8 new contiguous rows at once
+        rows.extend(hashes(100..108));
         let diff = rec.observe(frame(rows)).unwrap();
         assert_eq!(diff.largest_appeared_block, 8);
         let report = rec.report();
@@ -618,8 +594,8 @@ mod tests {
     fn blink_detects_row_disappearing_and_returning() {
         let mut rec = AnchorStabilityRecorder::new();
         rec.observe(frame(vec![1, 2, 3, 4]));
-        rec.observe(frame(vec![1, 2, 4, 0])); // row 3 vanishes
-        let diff = rec.observe(frame(vec![1, 2, 3, 4])).unwrap(); // row 3 returns
+        rec.observe(frame(vec![1, 2, 4, 0]));
+        let diff = rec.observe(frame(vec![1, 2, 3, 4])).unwrap();
         assert_eq!(diff.blinked_rows, 1);
         let report = rec.report();
         assert_eq!(report.blink_events, 1);
@@ -655,8 +631,8 @@ mod tests {
     #[test]
     fn mass_reflow_detected_when_most_rows_change() {
         let mut rec = AnchorStabilityRecorder::new();
-        rec.observe(frame(hashes(1..21))); // 20 rows
-        let diff = rec.observe(frame(hashes(100..120))).unwrap(); // all different
+        rec.observe(frame(hashes(1..21)));
+        let diff = rec.observe(frame(hashes(100..120))).unwrap();
         assert_eq!(diff.matched_rows, 0);
         let report = rec.report();
         assert_eq!(report.mass_reflow_events, 1);

@@ -68,8 +68,6 @@ fn build(
         .map(|(_, key, is_api)| (key.clone(), default_member(key, *is_api)))
         .collect();
     let (members, manual) = pool.partition(&keyed);
-    // Vector order is the exact local partition order. Priority remains the
-    // user's tier, with ties resolved by this stable order, not slot numbers.
     let mut seen = std::collections::HashSet::new();
     let routes = members
         .into_iter()
@@ -111,7 +109,6 @@ pub(super) fn fingerprint(
 ) -> serde_json::Result<String> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    // Separate namespace guarantees grants cached before policy support miss.
     hash.update(b"serverless-routing-v2-oauth-lifecycle\0");
     hash.update(grant_cache_fingerprint(
         gateway_url,

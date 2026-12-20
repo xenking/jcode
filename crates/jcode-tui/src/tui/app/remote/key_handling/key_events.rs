@@ -73,8 +73,6 @@ pub(super) async fn handle_remote_key_internal(
         }
     }
 
-    // Alt+5 always resets the simulator before modal routing, including in the
-    // remote/client mode used by self-dev sessions.
     if app.handle_onboarding_sim_reset_shortcut(code, modifiers) {
         return Ok(());
     }
@@ -85,8 +83,6 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
-    // Cmd+5 toggles the onboarding rehearsal. Every other key goes to the real
-    // onboarding handlers, exactly as on a first run.
     if app.handle_onboarding_sim_toggle_shortcut(code, modifiers) {
         return Ok(());
     }
@@ -196,16 +192,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
-    // While the runtime model picker preview is visible, route its
-    // favorite/default hotkeys (Ctrl+O set default, Ctrl+N toggle favorite) to
-    // the focused picker handler before the remote global Ctrl-key handling
-    // can claim them. This mirrors the local path in `input.rs`
-    // `handle_key_core`.
     if app.model_picker_preview_hotkey(code, modifiers)? {
         return Ok(());
     }
 
-    // The skill suggestion row takes Alt+S and, while focused, plain keys.
     let suggestion_alt = if modifiers == KeyModifiers::ALT {
         Some(code)
     } else {
@@ -226,13 +216,11 @@ pub(super) async fn handle_remote_key_internal(
             if let Some(notice) = notice {
                 app.set_status_notice(notice);
             }
-            // Accepting starts the turn on the daemon; the draft stays put.
             remote.runtime_command("skill_suggestion", args).await?;
             return Ok(());
         }
     }
 
-    // Queue focus takes precedence over global Alt-arrow shortcuts, but not modals.
     if modifiers == KeyModifiers::ALT
         && matches!(code, KeyCode::Up | KeyCode::Down)
         && !app.server_queued_prompts.is_empty()
@@ -302,10 +290,6 @@ pub(super) async fn handle_remote_key_internal(
         }
     }
 
-    // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
-    // show "you just pressed X → does Y". Placed after the overlay handlers so
-    // overlay-local keys stay silent. Unknown chords are reported at the
-    // fall-through points below.
     app.observe_known_hotkey(code, modifiers, true);
 
     if input::handle_visible_copy_shortcut(app, code, modifiers) {
@@ -318,8 +302,6 @@ pub(super) async fn handle_remote_key_internal(
     }
 
     if app.dictation_key_matches(code, modifiers) {
-        // The microphone belongs to this terminal. Completed transcripts use
-        // the same remote input path as typed prompts.
         app.handle_dictation_trigger();
         return Ok(());
     }
@@ -351,8 +333,6 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
-    // Accept an armed "merge the diverged update" offer (self-dev/remote
-    // sessions surface the same update card as local ones).
     if app.merge_offer_key_matches(code, modifiers) {
         if crate::tui::is_ssh_remote() {
             app.set_status_notice("Update the SSH server on its host");
@@ -422,8 +402,6 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
-    // Alt+N toggles the dedicated swarm page. Passive worker status lives in
-    // pinned todos rather than a separate inline controls strip.
     if app.toggle_keys.swarm_panel_focus.matches(code, modifiers) {
         match app.cycle_swarm_panel_view() {
             app_mod::tui_state::SwarmPanelView::Chat => {
@@ -515,7 +493,6 @@ pub(super) async fn handle_remote_key_internal(
                 app.cursor_pos = app.find_word_boundary_back();
                 return Ok(());
             }
-            // Alt/Option+Left/Right move by word, matching Alt+B / Alt+F.
             KeyCode::Left => {
                 app.cursor_pos = app.find_word_boundary_back();
                 return Ok(());
@@ -574,8 +551,6 @@ pub(super) async fn handle_remote_key_internal(
                 app.paste_from_clipboard();
                 return Ok(());
             }
-            // Cmd+L mirrors Ctrl+L: terminal-style clear (blank spacer
-            // pushes the transcript up into scrollback).
             KeyCode::Char('l') => {
                 app.clear_view_terminal_style();
                 return Ok(());
@@ -707,11 +682,6 @@ pub(super) async fn handle_remote_key_internal(
                 return Ok(());
             }
             KeyCode::Char('l') => {
-                // Terminal-style clear: a viewport-height blank spacer pushes
-                // the transcript up into scrollback, leaving a clean prompt.
-                // Nothing is deleted; /cls does the actual view wipe. The
-                // diagram/diff focus handler above wins while a pane is
-                // available.
                 app.clear_view_terminal_style();
                 return Ok(());
             }
@@ -781,8 +751,6 @@ pub(super) async fn handle_remote_key_internal(
             }
             KeyCode::Up => {
                 if app.queued_prompt_edit_active() {
-                    // Up owns queue walking while an edit is open; do not let a
-                    // modifier chord replace the text being edited.
                     return Ok(());
                 }
                 let had_server_interrupts = !app.pending_soft_interrupts.is_empty();
@@ -917,8 +885,6 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
-    // Never fall through and insert literal text for unhandled Ctrl+key chords. This stays after
-    // text_input so Ctrl+Alt/AltGr symbols delivered as final printable text still work.
     if modifiers.contains(KeyModifiers::CONTROL) {
         app.note_unrecognized_hotkey(code, modifiers, true);
         return Ok(());
@@ -938,8 +904,6 @@ pub(super) async fn handle_remote_key_internal(
         }
     }
 
-    // A modified chord (or function key) that reached this point is not bound
-    // to anything; tell the user instead of silently swallowing it.
     app.note_unrecognized_hotkey(code, modifiers, true);
 
     match code {
@@ -969,8 +933,6 @@ pub(super) async fn handle_remote_key_internal(
             if app.cursor_pos > 0 {
                 app.cursor_pos = core::prev_char_boundary(&app.input, app.cursor_pos);
             } else {
-                // Opt-in: Left on an empty input opens the active sessions
-                // manager (no-op unless display.active_sessions_manager).
                 app.maybe_open_active_sessions_on_left();
             }
         }

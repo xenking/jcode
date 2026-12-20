@@ -61,7 +61,6 @@ pub(super) fn append_actions(events: &mut Vec<Value>, view: &ClientView, fallbac
         events.push(json!({"event":"display_message", "role":"system",
             "timestamp":time.unwrap_or(fallback), "content":content}));
     }
-    // Preserve capture order (including repeats) within a single clock tick.
     if !view.actions.is_empty() || view.truncated {
         events.sort_by_cached_key(attempts::stamp);
     }

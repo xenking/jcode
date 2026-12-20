@@ -52,7 +52,6 @@ async fn assign_task_to_client_attached_session_skips_server_side_run() {
             member.role = "coordinator".to_string();
             member
         }),
-        // Owned visible worker: drivable for auto-pick, but client-attached.
         (
             worker.to_string(),
             owned_member(worker, swarm_id, "ready", requester),
@@ -114,7 +113,6 @@ async fn assign_task_to_client_attached_session_skips_server_side_run() {
         other => panic!("expected CommAssignTaskResponse, got {other:?}"),
     }
 
-    // Give any (incorrectly) spawned server-side run a chance to flip state.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     {
@@ -127,7 +125,6 @@ async fn assign_task_to_client_attached_session_skips_server_side_run() {
         assert_eq!(item.assigned_to.as_deref(), Some(worker));
     }
 
-    // The assignment was handed to the live client as a soft interrupt.
     assert!(
         worker_agent.lock().await.has_soft_interrupts(),
         "assignment must be queued as a soft interrupt for the live client to inject"
@@ -181,8 +178,6 @@ async fn assign_task_to_client_attached_session_skips_server_side_run() {
         assert_eq!(members[worker].status, "ready");
     }
 
-    // A non-terminal report leaves the task open; a `completed` report from the
-    // assignee closes it.
     super::persist_worker_report(
         worker,
         ("ready", false),

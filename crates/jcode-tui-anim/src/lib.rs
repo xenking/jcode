@@ -58,9 +58,6 @@ pub fn sample_donut(
     lum_map: &mut [f32],
     z_buf: &mut [f32],
 ) {
-    // `theta` (step 0.04) and `phi` (step 0.014) sweep fixed angle sequences,
-    // so their cos/sin are precomputed once. This was the dominant idle-CPU
-    // hotspot: ~157 * ~449 = ~70k points/frame, each calling cos+sin twice.
     static THETA: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
     static PHI: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
     let theta_tab = THETA.get_or_init(|| angle_table(0.04));
@@ -192,7 +189,6 @@ pub fn sample_gyroscope(
     lum_map: &mut [f32],
     z_buf: &mut [f32],
 ) {
-    // The tube sweep `v` (step 0.24) is a fixed angle sequence; precompute it.
     static V_TAB: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
     let v_tab = V_TAB.get_or_init(|| angle_table(0.24));
 
@@ -282,7 +278,6 @@ pub fn sample_orbit_rings(
     lum_map: &mut [f32],
     z_buf: &mut [f32],
 ) {
-    // The tube sweep `v` (step 0.22) is a fixed angle sequence; precompute it.
     static V_TAB: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
     let v_tab = V_TAB.get_or_init(|| angle_table(0.22));
 
@@ -893,7 +888,6 @@ mod tests {
                 optimized(elapsed, sw, sh, &mut h1, &mut l1, &mut z1);
 
                 assert_eq!(h0, h1, "{name}: hit mismatch at {sw}x{sh} t={elapsed}");
-                // Compare float buffers by exact bit pattern.
                 for i in 0..n {
                     assert_eq!(
                         l0[i].to_bits(),

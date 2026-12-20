@@ -120,12 +120,8 @@ impl SkillAdviceView {
             KeyCode::Enter => "accept",
             KeyCode::Char('d' | 'm') => "dismiss",
             KeyCode::Esc => return SuggestionKey::Consumed,
-            // Any other key goes back to the composer.
             _ => return SuggestionKey::Pass,
         };
-        // Hide a dismissed row now; the daemon's snapshot confirms it. An
-        // accepted one stays until the daemon clears it, so a busy session
-        // leaves it in place for a retry.
         if action == "dismiss" {
             self.advice.suggestion = None;
         }

@@ -151,7 +151,6 @@ fn fresh_transport_builder() -> reqwest::ClientBuilder {
         .http2_keep_alive_interval(Some(Duration::from_secs(30)))
         .http2_keep_alive_timeout(Duration::from_secs(15))
         .http2_keep_alive_while_idle(true)
-        // No pooled reuse: every request gets a fresh connection.
         .pool_max_idle_per_host(0)
 }
 

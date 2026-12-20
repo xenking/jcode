@@ -25,7 +25,6 @@ pub(super) fn resolve_resume_arg(args: &mut Args) -> Result<()> {
                             "Resume id '{}' not found locally during reload handoff ({}); deferring resolution to the server instead of exiting",
                             resume_id, e
                         ));
-                        // Leave args.resume as the raw id for the server to resolve.
                     }
                     ResumeResolutionFailureAction::Exit => {
                         eprintln!("Error: {}", e);

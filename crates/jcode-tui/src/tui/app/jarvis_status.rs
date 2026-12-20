@@ -349,7 +349,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(read(&status.path)["sequence"], 100);
-        // Capture/state transitions are immediate, even inside the sampling interval.
         status
             .publish_at(
                 false,
@@ -422,7 +421,7 @@ mod tests {
         drop(status);
         let mut restarted = CaptureStatus::in_directory(&directory).unwrap();
         restarted.set_failure(None);
-        fs::write(marker, "").unwrap(); // late delivery from the previous indicator
+        fs::write(marker, "").unwrap();
         assert!(!restarted.take_retry());
         restarted.publish(false, "paused", 0., json!({})).unwrap();
         let snapshot: Value = serde_json::from_slice(&fs::read(&restarted.path).unwrap()).unwrap();

@@ -252,8 +252,6 @@ pub fn build_tools(tools: &[ToolDefinition]) -> Vec<Value> {
                 "type": "function",
                 "function": {
                     "name": &t.name,
-                    // Prompt-visible. Approximate token cost for this field:
-                    // t.description_token_estimate().
                     "description": &t.description,
                     "parameters": parameters,
                 }

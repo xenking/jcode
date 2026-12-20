@@ -392,7 +392,6 @@ fn antigravity_remote_effort_helpers_and_event_sync_sibling_model() {
         );
         assert_eq!(app.session.model(), Some("gemini-4-neon-high"));
 
-        // Non-effort Antigravity model exposes no reasoning efforts
         app.remote_provider_model = Some("gemini-3-flash".to_string());
         app.remote_reasoning_effort = None;
         assert!(app.remote_available_efforts().is_empty());

@@ -1,4 +1,3 @@
-// Keep the process environment pinned and restore it even when an assertion fails.
 struct LatexCommandEnv {
     home: Option<std::ffi::OsString>,
     latex: Option<std::ffi::OsString>,

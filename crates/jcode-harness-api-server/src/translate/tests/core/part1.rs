@@ -518,8 +518,6 @@ fn token_usage_preserves_cache_creation_and_missing_counters() {
 
 #[test]
 fn context_occupancy_is_forwarded_as_a_context_snapshot() {
-    // The daemon replays occupancy before the `state` reply binds the bridge
-    // to a session, so the event's own session id is what scopes it.
     let mut state = BridgeState::default();
     let frames = state.legacy_event_to_api(&json!({
         "type": "context_occupancy", "session_id": "s1", "prompt_tokens": 183_000
@@ -1103,7 +1101,6 @@ fn state_event_answers_pending_attach() {
     assert_eq!(state_req["type"], "state");
     let state_id = state_req["id"].as_u64().unwrap();
 
-    // A subscribe `done` must not leak a turn_done.
     let done = state.legacy_event_to_api(&json!({"type": "done", "id": 1}));
     assert!(done.is_empty());
 

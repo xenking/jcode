@@ -13,8 +13,6 @@ impl App {
         hidden_user_prompts: usize,
     ) {
         let recent_history = self.recent_history_window_active();
-        // A load that arrives while the reader follows the tail (the Alt+E
-        // prompt-history backfill) must not pull them up to the old history.
         let following_tail = !self.auto_scroll_paused && self.pending_history_anchor.is_none();
         compact_display_messages_for_storage(&mut messages);
         carry_over_tool_durations(&self.display_messages, &mut messages);
@@ -29,16 +27,9 @@ impl App {
             pending_request_visible: None,
         };
         if recent_history {
-            // Once the current transcript is fully visible, its original
-            // compaction marker (if any) becomes the next lazy history source.
             self.sync_compacted_history_lazy_from_display_messages();
         }
         self.auto_scroll_paused = true;
-        // Older messages are prepended above the current view. If the reader had
-        // an anchor captured (they scrolled up to trigger this load), leave the
-        // scroll position for the next render to resolve so the content under
-        // them stays put instead of teleporting to the new absolute top. Only
-        // fall back to the top when there is no anchor to honor.
         if self.pending_history_anchor.is_none() {
             self.scroll_offset = 0;
         }

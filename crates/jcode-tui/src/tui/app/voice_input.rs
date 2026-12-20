@@ -99,8 +99,6 @@ impl App {
             return false;
         }
         if event.kind != KeyEventKind::Press {
-            // Repeats of a held key are part of the same press. Releases are
-            // observed separately in `observe_voice_key_release`.
             return true;
         }
         let now = Instant::now();
@@ -251,8 +249,6 @@ impl App {
         }
         let mut finished = drain_voice_events(voice, &mut changed);
         if finished.is_none() && voice.recording.is_finished() {
-            // Re-check after observing worker completion so a final event
-            // published just after the first drain is not lost.
             finished =
                 drain_voice_events(voice, &mut changed).or(Some(Err(VoiceError::CaptureFailed)));
         }
@@ -271,7 +267,6 @@ impl App {
         match result {
             Ok(text) if !text.trim().is_empty() => {
                 if let Some(error) = interrupted {
-                    // The words are kept. Say why the stream stopped early.
                     self.push_display_message(DisplayMessage::system(format!(
                         "Voice input ({label}) stopped early: {error}. The words captured before that were kept."
                     )));
@@ -296,8 +291,6 @@ impl App {
             VoicePoll::Idle => false,
             VoicePoll::Changed => true,
             VoicePoll::Transcript(text) => {
-                // `[dictation] mode` decides: the default `insert` drops the
-                // words at the caret for editing, `send` submits immediately.
                 let mode = super::remote::voice_transcript_mode();
                 super::remote::apply_voice_transcript(self, &text, mode);
                 true

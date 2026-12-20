@@ -95,7 +95,6 @@ fn listing_keeps_only_published_sessions_and_applies_the_limit_after() {
     assert_eq!(released["sessions"], json!([{"session_id":"a"}]));
     assert_eq!(released["workers"], json!({"a":{}}));
 
-    // The list is read per request, so withdrawing a session hides it at once.
     published.send_replace(Arc::new(BTreeSet::from(["c".to_owned()])));
     forwarded(admit(
         &mut gate,
@@ -166,7 +165,6 @@ fn a_reused_request_id_cannot_carry_the_private_session_list_out() {
     let (reply_to, code) = refusal(admit(&mut gate, json!({"v":1,"id":7,"req":"ping"})));
     assert_eq!((reply_to, code), (Some(7), ErrorCode::InvalidRequest));
 
-    // Whatever was asked, a session list leaves filtered.
     forwarded(admit(&mut gate, json!({"v":1,"id":8,"req":"ping"})));
     for id in [7, 8] {
         let reply = json!({
@@ -209,8 +207,6 @@ async fn a_bridge_busy_writing_a_reply_does_not_stall_the_stream() {
     let (gate_bridge, bridge_end) = tokio::io::duplex(PIPE);
     let (_published_tx, published) = watch::channel(Arc::new(BTreeSet::new()));
 
-    // Both requests are waiting before the gate starts, so the second one is
-    // being forwarded while the bridge is still writing the first reply.
     for request in [
         json!({"v":1,"id":1,"req":"ping"}),
         json!({"v":1,"id":2,"req":"ping","pad":"x".repeat(large)}),
@@ -245,7 +241,6 @@ async fn a_bridge_busy_writing_a_reply_does_not_stall_the_stream() {
     .expect("the gate stalled with the bridge mid-reply");
     assert_eq!(answered, BTreeSet::from([1, 2, 3]));
 
-    // Closing the peer's side ends the bridge and then the relay.
     peer_write.shutdown().await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         relay.await.unwrap().unwrap();

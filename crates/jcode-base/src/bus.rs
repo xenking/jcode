@@ -699,7 +699,6 @@ fn latest_update_status() -> &'static Mutex<Option<UpdateStatus>> {
 #[derive(Default)]
 struct ModelsUpdatedPublishState {
     last_published_at: Option<Instant>,
-    // A cancelled debounce task leaves no live timer to coalesce with.
     pending_timer: Weak<()>,
 }
 
@@ -776,8 +775,6 @@ impl Bus {
             .runtime_publication
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Only server-consumed events need reliable delivery. Do not retain
-        // ignored UI-only payloads in the runtime continuation queue.
         if matches!(
             &event,
             BusEvent::FileTouch(_)

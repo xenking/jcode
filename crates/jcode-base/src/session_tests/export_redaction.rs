@@ -134,7 +134,6 @@ fn test_redacted_for_export_redacts_provider_native_items_only_in_copy() -> Resu
             .to_string()
             .contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123")
     );
-    // The live session keeps the item verbatim for replay.
     let ContentBlock::ProviderNative { item: stored, .. } = &session.messages[0].content[0] else {
         return Err(anyhow!("expected provider-native block"));
     };

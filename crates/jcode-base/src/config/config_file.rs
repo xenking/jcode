@@ -81,7 +81,6 @@ impl Config {
             .iter_mut()
             .filter(|entry| entry.id.trim() == account)
         {
-            // Duplicate entries keep the first override authoritative.
             let next = if matched { None } else { multiplier };
             matched = true;
             if entry.multiplier != next {
@@ -202,7 +201,6 @@ impl Config {
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
 
-        // Ensure parent directory exists
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -545,7 +543,6 @@ fn migrate_line_once<F: Fn(&str) -> Option<String>>(migration: LineMigration<F>)
 
     let path = dir.join("config.toml");
     let Ok(content) = std::fs::read_to_string(&path) else {
-        // No config file (fresh install): nothing to migrate.
         write_marker();
         return false;
     };
@@ -719,7 +716,6 @@ reasoning_effort = "max"
             ),
             ["b:y", "openai-oauth:gpt-5.6-sol"]
         );
-        // Nothing hidden: no section, an empty list, or a config we cannot read.
         assert!(desktop_hidden_models_from("model = \"x\"\n").is_empty());
         assert!(desktop_hidden_models_from("[desktop.models]\nhidden = []\n").is_empty());
         assert!(desktop_hidden_models_from("[desktop.models]\nhidden = [").is_empty());

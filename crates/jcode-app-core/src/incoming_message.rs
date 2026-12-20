@@ -120,7 +120,6 @@ impl Watch {
     pub async fn arrived(&self) {
         loop {
             let mut notified = std::pin::pin!(self.entry.notify.notified());
-            // Register before checking so a notify in between is not lost.
             notified.as_mut().enable();
             if self.is_pending() {
                 return;

@@ -114,11 +114,9 @@ fn niri_key_name(key: &str) -> Option<String> {
         "tab" => "Tab",
         "space" => "space",
         other => {
-            // Single letters: niri accepts the lowercase XKB name (`a`..`z`).
             if other.len() == 1 && other.chars().all(|c| c.is_ascii_alphanumeric()) {
                 return Some(other.to_string());
             }
-            // Function keys f1..f24 -> F1..F24.
             if let Some(rest) = other.strip_prefix('f')
                 && !rest.is_empty()
                 && rest.chars().all(|c| c.is_ascii_digit())
@@ -158,9 +156,6 @@ fn launch_shell_command(
     let term_q = sh_single_quote(terminal);
     let chord_q = sh_single_quote(chord);
     let subcmd = if self_dev { " self-dev" } else { "" };
-    // These global bindings consume Desktop's own shortcuts. Forward non-Super
-    // aliases instead of synthesizing the intercepted chord and looping. Keep
-    // the existing launcher verbatim for every other app/chord and self-dev.
     let desktop_keys = match (self_dev, chord) {
         (false, "cmd+;") => Some("-M ctrl -M alt -k Return -m alt -m ctrl"),
         (false, "cmd+'") => Some("-M ctrl -k t -m ctrl"),
@@ -173,7 +168,6 @@ fn launch_shell_command(
             )
         })
         .unwrap_or_default();
-    // cd with $HOME fallback, then exec the terminal running jcode.
     format!(
         "{desktop_route}if [ -d {dir_q} ]; then cd {dir_q}; else cd \"$HOME\"; fi; exec {term_q} {exe_q} --spawn-hotkey {chord_q}{subcmd}",
         dir_q = dir_q,
@@ -295,7 +289,6 @@ pub(crate) fn splice_managed_block(config: &str, block: &str) -> SpliceResult {
         };
     }
 
-    // 2) Insert just inside an existing `binds {` block.
     if let Some(insert_at) = binds_block_insert_point(config) {
         let before = &config[..insert_at];
         let after = &config[insert_at..];
@@ -308,7 +301,6 @@ pub(crate) fn splice_managed_block(config: &str, block: &str) -> SpliceResult {
         };
     }
 
-    // 3) No binds block: append a new one.
     let mut new_text = config.to_string();
     if !new_text.is_empty() && !new_text.ends_with('\n') {
         new_text.push('\n');
@@ -330,14 +322,12 @@ fn find_managed_region(config: &str) -> (Option<usize>, Option<usize>) {
     let Some(begin_pos) = config.find(NIRI_BLOCK_BEGIN) else {
         return (None, None);
     };
-    // Back up to the start of the BEGIN line (include its indentation).
     let line_start = config[..begin_pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
 
     let Some(end_pos) = config[begin_pos..].find(NIRI_BLOCK_END) else {
         return (Some(line_start), None);
     };
     let end_abs = begin_pos + end_pos;
-    // Extend through the rest of the END line, including its trailing newline.
     let line_end = match config[end_abs..].find('\n') {
         Some(nl) => end_abs + nl + 1,
         None => config.len(),
@@ -359,9 +349,7 @@ fn binds_block_insert_point(config: &str) -> Option<usize> {
         }
         let trimmed = line.trim_start();
         if trimmed.starts_with("binds") && trimmed.trim_end().ends_with('{') {
-            // Insert right after this line's terminating newline.
             let after_line = idx + line.len();
-            // line includes no newline; advance past it if present.
             return Some(if config[after_line..].starts_with('\n') {
                 after_line + 1
             } else {
@@ -540,7 +528,6 @@ mod tests {
         assert!(res.changed);
         assert!(res.text.contains(NIRI_BLOCK_BEGIN));
         assert!(res.text.contains("Alt+Tab { focus-window-previous; }"));
-        // Managed block sits after the binds { line.
         let binds_idx = res.text.find("binds {").unwrap();
         let begin_idx = res.text.find(NIRI_BLOCK_BEGIN).unwrap();
         assert!(begin_idx > binds_idx);
@@ -570,7 +557,6 @@ mod tests {
         assert_eq!(res.text.matches(NIRI_BLOCK_BEGIN).count(), 1);
         assert!(res.text.contains("newproj"));
         assert!(!res.text.contains("\"home\""));
-        // Untouched bind preserved.
         assert!(res.text.contains("Alt+Tab { focus-window-previous; }"));
     }
 
@@ -629,7 +615,6 @@ mod tests {
             res.text
         );
         assert!(res.text.contains("Mod+Tab { next-window; }"));
-        // Depth 0 at the managed block means it is a top-level binds node.
         assert_eq!(brace_depth_before(&res.text, begin_idx), 1);
     }
 
@@ -713,20 +698,13 @@ mod tests {
         )
         .unwrap();
 
-        // Each of these is accepted by real niri on its own, and each stresses a
-        // different part of the insert-point scan.
         let originals = [
             // Nested compositor binds before the real one (the reported bug).
             "recent-windows {\n    binds {\n        Mod+Tab { next-window; }\n    }\n}\n\nbinds {\n    Mod+Return { spawn \"kitty\"; }\n}\n",
-            // Unbalanced brace inside a block comment.
             "/* TODO: revisit the { nesting here */\nbinds {\n    Mod+Return { spawn \"kitty\"; }\n}\n",
-            // Brace inside a quoted string.
             "binds {\n    Mod+Return { spawn \"sh\" \"-c\" \"echo { }\"; }\n}\n",
-            // Escaped quote then a brace, still inside the string.
             "binds {\n    Mod+Return { spawn \"sh\" \"-c\" \"echo \\\" {\"; }\n}\n",
-            // KDL raw string: backslash is not an escape there.
             "binds {\n    Mod+Return { spawn \"sh\" \"-c\" r#\"echo { path\\\"#; }\n}\n",
-            // No binds node at all: one must be appended.
             "output \"eDP-1\" {\n    scale 2\n}\n",
         ];
 

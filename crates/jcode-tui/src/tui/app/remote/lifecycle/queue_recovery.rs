@@ -102,8 +102,6 @@ impl App {
         }
         match request_id {
             Some(id) => self.take_pending_soft_interrupt_images(id),
-            // Reloaded text-only interrupts have no request ID. Never borrow
-            // attachments from a later request with the same prompt.
             None => Vec::new(),
         }
     }
@@ -218,8 +216,6 @@ impl App {
         if interrupts.is_empty() {
             return;
         }
-        // Take in FIFO order before prepending: identical marker-only prompts
-        // can have different payloads.
         let prompts: Vec<_> = interrupts
             .into_iter()
             .map(|text| {

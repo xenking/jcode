@@ -222,11 +222,6 @@ impl BuildRequest {
     fn save(&self) -> Result<()> {
         storage::write_json(&Self::path_for_request(&self.request_id)?, self)?;
         if self.is_terminal() {
-            // Queue polling runs twice per second and historically reparsed every
-            // request ever created. On a long-lived development machine that grew
-            // past 4,000 JSON files, wasting ~40-150 ms per poll. Preserve older
-            // diagnostics in an archive subdirectory while keeping the hot queue
-            // directory bounded.
             let _ = Self::archive_old_terminal_requests();
         }
         Ok(())
@@ -705,7 +700,6 @@ impl Tool for SelfDevTool {
         let is_selfdev = SelfDevTool::session_is_selfdev(&ctx.session_id);
 
         let result = match action.as_str() {
-            // Available in every session.
             "enter" => self.do_enter(params.prompt, &ctx).await,
             "setup" => self.do_setup(&ctx).await,
             "logs" if is_selfdev => {

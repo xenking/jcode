@@ -313,9 +313,7 @@ fn break_even_matches_measurements() {
     // 270 KB at 2.6x on a 10 Mbit uplink saved ~170 ms in shaped benchmarks.
     let s = predicted_saving_secs(270_000, 104_000, 10e6);
     assert!((0.10..0.20).contains(&s), "{s}");
-    // 16 KB on a fast link is noise.
     assert!(predicted_saving_secs(16_000, 7_000, 100e6) < MIN_SAVING.as_secs_f64());
-    // On a gigabit uplink codec cost dominates.
     assert!(predicted_saving_secs(900_000, 450_000, 1e9) < 0.0);
 }
 
@@ -393,7 +391,6 @@ fn sampler_records_rate_after_skip_window() {
         start = end;
     }
     let bps = uplink_estimate_bps().expect("sample recorded");
-    // ~32 KB per 2+ ms is at most ~130 Mbit/s.
     assert!(bps > 1e6 && bps < 140e6, "{bps}");
     reset_uplink_for_tests(None);
 }
@@ -447,7 +444,6 @@ fn endpoint_encodings_match_live_probes() {
         endpoint_encoding("https://chatgpt.com/backend-api/codex/responses"),
         Some(BodyEncoding::Gzip)
     );
-    // chat/completions rejected both gzip and zstd live.
     assert_eq!(
         endpoint_encoding("https://api.openai.com/v1/chat/completions"),
         None
@@ -460,7 +456,6 @@ fn endpoint_encodings_match_live_probes() {
 
 #[test]
 fn zstd_roundtrips_and_beats_gzip_ratio() {
-    // Varied, conversation-like JSON: realistic 2-6x ratio, far below the cap.
     let mut x = 0x2545F4914F6CDD1Du64;
     let mut big = String::from("[");
     while big.len() < 400_000 {
@@ -528,7 +523,6 @@ fn zstd_respects_openai_expansion_limit() {
         .0,
         Decision::Raw("expansion-limit")
     );
-    // gzip endpoints have no such limit.
     assert!(matches!(
         decide(
             &padding,

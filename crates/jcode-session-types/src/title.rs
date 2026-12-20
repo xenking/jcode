@@ -211,7 +211,6 @@ pub fn clean_prompt_text(text: &str) -> Option<String> {
             visible = &visible[..index];
         }
     }
-    // Coordinators routinely prepend "Use model <id>. " to worker tasks.
     if let Some(rest) = visible.trim_start().strip_prefix("Use model ")
         && let Some((model, after)) = rest.split_once('.')
         && !model.trim().is_empty()
@@ -350,8 +349,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 fn contains_wide_chars(text: &str) -> bool {
     text.chars().any(|c| {
-        // 0x2E80..=0x9FFF already covers the kana block, so the ranges stay
-        // mutually exclusive: every arm is reachable and testable.
         matches!(c as u32,
             0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
     })

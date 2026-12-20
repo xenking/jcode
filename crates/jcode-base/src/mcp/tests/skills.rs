@@ -21,8 +21,6 @@ fn capabilities() -> Value {
     json!({"resources":{},"extensions":{"io.modelcontextprotocol/skills":{}}})
 }
 
-// A scripted server on the real line-oriented transport. Reject extra calls,
-// including fetching a resource during discovery, or calling any tool.
 pub(in crate::mcp::client) fn server(
     name: &str,
     caps: Value,

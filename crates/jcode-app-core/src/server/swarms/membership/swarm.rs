@@ -72,10 +72,6 @@ pub(super) async fn remove_session_from_swarm(
             ("swarm_id", swarm_id.to_string()),
         ],
     );
-    // Capture the departing member's own spawner before any teardown. Some
-    // callers remove the member from the map before calling us, so this is
-    // best-effort: when unavailable the orphan-reparenting below falls back to
-    // the swarm coordinator.
     let departing_parent: Option<String> = {
         let members = swarm_members.read().await;
         members
@@ -200,14 +196,6 @@ pub(super) async fn remove_session_from_swarm(
         }
     };
     let mut reparented: Vec<String> = Vec::new();
-    // With no live fallback, keep the children pointing at their departing
-    // spawner. The common cause is a TUI owner dropping off during a server
-    // reload: promoting its workers to roots let one of them (a headless
-    // worker) claim the coordinator slot, and the owner could no longer
-    // resume, retry or wake its own workers when it reconnected moments
-    // later. A dangling report-back edge is harmless: the ancestor walk stops
-    // at a missing member and report-back delivery already tolerates an
-    // absent recipient.
     if fallback_parent.is_some() {
         let mut members = swarm_members.write().await;
         for member in members.values_mut() {

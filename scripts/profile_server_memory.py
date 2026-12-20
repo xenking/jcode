@@ -44,7 +44,6 @@ def isolated_env(root: Path, inherited: dict[str, str], heap_profile: bool = Fal
                JCODE_DEBUG_CONTROL="1", TMPDIR=str(root / "tmp"),
                TMP=str(root / "tmp"), TEMP=str(root / "tmp"))
     if heap_profile:
-        # Replace inherited settings so sampling starts at process exec.
         env["MALLOC_CONF"] = HEAP_MALLOC_CONF
         env["_RJEM_MALLOC_CONF"] = HEAP_MALLOC_CONF
     return env
@@ -139,7 +138,7 @@ def capture_pricing_cache(home: Path, output: Path) -> dict:
 
 def run(args) -> None:
     output = args.output.resolve()
-    output.mkdir(mode=0o700)  # Refuse to overwrite a prior run.
+    output.mkdir(mode=0o700)
     result = {"schema_version": 1, "binary": str(args.binary), "cwd": str(args.cwd),
               "turns": args.turns, "prompt": args.prompt, "model": args.model,
               "settle_seconds": args.settle_seconds,
@@ -189,7 +188,6 @@ def run(args) -> None:
                         sample = {"stage": stage, "elapsed_seconds": time.monotonic() - started,
                                   "explicit_purge_completed": stage == "after_explicit_purge"}
                         result["stages"].append(stage)
-                        # Persist each raw response immediately, including on later failure.
                         for key, command in (("server_info", "server:info"),
                                              ("members", "swarm:members")):
                             raw = cmd(command)

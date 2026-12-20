@@ -657,7 +657,6 @@ async fn wait_many(
             unknown: unknown.clone(),
         };
         if tasks.is_empty() && dependencies.is_empty() {
-            // Nothing to observe is not the same as everything finished.
             return Ok(outcome("missing"));
         }
         if mode == "first_failure"
@@ -778,11 +777,6 @@ impl Tool for BgTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        // Advertise one spelling per capability. `execute` still accepts the
-        // unadvertised aliases (watch, subscribe, lines), an array
-        // status_filter, and the rarely needed dry_run and graceful_timeout_ms,
-        // so older transcripts and prompts keep working without every request
-        // paying for them.
         let mut intent_schema = super::intent_schema_property();
         intent_schema["minLength"] = json!(1);
         intent_schema["pattern"] = json!("\\S");
@@ -959,8 +953,6 @@ impl BgTool {
                 };
                 let (rendered, truncated) = output_preview(&output, tail);
                 let rendered = if let Some(notice) = notice {
-                    // Adopted tasks store the transport error in lieu of stdout.
-                    // Keep any actual partial output, but not that synthetic reply.
                     if rendered.is_empty()
                         || status.as_ref().and_then(|s| s.error.as_deref()) == Some(output.as_str())
                     {
@@ -1233,8 +1225,6 @@ impl BgTool {
                 };
                 drop(wait_guard);
                 let Some(wait_result) = wait_result else {
-                    // A user message is queued behind this wait. Return now so
-                    // the turn injects it instead of hiding it until Ctrl+C.
                     let Some(task) = manager.status(&task_id).await else {
                         return Err(anyhow::anyhow!("Task not found: {}", task_id));
                     };

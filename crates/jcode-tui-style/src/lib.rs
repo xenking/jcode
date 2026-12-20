@@ -111,8 +111,6 @@ mod panic_hook_tests {
 
     #[test]
     fn recovered_panics_do_not_restore_the_terminal() {
-        // The hook runs on the panicking thread, so a thread-local counter
-        // isolates this test from panics in tests running in parallel.
         install_panic_hook_with(count_restore);
 
         assert!(!panic_will_be_recovered());

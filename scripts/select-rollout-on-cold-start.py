@@ -40,7 +40,6 @@ def select(home, binary, cli, desktop):
     target = builds / "versions" / label / "jcode"
     rollout = home / "rollout"
     with ExitStack() as stack:
-        # Same locks and lock families as rollout_owner and its daemon executor.
         for fname, lock in (("handoff.lock", fcntl.lockf), ("preparation.lock", fcntl.flock), ("executor.lock", fcntl.lockf)):
             handle = stack.enter_context((rollout / fname).open("a+b"))
             lock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)

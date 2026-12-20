@@ -233,8 +233,6 @@ fn local_two_tool_free_pokes_pause_until_a_new_prompt() {
                     cache_control: None,
                 }],
             );
-            // A separate todo update permits another retry without counting
-            // as a tool call by the assistant being poked.
             todos[0].content = new_content.into();
             crate::todo::save_todos(app.session.id(), &todos).unwrap();
         }
@@ -268,8 +266,6 @@ fn auto_poke_once_until_incomplete_todos_change() {
         crate::todo::save_todos(app.session.id(), &[pending("Wait for worker")]).expect("save");
         assert!(app.schedule_auto_poke_followup_if_needed());
 
-        // Simulate dispatch and completion of the automatically poked turn.
-        // Productive turns call tools. A tool-less turn is covered separately.
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
         app.turn_tool_call_seen = true;
@@ -421,7 +417,6 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
             assert!(!app.pending_queued_dispatch);
         }
 
-        // Rewriting identical data is not a new cycle either.
         crate::todo::save_todos(app.session.id(), &[completed("todo-1")]).expect("save");
         assert!(!app.schedule_auto_poke_followup_if_needed());
 
@@ -430,7 +425,6 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
                 .expect("the final-response guard must not consume the timed review")
         );
 
-        // A real todo change re-arms the quality checks and final handoff.
         let mut changed = completed("todo-1");
         changed.completion_confidence = Some(crate::todo::ConfidenceState::Plausible);
         crate::todo::save_todos(app.session.id(), &[changed]).expect("save changed todo");
@@ -450,7 +444,6 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
             vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
         );
 
-        // An explicit /poke off must stick.
         let mut app = create_test_app();
         app.auto_poke_incomplete_todos = true;
         app.auto_poke_default_on = true;
@@ -469,8 +462,8 @@ fn completed_cycle_rearms_auto_poke_only_when_default_on() {
             }],
         )
         .expect("save passing goal");
-        app.auto_poke_incomplete_todos = true; // pretend a stale arm survived
-        app.todo_final_response_requested = true; // final handoff already delivered
+        app.auto_poke_incomplete_todos = true;
+        app.todo_final_response_requested = true;
         assert!(!app.schedule_auto_poke_followup_if_needed());
         assert!(
             !app.auto_poke_incomplete_todos,

@@ -203,7 +203,6 @@ impl NativeSshTransport {
                 let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                     Ok(rt) => rt,
                     Err(e) => {
-                        // A dropped receiver means the caller already abandoned startup.
                         if ready_tx.send(Err(Error::new(ErrorKind::ConnectFailed, e.to_string()))).is_err() {
                             return;
                         }
@@ -255,7 +254,6 @@ impl NativeSshTransport {
                                     if channel.data(&bytes[..]).await.is_err() { break; }
                                 }
                                 Some(Outgoing::Close) | None => {
-                                    // Shutdown is best effort: timeout or EOF failure both close the channel.
                                     match tokio::time::timeout(Duration::from_secs(2), channel.eof()).await {
                                         Ok(Ok(())) | Ok(Err(_)) | Err(_) => {}
                                     }
@@ -375,7 +373,6 @@ impl Transport for NativeSshTransport {
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         let tx = self.outgoing.clone();
         Some(Arc::new(move || {
-            // A closed channel already satisfies shutdown.
             drop(tx.send(Outgoing::Close));
         }))
     }
@@ -627,7 +624,6 @@ mod tests {
             };
             let mut line = serde_json::to_vec(&frame).unwrap();
             line.push(b'\n');
-            // Split across chunks to exercise buffering.
             let (a, b) = line.split_at(5);
             in_tx.send(a.to_vec()).unwrap();
             in_tx.send(b.to_vec()).unwrap();

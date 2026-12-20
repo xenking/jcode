@@ -116,7 +116,6 @@ fn search_request_round_trips_through_the_bridge() {
     assert_eq!(query, "walrus");
     assert_eq!(*indexed_sessions, 1);
     assert!(!truncated);
-    // The title match is its own section; the prompt carries the message hit.
     assert_eq!(titles.len(), 1);
     assert_eq!(titles[0].session_id, "session_alpha");
     assert_eq!(titles[0].role, SessionSearchRole::Title);
@@ -139,7 +138,6 @@ fn search_request_round_trips_through_the_bridge() {
         "the snippet marks the matched word"
     );
 
-    // The reply decodes as the event a client sees, and re-encodes identically.
     let encoded = serde_json::to_value(&frames[0]).unwrap();
     assert_eq!(encoded["ev"], "session_search");
     let decoded: ServerFrame = serde_json::from_value(encoded.clone()).unwrap();
@@ -154,7 +152,6 @@ fn search_needs_no_attachment_and_rejects_an_empty_query() {
     write_session(&dir, "session_beta", "Beta", "walrus again", "sure");
     install_corpus(&dir);
 
-    // A brand new connection: nothing attached, nothing subscribed.
     let mut state = BridgeState::with_crash_on_disconnect(false);
     let frames = reply_frames(request(
         &mut state,

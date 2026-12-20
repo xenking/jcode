@@ -85,7 +85,6 @@ include!("tests/parts/commands_accounts_01/part_01.rs");
 include!("tests/parts/commands_accounts_01/part_02.rs");
 include!("tests/parts/commands_accounts_02/part_01.rs");
 include!("tests/parts/commands_accounts_02/part_02.rs");
-// Includes the recovery persistence and fail-closed regressions.
 include!("tests/parts/state_model_poke_01/part_01.rs");
 include!("tests/parts/state_model_poke_01/part_02.rs");
 include!("tests/parts/state_model_poke_02/part_01.rs");
@@ -195,10 +194,6 @@ fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
         },
     ];
 
-    // Next request: the same boundary message but with volatile/harness-only
-    // fields backfilled in memory, then two appended messages. This mirrors the
-    // real production sequence where PROVIDER_CANONICAL_INPUT stayed append-only
-    // yet the harness previously reported harness:_prefix_changed.
     let mut current_messages = vec![
         Message::user("first prompt"),
         Message {
@@ -206,7 +201,6 @@ fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
             content: vec![
                 ContentBlock::Text {
                     text: "boundary answer".to_string(),
-                    // Ephemeral cache breakpoint that hops to the newest message.
                     cache_control: Some(crate::message::CacheControl::ephemeral(None)),
                 },
                 // History-only reasoning trace, never replayed to a provider.
@@ -215,7 +209,6 @@ fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
                 },
             ]
             .into(),
-            // Backfilled after the tool ran / a newer turn was committed.
             timestamp: Some(chrono::Utc::now() + chrono::Duration::seconds(5)),
             tool_duration_ms: Some(1234),
         },
@@ -382,7 +375,6 @@ fn idle_cold_cache_warning_waits_for_ttl_and_rearms_after_new_cache_write() {
         "a warm cache must not warn"
     );
 
-    // TTL expires: warn once.
     app.kv_cache
         .kv_cache_baseline
         .as_mut()
@@ -391,8 +383,6 @@ fn idle_cold_cache_warning_waits_for_ttl_and_rearms_after_new_cache_write() {
     assert!(app.maybe_push_idle_cold_cache_warning());
     assert!(!app.maybe_push_idle_cold_cache_warning());
 
-    // A new completed call refreshes the baseline (new cache write), which
-    // re-arms the warning for the next cold period.
     app.kv_cache
         .kv_cache_baseline
         .as_mut()
@@ -501,7 +491,6 @@ fn documented_invalidation_downgrades_kv_cache_alarm_to_attribution() {
         signature: Some(baseline_signature),
     });
 
-    // The documented cause lands between the baseline and the busted request.
     crate::cache_invalidation::record("config reload", "modified_changed=true");
 
     app.begin_kv_cache_request(&messages, &[], "system PROMPT B", "");
@@ -608,8 +597,8 @@ fn kv_cache_notice_explicit_loss_matrix() {
         (Some(0), "same", Some("zero read")),
         (Some(20_000), "same", Some("low read")),
         (Some(90_000), "same", Some("low read")),
-        (Some(99_500), "same", None),  // provider block rounding
-        (Some(100_000), "same", None), // healthy prefix, new tail is not a miss
+        (Some(99_500), "same", None), // provider block rounding
+        (Some(100_000), "same", None),
         (None, "same", None),
         (Some(0), "provider", Some("provider switch")),
         (Some(0), "upstream", Some("upstream switch")),
@@ -661,7 +650,7 @@ fn kv_cache_notice_explicit_loss_matrix() {
         );
         request.baseline = Some(baseline);
         app.kv_cache.pending_kv_cache_request = Some(request);
-        app.streaming.streaming_input_tokens = 110_000; // includes a normal new tail
+        app.streaming.streaming_input_tokens = 110_000;
         app.streaming.streaming_cache_read_tokens = read;
         assert!(record_reported_test_cache_usage(&mut app));
         assert!(
@@ -757,8 +746,6 @@ fn compaction_invalidates_kv_cache_baseline_and_stale_completion_cannot_restore_
         "a pre-compaction request completion must remain stale"
     );
 
-    // The first compacted request is a new cache generation, not an unexplained
-    // mutation of the old 176-message prefix.
     let compacted = vec![
         Message::user("compaction summary"),
         Message::assistant_text("recent answer"),
@@ -1031,7 +1018,6 @@ fn skills_command_lists_loaded_and_endorsed_skills() {
         content.contains("Endorsed skills (recommended by jcode)"),
         "{content}"
     );
-    // Every endorsed skill should appear with an install status marker.
     for endorsed in crate::skill::endorsed_skills() {
         assert!(
             content.contains(&format!("/{}", endorsed.name)),
@@ -1043,7 +1029,6 @@ fn skills_command_lists_loaded_and_endorsed_skills() {
         content.contains("[installed]") || content.contains("[not installed]"),
         "{content}"
     );
-    // NVIDIA CUDA-X skills are grouped under their own category with install hints.
     assert!(content.contains("NVIDIA CUDA-X"), "{content}");
     assert!(
         content.contains("/cuopt-numerical-optimization-api-python"),
@@ -1075,7 +1060,6 @@ fn skills_command_marks_active_skill_in_remote_mode() {
 
     assert!(content.contains("- /optimization (active)"), "{content}");
     assert!(content.contains("- /firefox-browser\n"), "{content}");
-    // Endorsed list should mark remote-installed skills as installed.
     assert!(
         content.contains("/firefox-browser [installed]"),
         "{content}"
@@ -1090,8 +1074,6 @@ fn skills_command_marks_active_skill_in_remote_mode() {
 fn skills_command_refreshes_registry_from_disk_before_listing() {
     let mut app = create_test_app();
 
-    // Point the session at a fresh project dir and add a project-local skill
-    // after the app (and its skill snapshot) was created.
     let temp = tempfile::tempdir().expect("tempdir");
     let skill_dir = temp.path().join(".jcode").join("skills").join("late-skill");
     std::fs::create_dir_all(&skill_dir).expect("create skill dir");
@@ -1268,7 +1250,6 @@ fn unknown_skill_invocation_surfaces_error_and_sends_nothing() {
 #[test]
 fn endorsed_but_not_installed_skill_invocation_surfaces_install_hint() {
     let mut app = create_test_app();
-    // Empty working dir so no endorsed skill is actually installed there.
     let temp = tempfile::tempdir().expect("tempdir");
     app.session.apply_workspace(crate::session::Workspace {
         working_dir: Some(temp.path().to_string_lossy().to_string()),
@@ -1513,8 +1494,6 @@ fn deferred_stale_server_history_captures_session_id_for_reload_handoff() {
             client_count: None,
             is_canary: None,
             reload_recovery: None,
-            // Ancient server that predates self-reported staleness; the client's
-            // own release-version comparison drives the deferral.
             server_version: Some("v0.20.4".to_string()),
             server_name: Some("stale-server".to_string()),
             server_icon: Some("🧟".to_string()),
@@ -1541,8 +1520,6 @@ fn deferred_stale_server_history_captures_session_id_for_reload_handoff() {
         &mut remote,
     );
 
-    // History is deferred (no redraw, reload pending, remote_session_id still
-    // unset) but the real session id is captured for the reload handoff.
     assert!(!redraw);
     assert!(app.pending_server_reload);
     assert_eq!(app.remote_session_id.as_deref(), None);
@@ -1563,9 +1540,6 @@ fn ancient_server_history_is_deferred_via_client_side_release_check() {
     // would then reject newer protocol requests like `set_route`).
     let _env_guard = crate::storage::lock_test_env();
     crate::env::remove_var("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
-    // The test binary's own version is dev/dirty (unorderable), so use the
-    // test-only override to give the client a clean release version newer than
-    // the simulated ancient server.
     crate::env::set_var("JCODE_TEST_CLIENT_VERSION_OVERRIDE", "v0.17.0 (d741696f)");
 
     let mut app = create_test_app();
@@ -1705,8 +1679,6 @@ fn older_server_reporting_no_update_is_still_deferred_via_client_check() {
             client_count: Some(1),
             is_canary: Some(false),
             reload_recovery: None,
-            // Older clean release than the client, but the daemon insists it has
-            // no newer binary to reload into.
             server_version: Some("v0.14.6 (deadbeef)".to_string()),
             server_name: Some("old-server".to_string()),
             server_icon: Some("🕰".to_string()),

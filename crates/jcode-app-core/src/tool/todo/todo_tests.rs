@@ -486,7 +486,6 @@ fn model_facing_descriptions_stay_compact() {
         "todo description bytes: {bytes}; schema bytes: {}",
         schema.to_string().len()
     );
-    // Item-field guidance is written once, on add. Other routes are open.
     assert!(bytes < 2_800, "todo descriptions grew to {bytes} bytes");
     assert!(
         schema.to_string().len() < 7_150,
@@ -554,7 +553,6 @@ fn add_schema_declares_all_todo_fields_and_conforms_to_gemini() {
         .as_object()
         .unwrap()
     {
-        // Core fields stay typed; enum vocabulary and optional fields live on add.
         assert_eq!(add["properties"][name]["type"], property["type"], "{name}");
     }
     assert_eq!(add["properties"]["after"]["type"], "string");
@@ -652,7 +650,6 @@ fn schema_advertises_intent_and_todos() {
     assert!(goal_props.contains_key("iteration_maturity"));
     assert!(goal_props.contains_key("stopping_evidence"));
     assert!(!goal_props.contains_key("end_to_end_ownership"));
-    // Intent lives on the plan, not per goal.
     assert!(!goal_props.contains_key("user_intention"));
     assert!(!goal_props.contains_key("alignment_score"));
     assert!(!goal_props.contains_key("objective"));
@@ -1233,7 +1230,6 @@ fn merge_goals_retains_unmentioned_goals() {
         goal(Some("a"), crate::todo::FeedbackLoopState::Weak),
         goal(Some("b"), crate::todo::FeedbackLoopState::Strong),
     ];
-    // Rewrite goal 'a', leave 'b' alone.
     let merged = merge_goals(
         &stored,
         Some(vec![goal(
@@ -1248,7 +1244,6 @@ fn merge_goals_retains_unmentioned_goals() {
         Some(crate::todo::FeedbackLoopState::Weak)
     );
     assert_eq!(merged[1].group.as_deref(), Some("b"));
-    // No incoming goals: stored goals unchanged.
     assert_eq!(merge_goals(&stored, None).len(), 2);
 }
 
@@ -1279,7 +1274,6 @@ fn merge_plan_retains_stored_intent_when_update_omits_fields() {
         Some(crate::todo::IntentUnderstanding::Partial)
     );
 
-    // An omitted plan leaves the stored assessment untouched.
     assert_eq!(merge_plan(&stored, None), stored);
 }
 
@@ -1384,10 +1378,8 @@ fn compact_write_echo_omits_authored_text_but_stays_card_parseable() {
     assert!(!compact.output.contains("_history"));
     assert!(compact.output.contains("call todo with no changes"));
     assert!(compact.output.len() * 3 < full.output.len());
-    // The UI still receives every field through metadata.
     assert_eq!(compact.metadata, full.metadata);
 
-    // Same parse sequence as the TUI todo card: array, then labelled sections.
     let mut stream = serde_json::Deserializer::from_str(&compact.output).into_iter::<Vec<Value>>();
     let parsed = stream
         .next()
@@ -1446,7 +1438,6 @@ fn goal_updates_for_groups_without_todos_are_reported_not_silently_dropped() {
     assert!(note.contains("Current groups: \"new task\"."), "{note}");
 
     assert_eq!(ignored_goal_groups_note(&incoming[1..2], &todos), None);
-    // An empty list prunes nothing, so there is nothing to report.
     assert_eq!(ignored_goal_groups_note(&incoming, &[]), None);
     let flat = vec![todo_in_group(None, "1")];
     let note = ignored_goal_groups_note(&incoming[..1], &flat).unwrap();

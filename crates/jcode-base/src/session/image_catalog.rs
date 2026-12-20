@@ -13,8 +13,6 @@ use std::io::Cursor;
 use std::path::Path;
 use std::time::SystemTime;
 
-// Cursor forwards at most 8 images per request (its MAX_ATTACHED_IMAGES).
-// Leave room for an earlier image, rather than filling that quota in one DM.
 const MAX_FORWARDED_IMAGES: usize = 7;
 
 #[cfg(all(test, unix))]
@@ -49,7 +47,6 @@ pub struct ImageOccurrence {
 struct Entry {
     occurrence: ImageOccurrence,
     blob: Option<String>,
-    // Required so caches written before alias support are rebuilt on read.
     aliases: Vec<String>,
 }
 
@@ -206,8 +203,6 @@ fn shard(session_id: &str) -> Result<Vec<Entry>> {
             })
         })
         .collect();
-    // A concurrent append invalidates the snapshot we just scanned. Never
-    // publish the old rows with the new stamp.
     if Stamp::read(&snapshot)?.as_ref() == Some(&stamp) {
         let cached = Shard { stamp, entries };
         if let Err(error) = storage::write_json_secret_cache(&cache, &cached) {

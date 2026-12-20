@@ -430,8 +430,6 @@ pub(super) async fn dispatch_swarm_worker_report(
     sessions: &SessionAgents,
     swarm: LiveTurnSwarmContext,
 ) {
-    // Reload marks unattached clients stopped (or crashed if they were busy).
-    // That is not cancellation, even if the report arrives before reattach.
     if crate::turn_activity::session_is_stopped(&event.session_id)
         || swarm
             .members
@@ -560,8 +558,6 @@ pub(super) async fn dispatch_swarm_todo_progress(
         let Some(member) = members.get_mut(&event.session_id) else {
             return;
         };
-        // Keep tool activity attached while the same todo remains active. A
-        // transition to a different active item starts a fresh intent history.
         let old_active = member
             .todo_items
             .iter()
@@ -577,7 +573,7 @@ pub(super) async fn dispatch_swarm_todo_progress(
             && member.runtime.todo_statuses == statuses
             && member.runtime.todo_blocked_reason == blocked_reason
         {
-            return; // no change, skip the broadcast
+            return;
         }
         member.todo_progress = progress;
         member.todo_items = items;

@@ -38,8 +38,6 @@ impl BridgeState {
         if session_id.is_empty() || jcode_home_is_test_isolated() {
             return;
         }
-        // A cleared title falls back to the generated one, which the next sync
-        // picks up from the snapshot.
         crate::search_index::note_title(session_id, title.unwrap_or_default());
     }
 }

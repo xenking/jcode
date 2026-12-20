@@ -82,7 +82,6 @@ async def main():
                     if p.returncode is None:
                         p.terminate()
                         await p.wait()
-                    # Only names derived from this test's random session are removed.
                     subprocess.run(['docker', 'rm', '-f', name], capture_output=True)
                     subprocess.run(['docker', 'volume', 'rm', 'jcode-elastic-work-' + digest], capture_output=True)
     print('PASS: lazy start, active call survives idle limit, idle removal, dirty workspace recovery, tenant separation, disconnect cleanup')

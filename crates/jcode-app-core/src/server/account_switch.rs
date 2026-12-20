@@ -151,7 +151,6 @@ pub(super) fn spawn_account_switch_refresh(
 
         crate::bus::Bus::global().publish_models_updated();
         let event = available_models_updated_event(&agent).await;
-        // Account activation remains valid if its requesting client disconnected.
         if let Err(error) = client_event_tx.send(event) {
             crate::logging::debug(&format!(
                 "Account switch catalog notification was not delivered: {error}"

@@ -155,8 +155,6 @@ fn midstream_fault_endpoint() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
             let mut stream = stream.unwrap();
             let mut bytes = Vec::new();
             let mut buffer = [0; 8192];
-            // The whole request, so the fault comes after output, not while
-            // the client is still sending.
             let complete = |bytes: &[u8]| {
                 let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
                     return false;
@@ -192,7 +190,6 @@ fn midstream_fault_endpoint() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
                 chunk.len()
             );
             let _ = stream.flush();
-            // Dropped without ending the chunked body: an unexpected EOF.
         }
     });
     (format!("http://{address}"), posts)
@@ -288,8 +285,6 @@ async fn a_cost_limited_worker_refuses_a_transport_replay_of_an_unpriced_attempt
 
 #[tokio::test]
 async fn a_worker_in_its_closing_window_refuses_a_replay_of_an_unpriced_attempt() {
-    // Two priced requests against a limit of one: the turn opens at 150%,
-    // so its first request is a closing request.
     let (posts, error, usage) = faulty_worker_turn(
         jcode_session_types::SpawnLimits {
             requests: Some(1),

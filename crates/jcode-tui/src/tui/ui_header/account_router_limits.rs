@@ -240,8 +240,6 @@ impl Inventory {
         provider: &str,
         label: &str,
     ) -> Option<&crate::usage::AccountUsageSnapshot> {
-        // A live reply wins immediately, even if it removed this account or
-        // arrived while the inventory worker was reading the previous launch.
         if self.startup_limits.is_empty() || crate::usage::remote_account_usage_received() {
             return None;
         }

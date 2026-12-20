@@ -35,7 +35,7 @@ async fn textedit_quit() {
 #[ignore = "live"]
 async fn coverage_observe() {
     ok(json!({"action":"check_permissions"})).await;
-    ok(json!({"action":"setup"})).await; // already granted -> reports ready quickly
+    ok(json!({"action":"setup"})).await;
     ok(json!({"action":"screenshot"})).await;
     ok(json!({"action":"cursor"})).await;
     ok(json!({"action":"system_state"})).await;
@@ -54,7 +54,6 @@ async fn coverage_input() {
     ok(json!({"action":"click","x":300,"y":300})).await;
     ok(json!({"action":"double_click","x":300,"y":300})).await;
     ok(json!({"action":"right_click","x":300,"y":300})).await;
-    // dismiss any context menu
     ok(json!({"action":"key","keys":"esc"})).await;
     ok(json!({"action":"drag","x":300,"y":300,"to_x":320,"to_y":320})).await;
     ok(json!({"action":"scroll","x":400,"y":400,"dy":-3})).await;
@@ -66,9 +65,8 @@ async fn coverage_input() {
 #[ignore = "live"]
 async fn coverage_keyboard_into_textedit() {
     textedit_new().await;
-    // type goes to focused app (TextEdit just activated)
     ok(json!({"action":"type","text":"hello "})).await;
-    ok(json!({"action":"key","keys":"cmd+a"})).await; // select all
+    ok(json!({"action":"key","keys":"cmd+a"})).await;
     ok(json!({"action":"key","keys":"delete"})).await;
     textedit_quit().await;
 }
@@ -80,7 +78,6 @@ async fn coverage_ax() {
     ok(json!({"action":"ui","app":"TextEdit","depth":3})).await;
     ok(json!({"action":"find_element","app":"TextEdit","role":"AXTextArea"})).await;
     ok(json!({"action":"element_at","app":"TextEdit","x":700,"y":400})).await;
-    // background set/get on the text area (path 1.1)
     let el = json!({"app":"TextEdit","path":[1,1]});
     ok(json!({"action":"set_value","element":el,"value":"ax-coverage"})).await;
     let g = ok(json!({"action":"get_value","element":el})).await;
@@ -96,8 +93,6 @@ async fn coverage_ax() {
 #[ignore = "live"]
 async fn coverage_select_menu() {
     textedit_new().await;
-    // Format menu exists in TextEdit; "Make Plain Text" or "Wrap to Page" toggles.
-    // Use a stable, reversible item: Edit > Select All.
     let r = act(json!({"action":"select_menu","app":"TextEdit","menu_path":["Edit","Select All"]}))
         .await;
     match r {
@@ -117,7 +112,6 @@ async fn coverage_windows_apps() {
     ok(json!({"action":"move_window","app":"TextEdit","x":120,"y":120})).await;
     ok(json!({"action":"resize_window","app":"TextEdit","w":700,"h":500})).await;
     ok(json!({"action":"focus_window","app":"TextEdit"})).await;
-    // window_screenshot needs an id from list_windows; find TextEdit's.
     let lw = ok(json!({"action":"list_windows"})).await;
     if let Some(id) = first_window_id_for(&lw.output, "TextEdit") {
         ok(json!({"action":"window_screenshot","window_id":id})).await;
@@ -125,7 +119,6 @@ async fn coverage_windows_apps() {
         eprintln!("SKIP window_screenshot (no TextEdit window id parsed)");
     }
     ok(json!({"action":"minimize_window","app":"TextEdit"})).await;
-    // restore + close
     ok(json!({"action":"activate_app","app":"TextEdit"})).await;
     textedit_quit().await;
 }
@@ -156,7 +149,6 @@ async fn coverage_clipboard_scripting_system() {
 async fn coverage_destructive_quit_close() {
     textedit_new().await;
     ok(json!({"action":"close_window","app":"TextEdit"})).await;
-    // A new empty doc closes without a sheet. Discard anything then quit.
     let _ = act(json!({"action":"run_applescript","script":
         "tell application \"TextEdit\" to close every document saving no"}))
     .await;

@@ -145,8 +145,6 @@ fn read_validation_graph(
 }
 
 fn semantic_signature(entry: &super::MemoryEntry) -> anyhow::Result<String> {
-    // Include everything sent to Jev plus semantic/rendering metadata. Access
-    // counters and embeddings do not change the fact that was judged.
     Ok(serde_json::to_string(&(
         &entry.content,
         &entry.category,
@@ -258,9 +256,6 @@ fn take_pending_memory_inner(
     }
     let pending = queued.pending;
 
-    // If every memory in this payload is still fresh in the session's
-    // injected set, the model already knows all of it; do not re-inject
-    // just because formatting or ranking shifted slightly.
     if !pending.memory_ids.is_empty()
         && pending
             .memory_ids
@@ -945,7 +940,6 @@ mod scoped_tests {
             assert!(!has_pending_memory("tags-race"));
             assert!(!is_memory_injected("tags-race", &selected.id));
 
-            // An evaluation performed against the new metadata remains usable.
             set_pending_memory_for_project_with_selection(
                 "tags-race",
                 prompt,

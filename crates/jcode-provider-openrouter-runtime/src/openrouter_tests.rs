@@ -304,7 +304,6 @@ fn retired_deepseek_pro_cannot_replace_selected_flash() {
 #[test]
 fn deepseek_image_input_captured_requests_preserve_only_allowed_pixels() {
     let _lock = ENV_LOCK.lock();
-    // A real 1x1 PNG, retained byte-for-byte in the outbound data URL.
     let pixels = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=";
     let messages = vec![Message {
         role: Role::User,
@@ -684,8 +683,6 @@ fn kimi_for_coding_tool_call_message_includes_reasoning_content() {
             timestamp: None,
             tool_duration_ms: None,
         },
-        // Assistant turn that emitted a tool call but whose hidden reasoning was
-        // not persisted (so there is no Reasoning block to replay).
         Message {
             role: Role::Assistant,
             content: vec![ContentBlock::ToolUse {
@@ -2042,8 +2039,6 @@ fn conifer_context_fallback_yields_to_live_and_disk_catalog_without_remapping_al
     let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
     let _key = EnvVarGuard::set("CONIFER_API_KEY", "test-conifer-catalog");
     let _namespace = EnvVarGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "test-conifer-1274");
-    // Synthetic future catalog deliberately changes latest aliases in both
-    // directions and reintroduces the missing Together route with its own limit.
     let (api_base, request_rx) = spawn_single_response_models_server(
         r#"{"data":[
             {"id":"mistral-large-latest","context_window":128000},
@@ -2271,7 +2266,6 @@ fn named_profile_set_model_strips_own_session_routing_prefix() {
     provider.set_model("tokenrouter:MiniMax-M3").unwrap();
     assert_eq!(provider.model(), "MiniMax-M3");
 
-    // Bare ids still work unchanged.
     provider.set_model("MiniMax-M3").unwrap();
     assert_eq!(provider.model(), "MiniMax-M3");
 }
@@ -2361,7 +2355,7 @@ fn test_rank_providers_speed_priority_among_cache_capable() {
 #[test]
 fn test_rank_providers_filters_down_providers() {
     let mut down_ep = make_endpoint("DownProvider", 200.0, 100.0, true, 0.0000001);
-    down_ep.status = Some(1); // down
+    down_ep.status = Some(1);
     let endpoints = vec![
         down_ep,
         make_endpoint("UpProvider", 50.0, 99.0, true, 0.0000002),
@@ -2451,8 +2445,6 @@ fn observed_session_provider_pin_sticks_without_fallbacks() {
 
 #[test]
 fn observed_pin_yields_to_explicit_user_routing_order() {
-    // If the user explicitly narrowed routing themselves (base order set),
-    // their configured order wins over the auto-observed session pin.
     let model = "anthropic/claude-sonnet-4.6";
     let base = ProviderRouting {
         order: Some(vec!["fireworks".to_string()]),
@@ -2912,14 +2904,12 @@ fn resolve_extra_body_merges_config_and_env_with_env_override() {
     );
     let extra = OpenRouterProvider::resolve_extra_body(Some(&config), "nonexistent.env")
         .expect("merged extra body");
-    // Env overrides the colliding key.
     assert_eq!(
         extra
             .get("chat_template_kwargs")
             .and_then(|v| v.get("thinking")),
         Some(&serde_json::json!(true))
     );
-    // Non-colliding keys from both sources survive.
     assert_eq!(extra.get("config_only"), Some(&serde_json::json!(1)));
     assert_eq!(extra.get("env_only"), Some(&serde_json::json!(2)));
 }
@@ -2992,7 +2982,6 @@ reasoning_effort = "high"
         Some(&serde_json::json!("high"))
     );
 
-    // And the resolver hands it back unchanged when no env override is set.
     let _lock = ENV_LOCK.lock();
     let _guard = EnvVarGuard::remove("JCODE_OPENAI_EXTRA_BODY");
     let resolved =
@@ -3018,7 +3007,6 @@ fn spawn_midstream_fault_then_complete_server() -> String {
     let addr = listener.local_addr().expect("fake provider addr");
 
     std::thread::spawn(move || {
-        // Connection 1: partial output, then abrupt close (no [DONE]).
         {
             let (mut stream, _) = listener.accept().expect("accept first request");
             stream
@@ -3036,12 +3024,9 @@ fn spawn_midstream_fault_then_complete_server() -> String {
                 .write_all(response.as_bytes())
                 .expect("write partial response");
             stream.flush().expect("flush partial response");
-            // Drop without terminating the chunked encoding: the client sees
-            // an unexpected EOF mid-stream (transient transport fault).
             drop(stream);
         }
 
-        // Connection 2 (the retry): clean complete response.
         {
             let (mut stream, _) = listener.accept().expect("accept retry request");
             stream
@@ -3221,7 +3206,6 @@ fn compat_profile_serving_gpt_family_model_supports_reasoning_effort() {
         assert_eq!(provider.reasoning_effort(), Some("max".to_string()));
     }
 
-    // Explicit config override still wins in the off direction.
     let force_off = OpenRouterProvider {
         reasoning_effort_support: Some(false),
         ..make_custom_compatible_provider()
@@ -3292,7 +3276,6 @@ fn named_profile_construction_reads_openai_reasoning_effort_config() {
 
     let provider =
         OpenRouterProvider::new_named_openai_compatible("custom", &config).expect("provider");
-    // Compatible profiles retain their low default when native effort is automatic.
     let initial = provider.reasoning_effort();
     if jcode_base::config::config()
         .provider
@@ -3491,7 +3474,6 @@ fn named_openai_compatible_provider_keeps_stable_name_and_profile_display_name()
         "openrouter",
         "billing/routing key off name(); it must not become the profile id"
     );
-    // User-facing identity: the profile the user configured.
     assert_eq!(provider.runtime_display_name(), "example-compat");
     assert_eq!(Provider::display_name(&provider), "example-compat");
 }

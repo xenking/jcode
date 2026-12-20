@@ -561,9 +561,6 @@ pub fn build_contents_with_signature_policy(
                         thought_signature,
                     } => {
                         if policy == SignaturePolicy::DowngradeToolCallsToText {
-                            // The backend rejected this history's function-call
-                            // parts. Preserve the call as readable text so the
-                            // model keeps its context instead of 400ing forever.
                             parts.push(GeminiPart {
                                 text: Some(format!(
                                     "[previous tool call] {name}({})",
@@ -677,8 +674,6 @@ pub fn build_tools(tools: &[ToolDefinition]) -> Option<Vec<GeminiTool>> {
             .iter()
             .map(|tool| GeminiFunctionDeclaration {
                 name: tool.name.clone(),
-                // Prompt-visible. Approximate token cost for this field:
-                // tool.description_token_estimate().
                 description: tool.description.clone(),
                 parameters: gemini_compatible_schema(&tool.input_schema),
             })

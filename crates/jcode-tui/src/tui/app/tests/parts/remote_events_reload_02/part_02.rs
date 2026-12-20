@@ -211,9 +211,6 @@ fn test_remove_display_message_bumps_version() {
 fn test_incremental_display_message_counts_match_full_recompute() {
     let mut app = create_test_app();
 
-    // Interleave user, assistant, and edit-tool messages via the public append
-    // path, which now maintains the counters incrementally instead of
-    // rescanning the whole transcript.
     for i in 0..50 {
         app.push_display_message(DisplayMessage::user(format!("prompt {i}")));
         app.push_display_message(DisplayMessage::assistant(format!("reply {i}")));
@@ -237,7 +234,6 @@ fn test_incremental_display_message_counts_match_full_recompute() {
         }
     }
 
-    // Remove a few messages to exercise the decrement path.
     app.remove_display_message(0);
     app.remove_display_message(5);
 
@@ -336,8 +332,6 @@ fn test_handle_server_event_compaction_shows_completion_message_in_remote_mode()
     assert!(!app.context_warning_shown);
     assert_eq!(app.status_notice(), Some("Context compacted".to_string()));
 
-    // The compaction lands as a transcript divider, not a prose notice, and it
-    // uses the body the daemon formatted so a reload renders the same row.
     let last = app
         .display_messages()
         .last()
@@ -433,7 +427,6 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    // First tool call streams in and finishes parsing its input.
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolStart {
             id: "tool_a".to_string(),
@@ -456,7 +449,6 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
         &mut remote,
     );
 
-    // Second tool call from the same assistant message also finishes parsing.
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolStart {
             id: "tool_b".to_string(),
@@ -502,7 +494,6 @@ fn test_tool_done_preserves_sibling_streaming_tool_inputs_and_intents() {
         Some("https://example.com/b")
     );
 
-    // Second result arrives and its display message keeps the intent/url.
     app.handle_server_event(
         crate::protocol::ServerEvent::ToolDone {
             memory: None,
@@ -575,7 +566,6 @@ fn failed_tool_done_keeps_server_receipt_instead_of_local_edit_diff() {
     assert_eq!(row.content, receipt);
     assert!(row.duration_secs.is_some());
     assert!(app.streaming_tool_calls().is_empty());
-    // The failed call consumed its snapshot, even though it did not render it.
     assert_eq!(
         crate::tui::backend::RemoteEventState::tool_events(&mut remote)
             .complete_tool("e", "edit", "done", true)
@@ -739,10 +729,6 @@ fn native_search_rows(app: &App) -> usize {
 
 #[test]
 fn test_retry_rollback_discards_native_search_rows_from_aborted_attempt() {
-    // A hosted web search completes mid-response. If the stream then fails and
-    // the server retries from the top, the retry is a fresh sample with new
-    // srvtoolu_ ids, so the aborted attempt's row must be rolled back too or
-    // the transcript shows the search twice.
     use crate::protocol::ServerEvent;
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -772,7 +758,6 @@ fn test_retry_rollback_discards_native_search_rows_from_aborted_attempt() {
     );
     let baseline = app.display_messages().len();
 
-    // Attempt 1: text, native search, more text, then a transport fault.
     app.handle_server_event(
         ServerEvent::TextDelta {
             text: "Let me search. ".to_string(),
@@ -806,7 +791,6 @@ fn test_retry_rollback_discards_native_search_rows_from_aborted_attempt() {
         "rollback must not remove completed local tool rows"
     );
 
-    // Attempt 2 replays with a fresh id: exactly one row remains.
     app.handle_server_event(
         ServerEvent::TextDelta {
             text: "Let me search. ".to_string(),

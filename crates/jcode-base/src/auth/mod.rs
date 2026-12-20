@@ -345,7 +345,6 @@ impl AuthStatus {
             .filter(|(_, _, cached_home)| *cached_home == home_key);
 
         let Some((status, when, _)) = stale else {
-            // First probe of the process: nothing to serve yet.
             return Self::check_fast();
         };
 
@@ -773,7 +772,6 @@ fn probe_openai_status(status: &mut AuthStatus) {
                     status.openai = AuthState::Expired;
                 }
             } else {
-                // No expiry info, assume available.
                 status.openai = AuthState::Available;
             }
             // Record the OAuth credential's own state before the API key below
@@ -819,7 +817,6 @@ fn probe_cursor_status(status: &mut AuthStatus, mode: AuthProbeMode) {
     };
     let vscdb_ok = match mode {
         AuthProbeMode::Full => cursor::has_cursor_vscdb_token(),
-        // Avoid the vscdb probe in fast UI paths.
         AuthProbeMode::Fast => false,
     };
     status.cursor = if cursor_has_api_key || vscdb_ok || file_state == AuthState::Available {

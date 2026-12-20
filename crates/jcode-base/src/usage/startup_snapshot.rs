@@ -8,8 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCHEMA: u32 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
-// Allow normal 30-second refresh phase skew and worker latency, but never
-// resurrect an old daemon snapshot just because a client read it recently.
 const MAX_AGE: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,7 +358,6 @@ mod tests {
         let socket = dir.path().join("daemon.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let mut publisher = AccountUsageStartupPublisher::new(&socket, "test-instance").unwrap();
-        // Keep test artifacts inside the temporary directory, not global cache.
         publisher.path = dir.path().join("usage.json");
         let account = AccountUsageSnapshot {
             additional_windows: Vec::new(),
@@ -406,9 +403,6 @@ mod tests {
         let _listener = UnixListener::bind(&socket).unwrap();
         let mut before_chmod = AccountUsageStartupPublisher::new(&socket, "before-chmod").unwrap();
         before_chmod.path = dir.path().join("old-usage.json");
-        // Observe the chmod transition rather than assuming a fixed sleep
-        // exceeds the filesystem's ctime resolution. The deadline diagnoses
-        // a missing transition without allowing a hung test.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let current = loop {
             std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();

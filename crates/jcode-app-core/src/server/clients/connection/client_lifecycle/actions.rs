@@ -120,7 +120,6 @@ pub(in crate::server) async fn set_global_agent_model(
     model: Option<String>,
 ) -> anyhow::Result<crate::session::AgentModelOverrides> {
     crate::config::Config::set_agent_model_default(target, model.as_deref())?;
-    // Report the session's current overrides so the client view stays exact.
     if let Ok(guard) = agent.try_lock() {
         Ok(Agent::read_session(&guard, |session| {
             session.agent_model_overrides()
@@ -762,7 +761,6 @@ pub(super) async fn handle_resume_all_sessions(
     _swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    // Snapshot live sessions (those with at least one live client attachment).
     let live_session_ids: Vec<String> = {
         let members = swarm_members.read().await;
         members
@@ -1129,7 +1127,6 @@ impl<'a> ActionCx<'a> {
                 handle_trigger_memory_extraction(id, self.agent, self.client_event_tx).await;
             }
 
-            // Agent-to-agent communication
             Request::AgentRegister { id, .. } => {
                 send_client_event_best_effort(
                     self.client_event_tx,
@@ -1428,7 +1425,6 @@ impl<'a> ActionCx<'a> {
                 );
             }
 
-            // These are handled via channels, not direct requests from TUI
             Request::ClientDebugCommand { id, .. } => {
                 handle_client_debug_command(id, self.client_event_tx).await;
             }

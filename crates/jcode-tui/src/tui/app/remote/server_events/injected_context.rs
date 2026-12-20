@@ -125,8 +125,6 @@ impl App {
                 self.publish_user_image_previews(&injected_images);
             }
         } else {
-            // Do not coalesce repeated system injections: each delivery is
-            // its own event in the conversation timeline.
             let is_user = role == "user";
             let title = (role == "system").then(|| "Context notification".to_string());
             self.push_display_message(DisplayMessage {

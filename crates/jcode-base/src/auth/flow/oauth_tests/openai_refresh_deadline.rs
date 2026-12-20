@@ -201,7 +201,6 @@ async fn refresh_deadline_bounds_incomplete_body() {
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         read_request(&mut stream).await;
-        // Promise a body longer than what is sent, then stall.
         stream
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n{\"access_token\":\"at_partial",
@@ -232,8 +231,6 @@ async fn refresh_deadline_failure_leaves_stored_token_and_releases_lock() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = token_url(&listener);
     let server = tokio::spawn(async move {
-        // First exchange stalls. The second succeeds, proving the per-account
-        // refresh lock was released by the timed-out transaction.
         let (mut stalled, _) = listener.accept().await.unwrap();
         read_request(&mut stalled).await;
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -422,7 +419,6 @@ async fn refresh_error_response_is_reported_and_marks_rejection() {
     assert!(format!("{err:#}").contains("invalid_grant"));
     assert_eq!(stored_refresh_token(&label).as_deref(), Some("rt_seed"));
 
-    // A known-invalid refresh token is not retried against the network.
     let again =
         refresh_openai_tokens_at(&url, Duration::from_secs(5), "rt_seed", Some(label.clone()))
             .await

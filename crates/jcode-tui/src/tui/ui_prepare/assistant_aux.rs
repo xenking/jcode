@@ -259,8 +259,6 @@ mod tests {
             (start.elapsed(), markdown::thread_render_count() - before)
         };
         markdown::with_center_code_blocks(false, || {
-            // Exclude one-time syntax resources and highlight cache population
-            // from both sides. Every timed iteration still parses all messages.
             black_box(run(true));
             black_box(run(false));
             let mut old_times: Vec<Duration> = Vec::new();

@@ -101,7 +101,6 @@ async fn scoped_pairing_loopback_and_revocation() {
     let (mut ws, _) = tokio_tungstenite::connect_async(request.clone())
         .await
         .unwrap();
-    // The one slot is taken: the refusal names the limit and the setting.
     match tokio_tungstenite::connect_async(request).await {
         Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
             assert_eq!(response.status().as_u16(), 503);

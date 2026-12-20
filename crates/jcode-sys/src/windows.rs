@@ -406,8 +406,6 @@ pub mod overlapped {
             {
                 let start = Instant::now();
                 loop {
-                    // Round up sub-millisecond waits and never turn a finite
-                    // timeout into INFINITE. Long timeouts wait in chunks.
                     let remaining = timeout.saturating_sub(start.elapsed());
                     let millis = if remaining.is_zero() {
                         0

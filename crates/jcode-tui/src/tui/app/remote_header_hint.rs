@@ -74,8 +74,6 @@ impl App {
     /// Seed header state before the first frame so it matches the layout the
     /// History event will settle on.
     pub(super) fn apply_remote_header_hint(&mut self) {
-        // Before the first paint, never borrow local endpoint caches for a
-        // daemon-owned connection. A local, generation-checked hint is optional.
         crate::usage::clear_remote_account_usage();
         if crate::tui::is_ssh_remote() {
             return;

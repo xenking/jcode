@@ -48,7 +48,6 @@ pub(in crate::tui::app) fn strip_terminal_control_sequences(
             if index < bytes.len() && bytes[index] == b'[' {
                 match csi_run_length(&bytes[index..]) {
                     Some(len) => index += len,
-                    // Unterminated: the rest is a truncated sequence, drop it.
                     None => index = bytes.len(),
                 }
             } else if index < bytes.len() {
@@ -75,7 +74,6 @@ pub(in crate::tui::app) fn strip_terminal_control_sequences(
             index += len;
             continue;
         }
-        // Drop stray C0 controls; keep tab and newline, which are meaningful.
         if byte < 0x20 && byte != b'\t' && byte != b'\n' {
             index += 1;
             continue;
@@ -128,8 +126,6 @@ fn bare_terminal_report_length(bytes: &[u8]) -> Option<usize> {
     if params.is_empty() {
         return None;
     }
-    // Mouse/paste/cursor/focus reports carry digits, `;`, and an optional
-    // leading `<`. Reject anything with other parameter bytes.
     if !params
         .iter()
         .all(|byte| byte.is_ascii_digit() || *byte == b';' || *byte == b'<')

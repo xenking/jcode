@@ -328,7 +328,6 @@ pub mod evdev {
             assert!(get_key_state(&file, &mut bits).is_err());
             assert!(set_mask(&file, 1, &bits).is_err());
             assert!(set_clock(&file, libc::CLOCK_MONOTONIC).is_err());
-            // /dev/null reads EOF, which is a short read.
             assert!(read_event(&file).is_err());
             assert_eq!(request(false, 0x18, 96), 0x8060_4518);
             assert_eq!(request(true, 0x93, 16), 0x4010_4593);
@@ -347,7 +346,6 @@ pub mod evdev {
             };
             let bytes = event.to_bytes();
             assert_eq!(bytes.len(), EVENT_SIZE);
-            // Keep the writer open so the drained pipe reports EAGAIN, not EOF.
             let mut writer = std::fs::File::from(write);
             std::io::Write::write_all(&mut writer, &bytes).unwrap();
             assert_eq!(read_event(&read).unwrap(), Some(event));

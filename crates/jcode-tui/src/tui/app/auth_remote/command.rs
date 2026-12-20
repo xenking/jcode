@@ -99,8 +99,6 @@ impl Target {
         } else if operation == Operation::Import {
             format!("auth import --provider {} --stdin --json", quote(provider))
         } else {
-            // Only Begin accepts --account. Completion and cancellation use
-            // the account pinned in the remote flow, and reject --account.
             let account = if operation == Operation::Begin {
                 self.account_label
                     .as_deref()
@@ -229,7 +227,6 @@ fn parse_status(value: &serde_json::Value) -> Result<Reply, &'static str> {
 }
 
 fn parse_reply(bytes: &[u8], operation: Operation, provider: &str) -> Result<Reply, &'static str> {
-    // Deliberately do not deserialize/format remote error messages or arbitrary JSON.
     let value: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|_| "Invalid remote login response. Update Jcode on the remote host.")?;
     if operation == Operation::Status {
@@ -353,7 +350,6 @@ async fn execute(
             .map_err(|_| "Could not wait for SSH login")?;
         let reply = parse_reply(&bytes, operation, provider);
         if !status.success() {
-            // Tokens are saved and success is emitted before CLI validation.
             if matches!(reply, Ok(Reply::Authenticated { .. })) {
                 return Ok(Reply::Authenticated {
                     validation_warning: true,

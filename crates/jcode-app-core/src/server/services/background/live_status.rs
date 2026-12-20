@@ -131,7 +131,6 @@ impl Projection {
             ServerEvent::ToolInput { id, delta } => {
                 if let Some(id) = id.as_ref().or(self.last_tool_id.as_ref()) {
                     let input = self.tool_inputs.entry(id.clone()).or_default();
-                    // Only retain a small bounded input for the display intent.
                     if input.len().saturating_add(delta.len()) <= 65536 {
                         input.push_str(delta);
                     }
@@ -320,7 +319,6 @@ impl Projection {
             E::MessageEnd { .. } => {
                 self.pause(now);
                 self.call_incomplete |= self.value.output_tokens.is_none();
-                // The tool bus supplies the actual running tool, if any.
                 self.value.phase = "running".into();
             }
             _ => {}
@@ -681,7 +679,7 @@ mod tests {
             start + Duration::from_secs(2),
         );
         assert_eq!(p.value.output_tps_milli, Some(10000));
-        assert_eq!(p.value.input_tokens, Some(1200)); // Not input + cache + output.
+        assert_eq!(p.value.input_tokens, Some(1200));
         p.observe(
             &ServerEvent::TokenUsage {
                 output_tps_milli: Some(10_000),

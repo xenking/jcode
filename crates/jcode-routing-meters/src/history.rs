@@ -248,7 +248,6 @@ pub(crate) fn earliest_request(
     db: &Connection,
     families: &[String],
 ) -> rusqlite::Result<Option<i64>> {
-    // One indexed MIN probe per family; a combined IN + ORDER BY would sort every row.
     let mut earliest: Option<String> = None;
     for family in families {
         let raw: Option<String> = db.query_row(

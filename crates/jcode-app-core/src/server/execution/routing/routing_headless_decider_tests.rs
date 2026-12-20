@@ -93,12 +93,10 @@ async fn a_headless_run_in_auto_routing_leaves_account_choice_to_routing() {
     let rotates = || has_alternate_account_in_pool("openai", "gpt-5.4");
     let mut agent = Agent::new(Arc::new(OAuthLogin), Registry::empty());
 
-    // Routing off: the account pool owns failover, before and after a run.
     set_routing("off");
     route_unattached_turn(&mut agent).await.unwrap();
     assert!(rotates(), "with routing off the pool still rotates");
 
-    // Routing auto: the only decider in this process is the one the turn installed.
     set_routing("auto");
     let _ = route_unattached_turn(&mut agent).await;
     assert!(
@@ -106,7 +104,6 @@ async fn a_headless_run_in_auto_routing_leaves_account_choice_to_routing() {
         "a headless run has one decider: routing, not the pool"
     );
 
-    // The decider follows the live mode, so turning routing off hands it back.
     set_routing("off");
     assert!(rotates(), "routing off gives failover back to the pool");
 }

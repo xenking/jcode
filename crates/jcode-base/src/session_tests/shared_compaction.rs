@@ -56,7 +56,6 @@ fn reset_and_clone_retain_one_unique_encrypted_payload_until_mutation() {
         cloned.compaction.as_ref().unwrap()
     ));
 
-    // Count distinct retained encrypted-body allocations, not process RSS.
     let retained = [
         session.compaction.as_ref().unwrap(),
         session

@@ -69,7 +69,6 @@ pub fn default_reasoning_effort(
 ) -> Option<&'static str> {
     let provider = provider_name.unwrap_or("").to_ascii_lowercase();
     let model = model_name.unwrap_or("").to_ascii_lowercase();
-    // `rsplit` always yields at least one piece.
     let bare_model = model.rsplit([':', '/']).next().unwrap_or(model.as_str());
 
     // OpenRouter routes each model to an upstream whose own default applies.

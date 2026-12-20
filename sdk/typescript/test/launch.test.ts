@@ -32,7 +32,6 @@ test("removing an instance home never follows links to real credentials", async 
   fs.symlinkSync(path.join(precious, "auth.json"), path.join(instance, "auth.json"));
   fs.writeFileSync(path.join(instance, "own-state.json"), "{}");
 
-  // Exercise the same routine `close()` uses on an ephemeral instance.
   const { removeInstanceHomeForTest } = await import("../dist/launch.js");
   removeInstanceHomeForTest(instance);
 

@@ -7,8 +7,6 @@ use tokio_util::task::AbortOnDropHandle;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Wait {
-    // An empty selection follows the whole room, including late joiners. Older
-    // journals stored explicit ID arrays, which still deserialize unchanged.
     ids: BTreeSet<String>,
     targets: BTreeSet<String>,
     any: bool,
@@ -149,8 +147,6 @@ impl Room {
         timeout: u64,
     ) -> Result<Option<String>> {
         let now = now_unix_ms();
-        // A retried request gets the same timer, even at capacity. Only the
-        // delivery preference changes. Never extend its original deadline.
         if let Some((key, current)) = state
             .saved
             .waits

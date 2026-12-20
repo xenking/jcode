@@ -6,7 +6,6 @@ pub fn truncate_str(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
-    // Find the largest valid char boundary at or before max_bytes
     let mut end = max_bytes;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
@@ -115,18 +114,13 @@ impl Utf8StreamDecoder {
             }
             Err(error) => {
                 let valid_up_to = error.valid_up_to();
-                // `valid_up_to` is by definition the length of the valid prefix,
-                // so this conversion is exact and never actually substitutes.
                 let good = String::from_utf8_lossy(&bytes[..valid_up_to]).into_owned();
                 let rest = bytes[valid_up_to..].to_vec();
                 match error.error_len() {
-                    // Truncated but potentially valid: keep it for the next chunk.
                     None => {
                         self.carry = rest;
                         good
                     }
-                    // Genuinely invalid bytes: emit a replacement char and keep going
-                    // rather than discarding the rest of the chunk.
                     Some(invalid_len) => {
                         self.carry.clear();
                         let mut out = good;
@@ -205,7 +199,6 @@ pub fn split_concatenated_json(payload: &str) -> Option<SplitJson> {
         }
     }
 
-    // An unterminated final object: hand the partial text back to the caller.
     let trailing_partial = start.map(|s| payload[s..].to_string());
 
     if objects.len() < 2 && trailing_partial.is_none() {
@@ -315,21 +308,19 @@ mod tests {
 
     #[test]
     fn test_truncate_multibyte() {
-        // "学" is 3 bytes (E5 AD A6)
         let s = "abc学def";
-        assert_eq!(truncate_str(s, 3), "abc"); // exactly before 学
-        assert_eq!(truncate_str(s, 4), "abc"); // mid-char, back up
-        assert_eq!(truncate_str(s, 5), "abc"); // mid-char, back up
-        assert_eq!(truncate_str(s, 6), "abc学"); // exactly after 学
+        assert_eq!(truncate_str(s, 3), "abc");
+        assert_eq!(truncate_str(s, 4), "abc");
+        assert_eq!(truncate_str(s, 5), "abc");
+        assert_eq!(truncate_str(s, 6), "abc学");
     }
 
     #[test]
     fn test_truncate_emoji() {
-        // "🦀" is 4 bytes
         let s = "hi🦀bye";
         assert_eq!(truncate_str(s, 2), "hi");
-        assert_eq!(truncate_str(s, 3), "hi"); // mid-emoji
-        assert_eq!(truncate_str(s, 5), "hi"); // mid-emoji
+        assert_eq!(truncate_str(s, 3), "hi");
+        assert_eq!(truncate_str(s, 5), "hi");
         assert_eq!(truncate_str(s, 6), "hi🦀");
     }
 
@@ -346,7 +337,6 @@ mod tests {
         // 199 ASCII bytes + '改' places the char at bytes 199..202.
         let s = format!("{}改", "a".repeat(199));
         let truncated = truncate_str(&s, 200);
-        // Backs up to the previous char boundary (byte 199), never panics.
         assert_eq!(truncated.len(), 199);
         assert!(s.starts_with(truncated));
     }

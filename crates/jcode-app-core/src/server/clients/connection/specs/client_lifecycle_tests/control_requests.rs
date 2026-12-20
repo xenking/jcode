@@ -38,7 +38,6 @@ fn cancel_soft_interrupts_by_id_reports_each_requested_id_exactly_once() {
         .collect();
     assert_eq!(remaining, vec!["b".to_string(), "c".to_string()]);
 
-    // Once drained (injected), the same id can no longer be cancelled.
     queue.lock().expect("queue lock").clear();
     let (cancelled, not_queued) = control.cancel_soft_interrupts_by_id(&["f2".to_string()]);
     assert!(cancelled.is_empty());
@@ -421,8 +420,6 @@ async fn context_message_rejects_while_busy_without_waiting_for_agent_lock() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn detached_coordinator_cancel_signals_only_its_own_turn() {
-    // An active turn lands in the process-global turn registry. Fence tests
-    // assert that registry is idle under this lock, so hold it while ours lives.
     let _global_turns = crate::storage::lock_test_env();
     fn member(
         session_id: &str,
@@ -556,8 +553,6 @@ async fn detached_coordinator_cancel_signals_only_its_own_turn() {
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn deferred_cancel_reset_does_not_erase_newer_cancel() {
-    // An active turn lands in the process-global turn registry. Fence tests
-    // assert that registry is idle under this lock, so hold it while ours lives.
     let _global_turns = crate::storage::lock_test_env();
     let soft_interrupt_queue = Arc::new(std::sync::Mutex::new(Vec::new()));
     let stop_signal = InterruptSignal::new();

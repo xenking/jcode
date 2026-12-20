@@ -216,7 +216,6 @@ fn windows_memory_snapshot(rss: u64, peak_rss: u64, private_commit: u64) -> Proc
     ProcessMemorySnapshot {
         rss_bytes: Some(rss),
         peak_rss_bytes: Some(peak_rss),
-        // GetProcessMemoryInfo reports private commit, not total virtual space.
         virtual_bytes: None,
         os: Some(OsProcessMemoryInfo {
             private_commit_bytes: Some(private_commit),
@@ -249,7 +248,6 @@ pub fn snapshot_with_source(source: impl Into<String>) -> ProcessMemorySnapshot 
         remaining_rev3_ledgers: [i64; 20],
     }
 
-    // Mach counts 32-bit natural_t words and may return an older revision.
     const WORD_BYTES: usize = size_of::<libc::natural_t>();
     const REV0_COUNT: usize = offset_of!(TaskVmInfo, phys_footprint) / WORD_BYTES;
     const REV1_COUNT: usize = offset_of!(TaskVmInfo, min_address) / WORD_BYTES;
@@ -665,9 +663,6 @@ pub fn release_retained_heap(reason: &str) {
         let _ = reason;
     }
 
-    // Whatever apparent retention remains after the release is the
-    // unrecoverable floor (fragmentation residual); measure future growth
-    // from it so retention-triggered callers stay quiet at steady state.
     record_post_trim_retention_baseline();
 }
 
@@ -773,8 +768,6 @@ pub fn release_retained_heap_if_excessive(
         return release_retained_heap_debounced(reason, min_interval);
     };
 
-    // Ratchet the baseline down so growth is measured from the true floor
-    // (e.g. after freed pages get reused into live memory).
     let mut baseline = POST_TRIM_APPARENT_RETENTION.load(Ordering::Relaxed);
     if apparent < baseline {
         POST_TRIM_APPARENT_RETENTION.store(apparent, Ordering::Relaxed);

@@ -38,7 +38,6 @@ pub(super) async fn resolve_or_report_stop(
             if let Some(_reservation) =
                 stop_receipt_reservation(sessions, swarm_members, swarm_id, target).await
             {
-                // There is no caller to acknowledge if the client disconnected.
                 drop(client.send(ServerEvent::Done { id }));
             } else {
                 drop(client.send(ServerEvent::Error {

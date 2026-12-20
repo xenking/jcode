@@ -16,8 +16,6 @@ fn registry_snapshots_share_immutable_skill_payloads() {
             original.get_prompt()
         );
     }
-    // Every retained snapshot refers to the same body and normalized search
-    // allocation, rather than merely avoiding a transient clone operation.
     assert_eq!(
         Arc::strong_count(registry.skills.get("shared").unwrap()),
         49
@@ -238,13 +236,6 @@ fn parse_invocation_rejects_terminal_file_drop_paths() {
 
 #[test]
 fn list_is_sorted_by_name_regardless_of_insertion_order() {
-    // The "Available Skills" system-prompt section is built from `list()`.
-    // The backing store is a HashMap (per-instance randomized iteration
-    // order), and `current_skills_snapshot` can hand back a *different*
-    // HashMap instance via its lock-contended `self.skills.clone()` fallback.
-    // If `list()` did not sort, two snapshots of the same skill set could
-    // serialize the section in different orders: a same-length but
-    // different-bytes system prompt that silently busts the KV cache.
     let names = ["zebra", "alpha", "mango", "beta", "yak"];
 
     let mut reg_a = SkillRegistry::default();
@@ -442,13 +433,11 @@ fn project_overlay_is_session_scoped_and_composes_over_globals() {
     let overlay = SkillRegistry::load_project_overlay(Some(temp.path())).expect("load overlay");
     assert!(overlay.get("session-skill").is_some());
 
-    // A different workspace root sees nothing from this project.
     let other = tempfile::tempdir().expect("tempdir");
     let other_overlay =
         SkillRegistry::load_project_overlay(Some(other.path())).expect("load overlay");
     assert!(other_overlay.get("session-skill").is_none());
 
-    // Effective set = base globals + overlay, with overlay winning on name.
     let mut base = SkillRegistry::default();
     base.skills.insert(
         "session-skill".to_string(),
@@ -512,7 +501,6 @@ fn native_ui_mode_is_built_in_and_any_same_named_skill_file_replaces_it() {
     registry.reload_global().unwrap();
     assert!(registry.get("native-ui").is_some());
 
-    // A user's global file replaces it whole, on load and on reload.
     write_skill_file(
         &temp.path().join("skills"),
         "native-ui",
@@ -529,7 +517,6 @@ fn native_ui_mode_is_built_in_and_any_same_named_skill_file_replaces_it() {
     assert!(loaded.reload("native-ui").unwrap());
     assert_eq!(loaded.get("native-ui").unwrap().content, "USER");
 
-    // A project skill beats both.
     let project = tempfile::tempdir().unwrap();
     let path = write_skill_file(
         &project.path().join(".jcode/skills"),
@@ -598,8 +585,6 @@ fn endorsed_skills_have_unique_nonempty_metadata() {
 #[test]
 fn endorsed_skills_include_nvidia_cuda_x_catalog() {
     let endorsed = endorsed_skills();
-    // Spot-check representative NVIDIA CUDA-X skills sourced from the
-    // official NVIDIA/skills catalog.
     for expected in [
         "cuopt-numerical-optimization-api-python",
         "cupynumeric-install",
@@ -743,7 +728,6 @@ fn plugin_scan_skips_marketplace_catalog_when_manifest_exists() {
     let temp = tempfile::tempdir().expect("tempdir");
     let plugins_root = temp.path();
 
-    // Installed plugin listed in the manifest.
     let install = plugins_root.join("cache/test-marketplace/installed/1.0.0");
     write_plugin_skill(&install, "installed-skill");
     write_installed_plugins_manifest(plugins_root, &[&install]);
@@ -753,7 +737,6 @@ fn plugin_scan_skips_marketplace_catalog_when_manifest_exists() {
         &plugins_root.join("marketplaces/test-marketplace/plugins/uninstalled"),
         "uninstalled-skill",
     );
-    // Cache entry not referenced by the manifest (stale install).
     write_plugin_skill(
         &plugins_root.join("cache/test-marketplace/stale/0.1.0"),
         "stale-skill",
@@ -778,7 +761,6 @@ fn plugin_scan_respects_depth_bound() {
     let temp = tempfile::tempdir().expect("tempdir");
     let plugins_root = temp.path();
 
-    // Deeper than PLUGIN_SCAN_MAX_DEPTH below the cache root.
     let too_deep = plugins_root.join("cache/a/b/c/d/e/f");
     write_plugin_skill(&too_deep, "too-deep-skill");
 
@@ -797,7 +779,6 @@ fn explicit_jcode_skill_wins_over_plugin_skill_with_same_name() {
     let install = plugins_root.join("cache/test-marketplace/my-plugin/1.0.0");
     write_plugin_skill_with_description(&install, "shared-name", "plugin version");
 
-    // Explicit jcode skill with the same name.
     write_test_skill(temp.path(), ".jcode", "shared-name");
 
     // Mirror load ordering: plugins first, then explicit skill dirs, so
@@ -895,8 +876,6 @@ fn unloadable_skills_are_reported_instead_of_silently_skipped() {
     assert_eq!(errors[1].path, no_frontmatter);
     assert!(errors[1].error.contains("Missing YAML frontmatter"));
 
-    // Fixing the file clears its error on the next load, and snapshots that
-    // merge an overlay carry the overlay's errors along.
     std::fs::write(
         &broken,
         "---\nname: broken\ndescription: Fixed\n---\n\nbody\n",

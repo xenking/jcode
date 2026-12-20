@@ -521,8 +521,6 @@ pub(super) fn return_group(
     }
     let report: ReturnReport = read_json(&receipt_path)?;
     if !done.is_file() {
-        // Normal leases also let older local daemons see the committed group.
-        // Never reinstall transcripts after publication, even if ACK was lost.
         for member in &group.members {
             let lease = group_lease(&member.manifest.session_id)?;
             if !lease.is_here() || lease.epoch != next_epoch(member.manifest.epoch)? {

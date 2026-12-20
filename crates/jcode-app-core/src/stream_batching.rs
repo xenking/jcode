@@ -352,7 +352,6 @@ mod tests {
         assert_eq!(text(rx.try_recv().unwrap()), "text:a");
         assert_eq!(text(rx.try_recv().unwrap()), "text:b");
 
-        // One unfocused and one silent client: still not batched.
         set_connection_focus("batch-s1-new", "batch-s1", false, false);
         note_session_targets("batch-s1", &ids(&["batch-s1-old", "batch-s1-new"]));
         sender.send(delta("c")).unwrap();
@@ -376,13 +375,11 @@ mod tests {
         assert_eq!(sender.deadline(), Some(deadline), "deadline is per batch");
         assert!(rx.try_recv().is_err());
 
-        // The stream loop's timer path.
         tokio::time::sleep_until(deadline).await;
         sender.flush();
         assert_eq!(text(rx.try_recv().unwrap()), "text:one two ");
         assert!(sender.deadline().is_none());
 
-        // A delta arriving past the deadline flushes without the timer.
         sender.send(delta("three ")).unwrap();
         tokio::time::advance(UNFOCUSED_TEXT_BATCH).await;
         sender.send(delta("four")).unwrap();
@@ -408,7 +405,6 @@ mod tests {
         assert_eq!(text(rx.try_recv().unwrap()), "text:answer");
         assert_eq!(text(rx.try_recv().unwrap()), "done");
 
-        // Dropping the sender (an early return from the turn) loses nothing.
         sender.send(delta("tail")).unwrap();
         drop(sender);
         assert_eq!(text(rx.try_recv().unwrap()), "text:tail");
@@ -429,7 +425,6 @@ mod tests {
         sender.send(input("t1", "{\"path\":")).unwrap();
         sender.send(input("t1", "\"a.rs\"}")).unwrap();
         assert!(rx.try_recv().is_err());
-        // Interleaved parallel tool calls keep their own argument streams.
         sender.send(input("t2", "{}")).unwrap();
         assert_eq!(
             text(rx.try_recv().unwrap()),
@@ -458,15 +453,12 @@ mod tests {
         assert_eq!(text(rx.try_recv().unwrap()), "text:held");
         assert_eq!(text(rx.try_recv().unwrap()), "text:live");
 
-        // Unfocused again, then the client goes away: no attached client means
-        // nothing is known about who will read the stream, so do not batch.
         set_connection_focus("batch-s4-a", "batch-s4", false, false);
         note_session_targets("batch-s4", &ids(&["batch-s4-a"]));
         assert!(session_batches("batch-s4"));
         note_session_targets("batch-s4", &ids(&[]));
         assert!(!session_batches("batch-s4"));
 
-        // A connection whose report was forgotten is unknown again.
         note_session_targets("batch-s4", &ids(&["batch-s4-a"]));
         assert!(session_batches("batch-s4"));
         forget_connection("batch-s4-a");
@@ -498,7 +490,6 @@ mod tests {
         let now = Instant::now();
         sender.send(delta("c")).unwrap();
         assert_eq!(sender.deadline(), Some(now + UNFOCUSED_TEXT_BATCH));
-        // The fanout reaches the same answer from the two reports.
         note_session_targets("batch-s6", &both);
         assert_eq!(session_batch_period("batch-s6"), Some(UNFOCUSED_TEXT_BATCH));
         note_session_targets("batch-s6", &ids(&["batch-s6-b", "batch-s6-a"]));

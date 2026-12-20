@@ -64,8 +64,6 @@ pub(in crate::server) fn owner_wait_detail(worker: &str, coordinator: &str) -> O
 }
 
 pub(super) async fn attached_owner_available(members: &SwarmMembers, session_id: &str) {
-    // A stopped owner is not woken by a client looking at it, and its
-    // descendants' interrupted asks have nowhere to be shown.
     if crate::turn_activity::session_is_stopped(session_id) {
         return;
     }

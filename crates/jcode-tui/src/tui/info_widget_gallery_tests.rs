@@ -273,7 +273,6 @@ fn widget_gallery() {
             let cap = if kind == WidgetKind::Overview { 40 } else { 12 };
             let mut h = calculate_widget_height(kind, &data, width, cap);
             if h <= 2 {
-                // Ambient/Tips are gated off in layout; draw them anyway.
                 h = 8;
             }
             let backend = ratatui::backend::TestBackend::new(width, h);

@@ -265,12 +265,10 @@ mod tests {
             "the saved credential was rejected",
             Some("openai"),
         );
-        // States the failure verbatim.
         assert!(
             brief.contains("the saved credential was rejected"),
             "{brief}"
         );
-        // The exact agent-runnable commands.
         assert!(
             brief.contains("jcode auth-test --provider openai --json"),
             "{brief}"
@@ -278,9 +276,7 @@ mod tests {
         assert!(brief.contains("jcode login --provider openai"), "{brief}");
         assert!(brief.contains("--api-key-stdin"), "{brief}");
         assert!(brief.contains("jcode provider add"), "{brief}");
-        // Points at the logs.
         assert!(brief.contains("Logs:"), "{brief}");
-        // Names the detected agent so it knows it can act directly.
         assert!(brief.contains("Codex"), "{brief}");
     }
 
@@ -293,7 +289,6 @@ mod tests {
             "{brief}"
         );
         assert!(brief.contains("jcode auth doctor"), "{brief}");
-        // No agent label, but still tells the user what to do.
         assert!(brief.contains("restart jcode"), "{brief}");
     }
 

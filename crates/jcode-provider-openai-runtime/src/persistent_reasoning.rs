@@ -62,8 +62,6 @@ fn is_context(text: &str) -> bool {
             }))
 }
 
-// Matches `scope from sender: body` emitted by client_comm_message. A
-// Markdown heading such as "# Notes from today: ..." isn't a channel.
 fn is_swarm_delivery(text: &str) -> bool {
     let Some((scope, sender)) = text
         .split_once(": ")

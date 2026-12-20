@@ -564,10 +564,6 @@ pub(super) async fn await_reload_signal(
                 }),
             );
 
-            // Replaying a partially executed tool could duplicate its side
-            // effects. Let opaque, already-promoted futures finish here rather
-            // than killing them or guessing whether they're safe to repeat.
-            // Detached jobs are not part of this drain.
             crate::background::global()
                 .drain_opaque_tasks_for_reload()
                 .await;

@@ -272,8 +272,6 @@ impl OpenAIProvider {
                 .filter(|e| *e != "persistent")
                 .map(openai_stream_runtime::reasoning_payload)
         };
-        // Move the input and tool arrays directly into the envelope. json!
-        // would serialize owned Values and clone the entire history.
         let mut request = Value::Object(
             [
                 ("model", Value::from(model_id)),

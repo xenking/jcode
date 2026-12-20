@@ -93,7 +93,6 @@ pub(super) fn run() -> Result<()> {
     }
     if let Some((w, h)) = dump_size {
         if !demo {
-            // A one-shot dump needs both results, but neither depends on the other.
             let mut host = None;
             let result = std::thread::scope(|scope| {
                 if aws {

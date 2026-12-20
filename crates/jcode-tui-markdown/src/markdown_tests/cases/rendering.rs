@@ -552,11 +552,9 @@ fn mermaid_gate_accepts_native_protocol_and_rejects_halfblock_fallback() {
 
 #[test]
 fn test_mixed_code_and_mermaid() {
-    // Mixed content should render both correctly
     let md = "```rust\nfn main() {}\n```\n\n```mermaid\nflowchart TD\n    A\n```\n\n```python\nprint('hi')\n```";
     let lines = render_markdown(md);
 
-    // Should have output for all blocks
     assert!(
         lines.len() >= 3,
         "Expected multiple lines for mixed content"
@@ -586,8 +584,6 @@ fn test_mermaid_renders_inline_even_in_pinned_diagram_mode() {
 fn test_inline_math_render() {
     let lines = render_markdown(r"Area is $\pi a^2$.");
     let rendered = lines_to_string(&lines);
-    // 0716055ae deliberately preserves the separator after word commands, so
-    // `\pi a^2` reads as `π a²` rather than `πa²`.
     assert!(rendered.contains("π a²"), "{rendered}");
     assert!(!rendered.contains(r"\pi"), "{rendered}");
 }
@@ -1144,7 +1140,6 @@ fn test_multiline_reasoning_renders_one_visual_line_per_thought() {
     }
     let lines = render_markdown(&md);
 
-    // One rendered line per thought (ignoring any trailing blank lines).
     let non_blank: Vec<String> = lines
         .iter()
         .map(line_to_string)

@@ -146,8 +146,6 @@ async fn todo_receipt_preserves_the_card_after_session_reload() {
     assert_eq!(rows[0].status, "in_progress");
     assert!(card.contains("Plan updates:\n") && card.contains("Preserve the saved plan"));
     assert!(card.contains("Goal updates:\n") && card.contains("Restore the goal card"));
-    // The saved card is rebuilt from the snapshot, so a goal the receipt did
-    // not echo still reaches it.
     assert!(
         card.contains("Keep the unchanged goal card"),
         "the card lost an unechoed goal: {card}"
@@ -215,7 +213,6 @@ async fn receipt_collapses_other_writer_changes_per_lane() {
         .unwrap();
     assert_eq!(changed_names(&receipt(&own.output)), ["receipt task 0"]);
 
-    // A lane worker writes without a model turn.
     let other = context(session, crate::tool::ToolExecutionMode::Direct);
     for name in ["receipt task 4", "receipt task 5"] {
         tool.execute(update(name, "completed"), other.clone())
@@ -235,7 +232,6 @@ async fn receipt_collapses_other_writer_changes_per_lane() {
         "an unchanged field came back: {next}"
     );
 
-    // Once counted, the other writer's change is not repeated.
     let after = tool
         .execute(update("receipt task 2", "in_progress"), model(session))
         .await
@@ -390,7 +386,6 @@ async fn receipt_echoes_only_changed_goal_groups() {
     .await
     .unwrap();
 
-    // A status update touches no assessment.
     let touch = tool
         .execute(update("receipt task 0", "in_progress"), model(session))
         .await
@@ -442,7 +437,6 @@ async fn receipt_echoes_only_changed_goal_groups() {
         reassess.output
     );
 
-    // Passing a group in without changing it still echoes it back.
     let passed = tool
         .execute(
             json!({"goals": [{"group": "beta", "feedback_loop": "beta check",
@@ -562,7 +556,6 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
     crate::todo::save_goals(session, &goals).unwrap();
     crate::todo::save_plan(session, &plan).unwrap();
     let tool = TodoTool::new();
-    // The model reads the plan once; that read is its receipt baseline.
     let seeded = tool.execute(json!({}), model(session)).await.unwrap();
 
     // A lane worker finishes fourteen open rows without a model turn, the way
@@ -610,8 +603,6 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
     println!("[diet] plan reminder: {} bytes", reminder.len());
     println!("[diet] one-item delta: {one_receipt}");
 
-    // The fourteen worker rows collapse to one count; only this call's row is
-    // echoed.
     assert_eq!(changed_names(&one_receipt), ["task 875"], "{one_receipt}");
     assert_eq!(
         one_receipt["other_lanes"],
@@ -628,7 +619,6 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
         }),
         "{one_receipt}"
     );
-    // Unchanged goal groups are absent, and one line counts them.
     assert!(
         one_item.output.contains("9 other goals unchanged"),
         "{}",
@@ -643,7 +633,6 @@ async fn todo_output_diet_bytes_on_a_long_session_plan() {
     );
     assert!(!goals_only.output.contains("lane-4 acceptance receipt"));
     assert!(goals_only.output.contains("8 other goals unchanged"));
-    // The reminder lists open work and counts the closed rows.
     assert!(reminder.contains("task 876"), "{reminder}");
     assert!(!reminder.contains("task 000"), "{reminder}");
     assert!(

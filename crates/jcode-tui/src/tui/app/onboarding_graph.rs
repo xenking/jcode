@@ -406,7 +406,6 @@ pub fn graph() -> Vec<Edge> {
             keystrokes: 1,
             is_escape: false,
         },
-        // Or continue into a degraded session and deal with it later.
         Edge {
             from: EnvBlocked,
             to: Done,
@@ -436,7 +435,6 @@ pub fn graph() -> Vec<Edge> {
             keystrokes: 0,
             is_escape: false,
         },
-        // ---- Import review ----
         Edge {
             from: LoginImport,
             to: StartChoice,
@@ -500,7 +498,6 @@ pub fn graph() -> Vec<Edge> {
             keystrokes: 1,
             is_escape: true,
         },
-        // ---- Serverless runtime offer (once, after a model login) ----
         Edge {
             from: LoginOpenAi,
             to: Serverless,
@@ -551,7 +548,6 @@ pub fn graph() -> Vec<Edge> {
             keystrokes: 1,
             is_escape: true,
         },
-        // ---- Resting states ----
         Edge {
             from: StartChoice,
             to: Suggestions,
@@ -634,8 +630,6 @@ pub fn check_invariants() -> Vec<Violation> {
             });
         }
 
-        // 2. Every failure node recovers. "Restart jcode" is not a recovery, so
-        //    we require an edge that either retries or hands off to a fix.
         if props.is_failure {
             let recovers = outs.iter().any(|e| {
                 matches!(
@@ -651,8 +645,6 @@ pub fn check_invariants() -> Vec<Violation> {
             }
         }
 
-        // 3. Every interactive screen needs a real forward action. Neither a
-        //    bypass nor an automatic outcome like LoginFail counts.
         if !props.is_terminal
             && !props.is_transient
             && node != NodeId::Start
@@ -833,7 +825,6 @@ mod tests {
         // rule rejects a graph that breaks it.
         let base = graph();
 
-        // Dead end: a node with its outgoing edges removed.
         let pruned: Vec<Edge> = base
             .iter()
             .copied()
@@ -873,9 +864,6 @@ mod tests {
 
     #[test]
     fn invariant_exemptions_stay_narrow() {
-        // Two invariants have exemptions, and an exemption nobody polices is
-        // just a hole. Pin the exact set of exempt nodes so widening it is a
-        // deliberate, reviewed act rather than a quiet edit.
         let transient: Vec<&str> = NodeId::all()
             .into_iter()
             .filter(|&n| node_props(n).is_transient)

@@ -5,7 +5,6 @@
     clippy::unnecessary_sort_by,
     clippy::useless_conversion
 )]
-// Tests hold the process-wide env lock across awaits on purpose.
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 //! Root `jcode` crate: the entrypoint + cli layer on top of the `jcode-tui`
@@ -23,7 +22,6 @@
 // resolve.
 pub use jcode_tui::*;
 
-// Cli + entrypoint layer (kept in the root crate).
 pub mod cli;
 // Voice uploads through the harness bridge are enabled on Unix.
 #[cfg(unix)]

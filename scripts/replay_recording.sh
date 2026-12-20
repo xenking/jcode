@@ -26,7 +26,6 @@ echo "   Input:  $RECORDING_FILE"
 echo "   Output: $OUTPUT_FILE"
 echo ""
 
-# Parse the recording and generate wtype commands
 generate_wtype_script() {
     python3 << 'PYTHON' "$RECORDING_FILE"
 import json
@@ -121,14 +120,12 @@ for event in events:
 PYTHON
 }
 
-# Get the screen geometry for recording
 GEOMETRY=$(niri msg focused-output 2>/dev/null | grep -oP 'Mode: \K\d+x\d+' | head -1 || echo "1920x1080")
 
 echo "📹 Starting screen recording..."
 echo "   Geometry: $GEOMETRY"
 echo ""
 
-# Start wf-recorder in background
 wf-recorder -g "0,0 $GEOMETRY" -f "$OUTPUT_FILE" &
 RECORDER_PID=$!
 sleep 1  # Let recorder initialize
@@ -152,7 +149,6 @@ fi
 echo "⌨️  Replaying keystrokes..."
 echo ""
 
-# Generate and execute wtype script
 generate_wtype_script | while read -r cmd; do
     if [[ "$cmd" == sleep* ]]; then
         eval "$cmd"
@@ -165,7 +161,6 @@ echo ""
 echo "⏹️  Stopping recording..."
 sleep 1  # Final pause
 
-# Stop recorder
 kill $RECORDER_PID 2>/dev/null || true
 wait $RECORDER_PID 2>/dev/null || true
 

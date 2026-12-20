@@ -409,8 +409,6 @@ impl DisplayMessage {
                     .or_else(|| Self::tool_duration_from_output(&item.content))
             })
             .flatten();
-        // Stored compaction rows carry no title; the collapse state lives in the
-        // title, so rehydrated dividers start collapsed like live ones.
         let title = (item.role == "compaction").then(|| COMPACTION_COLLAPSED_TITLE.to_string());
         let mut row = Self {
             role: item.role,

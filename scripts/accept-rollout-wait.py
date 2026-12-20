@@ -172,8 +172,6 @@ def verify(binary, root, port):
                     break
                 assert time.monotonic() < deadline, traces
                 time.sleep(0.08)
-            # Store the same transaction's terminal result, then move latest to
-            # a different ID to prove replays do not silently follow that one.
             state["phase"] = "completed"
             receipts = journal.parent / "receipts"
             receipts.mkdir()

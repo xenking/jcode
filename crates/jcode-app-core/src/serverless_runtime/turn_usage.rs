@@ -88,8 +88,6 @@ pub(super) fn observe(
     };
     Box::pin(stream.inspect(move |event| {
         let Ok(event) = event else { return };
-        // A rollback starts another attempt on the same account. Do not
-        // publish its setup (or the previous response's model) until accepted.
         if let Some(model) = retry_model.take_if(|_| {
             !is_setup(event)
                 && !matches!(
@@ -249,8 +247,6 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
         response_usage: attempts.last().and_then(|a| last_response(provider, a)),
         execution_env: None,
         execution_env_local: None,
-        // A successful non-inference turn is not evidence that the requested
-        // native model ran. Preserve the existing worker telemetry fallback.
         model: attempts
             .last()
             .and_then(|a| a.served_model.as_deref())

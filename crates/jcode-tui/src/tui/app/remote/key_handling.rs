@@ -122,8 +122,6 @@ fn restore_failed_command(app: &mut App, prepared: input::PreparedInput, error: 
     app.push_display_message(DisplayMessage::error(format!(
         "Failed to send {command}: {error}"
     )));
-    // Taking the composer already cleared its paste slots. Restore the
-    // expanded slash command, not dangling placeholders or the loop prompt.
     app.input = prepared.expanded;
     app.cursor_pos = app.input.len();
     app.pending_images = prepared.images;
@@ -229,9 +227,6 @@ async fn dispatch_prepared(
                         | app_mod::commands_cloud::CloudCommand::MoveSelected { .. }
                 )
             ) {
-                // A fresh session is not on disk until its first message, and
-                // `jcode cloud move` loads it from disk. The daemon holds the
-                // model, effort and account, so ask it to write the file now.
                 if let Err(error) = remote.persist_session().await {
                     app.push_display_message(DisplayMessage::error(format!(
                         "Could not save this session before moving it: {error}. Nothing moved."
@@ -285,7 +280,6 @@ async fn dispatch_prepared(
             app.should_quit = true;
             return Ok(());
         }
-        // Jarvis belongs to this terminal, even when the agent runs elsewhere.
         if app.handle_jarvis_command(trimmed, Some(remote.jarvis_tools_configured)) {
             app.prepare_local_tools(remote).await?;
             return Ok(());
@@ -487,10 +481,6 @@ async fn dispatch_prepared(
         }
 
         if trimmed == "/model" || trimmed == "/models" {
-            // Opening the picker is a read-only UI action. The session
-            // bootstrap and explicit `/model refresh` command own
-            // catalog I/O; doing it here races startup and briefly
-            // replaces the session catalog with remote fallback rows.
             app.open_model_picker();
             return Ok(());
         }
@@ -1282,8 +1272,6 @@ async fn dispatch_prepared(
                 )));
                 return Ok(());
             }
-            // The daemon's in-memory session owns later writes. Without
-            // this it would persist `saved: false` on its next save.
             remote.set_session_saved(true, label.clone()).await?;
             crate::tui::session_picker::invalidate_session_list_cache();
             if app.memory_enabled

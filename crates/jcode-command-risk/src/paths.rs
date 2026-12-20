@@ -20,7 +20,6 @@ const PROTECTED_CREDENTIAL_SUBPATHS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kub
 const PROTECTED_HOME_SUBPATHS: &[&str] = &[
     ".config",
     ".jcode",
-    // The transcript store: deleting it loses every conversation record.
     ".jcode/sessions",
     ".claude",
     ".local",
@@ -84,7 +83,6 @@ impl ProtectedPaths {
 /// on paths that do not exist and cannot be slowed down by a hostile argument.
 pub fn expand(raw: &str, ctx: &RiskContext) -> PathBuf {
     let path = unnormalized(raw, ctx);
-    // Never normalize unresolved substitutions away (e.g. `$UNKNOWN/..`).
     if path.is_absolute() && !path.as_os_str().to_string_lossy().contains(['$', '`']) {
         normalize(&path)
     } else {
@@ -162,10 +160,6 @@ fn normalize(path: &Path) -> PathBuf {
 pub fn is_catastrophic_target(path: &Path, ctx: &RiskContext) -> bool {
     let path = normalize(path);
 
-    // Exact system roots, plus anything inside the ones whose contents are as
-    // unrecoverable as the directory itself (`/etc/passwd`). `/home` and
-    // `/Users` are deliberately not recursive: a user's own project lives
-    // under them, and the home directory itself is handled below.
     if PROTECTED_SYSTEM_PATHS.iter().any(|p| path == Path::new(p)) {
         return true;
     }
@@ -181,7 +175,6 @@ pub fn is_catastrophic_target(path: &Path, ctx: &RiskContext) -> bool {
     };
     let home = normalize(home);
 
-    // The home directory itself.
     if path == home {
         return true;
     }
@@ -192,7 +185,6 @@ pub fn is_catastrophic_target(path: &Path, ctx: &RiskContext) -> bool {
     {
         return true;
     }
-    // Config and document roots, but not their individual files.
     PROTECTED_HOME_SUBPATHS
         .iter()
         .any(|sub| path == home.join(sub))
@@ -268,13 +260,9 @@ pub fn classify_target(
             target: Some(raw.to_string()),
         });
     }
-    // Glob and variable expansion we did not perform: we cannot know the
-    // footprint, so escalate rather than guess.
     if (raw.contains('*') || raw.contains('?'))
         && !expand_known_prefix(raw, ctx).contains(['$', '`'])
     {
-        // A bare `/*` or `~/*` is catastrophic in effect even though no single
-        // resolved path is protected.
         if let Some(parent_of_glob) = expanded.parent()
             && is_catastrophic_target(parent_of_glob, ctx)
             && expanded.file_name().is_some_and(|n| n == "*")
@@ -327,9 +315,6 @@ pub fn classify_target(
         });
     }
 
-    // Check the resolved path first: `$HOME` expands to a protected path and
-    // must be denied outright, not merely queried. Only genuinely unresolvable
-    // substitutions fall through to the Confirm tier below.
     if is_catastrophic_target(expanded, ctx) {
         return Some(RiskFinding {
             level: RiskLevel::Catastrophic,
@@ -378,7 +363,6 @@ pub fn classify_target(
         });
     }
 
-    // Raw device nodes are never a safe write target.
     if expanded.starts_with("/dev")
         && !expanded.starts_with("/dev/null")
         && !expanded.starts_with("/dev/stdout")
@@ -427,7 +411,6 @@ pub fn classify_target(
         });
     }
     if inside_cwd {
-        // The routine case: an agent tidying up its own workspace.
         return recursive.then(|| RiskFinding {
             level: RiskLevel::Low,
             reason: "recursive delete inside the working directory".to_string(),
@@ -435,10 +418,6 @@ pub fn classify_target(
         });
     }
 
-    // A concrete path being outside the workspace is not, by itself, a reason
-    // to interrupt the agent. Protected home/system paths and unknown targets
-    // have already returned above. Keep this as Low so the operation remains
-    // visible in risk logs without requiring a justification retry.
     Some(RiskFinding {
         level: RiskLevel::Low,
         reason: format!(
@@ -474,7 +453,6 @@ fn deletes_checkout_source(target: &Path, ctx: &RiskContext) -> bool {
         return true;
     }
     let Some(root) = target.ancestors().skip(1).find(|dir| has_git_marker(dir)) else {
-        // The target is itself a checkout or contains one.
         return true;
     };
     !crate::checkout::is_build_output(root, target)

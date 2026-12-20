@@ -24,16 +24,13 @@ fn only_signed_out_managed_requests_need_an_account() {
     assert!(needs_cloud_account(&managed(), false, None, false));
     assert!(needs_cloud_account(&managed(), false, Some("  "), false));
     assert!(!needs_cloud_account(&managed(), false, None, true));
-    // $JCODE_CLOUD_HOST replaces the managed default, so no account is needed.
     assert!(!needs_cloud_account(&managed(), false, Some("box"), false));
-    // A cloud-attached TUI holds no local account key by design.
     assert!(!needs_cloud_account(&managed(), true, None, false));
 
     let own_host = CloudCommand::Move {
         host: Some("box".into()),
     };
     assert!(!needs_cloud_account(&own_host, false, None, false));
-    // Naming the managed alias needs the account even with an env override.
     let explicit = CloudCommand::Replace {
         host: Some("jcode-cloud".into()),
         yes: false,

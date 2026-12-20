@@ -167,8 +167,6 @@ pub(super) fn bridge_request(
             }
         }
         "scroll" => {
-            // The bridge's selector scroll means scrollIntoView, not scrolling
-            // the selected container. Implement explicit container deltas here.
             if let Some(selector) = &input.selector
                 && (input.x.is_some() || input.y.is_some())
                 && input.scroll_to.is_none()

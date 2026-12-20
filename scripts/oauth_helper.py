@@ -17,7 +17,7 @@ SCOPES = "org:create_api_key user:profile user:inference"
 
 def generate_pkce():
     """Generate PKCE verifier and challenge."""
-    verifier = secrets.token_urlsafe(48)[:64]  # 64 chars
+    verifier = secrets.token_urlsafe(48)[:64]
     digest = hashlib.sha256(verifier.encode()).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b'=').decode()
     return verifier, challenge
@@ -28,14 +28,11 @@ def generate_state():
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--exchange":
-        # Exchange mode: read code from stdin or arg
         code = sys.argv[2] if len(sys.argv) > 2 else input("Enter code: ").strip()
 
-        # Load saved state
         with open("/tmp/claude_oauth_state.json") as f:
             saved = json.load(f)
 
-        # Exchange code for tokens
         resp = requests.post(TOKEN_URL, data={
             "grant_type": "authorization_code",
             "client_id": CLIENT_ID,

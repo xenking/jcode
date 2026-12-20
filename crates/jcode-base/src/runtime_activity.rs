@@ -21,8 +21,6 @@ struct ScopedState {
     fenced: BTreeSet<String>,
 }
 
-// A panic while updating accounting makes ownership uncertain. Retain the
-// state for cleanup, but never admit work or transfers using uncertain counts.
 fn lock_state(state: &Mutex<ScopedState>) -> MutexGuard<'_, ScopedState> {
     match state.lock() {
         Ok(state) => state,
@@ -99,7 +97,6 @@ impl Drop for ActivityReservation {
             }
         }
         drop(state);
-        // Wake transfer admission waiting for this work to drain.
         self.changed.notify_waiters();
     }
 }
@@ -122,12 +119,8 @@ impl Drop for SessionIdleReservation {
     }
 }
 
-// Keep the expected absence case explicit rather than making task-local lookup
-// look like a discarded operational error to the swallowed-error guardrail.
 #[allow(clippy::manual_ok_err)]
 fn current_session() -> Option<String> {
-    // No task-local owner is normal outside a scoped reservation. Such work
-    // must be counted globally, never assigned an invented session identity.
     match SESSION.try_with(Clone::clone) {
         Ok(session) => Some(session),
         Err(_) => None,
@@ -330,7 +323,6 @@ impl ActivityGate {
     pub fn try_idle_sessions(&self, sessions: &BTreeSet<String>) -> Option<SessionIdleReservation> {
         let runtime = match self.runtime.clone().try_read_owned() {
             Ok(runtime) => runtime,
-            // A whole-runtime upgrade already owns the gate.
             Err(_) => return None,
         };
         let mut state = lock_state(&self.scoped);
@@ -611,7 +603,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::async_yields_async)] // the child handle is the result under test
+    #[allow(clippy::async_yields_async)]
     async fn detached_callbacks_inherit_session_and_reserve_before_poll() {
         let gate = Arc::new(ActivityGate::default());
         let selected = BTreeSet::from(["selected".into()]);

@@ -201,9 +201,6 @@ fn send_report(env: &HerdrEnv, mut report: StateReport) {
         report.resume_argv = None;
     }
     let status = run_herdr(&env.bin, &report_args(&env.pane_id, &report, next_seq()));
-    // Only a usage error on a report that carried a resume command means
-    // "this herdr predates resume". Timeouts and other failures are retried
-    // naturally by the next state change and must not disable resume.
     if !(is_usage_error(status) && resume_command(&report).is_some()) {
         return;
     }
@@ -555,8 +552,6 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).unwrap();
             let bin = dir.join("herdr");
-            // The script logs next to itself via `$0` rather than embedding
-            // the temp path, so any `TMPDIR` (spaces, quotes) works.
             std::fs::write(
                 &bin,
                 format!(
@@ -605,7 +600,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn report_falls_back_to_state_only_when_herdr_rejects_resume() {
-        // herdr < 0.9.2 treats the `--` resume separator as a usage error.
         let herdr = FakeHerdr::new(USAGE_ERROR_EXIT_CODE);
         send_report(&herdr.env, idle_report_with_resume());
         assert!(RESUME_UNSUPPORTED.load(Ordering::Relaxed));
@@ -616,14 +610,12 @@ mod tests {
         assert!(calls[0].contains(" -- jcode --resume session_fox_1"));
         assert!(!calls[1].contains(" -- "));
         assert!(calls[1].contains("--agent-session-id session_fox_1"));
-        // Remembered: later reports skip the doomed first attempt.
         assert!(!calls[2].contains(" -- "));
     }
 
     #[cfg(unix)]
     #[test]
     fn report_keeps_resume_after_non_usage_failure() {
-        // A transient failure (not a usage error) must not disable resume.
         let herdr = FakeHerdr::new(1);
         send_report(&herdr.env, idle_report_with_resume());
         assert!(!RESUME_UNSUPPORTED.load(Ordering::Relaxed));

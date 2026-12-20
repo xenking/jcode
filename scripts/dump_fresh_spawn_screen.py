@@ -93,7 +93,6 @@ def main() -> int:
         for i, row in enumerate(rows):
             print(f"{i:3} |{row.rstrip()[:150]}")
 
-        # Which rows move? A visible animation churns its own rows every frame.
         churn: dict[int, int] = {}
         prev = rows
         t0 = time.monotonic()

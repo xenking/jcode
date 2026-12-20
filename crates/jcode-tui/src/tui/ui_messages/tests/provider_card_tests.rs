@@ -30,7 +30,6 @@ fn provider_card_never_overflows_and_keeps_a_straight_frame() {
             assert!(text.last().unwrap().starts_with('╰'), "width {width}");
         }
     }
-    // Wide terminals cap the card instead of stretching it.
     let render = |width| render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
     assert_eq!(render(100), render(200));
     assert_eq!(render(200)[0].width(), 64);
@@ -45,17 +44,14 @@ fn provider_card_aligns_gauge_and_detail_columns() {
     let gauges: Vec<_> = text.iter().filter(|row| row.contains('▰')).collect();
     assert_eq!(gauges.len(), 2, "{text:#?}");
     let column = |row: &str, needle: &str| row[..row.find(needle).unwrap()].width();
-    // Bars, percentages and countdowns each start in one column.
     assert_eq!(column(gauges[0], "▰"), column(gauges[1], "▰"));
     assert_eq!(column(gauges[0], "%"), column(gauges[1], "%"));
     assert_eq!(column(gauges[0], "↻"), column(gauges[1], "↻"));
-    // Detail values line up with the bars.
     let account = text
         .iter()
         .find(|row| row.contains("je***@gmail.com"))
         .unwrap();
     assert_eq!(column(account, "je***"), column(gauges[0], "▰"));
-    // Notes drop the backticks and keep the command readable.
     assert!(
         text.iter().any(|row| row.contains("Run /usage claude")),
         "{text:#?}"
@@ -68,7 +64,6 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
     let msg = provider_card_message();
     let lines = render_usage_message(&msg, 38, crate::config::DiffDisplayMode::Off);
     let text: Vec<_> = lines.iter().map(extract_line_text).collect();
-    // Trim decoration, not identity, to keep the status in the border.
     assert!(
         text[0].contains("Anthropic (Claude)") && text[0].contains('●'),
         "{text:#?}"
@@ -87,8 +82,6 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
     }
     let gauges = text.iter().filter(|row| row.contains('▰')).count();
     assert_eq!(gauges, 2, "{text:#?}");
-    // Every framed width keeps whole gauge labels and countdowns: they wrap,
-    // they are never clipped with an ellipsis.
     for width in 22..=80u16 {
         let lines = render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
         let body: String = lines[1..]
@@ -104,7 +97,6 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
             );
         }
         assert!(!body.contains('…'), "width {width}: {body}");
-        // The status pill stays visible, in the border or as the first row.
         let header: String = lines[..2].iter().map(extract_line_text).collect();
         assert!(header.contains('●'), "width {width}: {header}");
     }

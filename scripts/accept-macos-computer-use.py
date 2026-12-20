@@ -418,7 +418,7 @@ def run(args, root, log):
                     return BLOCKED
                 allowed = stack.enter_context(session(socket_path, provider, root, daemon))
                 fresh = stack.enter_context(session(socket_path, provider, root, daemon)) if args.fixture_clicks else None
-                allowed.tool("discover")  # Persist a second real session for the Desktop catalog.
+                allowed.tool("discover")
                 if fresh:
                     fresh.tool("discover")
                 require(allowed.session_id != denied.session_id, "sessions must be distinct")

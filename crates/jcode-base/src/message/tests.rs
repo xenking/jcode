@@ -52,7 +52,6 @@ fn redaction_no_match_copy_probe() {
     let mut reused_replacements = 0;
     let mut legacy_ns = 0;
     let mut reused_ns = 0;
-    // Alternate order to avoid attributing all cache warming to one path.
     for iteration in 0..50 {
         for old in if iteration % 2 == 0 {
             [true, false]

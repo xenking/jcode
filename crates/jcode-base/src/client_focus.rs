@@ -108,7 +108,6 @@ fn client_sessions_dir() -> Result<std::path::PathBuf> {
 fn remember_client_session(pid: u32, session_id: &str) -> Result<()> {
     let dir = client_sessions_dir()?;
     crate::storage::ensure_dir(&dir)?;
-    // Opportunistically drop markers of exited clients.
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let alive = entry
@@ -268,7 +267,6 @@ fn registered_clients_in(
         .filter_map(|entry| {
             let pid = match entry.file_name().to_str()?.parse::<u32>() {
                 Ok(pid) => pid,
-                // Unrelated files in the registry are not client markers.
                 Err(_) => return None,
             };
             let shown = match std::fs::read_to_string(entry.path()) {
@@ -350,7 +348,6 @@ mod tests {
         std::fs::write(dir.path().join("999999999999999999999999"), "a").unwrap();
         // A numeric entry that cannot be read must not hide valid clients.
         std::fs::create_dir(dir.path().join("15")).unwrap();
-        // 13 is this process, 14 has exited.
         let found = clients_showing_session_in(dir.path(), "a", 13, |pid| pid != 14);
         assert_eq!(found, vec![10, 11]);
         assert!(clients_showing_session_in(dir.path(), " ", 13, |_| true).is_empty());

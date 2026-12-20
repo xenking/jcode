@@ -132,10 +132,6 @@ pub(super) fn cached_limit_reset_offer(
     access_token: &str,
     account_label: Option<&str>,
 ) -> (Option<AnthropicLimitResetOffer>, bool) {
-    // This endpoint is the quota endpoint too. A second uncached request here
-    // used to bypass its cross-process flight lock and Retry-After backoff on
-    // every /usage report, even when the quota itself came from cache.
-    // Explicit reset preparation below still validates with a fresh request.
     let key = anthropic_usage_cache_key(access_token, account_label);
     let Some(value) = super::disk_cache::reset_status(&key) else {
         return (None, false);
@@ -146,8 +142,6 @@ pub(super) fn cached_limit_reset_offer(
     )
 }
 
-// Only an explicit server denial is ineligible. Missing fields and failures
-// remain unknown and must not be displayed as a confirmed empty balance.
 fn explicitly_ineligible(value: &serde_json::Value) -> bool {
     value
         .get("juniper_tide")
@@ -169,7 +163,6 @@ pub struct PendingAnthropicLimitReset {
     resets_per_week: u64,
 }
 
-// Never expose bearer tokens in client state or logs.
 impl std::fmt::Debug for PendingAnthropicLimitReset {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingAnthropicLimitReset")

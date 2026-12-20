@@ -281,7 +281,6 @@ async fn allowed_peer_uses_two_api_streams_without_claiming_the_owner_role() {
     let socket = temp.path().join("daemon.sock");
     let daemon = UnixListener::bind(&socket).unwrap();
     let key = SecretKey::generate();
-    // A line without a role predates roles and grants the owner-device role.
     let policy = policy(temp.path(), &format!("{} test peer\n", key.public()));
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
@@ -460,7 +459,6 @@ async fn daemon_peer_lists_nothing_and_is_refused_on_mutation() {
             jcode_sdk::ErrorKind::Harness(jcode_sdk::api::ErrorCode::PermissionDenied),
             "{refused}"
         );
-        // The refusal is an answer, not a dropped connection.
         client.ping().unwrap();
     })
     .await
@@ -509,7 +507,6 @@ async fn revoking_or_changing_a_role_closes_live_connections() {
         }
         assert!(PeerAllowlist::revoke(&dir, ids.0).unwrap());
         PeerAllowlist::allow(&dir, ids.1, "desktop", PeerRole::Daemon).unwrap();
-        // The running listener notices within its reload period.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         for client in &clients[..2] {
             let error = loop {
@@ -1070,7 +1067,6 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         "generation": "g1", "working_dir": root, "expected_sha256": null,
         "content": "managed remote guidance\n",
     });
-    // The local decoder accepts future tags as Unknown, never as an executable projection request.
     for extension in [&scoped_install, &guidance, &prune] {
         let local = serde_json::from_value::<jcode_harness_api::ClientFrame>(extension.clone())
             .expect("extensions decode through the local forward-compatibility catch-all");
@@ -1087,7 +1083,6 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         let (hello, refused) = rig_skill_call(peer_daemon.clone(), addr.clone(), &request);
         assert!(!hello["capabilities"].as_array().unwrap().contains(&cap));
         assert_eq!(refused["code"], "permission_denied", "{refused}");
-        // Another owner device holds no grant, whatever the request claims.
         let (hello, refused) = rig_skill_call(other_owner.clone(), addr.clone(), &request);
         assert!(hello["capabilities"].as_array().unwrap().contains(&cap));
         assert_eq!(refused["code"], "permission_denied", "{refused}");

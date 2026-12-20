@@ -282,10 +282,6 @@ pub(super) fn handle_notification_event(
         &message,
         crate::config::config().display.compact_notifications,
     );
-    // Plan bookkeeping churn (assignments, version bumps, approvals)
-    // arrives constantly while a plan runs. It only needs to pass by
-    // on the status line; the inline plan graph message already shows
-    // the resulting DAG state in the transcript.
     let plan_scope = matches!(
         &notification_type,
         crate::protocol::NotificationType::Message {
@@ -305,9 +301,6 @@ pub(super) fn handle_notification_event(
         } if scope == "swarm"
     );
     if swarm_report_scope {
-        // A report is the terminal snapshot of an agent, not another
-        // prose message to read. Keep the live card under the spawn call
-        // and insert a duplicate snapshot where the report arrived.
         if let Some(mut member) = app
             .remote_swarm_members
             .iter()
@@ -343,7 +336,6 @@ pub(super) fn handle_notification_event(
             &notification_type,
         )
     {
-        // Peer edits stack into one row instead of adding one each.
         if let Some(row) = app.push_file_activity(edit) {
             persist_replay_display_message(app, "swarm", row.title, &row.content);
         }
@@ -470,8 +462,6 @@ pub(super) fn handle_model_changed_event(
             "Model switch failed"
         });
     } else {
-        // ModelChanged predates capability metadata. Fetch the typed
-        // History catalog after a successful model/account switch.
         app.model_catalog_after_history = true;
         app.remote_compaction_threshold = None;
         if let Some(session_id) = app.remote_session_id.as_deref() {
@@ -579,9 +569,6 @@ pub(super) fn handle_model_changed_event(
                     .filter(|_| is_oauth)
                     .map(|email| email.as_str()),
             );
-            // One line for an automatic failover: the confirmed route
-            // replaces the in-flight "Switching to" line and absorbs
-            // a usage-limit error as its cause.
             let message = if automatic_failover {
                 app.confirmed_failover_message(&model, &suffix)
             } else {
@@ -599,9 +586,6 @@ pub(super) fn handle_model_changed_event(
             });
         }
     }
-    // Same-model account acknowledgements change header identity too.
-    // Clear cached header preparation and request a frame even when no
-    // transcript announcement was added (including switch failures).
     crate::tui::ui::prepare::invalidate_header_prep_cache();
     true
 }
@@ -627,9 +611,6 @@ pub(super) fn handle_token_usage_event(
     else {
         unreachable!("dispatched by variant")
     };
-    // Older hosted daemons converted gateway progress, including
-    // text-derived estimates, into unmarked usage events. Never let
-    // those provisionals enter cache, compaction or session totals.
     if !response_only && !app.is_replay && app.is_serverless_session() {
         return false;
     }

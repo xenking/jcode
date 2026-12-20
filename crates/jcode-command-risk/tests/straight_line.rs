@@ -17,19 +17,14 @@ fn values_changed_outside_straight_line_code_are_unknown() {
     Fixture::new().check(
         false,
         &[
-            // A prefix on a function call reaches its body.
             "HOME=/tmp/sl-x; f() { rm -rf \"$HOME/.ssh\"; }; HOME=<HOME> f",
             // A conditional redefinition does not replace the first body.
             "f() { :; rm -rf <HOME>/.ssh; }; if false; then f() { :; }; fi; f",
-            // A loop body sees what the previous pass assigned.
             "HOME=/tmp/sl-x; for x in a b; do rm -rf \"$HOME/.ssh\"; HOME=<HOME>; done",
-            // Code after `return` never runs.
             "f() { return; HOME=/tmp/sl-x; }; f; rm -rf ~",
             "V=/tmp/sl-x; if true; then V=<HOME>; fi; rm -rf \"$V/notes\"",
             "V=/tmp/sl-x; for i in 1; do read V <<< <HOME>; done; rm -rf \"$V/notes\"",
             "V=/tmp/sl-x; f() { rm -rf \"$V/notes\"; }; V=<HOME>; f",
-            // A function definition is outside the grammar: the body is still
-            // assessed, but no variable value is available to it.
             "V=/tmp/sl-x; f() { rm -rf \"$V/notes\"; }; f",
             "cd /tmp/sl-x || exit 1; f() { cd <HOME>; }; f; rm -rf notes",
             "cd /tmp/sl-x || exit 1; for i in 1 2; do rm -rf notes; cd <HOME>; done",
@@ -49,7 +44,6 @@ fn straight_line_values_stay_known() {
             "V=/tmp/sl-x; f() { rm -rf /tmp/sl-x/notes; }; f",
             "cd /tmp/sl-x || exit 1; rm -rf notes; for i in 1 2; do cd /tmp; done",
             "V=/tmp/sl-x; rm -rf \"$V/notes\"; if true; then echo ok; fi",
-            // The one exception: a loop variable over literal words.
             "for w in gro sar wcm; do rm -rf ~/.jcode/wt/$w/target; done",
             "cd /tmp/sl-x || exit 1; for w in a b; do rm -rf \"$w\"; done",
             "for s in a b; do out=$(cmd > \"/tmp/sub-x/$s.log\"); done",
@@ -278,8 +272,6 @@ fn the_gate_never_allows_what_a_wrapper_makes_bash_delete_under_home() {
     let bin = recorder();
     sudo_shim(bin.path());
     let log = bin.path().join("log");
-    // Each wrapper is a template around one command; `time` and `env` are
-    // modelled, the rest fall back.
     let wrappers = [
         "{c}",
         "command {c}",

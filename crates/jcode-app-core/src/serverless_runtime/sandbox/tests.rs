@@ -65,7 +65,6 @@ impl Connector for Fixture {
                     Some("call") => {
                         assert_eq!(frame["name"], "bash");
                         assert_eq!(frame["working_dir"], "/home/jcode");
-                        // Several idle periods elapse with a command in flight.
                         sleep(Duration::from_millis(750)).await;
                         json!({"type":"result","id":id,"output":"10001:/home/jcode"})
                     }

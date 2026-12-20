@@ -57,7 +57,6 @@ fn desktop_enrichment_reads_sidecars_and_preserves_api_values() {
     assert_eq!(sessions[1].edit_stats, None);
 
     std::fs::write(&sidecar, r#"{"added":256,"removed":74,"approximate":true}"#).unwrap();
-    // A server-supplied value wins, but a fresh old-daemon response sees updates.
     enrich_sessions_from_edit_stats(&mut sessions, dir.path());
     assert_eq!(sessions[0].edit_stats.unwrap().added, 128);
     let mut fresh = [session("local")];

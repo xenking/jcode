@@ -180,7 +180,6 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
     if let Some(dir) = RESOLVED.get() {
         return Some(dir.clone());
     }
-    // A missing dir is not cached: it may be created later.
     let dir = jcode_sys::user_temp_dir().filter(|path| path.is_dir())?;
     Some(RESOLVED.get_or_init(|| dir).clone())
 }
@@ -229,7 +228,6 @@ pub fn jcode_dir() -> Result<PathBuf> {
     }
     #[cfg(any(test, feature = "test-support"))]
     if let Some(pinned) = jcode_env::var_os("JCODE_TEST_ISOLATED_HOME") {
-        // A child-process test that needs a specific home pins it here.
         return Ok(PathBuf::from(pinned));
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -495,8 +493,6 @@ fn run_windows_hardening_worker() {
             state.worker_running = false;
             return;
         }
-        // New paths arrived while the ACL calls were running. Process them in
-        // this worker without another startup delay.
         drop(state);
     }
 }

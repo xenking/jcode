@@ -69,8 +69,6 @@ fn run_copy_chain(
 ) -> bool {
     if remote {
         if osc52() {
-            // Keep the local clipboard in sync so paste inside jcode
-            // (which reads the server-side clipboard) keeps working.
             let _ = local();
             return true;
         }

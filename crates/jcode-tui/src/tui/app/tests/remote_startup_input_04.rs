@@ -204,7 +204,6 @@ fn test_handle_server_event_swarm_status_announces_member_completion() {
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     let version_before = app.display_messages_version;
 
-    // First snapshot: two of our workers running plus an unrelated agent.
     let redraw = app.handle_server_event(
         crate::protocol::ServerEvent::SwarmStatus {
             members: vec![
@@ -230,8 +229,6 @@ fn test_handle_server_event_swarm_status_announces_member_completion() {
         "first snapshot has no transitions to announce"
     );
 
-    // One of our workers finishes; the unrelated agent also finishes but must
-    // not be announced (outside our spawn subtree).
     app.handle_server_event(
         crate::protocol::ServerEvent::SwarmStatus {
             members: vec![

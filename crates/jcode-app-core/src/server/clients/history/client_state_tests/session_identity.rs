@@ -203,8 +203,6 @@ fn attaching_a_session_names_its_own_provider_and_account_while_another_session_
             );
 
             for attach in 1..=3 {
-                // The other session holds its agent for a turn; this one's agent is
-                // busy too on the first attach (the prefetch of the one before).
                 let _other_turn = openai.lock().await;
                 let busy = (attach != 2).then(|| claude.try_lock().unwrap());
                 let (catalog, history) = answers("session_identity_claude", &claude, &daemon).await;
@@ -227,7 +225,6 @@ fn attaching_a_session_names_its_own_provider_and_account_while_another_session_
                 assert_eq!(history, own_openai, "history, attach {attach}");
                 drop(busy);
             }
-            // A route that names no account: none, not the daemon's or another's.
             let busy = unrouted.try_lock().unwrap();
             let (catalog, history) = answers("session_identity_unrouted", &unrouted, &daemon).await;
             drop(busy);

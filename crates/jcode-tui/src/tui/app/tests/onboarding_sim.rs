@@ -102,7 +102,6 @@ fn rehearsal_keys_drive_the_real_import_summary() {
         app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
         assert!(continue_focused(&app));
 
-        // Enter on "Import less" opens the real checkbox list.
         app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(matches!(
@@ -117,12 +116,9 @@ fn alt_5_restarts_the_rehearsal_from_a_pristine_first_screen() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.start_onboarding_simulator();
-        // Move off the default highlight so a restart is observable.
         app.handle_key(KeyCode::Char('l'), KeyModifiers::NONE)
             .unwrap();
 
-        // Seed every transient field that could make a restart look like a
-        // half-completed or failed onboarding attempt.
         app.onboarding_import_in_progress = Some(std::time::Instant::now());
         app.onboarding_import_error = Some("stale import error".to_string());
         app.onboarding_import_failed_provider = Some("stale-provider".to_string());
@@ -236,7 +232,6 @@ impl FakeAccountApi {
 fn serverless_submit_email_code(app: &mut App, email: &str) {
     app.begin_onboarding_flow();
     app.onboarding_open_serverless();
-    // No detected emails in a fresh home, so the first option is "another email".
     app.handle_onboarding_serverless_key(KeyCode::Enter);
     for c in email.chars() {
         app.handle_onboarding_serverless_key(KeyCode::Char(c));
@@ -284,7 +279,6 @@ fn serverless_sign_in_saves_approval_only_while_its_flow_is_current() {
             Some(OnboardingPhase::Serverless { .. })
         ));
 
-        // The same flow, left to finish, saves the account and moves on.
         let mut current = create_test_app();
         serverless_submit_email_code(&mut current, "late@example.com");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

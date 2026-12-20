@@ -256,7 +256,6 @@ impl StreamBuffer {
     /// (and any zero-cost markers reached along the way).
     fn reveal_now(&mut self, now: Instant) -> Vec<StreamOp> {
         if self.backlog_chars == 0 {
-            // No chunk backlog: reset so an idle gap cannot bank reveal budget.
             self.carry = 0.0;
             self.ceiling_carry = 0.0;
             self.last_reveal = now;
@@ -312,8 +311,6 @@ impl StreamBuffer {
                 Some(QueuedOp::Chunk { kind, text }) => {
                     if char_count == 0 {
                         if drain_all_markers {
-                            // flush() always passes the full backlog as budget,
-                            // so a chunk here means budget accounting drifted.
                             debug_assert!(false, "flush budget must cover the backlog");
                         }
                         break;
@@ -350,10 +347,6 @@ impl StreamBuffer {
         ops
     }
 }
-
-// ---------------------------------------------------------------------------
-// Jitter metrics
-// ---------------------------------------------------------------------------
 
 /// One recorded event: when it happened and how many chars moved.
 #[derive(Debug, Clone, Copy)]
@@ -619,7 +612,6 @@ mod tests {
             sizes.len() >= 3,
             "a 40-char burst should reveal across multiple frames, got {sizes:?}"
         );
-        // No single 16ms frame should dump the whole burst.
         assert!(
             sizes.iter().all(|&n| n < 40),
             "no frame should reveal the entire burst, got {sizes:?}"
@@ -701,7 +693,6 @@ mod tests {
         let start = Instant::now();
         let mut buf = StreamBuffer::new();
         buf.last_reveal = start;
-        // Simulate a long connect/tool pause, then a burst arrives.
         let arrival = start + Duration::from_secs(5);
         buf.push_chunk(StreamKind::Text, &"b".repeat(30));
         let first = op_chars(&buf.reveal_now(arrival));
@@ -709,7 +700,6 @@ mod tests {
             first < 30,
             "the idle gap must not bank budget that dumps the burst, revealed {first}"
         );
-        // The remainder still drains over subsequent frames.
         let sizes = drain_frames(&mut buf, arrival, Duration::from_millis(16));
         assert_eq!(first + sizes.iter().sum::<usize>(), 30);
     }
@@ -819,7 +809,6 @@ mod tests {
         buf.last_reveal = start;
         buf.push_chunk(StreamKind::Reasoning, &"z".repeat(60));
         buf.reasoning_open = true;
-        // Marker queued behind a large backlog: nothing closes yet.
         let immediate = buf.push_close_reasoning();
         assert!(
             !immediate.contains(&StreamOp::CloseReasoning),

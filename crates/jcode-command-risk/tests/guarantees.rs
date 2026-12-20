@@ -21,8 +21,6 @@ fn a_negated_cd_proves_nothing_about_the_directory() {
 
 #[test]
 fn a_shadowed_trusted_command_is_not_trusted() {
-    // The gate trusts what `mktemp`, `pwd` and `date` print. A function or
-    // alias of that name, or a PATH change, takes the trust away.
     Fixture::new().check(
         false,
         &[
@@ -78,15 +76,11 @@ fn a_function_body_runs_with_the_state_at_its_call() {
     fixture.check(
         true,
         &[
-            // Without a construct outside the grammar the body's variable is
-            // known, and the trap action keeps the value it was set with.
             "E=/tmp/fn-x; f() { rm -rf /tmp/fn-x/src; }; f",
             "V=$(mktemp -d) || exit 1; trap 'rm -rf \"$V\"' EXIT; echo x > \"$V/a\"",
             "eval 'echo hi > /tmp/fn-x/a.log'",
         ],
     );
-    // A local is the caller's again after the call, unless its declaration
-    // may not have run.
     fixture.check(
         false,
         &["E=<REPO>; f() { local E=/tmp/fn-x; }; f; rm -rf \"$E/src\""],

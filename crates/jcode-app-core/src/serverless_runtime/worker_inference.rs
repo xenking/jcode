@@ -80,8 +80,6 @@ impl Provider for WorkerInference {
         Ok(checked_stream(stream, self.owns_loop || self.handles_tools))
     }
     fn supports_compaction(&self) -> bool {
-        // An agent-style worker manages its own conversation. Raw inference
-        // workers rely on the gateway to keep the native history in budget.
         !self.owns_loop && !self.handles_tools
     }
     fn handles_tools_internally(&self) -> bool {
@@ -153,8 +151,6 @@ fn checked_stream(mut stream: EventStream, owns_loop: bool) -> EventStream {
                 }
             }
         }
-        // InferEnd closes the RPC, not necessarily the model stream. Never
-        // commit truncated text or execute a partially received tool request.
         if !ended {
             yield Err(anyhow::anyhow!("hosted turn outcome unknown: worker inference ended without message completion"));
         }

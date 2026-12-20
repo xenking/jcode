@@ -63,8 +63,6 @@ fn probe(name: &str, src: &str) -> bool {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ok = true;
 
-    // Ad hoc mode: pass a path to a JSON array of plan items to render just
-    // that plan (prints the generated mermaid source and probes it).
     if let Some(path) = std::env::args().nth(1) {
         let raw = std::fs::read_to_string(&path)?;
         let items: Vec<PlanItem> = serde_json::from_str(&raw)?;
@@ -90,7 +88,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         swarm_plan_mermaid(&real[..real.len().min(23)]).ok_or("graph render returned None")?;
     ok &= probe("a23-real-plan-23", &src_a23);
 
-    // (b) truncation: 40 nodes, chain deps, linked 'more' summary node.
     let items_b: Vec<PlanItem> = (0..40)
         .map(|i: usize| {
             let dep = format!("t{}", i.saturating_sub(1));
@@ -145,7 +142,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     ok &= probe("d-hostile-labels", &src_d);
 
-    // (d2) each hostile char in isolation so a failure names the culprit.
     for (tag, s) in [
         ("apostrophe", "it's a lone quote"),
         ("double-quote", "a \"quoted\" bit"),
@@ -186,8 +182,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     ok &= probe("e-dup-ids-self-dep", &src_e);
 
-    // (f) an item whose id is exactly "more" plus enough items to force the
-    // truncation summary node also named `more` (unprefixed).
     let mut items_f: Vec<PlanItem> = (0..29)
         .map(|i| item(&format!("f{i}"), &format!("filler {i}"), "queued", &[]))
         .collect();

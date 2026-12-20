@@ -21,9 +21,6 @@ fn viewport_crop_resize_scales_complete_zoomed_crops_to_fill_destination() {
         280, 180, 280, 180
     ));
 
-    // When the requested viewport is larger than the source on an axis, the
-    // crop is the whole remaining source image. That case should keep aspect
-    // ratio instead of stretching a non-cropped image.
     assert!(!super::viewport_render::viewport_crop_should_scale_to_area(
         280, 120, 280, 180
     ));
@@ -129,7 +126,6 @@ fn mmdr_size_api_fits_natural_aspect_into_target_canvas() {
         (measured_ratio - natural_ratio).abs() / natural_ratio < 0.05,
         "output aspect {measured_ratio:.3} should match natural aspect {natural_ratio:.3}"
     );
-    // The binding axis should reach the target box (fit, not shrink-only).
     assert!(
         measured_width + 1 >= target_width || measured_height + 1 >= target_height,
         "fit should touch the target box on one axis: measured {measured_width}x{measured_height}, target {target_width}x{target_height}"
@@ -149,13 +145,8 @@ fn mmdr_size_api_fits_natural_aspect_into_target_canvas() {
 #[test]
 fn image_scroll_steady_state_has_no_per_frame_stats_or_rebuilds() {
     let _stats_guard = render_stats_test_lock();
-    // 60 images > the historical fit-state cap (24); 800 frames is plenty of
-    // steady-state scrolling to surface any per-frame stat/rebuild regression.
     let result = super::debug_image_scroll_benchmark(60, 800, 3);
 
-    // Only meaningful when the Kitty stable-fit path is active (it is, because
-    // the benchmark forces a Kitty picker). If for some reason it is not, the
-    // readiness path reports Unsupported and there is nothing to assert.
     if result.protocol.as_deref() != Some("Kitty") {
         return;
     }
@@ -170,7 +161,6 @@ fn image_scroll_steady_state_has_no_per_frame_stats_or_rebuilds() {
         "steady-state image scroll must not rebuild Kitty fit-state (cache thrash), got {}",
         result.fit_protocol_rebuilds
     );
-    // Every visible image should hit the cheap reuse path each frame.
     assert_eq!(
         result.fit_state_reuse_hits,
         (result.frames * result.visible_per_frame) as u64,
@@ -230,7 +220,7 @@ fn cache_eviction_recognizes_every_inline_extension() {
         "image/webp",
         "image/bmp",
         "image/x-icon",
-        "application/octet-stream", // falls back to "img"
+        "application/octet-stream",
     ] {
         let ext = crate::inline_image::mermaid_inline_extension_for_test(media_type);
         assert!(
@@ -256,7 +246,6 @@ fn bounded_bookkeeping_insert_caps_map_growth() {
     }
     let last = crate::RENDER_BOOKKEEPING_MAX as u64 * 2 - 1;
     assert!(map.contains_key(&last), "newest entry must survive insert");
-    // Re-inserting an existing key at the cap must not clear the map.
     let before = map.len();
     crate::bounded_bookkeeping_insert(&mut map, last, 1);
     assert_eq!(map.len(), before, "existing-key update must not clear");
@@ -343,7 +332,6 @@ fn fitted_scroll_crop_tracks_arbitrary_middle_rows_without_rescaling() {
         super::viewport_render::fitted_scroll_crop(800, 320, (10, 20), 80, 5, 4),
         Some((80, 100, 80, 5))
     );
-    // The final partial row is bounded by the actual source height.
     assert_eq!(
         super::viewport_render::fitted_scroll_crop(800, 305, (10, 20), 80, 4, 15),
         Some((300, 5, 80, 1))
@@ -408,23 +396,19 @@ fn inline_fit_geometry_and_marker_roundtrip() {
     use ratatui::style::Style;
     use ratatui::text::Span;
 
-    // Wide image at 80 cells: width-bound, well under the cap.
     let (rows, cols) = crate::inline_fit_geometry(1600, 400, 80, crate::INLINE_DIAGRAM_MAX_ROWS);
     assert!(rows >= crate::INLINE_FIT_MIN_ROWS);
     assert!(rows < crate::INLINE_DIAGRAM_MAX_ROWS);
     assert!(cols <= 80);
 
-    // Tall image: height-bound by the cap.
     let (tall_rows, _) = crate::inline_fit_geometry(400, 40_000, 80, 20);
     assert_eq!(tall_rows, 20);
 
-    // Placeholder lines round-trip through the parser.
     let lines = crate::inline_image_placeholder_lines(0xabcdef, rows, cols);
     assert_eq!(lines.len(), rows as usize);
     let parsed = crate::parse_inline_image_placeholder(&lines[0]);
     assert_eq!(parsed, Some((0xabcdef, rows, cols)));
 
-    // A leading whitespace span (centered-mode padding) must not break parsing.
     let mut padded = lines[0].clone();
     padded
         .spans
@@ -441,9 +425,6 @@ fn inline_fit_geometry_and_marker_roundtrip() {
 /// machinery so cache keys stay coarse.
 #[test]
 fn inline_transcript_aspect_goal_produces_expected_bucketed_profile() {
-    // Wide terminal: 120 cols x 40 rows at an 8x16 cell.
-    // width_px = (120-2)*8 = 944; goal_rows = (40-4)=36 -> 36*16 = 576 px.
-    // raw = 944/576 ~= 1.639 -> quantized to 1.75.
     let goal = crate::inline_transcript_aspect_goal_with_font(120, 40, Some((8, 16)));
     assert_eq!(goal, Some(1.75));
 
@@ -452,15 +433,12 @@ fn inline_transcript_aspect_goal_produces_expected_bucketed_profile() {
         crate::with_preferred_aspect_ratio(goal, crate::current_preferred_aspect_ratio_bucket);
     assert_eq!(bucket, Some(1750));
 
-    // Narrow terminals floor at the 4:3 sizing default instead of requesting
-    // portrait renders.
     let narrow = crate::inline_transcript_aspect_goal_with_font(40, 50, Some((8, 16)));
     assert!(
         (narrow.unwrap() - 4.0 / 3.0).abs() < 1e-6,
         "narrow terminal must floor at 4:3, got {narrow:?}"
     );
 
-    // Very wide, short terminals cap at the flatness limit.
     let flat = crate::inline_transcript_aspect_goal_with_font(500, 12, Some((8, 16)));
     assert_eq!(flat, Some(6.0));
 }
@@ -553,7 +531,6 @@ fn layout_cache_reuses_layout_across_terminal_widths() {
     let hash = super::hash_content(&content);
     let hits_before = super::debug_stats().layout_cache_hits;
 
-    // Narrow terminal: small width bucket.
     let first = super::render_mermaid_untracked(&content, Some(60));
     let first_width = match first {
         super::RenderResult::Image { width, .. } => width,
@@ -623,7 +600,6 @@ fn layout_cache_keys_on_aspect_profile() {
         "a different aspect profile must re-run layout"
     );
 
-    // Same profile again: layout tier hit, still two computations.
     super::with_preferred_aspect_ratio(Some(2.0), || {
         assert!(matches!(
             super::render_mermaid_untracked(&content, Some(80)),
@@ -656,8 +632,6 @@ fn layout_cache_hit_renders_byte_identical_png() {
     let uncached_bytes = std::fs::read(&first_path).expect("read uncached png");
     assert_eq!(super::cache_render::layout_computations_for_test(hash), 1);
 
-    // Drop the PNG tier (memory entries + on-disk files) so the next render
-    // must rasterize, while the layout tier stays warm.
     super::cache_render::evict_render_cache_for_test(hash);
 
     let second = super::render_mermaid_untracked(&content, Some(90));
@@ -713,8 +687,6 @@ fn layout_cache_evicts_lru_and_clears_on_theme_change() {
     }
     assert_eq!(cache.entries.len(), super::cache_render::LAYOUT_CACHE_MAX);
 
-    // Touch entry 0 so it becomes most-recently used, then overflow: entry 1
-    // (now the LRU) must be evicted, entry 0 retained.
     assert!(cache.get(&key(0, 1)).is_some());
     cache.insert(
         key(super::cache_render::LAYOUT_CACHE_MAX as u64, 1),
@@ -727,7 +699,6 @@ fn layout_cache_evicts_lru_and_clears_on_theme_change() {
     );
     assert!(cache.get(&key(1, 1)).is_none(), "LRU entry is evicted");
 
-    // Theme change: a lookup with a new theme fingerprint clears stale entries.
     assert!(cache.get(&key(0, 2)).is_none());
     assert_eq!(
         cache.entries.len(),
@@ -745,7 +716,7 @@ fn streaming_preview_then_final_registration_does_not_double_count() {
     // ACTIVE_DIAGRAMS when the same content hash finishes streaming and is
     // registered as a final diagram (mermaid_active.rs).
     let saved = super::snapshot_active_diagrams();
-    super::clear_active_diagrams(); // also clears the streaming preview
+    super::clear_active_diagrams();
 
     const HASH: u64 = 0xDEAD_BEEF_CAFE_0001;
 
@@ -773,8 +744,6 @@ fn streaming_preview_then_final_registration_does_not_double_count() {
         combined.len()
     );
     assert_eq!(combined[0].hash, HASH);
-    // While the preview is still live, the preview entry wins (it is pushed
-    // first and the registered duplicate is filtered by hash).
     assert_eq!(
         combined[0].width, 100,
         "live preview entry shadows the registered one"
@@ -785,8 +754,6 @@ fn streaming_preview_then_final_registration_does_not_double_count() {
     assert_eq!(registered[0].width, 200);
     assert_eq!(registered[0].label.as_deref(), Some("final"));
 
-    // 3. Once the streaming preview is cleared (segment committed), only the
-    //    registered final diagram remains, with its final size/label.
     super::clear_streaming_preview_diagram();
     let combined = super::get_active_diagrams();
     assert_eq!(combined.len(), 1);

@@ -75,7 +75,6 @@ impl<'a> SelfDevRelease<'a> {
         }
         let enabled = |args: &[&str]| git(repo, args).as_deref() == Some("true");
         let mode = if enabled(&["config", "--local", "--bool", "jcode.autoPatchRelease"]) {
-            // No fallback to a network snapshot for a misconfigured patch producer.
             if !canonical_origin(repo) {
                 return None;
             }

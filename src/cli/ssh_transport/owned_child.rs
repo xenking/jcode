@@ -6,7 +6,6 @@ pub(super) struct OwnedChild(pub(super) Child);
 impl OwnedChild {
     pub(super) fn kill(&mut self) {
         if let Some(pid) = self.0.id() {
-            // Only the dedicated group we created, including ProxyCommand helpers.
             if let Err(error) = jcode_sys::kill(-(pid as i32), libc::SIGKILL)
                 && error.raw_os_error() != Some(libc::ESRCH)
             {

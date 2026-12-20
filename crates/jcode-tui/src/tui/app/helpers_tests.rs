@@ -150,7 +150,6 @@ fn swarm_effort_display_labels_default_to_low() {
 #[test]
 fn detected_resume_terminal_recognizes_handterm_term_program() {
     let _env_lock = crate::storage::lock_test_env();
-    // Higher-priority pane IDs would bypass the TERM_PROGRAM branch.
     let _cleared = [
         "HERDR_ENV",
         "HERDR_PANE_ID",
@@ -497,16 +496,12 @@ fn invalidate_todos_cache_backdates_entry_so_next_gather_refetches() {
 
     let session_id = "freshness-test-session";
 
-    // No entry yet.
     assert_eq!(todos_cache_entry_age_for_tests(session_id), None);
 
-    // First gather seeds the cache entry (and spawns the initial fetch). The
-    // entry exists immediately, marked as actively refreshing / freshly stamped.
     let _ = gather_todos_and_goals_for_session(Some(session_id));
     let before = todos_cache_entry_age_for_tests(session_id);
     assert!(before.is_some(), "first gather must seed a cache entry");
 
-    // Let the background fetch settle so we have a non-refreshing, fresh entry.
     std::thread::sleep(std::time::Duration::from_millis(50));
     let _ = gather_todos_and_goals_for_session(Some(session_id));
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -518,8 +513,6 @@ fn invalidate_todos_cache_backdates_entry_so_next_gather_refetches() {
         settled.0
     );
 
-    // Invalidation backdates the timestamp far past the TTL and clears the
-    // refreshing flag, so the next gather treats it as expired and refetches.
     invalidate_todos_cache(session_id);
     let after = todos_cache_entry_age_for_tests(session_id)
         .expect("entry should still exist after invalidation");
@@ -569,19 +562,15 @@ fn backdated_now_never_panics_and_prefers_past_instants() {
 
     let now = Instant::now();
 
-    // Typical case: small backdate should land in the past.
     let recent = super::backdated_now(Duration::from_millis(10));
     assert!(recent <= now, "backdated instant must not be in the future");
 
-    // Huge backdate (longer than any plausible uptime) must not panic and
-    // must still return something no later than now.
     let ancient = super::backdated_now(Duration::from_secs(60 * 60 * 24 * 365 * 100));
     assert!(
         ancient <= now,
         "saturated backdate must not be in the future"
     );
 
-    // Zero backdate is a no-op.
     let zero = super::backdated_now(Duration::ZERO);
     assert!(zero <= Instant::now());
 }

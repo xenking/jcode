@@ -121,7 +121,6 @@ pub(super) fn run(demo: bool, size: Option<(u16, u16)>) -> Result<()> {
         let now = now_unix_s();
         dashboard.update(&mut view, ecs::demo(now), now);
     }
-    // At most one read in flight, including when the operator presses r repeatedly.
     let mut pending: Option<JoinHandle<ecs::Read<Vec<Task>>>> = None;
     let mut next = Instant::now();
     let mut next_draw = next;

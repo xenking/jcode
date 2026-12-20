@@ -85,8 +85,6 @@ impl ResponseUsage {
     }
 }
 
-// Receipts use an integer to keep session/history arithmetic exact. Do not
-// saturate out-of-range amounts or round a positive price down to a free call.
 fn usd_nanos(usd: f64) -> Option<u64> {
     let nanos = (usd * 1_000_000_000.0).round();
     (usd == 0.0 || (1.0..u64::MAX as f64).contains(&nanos)).then_some(nanos as u64)
@@ -307,7 +305,7 @@ mod tests {
             assert!(zero.has_counts());
             let mut request =
                 AttemptUsage::new(Some(UsageDestination::ApiKey(key.into())), model, None);
-            assert!(request.finish().await.is_none()); // disconnected before acceptance
+            assert!(request.finish().await.is_none());
             assert!(super::super::spend_snapshot(key).is_none());
             let api = UsageDestination::ApiKey(key.into());
             assert!(matches!(

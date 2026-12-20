@@ -123,7 +123,6 @@ fn log_parser_requires_pinned_complete_bounded_records() {
     let first = record(&head, "8");
     assert!(parse_commits(first.trim_end_matches('\0').as_bytes(), &head).is_none());
     assert!(parse_commits(first.repeat(MAX_COMMITS + 1).as_bytes(), &head).is_none());
-    // Invalid optional statistics do not invalidate an otherwise verified commit.
     let wire = [first.as_bytes(), b"\xff"].concat();
     let commits = parse_commits(&wire, &head).unwrap();
     assert_eq!(commits.len(), 1);

@@ -226,7 +226,6 @@ fn saw_done(events: &[ServerEvent]) -> bool {
 
 #[test]
 fn plan_cycle_error_names_cyclic_ids_and_accepts_dags() {
-    // b <-> c cycle: both ids named, deterministic order.
     let cyclic = vec![
         plan_item("a", &[]),
         plan_item("b", &["c"]),
@@ -349,7 +348,6 @@ async fn worker_proposal_with_internal_cycle_is_rejected_before_storage() {
     )
     .await;
 
-    // No proposal stored for the coordinator to approve.
     let context = fx.shared_context.read().await;
     let stored = context
         .get(&fx.swarm_id)
@@ -370,7 +368,6 @@ async fn approve_plan_rejects_proposal_that_forms_cycle_with_existing_plan() {
     let (_env, _runtime) = RuntimeEnvGuard::new();
     let mut fx = plan_fixture("swarm-approve-cycle", "coord-ac", "worker-ac");
 
-    // Existing plan: a depends on b (b not yet defined, so no cycle yet).
     {
         let mut plans = fx.swarm_plans.write().await;
         let plan = plans.get_mut(&fx.swarm_id).unwrap();
@@ -449,7 +446,6 @@ async fn worker_proposal_is_lost_when_coordinator_cached_channel_is_closed() {
     let coord = fx.coord.clone();
     let worker = fx.worker.clone();
 
-    // Stale primary channel: receiver dropped before the proposal arrives.
     let (closed_tx, closed_rx) = mpsc::unbounded_channel::<ServerEvent>();
     drop(closed_rx);
     // Live attachment, as fanout_session_event would use after a reconnect.
@@ -461,8 +457,6 @@ async fn worker_proposal_is_lost_when_coordinator_cached_channel_is_closed() {
         member.event_txs.insert("conn-live".to_string(), live_tx);
     }
 
-    // Register a live soft-interrupt queue for the coordinator so the
-    // fallback path is observable.
     let coord_queue: jcode_agent_runtime::SoftInterruptQueue =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     fx.soft_interrupt_queues
@@ -508,8 +502,6 @@ async fn worker_proposal_is_lost_when_coordinator_cached_channel_is_closed() {
         "no event at all should reach the live attachment via this path: {delivered:?}"
     );
 
-    // The soft-interrupt fallback still fires, so the coordinator gets a
-    // textual hint about the proposal even though the event was lost.
     let pending = coord_queue.lock().expect("coordinator interrupt queue");
     assert_eq!(
         pending.len(),
@@ -550,7 +542,6 @@ async fn approve_plan_accepts_valid_dag_proposal() {
     assert_eq!(plans[&fx.swarm_id].version, 2);
     drop(plans);
 
-    // The consumed proposal is removed.
     let context = fx.shared_context.read().await;
     assert!(
         context
@@ -586,9 +577,6 @@ async fn direct_update_notification_is_lost_on_stale_cached_event_tx() {
     let coord = fx.coord.clone();
     let worker = fx.worker.clone();
 
-    // Rig the worker like a member whose cached channel went stale while a
-    // live attachment exists: `event_tx` closed (receiver dropped), while
-    // `event_txs` holds one live connection.
     let (live_tx, mut live_rx) = mpsc::unbounded_channel::<ServerEvent>();
     {
         let mut members = fx.swarm_members.write().await;
@@ -608,8 +596,6 @@ async fn direct_update_notification_is_lost_on_stale_cached_event_tx() {
         .await
         .insert(worker.clone(), interrupt_queue.clone());
 
-    // A coordinator direct update assigning an item to the worker makes the
-    // worker a plan participant, so the notify loop targets it.
     let mut item = plan_item("a", &[]);
     item.assigned_to = Some(worker.clone());
     fx.propose(&coord, vec![item]).await;
@@ -617,9 +603,6 @@ async fn direct_update_notification_is_lost_on_stale_cached_event_tx() {
     let events = fx.drain_events();
     assert!(saw_done(&events), "direct update should ack: {events:?}");
 
-    // Lossy pin: neither the "Plan updated" Notification (comm_plan.rs raw
-    // send) nor the SwarmPlan broadcast (swarm.rs raw send) reached the live
-    // attachment. Both went to the closed cached channel.
     let mut delivered = Vec::new();
     while let Ok(event) = live_rx.try_recv() {
         delivered.push(event);
@@ -644,8 +627,6 @@ async fn direct_update_notification_is_lost_on_stale_cached_event_tx() {
         );
     }
 
-    // Contrast: identical member state routed through fanout_session_event
-    // recovers from the stale cached channel and reaches the live attachment.
     let delivered = crate::server::fanout_session_event(
         &fx.swarm_members,
         &worker,
@@ -666,7 +647,6 @@ async fn coordinator_plan_update_releases_member_guard_before_queueing_interrupt
     let mut item = plan_item("a", &[]);
     item.assigned_to = Some(fixture.worker.clone());
 
-    // Park the handler inside queue_soft_interrupt_for_session.
     let queues = fixture.soft_interrupt_queues.write().await;
     let update = fixture.propose(&fixture.coord, vec![item]);
     tokio::pin!(update);

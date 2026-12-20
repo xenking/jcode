@@ -160,7 +160,6 @@ pub fn semver_with_provenance() -> String {
 pub fn semver_with_provenance_flags(auto_update: bool) -> String {
     let mut out = semver_with_provenance();
     if !is_release_build() {
-        // Unmodified main build: commit on main and no uncommitted changes.
         out.push_str(if GIT_ON_MAIN == "1" && GIT_DIRTY != "1" {
             ".main"
         } else {

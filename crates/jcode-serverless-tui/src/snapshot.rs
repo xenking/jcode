@@ -71,7 +71,6 @@ impl Snapshot {
                 people[0].push(i);
             }
         }
-        // Compute last activity once per person rather than per sort comparison.
         people[0].sort_by_cached_key(|&i| {
             let o = &raw.onboarding[i];
             (

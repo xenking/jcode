@@ -116,7 +116,6 @@ mod tests {
         metadata.rate_limited_until = Some(SystemTime::now() + Duration::from_secs(600));
         assert!(!metadata.should_check());
         assert!(metadata.rate_limited_backoff_remaining().is_some());
-        // An elapsed backoff no longer blocks checks.
         metadata.rate_limited_until = Some(SystemTime::now() - Duration::from_secs(1));
         assert!(metadata.rate_limited_backoff_remaining().is_none());
         assert!(metadata.should_check());

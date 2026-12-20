@@ -1142,9 +1142,6 @@ impl Session {
     }
 
     pub fn create(parent_id: Option<String>, title: Option<String>) -> Self {
-        // Keep memorable identities distinct across all currently active
-        // sessions. This naturally covers swarm members and survives a server
-        // reload because active PID markers retain their encoded short names.
         let used_names = active_session_ids()
             .into_iter()
             .filter_map(|session_id| extract_session_name(&session_id).map(str::to_string))
@@ -1215,7 +1212,6 @@ impl Session {
 
         non_empty_trimmed(self.custom_title.as_deref())
             .or_else(|| {
-                // Bookmarks labelled before labels doubled as titles.
                 self.saved
                     .then(|| non_empty_trimmed(self.save_label.as_deref()))
                     .flatten()
@@ -1291,7 +1287,6 @@ impl Session {
                 return true;
             }
         } else {
-            // No PID info (older sessions): fall back to age heuristic
             let age = Utc::now().signed_duration_since(self.updated_at);
             if age.num_seconds() > 120 {
                 self.mark_crashed(Some(
@@ -1307,7 +1302,6 @@ impl Session {
     /// Check if this session is working on the jcode repository
     pub fn is_self_dev(&self) -> bool {
         if let Some(ref dir) = self.working_dir {
-            // Check if working dir contains jcode source
             let path = std::path::Path::new(dir);
             path.join("Cargo.toml").exists()
                 && path.join("src/main.rs").exists()

@@ -49,7 +49,6 @@ exec "$self_dir/jcode-linux-x86_64.bin" "$@"
 WRAPPER
 chmod 755 "$stage/$artifact"
 tar czf "$stage/$artifact.tar.gz" -C "$stage" "$artifact" "$artifact.bin"
-# Never publish an archive left over from a failed smoke or packaging attempt.
 for name in "$artifact" "$artifact.bin" "$artifact.tar.gz"; do
   mv -f -- "$stage/$name" "dist/$name"
 done

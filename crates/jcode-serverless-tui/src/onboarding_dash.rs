@@ -338,7 +338,6 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
         ));
     }
     lines.push(Line::from(""));
-    // Keep at least one event visible even when the summary fills a short pane.
     lines.truncate(inner.height.saturating_sub(1) as usize);
     let rows = inner.height as usize - lines.len();
     let cursor = timeline_cursor(o, view);

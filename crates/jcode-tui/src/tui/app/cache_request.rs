@@ -101,9 +101,6 @@ impl App {
         system_dynamic: &str,
     ) -> KvCacheRequestSignature {
         let dynamic_trimmed = system_dynamic.trim();
-        // The dynamic block precedes the transcript, so it is part of the
-        // cached prefix. Hash it with the static block so a change is
-        // attributed to the harness rather than reported as a plain low read.
         let system_hash = if dynamic_trimmed.is_empty() {
             stable_hash_str(system_static)
         } else {

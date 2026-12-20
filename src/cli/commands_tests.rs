@@ -384,8 +384,6 @@ fn cli_notice_reports_user_auth_and_goal_that_cannot_complete() {
 #[tokio::test]
 async fn run_await_dependency_waits_without_poking_and_resumes_on_terminal_or_timeout() {
     let _guard = crate::storage::lock_test_env();
-    // Durable await records live in the runtime dir, which the user's live
-    // daemon scans and rewrites. Keep this test's records out of it.
     let _env = SavedEnv::capture(&["JCODE_RUNTIME_DIR"]);
     let runtime = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
@@ -738,8 +736,6 @@ fn run_auto_poke_followup_challenges_abrupt_confidence_once() {
 
 #[test]
 fn run_auto_poke_followup_silent_when_confident_and_earned() {
-    // All above threshold and no spikes: the old behavior sent an "all good"
-    // summary anyway; now we spend no tokens and end the run.
     let todos = vec![
         {
             let mut todo = test_todo(
@@ -838,7 +834,6 @@ fn run_auto_poke_delivers_the_deferred_gate_digest_before_confidence() {
         Some(ConfidenceState::Plausible),
         Some(ConfidenceState::Plausible),
     )];
-    // Without a digest, the confidence gate is what fires.
     assert!(matches!(
         build_run_auto_poke_follow_up_from_todos(true, &todos, false, None),
         Some(RunAutoPokeFollowUp::ConfidenceSummary { .. })
@@ -925,7 +920,6 @@ fn open_todos_do_not_consume_the_pending_gate_digest() {
         "observations must survive a poke iteration that still has open work"
     );
 
-    // Once the work closes, the reminder is still there to deliver.
     let done = vec![test_todo(
         "a",
         "completed",
@@ -977,13 +971,10 @@ fn take_run_gate_digest_consumes_the_log_and_respects_delivery() {
     )
     .expect("append");
 
-    // Already delivered this turn: no second reminder, and the log is left for
-    // the delivering path to have handled.
     assert!(take_run_gate_digest(session, true).is_none());
 
     let digest = take_run_gate_digest(session, false).expect("unresolved point should surface");
     assert!(digest.starts_with(crate::todo::TODO_GATE_DIGEST_PREFIX));
-    // Consumed, so the next turn starts clean.
     assert!(
         crate::todo::load_gate_observations(session)
             .expect("reload")
@@ -1038,7 +1029,6 @@ fn run_auto_poke_followup_rechecks_completion_confidence_until_it_passes() {
         Some(ConfidenceState::Plausible),
         Some(ConfidenceState::Verified),
     )];
-    // A normal validation gain is not a reason to spend another model turn.
     assert!(build_run_auto_poke_follow_up_from_todos(true, &validated, false, None).is_none());
     assert!(build_run_auto_poke_follow_up_from_todos(true, &validated, true, None).is_none());
 }
@@ -1365,7 +1355,6 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
     ]);
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
-    // A generous global cap must not override the per-state cap.
     crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "10");
     for enabled in [true, false] {
         crate::env::set_var("JCODE_RUN_AUTO_POKE", if enabled { "1" } else { "0" });
@@ -1726,22 +1715,18 @@ async fn run_waits_for_working_swarm_members_instead_of_poking() {
     };
     let poll = std::time::Duration::from_millis(1);
 
-    // No members: normal poke policy.
     assert_eq!(
         wait_for_run_swarm_members(&open, true, poll, || async { Vec::new() }).await,
         RunSwarmWait::Clear
     );
-    // Nothing unfinished: never wait.
     assert_eq!(
         wait_for_run_swarm_members(&done, true, poll, || async { vec!["w".to_string()] }).await,
         RunSwarmWait::Clear
     );
-    // At the turn limit a working member blocks instead of waiting forever.
     assert_eq!(
         wait_for_run_swarm_members(&open, false, poll, || async { vec!["w".to_string()] }).await,
         RunSwarmWait::Blocked(vec!["w".to_string()])
     );
-    // Otherwise wait until members finish, then resume with a report prompt.
     let polls = std::sync::atomic::AtomicUsize::new(0);
     let outcome = wait_for_run_swarm_members(&open, true, poll, || {
         let remaining =

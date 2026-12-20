@@ -28,19 +28,11 @@ pub(super) fn attach_redraw_schedule_debug(payload: &mut serde_json::Value, app:
             "window_visibility": crate::tui::window_visibility::current().label(),
             "wake_sources": super::super::wake_stats::snapshot(),
             "periodic_redraw_required": crate::tui::periodic_redraw_required(app),
-            // Unlike `idle_animation.last_full_frame_reason`, which is sticky,
-            // this is evaluated against current state, so an expired notice
-            // cannot masquerade as the thing pinning the loop at animation
-            // cadence. Diagnosing the fresh-spawn lag needed exactly this
-            // distinction, and the field had been dropped while the function
-            // it calls stayed behind as dead code.
             "current_full_frame_reason": crate::tui::current_full_frame_redraw_reason(app),
             // Latency the user actually feels: key read -> frame flushed. Reported
             // here because render/flush timings only cover work inside a draw and
             // say nothing about a keystroke waiting for one to start.
             "key_to_paint": crate::tui::ui::key_to_paint_debug_json(),
-            // The notice text/age, so a notice that keeps re-arming (and so keeps
-            // the loop at animation cadence) is identifiable rather than anonymous.
             "status_notice": crate::tui::TuiState::status_notice(app),
             "learn_hint": crate::tui::TuiState::learn_hint(app),
             "has_notification": crate::tui::TuiState::has_notification(app),

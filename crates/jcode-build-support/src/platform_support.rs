@@ -53,7 +53,6 @@ pub fn atomic_symlink_swap(src: &Path, dst: &Path, temp: &Path) -> std::io::Resu
         let _ = std::fs::remove_file(temp);
         std::fs::copy(src, temp)?;
 
-        // Sweep leftovers from earlier publishes before adding a new one.
         sweep_stale_launcher_backups(
             dst.parent().unwrap_or_else(|| Path::new(".")),
             STALE_LAUNCHER_BACKUP_AGE,

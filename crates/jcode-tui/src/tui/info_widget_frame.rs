@@ -166,7 +166,6 @@ fn place<'a>(
 ) -> Block<'a> {
     let left = left.as_ref().and_then(|line| fit(&padded(line), avail));
     let left_w = left.as_ref().map_or(0, Line::width);
-    // Keep at least one border cell between the two slots.
     let gap = usize::from(left_w > 0);
     // A right slot sharing the border with a left slot is secondary and is
     // dropped before it collides. Alone, it truncates like the left slot.

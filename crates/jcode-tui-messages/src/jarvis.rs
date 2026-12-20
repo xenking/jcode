@@ -91,8 +91,6 @@ fn parse_final(content: &str) -> Option<(String, &'static str)> {
     None
 }
 
-// Finals historically use Rust's quoted Debug spelling, not JSON (notably
-// \\0 and \\u{...}). Keep the model payload byte-for-byte compatible.
 fn decode_debug_string(s: &str) -> Option<String> {
     let mut chars = s.strip_prefix('"')?.strip_suffix('"')?.chars();
     let mut result = String::new();

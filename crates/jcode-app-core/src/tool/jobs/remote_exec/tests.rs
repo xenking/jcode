@@ -341,7 +341,6 @@ async fn required_worker_session_never_falls_back_to_runtime_host() {
     let session = "tenant-x::required-worker-offline";
     assert!(routes("bash", session));
     require_session_worker(session);
-    // Routed even with no worker attached (e.g. right after a runtime restart).
     assert!(routes("bash", session));
     assert!(!routes("todo", session));
     let error = match client_for(session).await {

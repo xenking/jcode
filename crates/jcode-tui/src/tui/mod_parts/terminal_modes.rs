@@ -255,7 +255,6 @@ pub(super) fn request_tmux_extended_keys_to(
     inside_tmux: bool,
 ) -> std::io::Result<()> {
     if inside_tmux {
-        // `extended-keys on` needs modifyOtherKeys opt-in, not a Kitty push.
         writer.write_all(b"\x1b[>4;2m")?;
     }
     Ok(())
@@ -292,7 +291,6 @@ pub(crate) fn reapply_terminal_modes_to(
         // Crossterm toggles Win32 console mouse input on Windows, but ConPTY
         // hosts such as VS Code also need the VT tracking modes reasserted.
         #[cfg(windows)]
-        // SGR (1006) only: urxvt 1015 reports are not decoded by ConPTY.
         writer.write_all(b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
     }
     if keyboard_enhanced {

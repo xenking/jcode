@@ -60,10 +60,6 @@ fn test_ctrl_d_deletes_multibyte_character() {
     assert_eq!(app.input, "hllo");
 }
 
-// The normal `jcode` TUI runs as a remote client (`is_remote = true`), so the
-// remote key path is the one real users hit. Cover it explicitly rather than
-// trusting that it mirrors the local handler.
-
 #[test]
 fn test_remote_ctrl_d_deletes_character_under_cursor() {
     with_temp_jcode_home(|| {

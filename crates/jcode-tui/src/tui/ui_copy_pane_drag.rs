@@ -28,12 +28,6 @@ pub(crate) fn copy_pane_vertical_edge_point(
     };
     let top_trigger = area.y.saturating_add(zone);
     let bottom_trigger = last_row.saturating_sub(zone);
-    // Only engage the hot zone when there is actually more transcript to pull in
-    // that direction. Otherwise dragging into the bottom band while the view is
-    // already pinned to the end (the common case) would snap the selection to the
-    // last visible line and fight precise highlighting of the bottom rows. When
-    // there is nothing to scroll, fall through (`None`) so the caller extends the
-    // selection to the exact cell under the cursor instead.
     let can_scroll_up = snapshot.scroll > 0;
     let can_scroll_down = snapshot.visible_end < snapshot.wrapped_plain_line_count();
     let (edge_row, upward) = if row <= top_trigger && can_scroll_up {
@@ -71,7 +65,6 @@ pub(crate) fn copy_pane_drag_point(
         return None;
     }
 
-    // A direct hit on a real line wins: precise per-cell selection.
     if let Some(point) = copy_point_from_snapshot(&snapshot, column, row) {
         return Some(point);
     }
@@ -87,7 +80,6 @@ pub(crate) fn copy_pane_drag_point(
     let last_row = area.y.saturating_add(area.height).saturating_sub(1);
     let clamped_col = column.clamp(area.x, area.x.saturating_add(area.width).saturating_sub(1));
 
-    // Below the visible content: snap to the end of the last visible line.
     if row >= last_row {
         let text = snapshot.wrapped_plain_line(last_visible_line).unwrap_or("");
         return Some(crate::tui::CopySelectionPoint {
@@ -97,7 +89,6 @@ pub(crate) fn copy_pane_drag_point(
         });
     }
 
-    // Above the visible content: snap to the start of the first visible line.
     if row <= area.y {
         return Some(crate::tui::CopySelectionPoint {
             pane,
@@ -108,8 +99,6 @@ pub(crate) fn copy_pane_drag_point(
         });
     }
 
-    // Interior row that maps to no line (e.g. a blank gap row between/after
-    // content within the visible band): fall back to the boundary-clamped point.
     copy_point_from_snapshot(&snapshot, clamped_col, row.clamp(area.y, last_row)).or(Some(
         crate::tui::CopySelectionPoint {
             pane,

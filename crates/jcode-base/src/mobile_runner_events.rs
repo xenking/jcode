@@ -140,7 +140,6 @@ fn spawn_with(source: Source, retry: Duration) -> Wakeups {
                             tokio::select! {
                                 message = socket.next() => match message {
                                     Some(Ok(Message::Text(text))) if available(&text) => {
-                                        // A watch channel coalesces bursts, with constant memory.
                                         sender.send_modify(|version| *version = version.wrapping_add(1));
                                     }
                                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}

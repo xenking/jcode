@@ -51,8 +51,6 @@ pub(super) fn persistent_ws_input_item_hashes(input: &[Value]) -> Vec<u64> {
         .collect()
 }
 
-// Compare the fields retained by build_responses_input, not transport metadata
-// such as item id, status, phase, annotations, or argument JSON whitespace.
 fn replay_identity(item: &Value) -> Value {
     match item.get("type").and_then(Value::as_str) {
         Some("message")
@@ -68,8 +66,6 @@ fn replay_identity(item: &Value) -> Value {
                             })
                     }) =>
         {
-            // Match the projected text actually saved in history, including
-            // the citation replacement applied when output_item.done arrives.
             let text: String = item["content"]
                 .as_array()
                 .into_iter()
@@ -193,8 +189,6 @@ fn match_replay_order<'a>(
         let identity = replay_identity(previous);
         let current = input.get(index);
         if !current.is_some_and(|item| replay_identity(item) == identity) {
-            // The stream omits reasoning with neither a summary nor encrypted
-            // data. Do not omit non-empty reasoning or ignore a changed ID.
             if replay_item_type(Some(previous)) == "reasoning"
                 && identity["summary"].as_array().is_some_and(Vec::is_empty)
                 && identity["encrypted_content"].is_null()

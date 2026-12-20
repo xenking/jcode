@@ -532,8 +532,6 @@ impl Agent {
                     .sum::<usize>()
             ));
             let (steering, waiting): (Vec<_>, Vec<_>) = queue.drain(..).partition(|message| {
-                // A prompt held open for editing stays queued: delivering it
-                // while the client still edits it would send both versions.
                 message.editing_by.is_none()
                     && message.mode == jcode_agent_runtime::QueuedMessageMode::Steer
                     && message

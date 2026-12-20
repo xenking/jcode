@@ -372,7 +372,6 @@ async fn jarvis_root_defaults_reasoning_effort_to_none_and_allows_user_override(
     assert_eq!(agent.provider_reasoning_effort().as_deref(), Some("none"));
     assert_eq!(agent.session.reasoning_effort(), Some("none"));
 
-    // Explicit user override is preserved even if Jarvis config is re-applied.
     agent.set_reasoning_effort("high").unwrap();
     assert_eq!(agent.provider_reasoning_effort().as_deref(), Some("high"));
     assert_eq!(agent.apply_jarvis_default_reasoning_effort(), None);
@@ -398,7 +397,6 @@ async fn jarvis_default_reasoning_effort_respects_persisted_session_and_non_root
     assert_eq!(agent.apply_jarvis_default_reasoning_effort(), None);
     assert_eq!(agent.provider_reasoning_effort().as_deref(), Some("high"));
 
-    // Non-root (child) session is not defaulted to none.
     let child_provider: Arc<dyn Provider> =
         Arc::new(MutableEffortProvider::new(Some("medium"), false));
     let mut child = Agent::new(child_provider, registry.clone());

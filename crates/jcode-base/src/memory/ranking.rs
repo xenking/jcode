@@ -36,7 +36,6 @@ pub(super) fn bm25_rank(
     }
     let q_set: std::collections::HashSet<&String> = q_terms.iter().collect();
 
-    // Tokenize each doc once; compute df and doc lengths.
     let docs: Vec<Vec<String>> = entries
         .iter()
         .map(|e| {

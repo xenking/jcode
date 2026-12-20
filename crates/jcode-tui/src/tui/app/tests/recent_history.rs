@@ -160,7 +160,6 @@ fn recent_history_page_rejects_snapshot_missing_already_visible_rows() {
 fn expanded_prompt_history_backfills_older_history_while_following_tail() {
     let _lock = scroll_render_test_lock();
     let mut app = recent_history_test_app();
-    // Only one prompt is loaded, so Alt+E would list a single row.
     app.prompt_history_backfill = (None, 0);
     assert!(!app.maybe_backfill_expanded_prompt_history());
     crate::tui::ui::viewport::toggle_prompt_history_expanded();

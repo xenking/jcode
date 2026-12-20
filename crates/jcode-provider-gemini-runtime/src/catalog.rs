@@ -143,8 +143,6 @@ impl GeminiProvider {
                 .and_then(Value::as_array)
                 .context("Gemini ListModels response missing models array")?;
             raw.extend(page.iter().filter_map(|model| {
-                // Exclude embedding-only models even if their names look like
-                // chat models. Missing metadata remains compatible with proxies.
                 if model
                     .get("supportedGenerationMethods")
                     .and_then(Value::as_array)
@@ -170,7 +168,6 @@ impl GeminiProvider {
                 seen_tokens.insert(token.to_string()) && seen_tokens.len() <= 100,
                 "Gemini ListModels pagination repeated a token or exceeded 100 pages"
             );
-            // Tokens are opaque and must be URL-encoded, not interpolated.
             url.set_query(None);
             url.query_pairs_mut().append_pair("pageToken", token);
         }

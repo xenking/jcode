@@ -102,7 +102,6 @@ fn dump(name: &str, app: &TestState) {
         rows.push(row);
     }
     let json = serde_json::json!({"width": W, "height": end - start, "rows": rows});
-    // Printed rather than written so it also works when tests run on a remote builder.
     println!("RELEASE_SHOT {name} {json}");
 }
 

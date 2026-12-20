@@ -38,7 +38,6 @@ fn base(config: &[String]) -> Command {
 }
 
 fn master_running(config: &[String], host: &str) -> bool {
-    // Also unlinks a stale socket left by a master that was killed.
     base(config)
         .args(["-O", "check", "--", host])
         .stderr(Stdio::null())
@@ -203,7 +202,6 @@ pub(crate) async fn ensure(host: &str, deadline: Duration) {
         ));
         return;
     }
-    // The lock wait and the connect are each bounded by `deadline`.
     let outcome = tokio::time::timeout(deadline * 2 + Duration::from_secs(5), result).await;
     match outcome {
         Ok(Ok(Ok(_))) => {}

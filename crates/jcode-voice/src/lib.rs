@@ -452,8 +452,8 @@ fn encode_wav(samples: &[i16], sample_rate: u32) -> Result<Vec<u8>, VoiceError> 
     wav.extend_from_slice(&(36 + len).to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
     wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&sample_rate.to_le_bytes());
     wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
     wav.extend_from_slice(&2u16.to_le_bytes());
@@ -786,7 +786,6 @@ mod capture {
 
         #[test]
         fn cancel_and_drop_signal_worker_and_join() {
-            // Dedicated fake worker checks the command without opening a device.
             let (recording, completed) = fake_recording(false);
             let cancel = recording.cancel.clone();
             recording.cancel();

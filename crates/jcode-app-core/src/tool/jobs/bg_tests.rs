@@ -248,7 +248,6 @@ fn status_filter_schema_is_a_typed_enum_and_arrays_still_parse() -> Result<()> {
         );
     }
 
-    // Unadvertised forms stay accepted at runtime.
     let both = parse_status_filter(Some(&json!(["running", "failed"])));
     assert_eq!(both, HashSet::from(["running", "failed"]));
     assert!(parse_status_filter(Some(&json!("all"))).is_empty());
@@ -280,7 +279,6 @@ fn schema_advertises_only_parameters_the_input_accepts() -> Result<()> {
         );
     }
 
-    // Aliases and rarely used knobs are accepted but not paid for per request.
     for hidden in ["lines", "dry_run", "graceful_timeout_ms"] {
         assert!(!properties.contains_key(hidden), "{hidden} is advertised");
     }

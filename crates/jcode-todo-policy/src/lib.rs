@@ -314,7 +314,6 @@ fn ownership_followup_reasons(goal: &TodoGoal) -> Vec<&'static str> {
     {
         reasons.push("keep iterating and test the remaining hypotheses.");
     }
-    // A documented stop returned above, so a stop reaching here lacks evidence.
     let stopped = matches!(
         goal.iteration_maturity,
         Some(
@@ -523,7 +522,6 @@ pub fn build_gate_digest(
     plan: &TodoPlan,
     goals: &[TodoGoal],
 ) -> Option<String> {
-    // (kind, group, times flagged, score later cleared)
     let mut points: Vec<(GateObservationKind, Option<String>, usize, bool)> = Vec::new();
     for observation in observations {
         let cleared = observation_score_later_cleared(observation, plan, goals);
@@ -826,7 +824,6 @@ pub fn build_actionable_poke_message_with_notes(
 ) -> String {
     let mut message = auto_poke_body(actionable.len());
     message.push_str("\nActionable todos:");
-    // In-progress work first, so the model resumes what it already started.
     let mut ordered: Vec<&TodoItem> = actionable.iter().collect();
     ordered.sort_by_key(|todo| todo.status != "in_progress");
     for todo in ordered.into_iter().take(GATE_NAMED_TODO_LIMIT) {
@@ -1071,8 +1068,6 @@ pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
     {
         return Some("🔍 Asking for a stronger way to verify this work...");
     }
-    // Incomplete-todos poke: the count is genuinely useful, and it is already
-    // short, so it keeps its own text.
     None
 }
 

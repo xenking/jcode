@@ -253,7 +253,6 @@ mod tests {
         assert!(state.received.is_none());
         assert!(state.import_snapshot(7, Vec::new(), Vec::new(), age));
         assert!(state.received.unwrap().elapsed() >= age);
-        // Even an empty live response is authoritative over a startup hint.
         state.received = Some(Instant::now());
         assert!(!state.import_snapshot(7, Vec::new(), Vec::new(), age));
         state.generation = 8;

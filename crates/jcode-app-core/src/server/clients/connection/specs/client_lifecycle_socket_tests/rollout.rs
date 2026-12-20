@@ -41,7 +41,6 @@ pub(super) async fn assert_held_control_responsive(
     client_writer: &mut crate::transport::WriteHalf,
     client_reader: &mut BufReader<crate::transport::ReadHalf>,
 ) {
-    // Pings and cancels are answered while the drain holds new turns.
     send(client_writer, json!({"type":"ping","id":60})).await;
     until(client_reader, |event| {
         matches!(event, ServerEvent::Pong { id: 60, .. })

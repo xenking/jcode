@@ -142,8 +142,6 @@ pub(super) struct ReloadRecoveryRecord {
 
 impl ReloadRecoveryRecord {
     pub(super) fn input_id(&self) -> String {
-        // Old pending records have no UUID. Their reload/session pair is stable
-        // across restart and is never inferred from the human reminder text.
         format!(
             "reload:{}:{}:{}",
             self.reload_id, self.session_id, self.continuation_turn_id
@@ -215,7 +213,6 @@ fn sync_directory(_dir: &Path) -> Result<()> {
 fn archive_record(dir: &Path, path: &Path, record: &ReloadRecoveryRecord) -> Result<()> {
     let archive = archive_path(path);
     crate::storage::write_json(&archive, record)?;
-    // Publish the archived receipt durably before dropping either active file.
     sync_directory(&archive_dir(dir))?;
     sync_directory(dir)?;
     remove_record_files(path)
@@ -300,7 +297,6 @@ fn collect_garbage_at(now: SystemTime) -> Result<GarbageCollectionStats> {
                 stats.retained += 1;
                 continue;
             }
-            // An I/O failure is not proof that a record is malformed.
             Err(error) if error.downcast_ref::<std::io::Error>().is_some() => Err(error),
             Err(_) => remove_record_files(&path).map(|()| stats.removed += 1),
         };

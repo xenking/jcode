@@ -20,7 +20,6 @@ fn test_anthropic_reasoning_effort_request_parts() {
     provider.set_reasoning_effort("max").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("max"));
 
-    // `xhigh` is rejected on models that do not support it.
     assert!(provider.set_reasoning_effort("xhigh").is_err());
 
     provider.set_reasoning_effort("medium").unwrap();
@@ -73,11 +72,8 @@ fn test_anthropic_show_thinking_enables_adaptive_thinking_without_effort() {
     // effort configured, `self.reasoning_effort()` resolves to None regardless
     // of the default model.
     let provider = AnthropicProvider::new();
-    // Make the test independent of the ambient config's anthropic_reasoning_effort
-    // by clearing the field directly; we only exercise the show_thinking path.
     *provider.reasoning_effort.write().unwrap() = None;
 
-    // show_thinking = false: nothing requested.
     let (thinking, output_config, _temp) =
         provider.build_reasoning_request_parts_inner("claude-sonnet-4-6", true, false);
     assert!(
@@ -86,7 +82,6 @@ fn test_anthropic_show_thinking_enables_adaptive_thinking_without_effort() {
     );
     assert!(output_config.is_none());
 
-    // show_thinking = true: adaptive thinking requested, no output_config.
     let (thinking, output_config, temperature) =
         provider.build_reasoning_request_parts_inner("claude-sonnet-4-6", true, true);
     match thinking.expect("show_thinking should enable adaptive thinking") {
@@ -112,7 +107,6 @@ fn test_anthropic_explicit_none_effort_disables_thinking_even_with_show_thinking
     let provider = AnthropicProvider::new();
     *provider.reasoning_effort.write().unwrap() = Some("none".to_string());
 
-    // Adaptive-thinking model (Fable 5 / Sonnet 4.6 family).
     let (thinking, output_config, temperature) =
         provider.build_reasoning_request_parts_inner("claude-fable-5", true, true);
     assert!(
@@ -126,7 +120,6 @@ fn test_anthropic_explicit_none_effort_disables_thinking_even_with_show_thinking
         "no thinking means the OAuth path restores temperature"
     );
 
-    // Manual-thinking model.
     let (thinking, output_config, _temp) =
         provider.build_reasoning_request_parts_inner("claude-3-7-sonnet", false, true);
     assert!(
@@ -169,8 +162,6 @@ fn test_anthropic_opus_5_5_defaults_to_low_effort() {
 
 #[test]
 fn test_anthropic_fable_defaults_to_high_effort() {
-    // Fable 5 defaults to `high` reasoning when no explicit user effort is
-    // configured. An explicit override still wins.
     let provider = AnthropicProvider::new();
     *provider.reasoning_effort.write().unwrap() = None;
 
@@ -179,7 +170,6 @@ fn test_anthropic_fable_defaults_to_high_effort() {
         Some("high"),
     );
 
-    // The default drives the request: output_config high + adaptive thinking.
     let (thinking, output_config, _temp) =
         provider.build_reasoning_request_parts_inner("claude-fable-5", true, false);
     assert_eq!(
@@ -193,14 +183,12 @@ fn test_anthropic_fable_defaults_to_high_effort() {
         ApiThinking::Enabled { .. } => panic!("Fable 5 should use adaptive thinking"),
     }
 
-    // The surfaced status mirrors the effective default for the active model.
     *provider
         .model
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = "claude-fable-5".to_string();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
 
-    // An explicit user override still wins over the Fable default.
     provider.set_reasoning_effort("low").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
     provider.set_reasoning_effort("none").unwrap();
@@ -237,13 +225,11 @@ fn test_anthropic_sonnet_5_supports_full_effort_ladder() {
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = "claude-sonnet-5".to_string();
 
-    // No forced default: Sonnet keeps the model's own reasoning behavior.
     assert_eq!(
         AnthropicProvider::default_reasoning_effort_for_model("claude-sonnet-5"),
         None,
     );
 
-    // Explicit efforts are accepted and drive the request.
     for effort in ["low", "medium", "high", "xhigh", "max"] {
         provider.set_reasoning_effort(effort).unwrap();
         assert_eq!(provider.reasoning_effort().as_deref(), Some(effort));
@@ -271,7 +257,6 @@ fn test_anthropic_opus_defaults_to_xhigh_effort() {
     // (`xhigh` on Opus 4.7/4.8). This drives both the request `output_config`
     // and the surfaced `reasoning_effort()` status.
     let provider = AnthropicProvider::new();
-    // Clear any ambient config-provided effort so we exercise the model default.
     *provider.reasoning_effort.write().unwrap() = None;
 
     assert_eq!(
@@ -287,13 +272,11 @@ fn test_anthropic_opus_defaults_to_xhigh_effort() {
         AnthropicProvider::default_reasoning_effort_for_model("claude-opus-4-5").as_deref(),
         Some("high"),
     );
-    // Non-Opus models keep the model's own default (no forced effort).
     assert_eq!(
         AnthropicProvider::default_reasoning_effort_for_model("claude-sonnet-4-6"),
         None,
     );
 
-    // Even without show_thinking, Opus forces its strongest output effort.
     let (thinking, output_config, _temp) =
         provider.build_reasoning_request_parts_inner("claude-opus-4-8", true, false);
     assert_eq!(
@@ -307,14 +290,12 @@ fn test_anthropic_opus_defaults_to_xhigh_effort() {
         ApiThinking::Enabled { .. } => panic!("Opus 4.8 should use adaptive thinking"),
     }
 
-    // The surfaced status mirrors the effective default for the active model.
     *provider
         .model
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = "claude-opus-4-8".to_string();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
 
-    // An explicit user override still wins over the Opus default.
     provider.set_reasoning_effort("low").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
 }
@@ -327,7 +308,6 @@ fn test_anthropic_show_thinking_enables_manual_thinking_without_effort() {
     // default (see `test_anthropic_opus_defaults_to_xhigh_effort`). The model is
     // passed directly so this does not depend on `set_model` validation.
     let provider = AnthropicProvider::new();
-    // Independent of ambient config: clear any configured effort.
     *provider.reasoning_effort.write().unwrap() = None;
 
     let (thinking, _output_config, _temp) =
@@ -357,17 +337,14 @@ fn test_anthropic_max_alias_uses_strongest_real_effort() {
         AnthropicProvider::actual_effort_for_model("claude-opus-4-8", "max"),
         "max"
     );
-    // Manual-thinking models (no output_config) clamp max to high.
     assert_eq!(
         AnthropicProvider::actual_effort_for_model("claude-opus-4-5", "max"),
         "high"
     );
-    // xhigh still clamps to high where unsupported.
     assert_eq!(
         AnthropicProvider::actual_effort_for_model("claude-sonnet-4-6", "xhigh"),
         "high"
     );
-    // The default resolved swarm effort preserves strongest-supported mapping.
     assert_eq!(
         AnthropicProvider::resolved_effort_for_model("claude-opus-4-8", "max"),
         "max"
@@ -425,7 +402,6 @@ fn test_anthropic_capacity_override_is_limited_to_opus_48() {
     assert!(provider.set_service_tier("priority").is_err());
     assert_eq!(provider.service_tier(), None);
 
-    // A stale `[1m]` alias for a native-1M model is migrated to canonical form.
     provider.set_model("claude-opus-4-8[1m]").unwrap();
     assert_eq!(provider.model(), "claude-opus-4-8");
     provider.set_service_tier("priority").unwrap();

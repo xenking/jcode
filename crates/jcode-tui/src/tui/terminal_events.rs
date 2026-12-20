@@ -119,7 +119,6 @@ impl ColorReports {
 
     fn expire(&mut self, now: Instant) {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
-            // Replay an ordinary Alt+] chord, but never replay half a report.
             self.reset(!self.recognized());
         }
     }
@@ -324,8 +323,6 @@ impl RuntimeTheme {
 
     fn take_event(&mut self) -> Option<Event> {
         if self.reports.apply_detected_theme() {
-            // Reuse the existing resize invalidation/redraw path without inventing
-            // a keypress or changing focus self. The actual dimensions stay intact.
             if let Ok((width, height)) = crossterm::terminal::size() {
                 return Some(Event::Resize(width, height));
             }
@@ -388,7 +385,6 @@ fn runtime() -> &'static Mutex<RuntimeTheme> {
     static RUNTIME: OnceLock<Mutex<RuntimeTheme>> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         Mutex::new(RuntimeTheme {
-            // A re-executed background client stays on the slow query cadence.
             unfocused: !crate::tui::focus_carryover::initial_focus(),
             ..RuntimeTheme::default()
         })
@@ -425,7 +421,6 @@ fn tmux_passthrough_enabled() -> bool {
         else {
             return false;
         };
-        // Only once per TUI, bounded so a broken/missing mux cannot stall input.
         let deadline = Instant::now() + Duration::from_millis(150);
         loop {
             match child.try_wait() {
@@ -547,8 +542,6 @@ pub(super) struct EventStream {
 
 impl EventStream {
     pub(super) fn new() -> Self {
-        // Use a prompt reply for the first frame without delaying a silent
-        // terminal. A partial reply or queued paste stays in the same filter.
         let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
         if state.reports.expecting_until.is_some() {
             if let Err(error) = state.read_available() {
@@ -622,8 +615,6 @@ impl Stream for EventStream {
             state.on_timer(now);
         }
         let result = this.poll_events(&mut state, cx);
-        // Arm after draining input: a report that just started being held needs
-        // its expiry timer, and a query just sent moves the next one out.
         this.rearm(&state, fired, cx);
         result
     }
@@ -644,20 +635,15 @@ mod tests {
     fn idle_timer_sleeps_until_the_next_query_instead_of_polling() {
         let now = Instant::now();
         let mut state = RuntimeTheme::default();
-        // Queries disabled and nothing held: only the slow enablement recheck.
         assert_eq!(state.next_wake(now), now + DISABLED_RECHECK_INTERVAL);
 
         state.queries_enabled = true;
         assert_eq!(state.next_wake(now), now, "first query is due at once");
         state.last_query = Some(now);
-        // No user input yet: a parked client keeps the slow cadence even if it
-        // believes it is focused.
         assert_eq!(state.next_wake(now), now + UNFOCUSED_QUERY_INTERVAL);
         state.note_input(&key('x', KeyModifiers::NONE), now);
         assert_eq!(state.next_wake(now), now + QUERY_INTERVAL);
         assert!(QUERY_INTERVAL > PREFIX_TIMEOUT * 4);
-        // Input went quiet: back to the slow cadence. Typing again makes the
-        // overdue query due at once.
         let later = now + INPUT_IDLE_AFTER;
         assert_eq!(state.next_wake(later), now + UNFOCUSED_QUERY_INTERVAL);
         state.note_input(&key('x', KeyModifiers::NONE), later);
@@ -681,8 +667,6 @@ mod tests {
             last_input: Some(now),
             ..RuntimeTheme::default()
         };
-        // An Alt+] chord is held as a possible report prefix and must be
-        // replayed after PREFIX_TIMEOUT even if no further input arrives.
         state.reports.push(key(']', KeyModifiers::ALT), now);
         assert_eq!(state.next_wake(now), now + PREFIX_TIMEOUT);
         state.reports.expire(now + PREFIX_TIMEOUT);

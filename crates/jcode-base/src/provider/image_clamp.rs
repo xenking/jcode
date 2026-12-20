@@ -320,7 +320,6 @@ fn image_exceeds_edge(data_b64: &str, max_edge: u32) -> bool {
     match decode_b64(data_b64) {
         Some(bytes) => match probe_dimensions(&bytes) {
             Some((w, h)) => w > max_edge || h > max_edge,
-            // Unknown format/dimensions: let the decode path decide.
             None => true,
         },
         None => false,
@@ -348,23 +347,16 @@ fn clamp_image_block(media_type: &mut String, data: &mut String, max_edge: u32) 
 
     let (w, h) = (img.width(), img.height());
     let exceeds_edge = w > max_edge || h > max_edge;
-    // The header probe is conservative (it reports unknown formats as "too
-    // large"); bail out cheaply once we know the real dimensions are fine and
-    // the byte budget is satisfied.
     if !exceeds_edge && !exceeds_bytes {
         return false;
     }
 
-    // Stage 1: clamp pixel dimensions. `resize` preserves aspect ratio.
     let img = if exceeds_edge {
         img.resize(max_edge, max_edge, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
 
-    // Stage 2: enforce the byte budget. When the payload is too large we
-    // re-encode as JPEG (far smaller than PNG for screenshots/photos) and
-    // progressively downscale until it fits.
     if exceeds_bytes {
         if let Some(encoded) = encode_within_byte_budget(&img, IMAGE_BASE64_BYTE_TARGET) {
             *media_type = "image/jpeg".to_string();
@@ -374,7 +366,6 @@ fn clamp_image_block(media_type: &mut String, data: &mut String, max_edge: u32) 
         return false;
     }
 
-    // Edge-only clamp: re-encode in the original format at the reduced size.
     match encode_same_format(media_type, &img) {
         Some(encoded) => {
             *data = encoded;
@@ -417,9 +408,6 @@ fn encode_within_byte_budget(img: &image::DynamicImage, target_b64_bytes: usize)
             return Some(base64::engine::general_purpose::STANDARD.encode(raw));
         }
 
-        // base64 length tracks encoded bytes, which scale roughly with pixel
-        // area, so shrink each edge by ~sqrt(target / current). Clamp the ratio
-        // so we always make progress without overshooting to a 1px thumbnail.
         let ratio = (target_b64_bytes as f64 / base64_len(raw.len()) as f64)
             .sqrt()
             .clamp(0.1, 0.9);
@@ -431,7 +419,6 @@ fn encode_within_byte_budget(img: &image::DynamicImage, target_b64_bytes: usize)
         current = current.resize(nw, nh, image::imageops::FilterType::Triangle);
     }
 
-    // Final check at the smallest size reached.
     let raw = encode_jpeg(&current)?;
     (base64_len(raw.len()) <= target_b64_bytes)
         .then(|| base64::engine::general_purpose::STANDARD.encode(raw))
@@ -467,7 +454,6 @@ fn probe_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         return Some((width, height));
     }
 
-    // JPEG: scan for SOF0/SOF2 markers.
     if data.len() > 2 && data[0] == 0xFF && data[1] == 0xD8 {
         let mut i = 2;
         while i + 9 < data.len() {
@@ -490,7 +476,6 @@ fn probe_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // GIF: header carries dimensions directly.
     if data.len() > 10 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
         let width = u16::from_le_bytes([data[6], data[7]]) as u32;
         let height = u16::from_le_bytes([data[8], data[9]]) as u32;
@@ -520,7 +505,6 @@ mod tests {
     /// to a few KB and cannot exercise the byte path.
     fn encode_noise_png(w: u32, h: u32) -> String {
         let mut img = RgbImage::new(w, h);
-        // Simple deterministic LCG so the test is reproducible.
         let mut state: u32 = 0x1234_5678;
         for pixel in img.pixels_mut() {
             let mut next = || {
@@ -714,15 +698,12 @@ mod tests {
 
     #[test]
     fn single_large_image_uses_few_image_limit() {
-        // One image, larger than the many-image cap (2000) but under the
-        // few-image cap (8000): must NOT be downscaled.
         let messages = vec![image_message(encode_png(3000, 1000))];
         assert!(clamp_outbound_images(&messages).is_none());
     }
 
     #[test]
     fn many_images_clamp_to_2000() {
-        // 21 images, each 2500px wide -> exceeds the many-image 2000px cap.
         let messages: Vec<Message> = (0..21)
             .map(|_| image_message(encode_png(2500, 1250)))
             .collect();
@@ -731,7 +712,6 @@ mod tests {
             if let ContentBlock::Image { data, .. } = &m.content[0] {
                 let (w, h) = dims(data);
                 assert!(w <= 2000 && h <= 2000, "image not clamped: {w}x{h}");
-                // Aspect ratio preserved (2:1).
                 assert_eq!(w, 2000);
                 assert_eq!(h, 1000);
             }
@@ -746,15 +726,12 @@ mod tests {
             let (w, h) = dims(data);
             assert!(w <= 8000 && h <= 8000);
             assert_eq!(w, 8000);
-            // 9000x3000 -> 8000 wide, height rounds to nearest.
             assert!((2666..=2667).contains(&h), "unexpected height {h}");
         }
     }
 
     #[test]
     fn oversized_base64_image_is_reencoded_under_byte_cap() {
-        // A 2000x2000 noise PNG stays well within the per-image *pixel* caps
-        // but its base64 payload blows past the 10 MB per-image byte cap.
         let data = encode_noise_png(2000, 2000);
         assert!(
             data.len() > IMAGE_BASE64_BYTE_LIMIT,
@@ -772,9 +749,7 @@ mod tests {
                     "clamped image base64 ({} bytes) must fit within the byte cap",
                     data.len()
                 );
-                // Re-encoded as JPEG to hit the smaller payload.
                 assert_eq!(media_type, "image/jpeg");
-                // Still decodable and within pixel limits.
                 let (w, h) = dims(data);
                 assert!(w <= 2000 && h <= 2000, "unexpected dims {w}x{h}");
             }
@@ -795,7 +770,6 @@ mod tests {
                 data: out,
             } => {
                 assert_eq!(media_type, "image/jpeg", "label must match JPEG bytes");
-                // Bytes are left untouched, only the label changes.
                 assert_eq!(out, &data);
             }
             other => panic!("expected image block, got {other:?}"),
@@ -832,7 +806,6 @@ mod tests {
     #[test]
     fn media_type_match_is_case_insensitive() {
         let data = encode_png(32, 32);
-        // Upper-case label for the same PNG bytes: must be treated as a match.
         let messages = vec![image_message_with("IMAGE/PNG", data)];
         assert!(
             clamp_outbound_images(&messages).is_none(),

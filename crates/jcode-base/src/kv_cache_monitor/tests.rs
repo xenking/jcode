@@ -311,7 +311,6 @@ fn observed_openai_partial_reads_do_not_prove_eviction_and_recover() {
 
 #[test]
 fn openai_tail_block_rounding_is_not_a_miss() {
-    // Observed: byte-identical append, 1024-token-block cache read shortfall.
     let mut monitor = KvCacheMonitor::new();
     monitor.begin_request(openai_route(), sig(&[10]));
     assert_eq!(monitor.finish_request(74_368, Some(73_344)), None);
@@ -389,7 +388,6 @@ fn implicit_cache_tail_gap_is_not_a_miss() {
 fn implicit_cache_regression_is_a_miss() {
     let mut monitor = KvCacheMonitor::new();
     let mut calls = ANTIGRAVITY_SESSION.to_vec();
-    // Read falls back to ~the system/tools prefix: a real loss.
     calls.push((41_800, 12_000));
     assert_eq!(replay(&mut monitor, &calls), vec![calls.len() - 1]);
 }
@@ -398,9 +396,6 @@ fn implicit_cache_regression_is_a_miss() {
 fn implicit_cache_stall_is_caught_as_outlier_gap() {
     let mut monitor = KvCacheMonitor::new();
     let mut calls = ANTIGRAVITY_SESSION.to_vec();
-    // Reads stop growing while the conversation grows. The first stalled
-    // call is within the learned tail gap; once the gap balloons past
-    // anything this session normally shows, it is flagged.
     calls.push((48_000, 39_064));
     calls.push((55_000, 39_064));
     assert_eq!(replay(&mut monitor, &calls), vec![calls.len() - 1]);
@@ -573,7 +568,7 @@ fn compaction_evidence_does_not_survive_retry_or_reset() {
         monitor.finish_request(52_000, Some(0)).unwrap().reason,
         MissReason::ZeroRead
     );
-    monitor.note_provider_compaction(); // No pending request: no effect.
+    monitor.note_provider_compaction();
     monitor.reset();
     warm(&mut monitor);
     monitor.begin_request(route(), sig(&[10, 11, 12]));
@@ -606,7 +601,6 @@ fn reset_drops_baseline() {
 
 #[test]
 fn utc_midnight_straddle_is_a_provider_daily_rollover() {
-    // Real incident: 621K-token prefix, 31K read after crossing 00:00 UTC.
     let mut monitor = KvCacheMonitor::new();
     monitor.begin_request_on_day(route(), sig(&[10, 11]), 20_744);
     monitor.finish_request(621_788, Some(620_865));

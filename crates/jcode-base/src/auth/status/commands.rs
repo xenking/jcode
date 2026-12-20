@@ -8,13 +8,11 @@ pub(crate) fn command_exists(command: &str) -> bool {
         return false;
     }
 
-    // Absolute/relative path: direct stat, no caching needed
     let path = std::path::Path::new(command);
     if path.is_absolute() || contains_path_separator(command) {
         return explicit_command_exists(path);
     }
 
-    // Check per-process cache first (O(1) on repeated calls)
     if let Ok(cache) = COMMAND_EXISTS_CACHE.lock()
         && let Some(&cached) = cache.get(command)
     {

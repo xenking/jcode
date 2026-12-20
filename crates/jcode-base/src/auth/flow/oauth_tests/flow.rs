@@ -317,10 +317,6 @@ fn claude_auth_url_with_dynamic_redirect_uri() -> Result<()> {
     Ok(())
 }
 
-// ========================
-// Code parsing (plain code, URL, code#state)
-// ========================
-
 #[test]
 fn parse_plain_auth_code() -> Result<()> {
     let input = "abc123def456";
@@ -873,10 +869,6 @@ async fn claude_json_body_accepted_by_strict_server() -> Result<()> {
     Ok(())
 }
 
-// ========================
-// Token response parsing
-// ========================
-
 #[tokio::test]
 async fn exchange_parses_optional_id_token() -> Result<()> {
     let body_with = serde_json::json!({
@@ -925,10 +917,6 @@ async fn exchange_sets_expires_at_in_future() -> Result<()> {
     assert!(result.expires_at <= after + 3600 * 1000);
     Ok(())
 }
-
-// ========================
-// Special characters / URL encoding
-// ========================
 
 #[test]
 fn claude_exchange_handles_special_chars_in_code() -> Result<()> {

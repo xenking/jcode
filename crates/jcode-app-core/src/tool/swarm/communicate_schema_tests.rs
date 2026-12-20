@@ -163,7 +163,6 @@ fn spawn_allowlist_rejects_fable_and_astra_for_worker_actions() {
                 .expect_err(denied);
             assert!(error.contains("claude:claude-opus-5-5"), "{error}");
         }
-        // Omitting the model means "use agents.swarm_model", never fable.
         assert!(agents.validate_spawn_allowed_model(None).is_ok());
     }
 }
@@ -233,8 +232,6 @@ fn schema_requires_a_nonblank_label_for_spawn() {
     assert!(description.contains("todo lane"));
     assert!(schema["properties"]["action"].get("description").is_none());
 
-    // Spawn's conditional requirement is enforced by required_spawn_label,
-    // not by paying for a repeated action enum in root combiners.
     assert!(schema.get("anyOf").is_none());
     let prompt_description = schema["properties"]["prompt"]["description"]
         .as_str()

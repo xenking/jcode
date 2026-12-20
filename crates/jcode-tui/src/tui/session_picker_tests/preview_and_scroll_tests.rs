@@ -290,7 +290,6 @@ pub(super) fn benchmark_resume_op_preview_scroll_frame_cost() {
     const W: u16 = 120;
     const H: u16 = 40;
     let main_area = Rect::new(0, 0, W, H);
-    // Mirrors render(): list = 40%, preview = 60% of the width.
     let list_area = Rect::new(0, 0, (W as f32 * 0.40) as u16, H);
     let preview_area = Rect::new(list_area.width, 0, W - list_area.width, H);
 
@@ -300,7 +299,6 @@ pub(super) fn benchmark_resume_op_preview_scroll_frame_cost() {
         let mut picker = SessionPicker::new(vec![session]);
         picker.focus = PaneFocus::Preview;
 
-        // Warm render (auto-scrolls to bottom, builds wrap state once).
         let _ = bench_render_full(&mut picker, W, H);
 
         const ITERS: usize = 60;
@@ -308,7 +306,6 @@ pub(super) fn benchmark_resume_op_preview_scroll_frame_cost() {
         let mut preview_samples = Vec::with_capacity(ITERS);
         let mut list_samples = Vec::with_capacity(ITERS);
         for i in 0..ITERS {
-            // Alternate scroll direction so we exercise both bounds.
             if i % 2 == 0 {
                 picker.scroll_preview_up(1);
             } else {
@@ -398,7 +395,6 @@ pub(super) fn benchmark_resume_op_search_keystroke() {
             .collect();
         let mut picker = SessionPicker::new(sessions);
 
-        // Progressive typing: each keystroke appends one char and rebuilds.
         let query = "session about topic 3";
         let mut typed = String::new();
         let mut keystroke_samples = Vec::new();
@@ -413,7 +409,6 @@ pub(super) fn benchmark_resume_op_search_keystroke() {
         let typed_median = bench_median(keystroke_samples.clone());
         let typed_worst = keystroke_samples.iter().copied().max().unwrap();
 
-        // Clearing the search (full re-scan, no narrowing cache reuse).
         picker.search_query.clear();
         picker.search_active = false;
         let clear_start = std::time::Instant::now();
@@ -550,8 +545,6 @@ pub(super) fn test_preview_transcript_omits_picker_metadata() {
             "unexpected picker metadata: {text}"
         );
     }
-    // Startup Updates boxes legitimately contain horizontal borders. Only the
-    // standalone picker separator is metadata, not every run of border glyphs.
     assert!(
         !text.lines().any(|line| {
             let line = line.trim();
@@ -595,7 +588,6 @@ pub(super) fn test_preview_is_left_aligned_independently_of_chat_markdown_contex
                 picker.auto_scroll_preview = false;
                 let backend = ratatui::backend::TestBackend::new(width, 40);
                 let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
-                // Exercise both the initial render and a cached redraw.
                 for _ in 0..2 {
                     terminal
                         .draw(|frame| picker.render_preview(frame, frame.area()))
@@ -636,7 +628,6 @@ pub(super) fn test_preview_is_left_aligned_independently_of_chat_markdown_contex
 
 #[test]
 pub(super) fn test_preview_structured_messages_stay_left_aligned() {
-    // The todo tool card is only shown inline when todos are not pinned.
     let _env_lock = crate::storage::lock_test_env();
     crate::env::set_var("JCODE_PIN_TODOS", "0");
     crate::config::invalidate_config_cache();
@@ -649,8 +640,6 @@ pub(super) fn test_preview_structured_messages_stay_left_aligned() {
     }
     let _restore = RestorePin;
     let todos = serde_json::json!([{
-        // Finished lists intentionally collapse to status dots. Keep an active
-        // item so this test exercises alignment of the structured card body.
         "id": "alignment", "content": "Verify structured preview alignment",
         "status": "in_progress", "priority": "high", "confidence": "verified"
     }]);
@@ -702,7 +691,6 @@ pub(super) fn test_preview_structured_messages_stay_left_aligned() {
                 "Verify structured preview alignment",
                 "Reviewing the weak points",
                 "Check structured preview alignment",
-                // Successful background notices render as one compact line.
                 "Background task alignment-task",
             ] {
                 let line = cache
@@ -727,7 +715,6 @@ pub(super) fn test_preview_pane_shows_scrollbar_when_overflowing() {
     let mut picker = SessionPicker::new(vec![session]);
     picker.focus = PaneFocus::Preview;
 
-    // Small height so the long preview overflows and needs a scrollbar.
     let text = buffer_text(&mut picker, 100, 16);
     assert!(
         contains_scrollbar_glyph(&text),
@@ -737,7 +724,6 @@ pub(super) fn test_preview_pane_shows_scrollbar_when_overflowing() {
 
 #[test]
 pub(super) fn test_session_list_shows_scrollbar_when_overflowing() {
-    // Many sessions so the left list overflows a short viewport.
     let sessions: Vec<SessionInfo> = (0..40)
         .map(|i| {
             make_session(
@@ -764,9 +750,6 @@ pub(super) fn test_preview_sticky_prompt_header_appears_after_scrolling() {
     let mut picker = SessionPicker::new(vec![session]);
     picker.focus = PaneFocus::Preview;
 
-    // First render auto-scrolls to the bottom; the topmost prompts are off-screen,
-    // so a dimmed "N› ..." sticky header should pin a prior prompt at the top of
-    // the preview's content area.
     let w = 100u16;
     let h = 16u16;
     let backend = ratatui::backend::TestBackend::new(w, h);
@@ -788,7 +771,6 @@ pub(super) fn test_preview_sticky_prompt_header_appears_after_scrolling() {
         "sticky prompt header should pin a numbered prompt at the top of the preview:\n\
          row={header_row:?}"
     );
-    // The header marker is a prompt number followed by the chevron.
     assert!(
         header_row
             .trim_start()
@@ -815,9 +797,6 @@ pub(super) fn test_preview_sticky_prompt_header_survives_async_preview_load() {
     let mut picker = SessionPicker::new(vec![session.clone()]);
     picker.focus = PaneFocus::Preview;
 
-    // Simulate an in-flight background load for the selected session: empty
-    // preview + a pending load whose id matches. Keep the sender alive so the
-    // receiver reports `Empty` (still loading) rather than `Disconnected`.
     let (tx, rx) = std::sync::mpsc::channel::<Option<LoadedSessionPreview>>();
     picker.pending_preview_load = Some(PendingSessionPreviewLoad {
         session_id: "async_sticky".to_string(),
@@ -851,14 +830,10 @@ pub(super) fn test_preview_sticky_prompt_header_survives_async_preview_load() {
         "refresh must preserve the pending jump to the transcript bottom"
     );
 
-    // The background load completes: deliver the real transcript exactly the way
-    // `poll_preview_load` would (drop the channel + populate the preview).
     drop(tx);
     picker.pending_preview_load = None;
     picker.apply_session_preview("async_sticky", full_preview);
 
-    // Second frame: now that content is present we snap to the bottom and the
-    // top prompts scroll off-screen, so the sticky header should pin a prompt.
     let buffer = render(&mut picker);
     assert!(
         picker.scroll_offset > 0,
@@ -924,7 +899,6 @@ pub(super) fn preview_render_cache_is_reused_across_scroll_and_rebuilt_on_select
             .expect("render picker");
     };
 
-    // First render builds the cache for the selected session.
     render(&mut picker);
     let key_after_build = picker
         .preview_cache
@@ -982,7 +956,6 @@ pub(super) fn preview_visible_slice_matches_scroll_position() {
     let h = 16u16;
     let render_text = |picker: &mut SessionPicker| -> String { buffer_text(picker, w, h) };
 
-    // First render auto-scrolls to the bottom.
     let bottom = render_text(&mut picker);
     let bottom_scroll = picker.scroll_offset;
     assert!(bottom_scroll > 0, "long preview should be scrolled down");
@@ -1014,7 +987,6 @@ pub(super) fn test_reseed_grouped_preserves_selection_and_search() {
         .collect();
     let mut picker = SessionPicker::new(sessions.clone());
 
-    // Move selection to the third visible session.
     picker.next();
     picker.next();
     let selected_before = picker
@@ -1037,7 +1009,6 @@ pub(super) fn test_reseed_grouped_preserves_selection_and_search() {
     picker.reseed_grouped(Vec::new(), sessions);
 
     wait_for_picker_search(&mut picker);
-    // Search query, search mode, focus, and the matched selection survive.
     assert_eq!(picker.search_query, "reseed4");
     assert!(picker.search_active);
     assert_eq!(picker.focus, PaneFocus::Preview);
@@ -1046,8 +1017,6 @@ pub(super) fn test_reseed_grouped_preserves_selection_and_search() {
         Some(search_selected)
     );
 
-    // Clearing the search restores the full list; the originally highlighted
-    // session is still resolvable in the reseeded data.
     picker.search_query.clear();
     picker.search_active = false;
     picker.rebuild_items();

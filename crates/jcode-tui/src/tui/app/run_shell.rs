@@ -305,9 +305,6 @@ fn full_repaint_sentinel_cell() -> ratatui::buffer::Cell {
 pub(crate) fn invalidate_previous_terminal_buffer<B: ratatui::backend::Backend>(
     terminal: &mut ratatui::Terminal<B>,
 ) {
-    // `swap_buffers` resets the inactive buffer and flips. Two swaps with a
-    // sentinel fill in between leave: previous = all-sentinel, current = reset
-    // and ready for the next `draw`.
     terminal.swap_buffers();
     let sentinel = full_repaint_sentinel_cell();
     for cell in terminal.current_buffer_mut().content.iter_mut() {
@@ -348,10 +345,6 @@ fn idle_animation_fast_path_blocked_reason(
     } else if inputs.force_full_repaint {
         Some("force_full_repaint")
     } else if inputs.composer_changed {
-        // The user typed (or edited) since the last full frame. This path
-        // reuses that frame outside the animation rows, so it physically
-        // cannot show the new input line; taking it would consume the redraw
-        // the keystroke requested and defer the glyph to a later full frame.
         Some("input_changed")
     } else if inputs.command_palette_visible {
         // The command palette floats over the rows directly below the
@@ -549,8 +542,6 @@ impl StatusSpinnerRenderer {
             RestorePosition,
             EndSynchronizedUpdate
         )?;
-        // Retain exactly the flushed cells. Re-rendering samples a later clock
-        // and doubles scene work while potentially diverging from the screen.
         self.remember_partial_frame(terminal.current_buffer_mut(), area);
         self.swap_after_animation_frame(terminal);
         terminal.backend_mut().flush()?;
@@ -567,7 +558,6 @@ impl StatusSpinnerRenderer {
         app: &mut App,
         terminal: &mut DefaultTerminal,
     ) -> Result<()> {
-        // Painting a frame is progress, including during long streaming turns.
         crate::logging::watchdog::beat("tui.draw");
         if crate::tui::terminal_events::take_theme_redraw() {
             app.force_full_repaint = true;
@@ -617,14 +607,11 @@ impl StatusSpinnerRenderer {
         let total_cells = Some(completed.buffer.content.len());
         let completed_buffer = match stored_frame {
             Some(mut buffer) => {
-                // Reuse the Vec and skip unchanged cells on sparse frames.
                 update_retained_frame(&mut buffer, completed.buffer, completed.flushed_updates);
                 buffer
             }
             None => completed.buffer.clone(),
         };
-        // `completed` borrows the terminal; it is unused past this point, so the
-        // borrow ends here (NLL) before we touch the backend again below.
         let frame_released =
             !sync || crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate).is_ok();
         if frame_released {
@@ -651,8 +638,6 @@ impl StatusSpinnerRenderer {
         // longer matches `last_frame` outside the animated rows. Force the next
         // animation-only repaint to re-seed before it trusts that again.
         self.seeded_animation_area = None;
-        // This frame drew the composer as it is now, so the animation-only path
-        // may reuse it again until the input changes.
         if self.last_full_frame_input != app.input {
             self.last_full_frame_input.clear();
             self.last_full_frame_input.push_str(&app.input);
@@ -768,7 +753,6 @@ impl App {
         let mut first_frame_reported = false;
         let mut handterm_native_scroll =
             super::handterm_native_scroll::HandtermNativeScrollClient::connect_from_env();
-        // Subscribe to bus for background task completion notifications
         let mut bus_receiver = Bus::global().subscribe();
         if let Some(status) = Bus::global().latest_update_status() {
             self.handle_update_status(status);
@@ -787,10 +771,6 @@ impl App {
             }
 
             if needs_redraw {
-                // On an idle animated screen, repaint just the animation rows
-                // when nothing else is due. This is the single draw site, so
-                // gating here covers every redraw source (ticks, input, bus
-                // events), not just the animation tick.
                 if status_spinner_renderer.idle_animation_only_available(&self)
                     && status_spinner_renderer.draw_idle_animation_only(&self, &mut terminal)?
                 {
@@ -818,10 +798,8 @@ impl App {
                 break;
             }
 
-            // Process pending turn OR wait for input/redraw
             if self.pending_turn {
                 self.pending_turn = false;
-                // Process turn while still handling input
                 self.process_turn_with_input(&mut terminal, &mut event_stream, &mut bus_receiver)
                     .await;
                 needs_redraw = true;
@@ -842,10 +820,7 @@ impl App {
                 local::finish_turn(&mut self);
                 needs_redraw = true;
             } else {
-                // Wait for input or redraw tick
                 tokio::select! {
-                    // Declaration-order polling: user input outranks timers and
-                    // bus chatter (see the remote loop for the rationale).
                     biased;
                     event = event_stream.next() => {
                         if event.is_some() {
@@ -886,7 +861,6 @@ impl App {
                             handterm_native_scroll = None;
                         }
                     }
-                    // Handle background task completion notifications
                     bus_event = bus_receiver.recv() => {
                         needs_redraw |= local::handle_bus_event(&mut self, bus_event);
                     }

@@ -129,8 +129,6 @@ pub(super) fn changes_height(info: &GitInfo) -> u16 {
     if !changes_has_data(info) {
         return 0;
     }
-    // Overview section: up to CHANGES_MAX_FILES rows, the last of which
-    // becomes `+N more` when files overflow.
     let total = info.dirty_total.max(info.dirty_files.len());
     let shown = info.dirty_files.len().min(CHANGES_MAX_FILES);
     if total > shown {
@@ -247,7 +245,6 @@ pub(super) fn render_git_widget(data: &InfoWidgetData, inner: Rect) -> Vec<Line<
     let total = info.dirty_total.max(info.dirty_files.len());
     let mut max_files = (inner.height as usize).min(CHANGES_MAX_FILES);
     if total > max_files && max_files > 0 {
-        // Reserve the last row for the overflow count.
         max_files -= 1;
     }
 
@@ -404,9 +401,7 @@ fn changes_file_line(file: &DirtyFile, agent: bool, count_w: usize, width: usize
         '?' => (rgb(120, 120, 135), rgb(130, 130, 145)),
         _ => (rgb(240, 200, 80), rgb(170, 170, 180)),
     };
-    // Layout: `M● name   +84 −12`. Counts are dropped before the name gets
-    // unreadably short.
-    const PREFIX: usize = 3; // letter + agent marker + space
+    const PREFIX: usize = 3;
     const MIN_NAME: usize = 8;
     let show_counts = count_w > 0 && width >= PREFIX + MIN_NAME + 1 + count_w;
     let name_w = if show_counts {

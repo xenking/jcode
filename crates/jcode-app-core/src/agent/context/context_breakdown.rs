@@ -669,7 +669,6 @@ impl Counts {
 
     fn prompt(&mut self, prompt: &SplitSystemPrompt, skills_chars: Option<usize>) {
         self.prompt_present = true;
-        // Only the section sizes are known here, not their text.
         let tokens = self.family.tokens_for_bytes(prompt.chars());
         if let Some(skills) = skills_chars.filter(|&skills| skills <= prompt.static_part.len()) {
             let skills = self.family.tokens_for_bytes(skills);
@@ -754,8 +753,6 @@ impl Counts {
             }
             let message = filtered.as_ref().unwrap_or(message);
             let size = compaction::message_token_estimate(self.family, message);
-            // A reminder is one injected text block whose exact timestamp and
-            // text are on the session record.
             let reminder = match (&message.role, message.content.as_ref()) {
                 (Role::User, [ContentBlock::Text { text, .. }])
                     if injected.contains(&(message.timestamp, text.as_str()))

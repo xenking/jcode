@@ -19,7 +19,6 @@ NON_CONVERSATION = SKILL_KINDS | {"late MCP"}
 
 
 def reminder_text(message):
-    # Context breakdown matches projected user text against persisted system rows.
     content = message.get("content", [])
     if (message.get("role"), message.get("display_role")) != ("user", "system"):
         return None

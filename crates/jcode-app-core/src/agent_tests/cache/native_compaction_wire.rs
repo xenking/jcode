@@ -305,7 +305,6 @@ async fn native_compaction_keeps_responses_prefix_across_callbacks_and_fresh_soc
     let project = tempfile::tempdir().unwrap();
     let encrypted = encrypted_fixture();
 
-    // The initial plan is captured once and saved verbatim as the checkpoint.
     let mut probe = new_fixture_session(project.path());
     let session_id = probe.id().to_owned();
     save_fixture_plan(&session_id, false);
@@ -326,7 +325,6 @@ async fn native_compaction_keeps_responses_prefix_across_callbacks_and_fresh_soc
         compacted_count,
     }));
 
-    // ── Phase A: one full request, eight ordinary tool callbacks ───────────
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let _env = super::worker_http_capture::EnvGuard::set(&[

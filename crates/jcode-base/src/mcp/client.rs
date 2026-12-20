@@ -82,7 +82,6 @@ impl McpHandle {
             id,
             pending: Arc::clone(&self.pending),
         };
-        // Include channel backpressure in the deadline, not just the reply.
         let response = tokio::time::timeout(self.request_timeout, async {
             self.writer_tx.send(msg).await.context("Failed to send request")?;
             rx.await.with_context(|| format!("MCP server '{}' exited (connection closed)", self.name))
@@ -371,8 +370,6 @@ impl McpClient {
                 Stdio::piped()
             })
             .kill_on_drop(true);
-        // Own process group so shutdown also stops `npx` wrapper descendants
-        // (node), which otherwise outlive the wrapper and keep running.
         #[cfg(unix)]
         command.process_group(0);
         if let Some(dir) = working_dir {
@@ -453,7 +450,6 @@ impl McpClient {
             Arc::new(Mutex::new(HashMap::new()));
         let (writer_tx, mut writer_rx) = mpsc::channel::<String>(32);
 
-        // Spawn writer task
         let writer = tokio::spawn(async move {
             while let Some(msg) = writer_rx.recv().await {
                 if stdin.write_all(msg.as_bytes()).await.is_err() {
@@ -465,7 +461,6 @@ impl McpClient {
             }
         });
 
-        // Spawn reader task
         let pending_clone = Arc::clone(&pending);
         let closed = Arc::new(AtomicBool::new(false));
         let closed_clone = Arc::clone(&closed);
@@ -767,7 +762,6 @@ impl McpClient {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = init_result.capabilities;
         }
 
-        // Send initialized notification
         let notif = JsonRpcNotification::new("notifications/initialized", None);
         let msg = serde_json::to_string(&notif)? + "\n";
         self.handle.writer_tx.send(msg).await?;
@@ -1083,9 +1077,6 @@ done
 
     #[tokio::test]
     async fn connect_fails_fast_when_server_exits_before_initialize() {
-        // A server that prints to stderr and exits before answering
-        // `initialize` must fail connect promptly, even with a huge
-        // `timeout_secs` (previously the pending request waited it out).
         let config = McpServerConfig {
             command: "/bin/sh".to_string(),
             args: vec!["-c".to_string(), "echo boom >&2; exit 1".to_string()],

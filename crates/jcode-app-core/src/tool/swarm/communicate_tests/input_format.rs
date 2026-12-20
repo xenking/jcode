@@ -342,7 +342,6 @@ fn format_members_renders_activity_progress_churn_and_turns() {
         ),
         "got: {text}"
     );
-    // Running agent shows current-turn duration, not an "idle" label.
     assert!(text.contains("· 8s"), "got: {text}");
     // Running agent also surfaces last observed activity so a long turn does
     // not read as a dead worker.

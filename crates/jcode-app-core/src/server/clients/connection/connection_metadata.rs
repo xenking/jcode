@@ -12,8 +12,6 @@ pub(super) enum ConnectionMetadataUpdate<'a> {
 }
 
 pub(super) fn release_large_event_buffer(buffer: &mut Vec<u8>) {
-    // Keep ordinary streaming allocations, but do not pin a large History or
-    // tool-result payload for the rest of a long-lived connection.
     if buffer.capacity() > 64 * 1024 {
         *buffer = Vec::new();
     }
@@ -21,8 +19,6 @@ pub(super) fn release_large_event_buffer(buffer: &mut Vec<u8>) {
 
 impl<'a> ConnectionMetadataUpdate<'a> {
     pub(super) fn from_event(event: &'a ServerEvent) -> Option<Self> {
-        // Deliberately unwrap exactly one level, matching the forwarder's original
-        // behavior. Nested wrappers are not metadata transitions.
         let observed = match event {
             ServerEvent::TurnEvent { event, .. } => event.as_ref(),
             event => event,

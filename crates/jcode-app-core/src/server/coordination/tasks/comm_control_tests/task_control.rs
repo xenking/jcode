@@ -312,7 +312,6 @@ async fn task_control_resume_busy_agent_rejects_without_mutating_plan() {
     let (swarm_event_tx, _swarm_event_rx) = broadcast::channel(32);
     let mutation_runtime = SwarmMutationRuntime::default();
 
-    // Hold the agent lock so the resume path sees the worker as busy.
     let _busy_guard = worker_agent.lock().await;
 
     handle_comm_task_control(
@@ -562,7 +561,6 @@ async fn task_control_retry_re_dispatches_after_recent_identical_retry() {
         }
     };
 
-    // First retry dispatches the task.
     run_retry(201).await;
     match client_rx.recv().await.expect("first retry response") {
         ServerEvent::CommAssignTaskResponse { id, task_id, .. } => {
@@ -574,7 +572,6 @@ async fn task_control_retry_re_dispatches_after_recent_identical_retry() {
     let status = wait_for_status_leaving_failed().await;
     assert_ne!(status, "failed", "first retry should dispatch the task");
 
-    // Simulate the worker failing quickly, well within the final-state TTL.
     {
         let mut plans = swarm_plans.write().await;
         let plan = plans.get_mut(swarm_id).expect("plan exists");

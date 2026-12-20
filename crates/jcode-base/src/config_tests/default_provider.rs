@@ -21,7 +21,6 @@ fn external_default_edit_syncs_pool_without_reordering_on_unrelated_reload() {
     };
     pool.save().unwrap();
 
-    // A raw file edit, not the preference setter, must synchronize startup.
     std::fs::write(
         &path,
         "[provider]\ndefault_provider = 'claude'\ndefault_model = 'claude-opus-5-5'\n",

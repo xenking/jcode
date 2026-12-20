@@ -154,7 +154,6 @@ fn hash_text(text: &str) -> u64 {
 pub fn embed(text: &str) -> Result<EmbeddingVec> {
     let text_hash = hash_text(text);
 
-    // Check cache first
     if let Ok(mut cache) = embedder_cache().lock()
         && let Some((emb, _)) = cache.embedding_lru.get(&text_hash)
     {

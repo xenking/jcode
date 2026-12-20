@@ -250,8 +250,6 @@ pub fn request_at(
     if response.ok {
         Ok(response)
     } else if response.message.ends_with(DISABLED_SUFFIX) {
-        // The user turned this feature off: behave as if no companion runs,
-        // so callers use their local fallback.
         Err(CompanionError::Unavailable)
     } else {
         Err(CompanionError::Failed(response.message))

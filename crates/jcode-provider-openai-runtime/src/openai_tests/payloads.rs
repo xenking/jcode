@@ -387,12 +387,10 @@ fn websocket_nonempty_terminal_output_remains_authoritative() {
 #[test]
 fn max_and_swarm_efforts_are_preserved_at_the_strongest_api_level() {
     let provider = OpenAIProvider::new_browser_only();
-    // The swarm sentinel is a valid stored effort...
     assert_eq!(
         OpenAIProvider::normalize_reasoning_effort("swarm").as_deref(),
         Some("swarm")
     );
-    // ...but maps to the strongest real effort when building the request.
     assert_eq!(
         provider
             .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
@@ -456,7 +454,6 @@ fn gpt_5_6_sol_defaults_to_low_reasoning_effort() {
     let selected = provider.reasoning_effort();
     assert_eq!(selected.as_deref(), Some("low"));
 
-    // The default drives the request payload.
     let request = OpenAIProvider::build_response_request(
         "gpt-5.6-sol",
         "system".to_string(),
@@ -870,8 +867,6 @@ fn persistent_client_budget_keeps_the_wire_prefix_across_notifications() {
     let provider = OpenAIProvider::new(api_key_creds("sk-test-notifications"));
     provider.set_model(model).unwrap();
     provider.set_reasoning_effort("persistent").unwrap();
-    // The original user prompt is inside the compacted context. The first
-    // visible round is a tool call and a reminder, not a new user turn.
     let mut history = vec![
         ChatMessage {
             role: Role::User,
@@ -976,7 +971,6 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
         expires_at: None,
     });
     provider.set_model(model).unwrap();
-    // Clear any local test-runner override to simulate a fresh configuration.
     provider.set_reasoning_effort("").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
     for oauth in [false, true] {

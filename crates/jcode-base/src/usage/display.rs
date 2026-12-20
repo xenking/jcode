@@ -62,9 +62,6 @@ impl OpenAIUsageData {
 
         if cleared_any_window {
             snapshot.hard_limit_reached = false;
-            // The old server `allowed` flag is no longer authoritative after
-            // rollover. Wait for the existing usage refresh before suggesting
-            // an irreversible banked reset.
             snapshot.openai_reset_credits = None;
         }
 
@@ -245,8 +242,6 @@ pub fn format_usage_bar(percent: f32, width: usize, display_used: bool) -> Strin
     let filled = filled.min(width);
     let empty = width.saturating_sub(filled);
     let bar: String = "█".repeat(filled) + &"░".repeat(empty);
-    // Right-align the number so the `%` (and any "· resets" suffix) lines up
-    // across rows with different percentages.
     let reading = usage_reading(percent, display_used);
     format!("{bar} {reading:>9}")
 }
@@ -283,7 +278,6 @@ mod reset_line_tests {
             resets_summary_at(2, Some(1), soonest, now).as_deref(),
             Some("✦ 2 resets · 1 usable · expires 15d")
         );
-        // All usable, or usability not reported: only the count and expiry.
         for usable in [Some(2), None] {
             assert_eq!(
                 resets_summary_at(2, usable, soonest, now).as_deref(),

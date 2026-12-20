@@ -62,8 +62,6 @@ if (!Number.isFinite(days) || days <= 0) {
   process.exit(1);
 }
 
-// Batched writes go through `--file` (wrangler's import path), which is the
-// only way to apply hundreds of statements in one round trip.
 function runWranglerFile(sqlText, label) {
   const dir = mkdtempSync(join(tmpdir(), "model-prices-"));
   const file = join(dir, `${label}.sql`);

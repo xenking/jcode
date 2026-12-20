@@ -120,7 +120,6 @@ struct ProcessSerialNumber {
     low: u32,
 }
 
-// `kCurrentProcess` from MacTypes / Process Manager.
 const K_CURRENT_PROCESS: u32 = 2;
 // `kProcessTransformToUIElementApplication` from ApplicationServices.
 const K_PROCESS_TRANSFORM_TO_UI_ELEMENT_APPLICATION: u32 = 4;

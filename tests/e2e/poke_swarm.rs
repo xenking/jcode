@@ -83,7 +83,6 @@ impl Provider for GatedProvider {
             .find(|text| !text.starts_with("<system-reminder>"))
             .cloned()
             .unwrap_or_default();
-        // User messages carry a "[timestamp] " prefix; strip it for matching.
         let bare = match last
             .strip_prefix('[')
             .and_then(|rest| rest.split_once("] "))
@@ -94,7 +93,6 @@ impl Provider for GatedProvider {
         let turn = if texts.iter().any(|t| t.contains(WORKER_MARKER)) {
             Turn::Worker
         } else if bare.split("\n\n").any(jcode::todo::is_auto_poke_message) {
-            // A reminder digest carries the poke after its summary line.
             Turn::Poke
         } else if last.contains("Swarm await finished") {
             Turn::Await
@@ -109,7 +107,6 @@ impl Provider for GatedProvider {
         self.turns.lock().unwrap().push(turn);
         self.lasts.lock().unwrap().push(last.clone());
         if turn == Turn::Worker {
-            // The worker "works" until the test lets it finish.
             while !self.released.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = timeout(Duration::from_millis(50), self.gate.notified()).await;
             }
@@ -207,7 +204,6 @@ impl RawClient {
 
 async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result<()> {
     let _env = setup_test_env()?;
-    // The shortest reminder interval, so the batched todo reminder is observed.
     let home = jcode_env::var("JCODE_HOME")?;
     std::fs::write(
         std::path::Path::new(&home).join("config.toml"),
@@ -231,8 +227,6 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
     let result = async {
         wait_for_server_ready(&socket, &debug_socket).await?;
         let mut client = RawClient::connect(&socket).await?;
-        // `continue_on_disconnect` opts the session into the server-owned loop,
-        // which is what pokes a coordinator once its turn ends.
         client
             .send(serde_json::to_value(Request::Subscribe {
                 id: 1,
@@ -356,7 +350,6 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
                 .await?;
         }
 
-        // One ordinary coordinator turn. Its end is the poke decision point.
         client
             .send(serde_json::to_value(Request::Message {
                 jarvis_voice: false,
@@ -376,7 +369,6 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
             })
             .await?;
 
-        // Give any (buggy) poke ample time to fire while the worker still runs.
         client.drain(Duration::from_secs(3)).await?;
         assert_eq!(
             provider.count(Turn::Poke),
@@ -406,7 +398,6 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
             );
             client.drain(Duration::from_millis(100)).await?;
         }
-        // Exactly one wake long after it, and no immediate todo poke.
         client.drain(Duration::from_secs(3)).await?;
         let woken_at = Instant::now();
         assert_eq!(
@@ -445,9 +436,6 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
                 provider.turns.lock().unwrap()
             );
         } else {
-            // Own open work is reminded once at the next flush, one interval
-            // after the worker's report. The tool-less "nothing to do" reply
-            // must stop the loop after that one poke.
             while provider.count(Turn::Poke) == 0 {
                 anyhow::ensure!(
                     woken_at.elapsed() < Duration::from_secs(80),
@@ -477,9 +465,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
 /// state, so they run one after the other rather than as parallel tests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn coordinator_is_not_poked_while_its_worker_runs_and_wakes_once() -> Result<()> {
-    // The only open todo is assigned to the running worker.
     run_scenario(true, false).await?;
-    // Coordinator-owned open todo, but a spawned worker is still running.
     run_scenario(false, false).await
 }
 

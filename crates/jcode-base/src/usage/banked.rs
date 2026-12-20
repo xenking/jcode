@@ -87,8 +87,6 @@ fn anthropic_account_resets(
         return None;
     }
     let session = offer.is_some_and(|offer| offer.available);
-    // Saved grants and the independent weekly session offer are different
-    // programs and must not be added together.
     let available = banked.map_or(u64::from(session), |b| b.available_count);
     Some(AccountBankedResets {
         available,

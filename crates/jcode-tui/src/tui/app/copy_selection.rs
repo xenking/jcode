@@ -444,7 +444,6 @@ impl App {
                 self.copy_current_selection_to_clipboard();
                 true
             }
-            // In transcript selection mode, expand the swarm row under the cursor.
             KeyCode::Char('e') if modifiers.is_empty() => self
                 .copy_selection_cursor
                 .and_then(crate::tui::ui::chat_message_index_from_copy_point)
@@ -474,7 +473,6 @@ impl App {
         let Some((pane, upward)) = self.copy_selection_edge_autoscroll else {
             return false;
         };
-        // Only active during an in-progress mouse drag selection.
         if !self.copy_selection_dragging {
             self.copy_selection_edge_autoscroll = None;
             return false;
@@ -482,7 +480,6 @@ impl App {
         if pane == crate::tui::CopySelectionPane::Input {
             return self.step_copy_selection_scroll(pane, upward);
         }
-        // Extend the selection to the current edge line, then scroll once more.
         if let Some(point) = crate::tui::ui::copy_pane_autoscroll_edge_point(pane, upward) {
             self.update_selection_with_point(point, true);
         }
@@ -495,7 +492,6 @@ impl App {
         match pane {
             crate::tui::CopySelectionPane::Chat => Some(super::MouseScrollTarget::Chat),
             crate::tui::CopySelectionPane::SidePane => Some(super::MouseScrollTarget::SidePane),
-            // The composer scrolls with the caret, not the mouse wheel.
             crate::tui::CopySelectionPane::Input => None,
         }
     }
@@ -648,7 +644,6 @@ impl App {
                     }
                     return Some(false);
                 }
-                // Left the edge: stop the continuous autoscroll.
                 self.copy_selection_edge_autoscroll = None;
                 // Resolve the drag target, clamping vertical overshoot (e.g. a
                 // drag into the blank space below the last line) to the nearest
@@ -706,8 +701,6 @@ impl App {
                 {
                     return None;
                 }
-                // The composer is not wheel-scrollable: let wheel events over it
-                // fall through to the normal chat scroll handling.
                 point
                     .filter(|point| point.pane != crate::tui::CopySelectionPane::Input)
                     .map(|point| self.scroll_copy_selection_pane(point.pane, true))

@@ -41,7 +41,6 @@ pub(super) fn normalize_todo_input(mut input: Value) -> Value {
             continue;
         };
 
-        // Whole array sent as a stringified JSON blob.
         if let Value::String(raw) = entries {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -55,7 +54,6 @@ pub(super) fn normalize_todo_input(mut input: Value) -> Value {
 
         if let Value::Array(items) = entries {
             for item in items.iter_mut() {
-                // Individual item sent as a stringified JSON object.
                 if let Value::String(raw) = item
                     && let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(raw.trim())
                 {
@@ -76,8 +74,6 @@ pub(super) fn normalize_todo_input(mut input: Value) -> Value {
                     "alignment_score",
                     "user_intention_alignment",
                     "closed_feedback_loop",
-                    // Pre-rename aliases; some prompts and replayed transcripts
-                    // still carry the old keys.
                     "hill_climbability",
                     "end_to_end_ownership",
                     "delivery_state",

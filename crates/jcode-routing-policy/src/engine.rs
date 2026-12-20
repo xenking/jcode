@@ -556,7 +556,6 @@ pub fn decide(
             Some((OnLimit::Block, reasons)) => Decision::Block {
                 reason: reasons.join("; "),
             },
-            // A human chose this account; spending past its limit is a question, not a switch.
             Some((_, reasons)) => gate(&standings, Some(standing), reasons, request, intents),
         };
     }
@@ -973,7 +972,6 @@ fn stand<'p>(
                 .collect()
         })
         .unwrap_or_default();
-    // Balances with something left that have not lapsed.
     let balances: Vec<&Balance> = snapshot
         .balances
         .get(&account.id)
@@ -1065,7 +1063,6 @@ fn stand<'p>(
     } else {
         None
     };
-    // What remains of a balance with a stated reset is lost at that reset.
     let lost_room = [lost_room, balances.iter().filter_map(|b| b.resets_at).min()]
         .into_iter()
         .flatten()
@@ -1207,7 +1204,6 @@ fn stand<'p>(
                 .map(|(_, line)| format!("{line} (acknowledged)")),
         );
     }
-    // An acknowledged limit is spent on purpose, so it is not a wall. A budget `block` still is.
     let mut hard: Vec<String> = Vec::new();
     if !ready {
         hard.push(match state.map(|state| state.availability) {
@@ -1271,7 +1267,6 @@ fn stand<'p>(
     } else if account.kind.is_paid() {
         account.weight
     } else {
-        // Unreadable meters are neither free nor scarce.
         1.0
     };
 

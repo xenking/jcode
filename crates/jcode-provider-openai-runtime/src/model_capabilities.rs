@@ -36,7 +36,6 @@ pub(super) fn model_supports_additional_tools(model_id: &str) -> bool {
     };
     match minor.parse::<u32>() {
         Ok(minor) => major > 5 || (major == 5 && minor >= 4),
-        // Unknown minor versions keep the previous major-only capability rule.
         Err(_) => major > 5,
     }
 }

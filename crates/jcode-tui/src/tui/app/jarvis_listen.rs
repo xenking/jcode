@@ -47,7 +47,6 @@ fn envelope_trigger(text: &str) -> Option<String> {
     if text.len() > 128 * 1024 {
         return None;
     }
-    // Ordinary chat text is not an envelope and is displayed unchanged.
     let Ok(e) = serde_json::from_str::<Envelope>(text) else {
         return None;
     };
@@ -326,7 +325,6 @@ impl DeferredPlayback {
             )),
             _ => None,
         };
-        // No cue while the user is still talking: it plays on finalize.
         self.ding = self.partial.is_none();
     }
 
@@ -404,7 +402,6 @@ impl AlwaysListening {
             return;
         }
         if let Some(row) = self.captions.iter_mut().find(|r| r.id == id) {
-            // Streaming revision of the same utterance: grow in place.
             row.text = text;
             return;
         }
@@ -736,10 +733,8 @@ impl AlwaysListening {
             }
             speech_busy |= self.history.busy();
             recording.set_paused(paused || self.failed);
-            // Fn tap (companion): act on what was just heard.
             if self.status.as_ref().is_some_and(CaptureStatus::take_wake) {
                 if paused || self.failed {
-                    // Say why the tap did nothing instead of dropping it.
                     host.notice("Jarvis is paused; Fn tap ignored".into());
                 } else if recording.manual_trigger() {
                     host.notice("Jarvis: sending what it just heard".into());
@@ -786,7 +781,7 @@ impl AlwaysListening {
                         host.notice(format!("{error}. Microphone released for {}s. Repeat the request when listening resumes.", delay.as_secs()));
                         changed = true;
                     }
-                    ContinuousEvent::Rejected(_) => {} // Never save ambient speech in chat or logs.
+                    ContinuousEvent::Rejected(_) => {}
                     ContinuousEvent::Transcript { id, text }
                         if !paused && !self.failed && !speech_busy && !external_capture =>
                     {
@@ -997,7 +992,7 @@ impl AlwaysListening {
                 .filter(|(_, at)| at.elapsed() < Duration::from_secs(30))
             {
                 if let Some(player) = host.speech_player() {
-                    player.cancel(); // replace any synthesized but not yet authorized reply
+                    player.cancel();
                     self.playback.ding = false;
                     let trace = self.playback_trace();
                     trace.mark("enqueue", at.elapsed().as_millis());

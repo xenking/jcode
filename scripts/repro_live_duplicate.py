@@ -60,10 +60,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# debug socket helpers
-# ──────────────────────────────────────────────────────────────────────────────
-
 def _recv_debug_response(sock: socket.socket, timeout: float) -> dict:
     sock.settimeout(timeout)
     buf = b""
@@ -130,8 +126,6 @@ def wait_for_socket(path: Path, timeout_s: float = 20.0) -> None:
 # PTY-driven headed TUI client (this is the real live-render path)
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Terminal capability queries the TUI emits at startup; we answer them so the
-# client finishes initializing under a pseudo-terminal.
 _TERM_REPLIES = [
     (b"\x1b[6n", b"\x1b[1;1R"),
     (b"\x1b[c", b"\x1b[?62;c"),
@@ -242,14 +236,10 @@ def launch_client(binary: str, env: dict, session_id: str, name: str) -> LiveCli
     return client
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# session seeding
-# ──────────────────────────────────────────────────────────────────────────────
-
 @dataclass
 class SeededSession:
     session_id: str
-    markers: dict[str, int]   # marker -> expected occurrence count in truth
+    markers: dict[str, int]
 
 
 def now_iso() -> str:
@@ -287,7 +277,6 @@ def seed_session(home: Path, working_dir: str, turns: int = 3) -> SeededSession:
         return token
 
     messages: list[dict] = []
-    # opening user turn
     messages.append(make_stored_message("user", [
         {"type": "text", "text": f"{mark('USER_OPEN')} please run the repro tasks"}
     ]))
@@ -303,13 +292,11 @@ def seed_session(home: Path, working_dir: str, turns: int = 3) -> SeededSession:
             {"type": "tool_use", "id": tool_id, "name": "bash",
              "input": {"command": f"echo {t_in}", "intent": f"repro step {i}"}},
         ]))
-        # tool result comes back on the user turn
         messages.append(make_stored_message("user", [
             {"type": "tool_result", "tool_use_id": tool_id,
              "content": f"{t_out} step {i} ok"},
         ]))
 
-    # final assistant summary
     messages.append(make_stored_message("assistant", [
         {"type": "text", "text": f"{mark('ASSIST_FINAL')} all steps complete"}
     ]))
@@ -341,10 +328,6 @@ def seed_session(home: Path, working_dir: str, turns: int = 3) -> SeededSession:
     return SeededSession(session_id=session_id, markers=markers)
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# detection
-# ──────────────────────────────────────────────────────────────────────────────
-
 def count_markers_in_display(history_json: str, markers: dict[str, int]) -> dict[str, int]:
     """Count how many display_messages contain each marker."""
     counts = {m: 0 for m in markers}
@@ -369,7 +352,7 @@ class StageResult:
     stage: str
     client: str
     display_count: int
-    duplicates: dict[str, int]   # marker -> count, only where count > 1
+    duplicates: dict[str, int]
     error: str | None = None
 
 
@@ -384,10 +367,6 @@ def diff_stage(stage: str, client_name: str, history_json: str,
     dups = {m: c for m, c in counts.items() if c > markers[m]}
     return StageResult(stage, client_name, n, dups)
 
-
-# ──────────────────────────────────────────────────────────────────────────────
-# orchestration
-# ──────────────────────────────────────────────────────────────────────────────
 
 def settle(debug_sock: Path, session_id: str, client_name_hint: str,
            verbose: bool, attempts: int = 60) -> bool:
@@ -493,13 +472,11 @@ def main() -> int:
         print(f"  seeded : {seeded.session_id}  ({len(seeded.markers)} markers, "
               f"{args.turns} tool turns)")
 
-        # cross-check server truth (each marker should be present once)
         try:
             server_hist = dbg_output(debug_sock, "history",
                                      session_id=seeded.session_id, timeout=10.0)
         except Exception:
             server_hist = ""
-        # ── stage 1: fresh resume ───────────────────────────────────────────
         print("\n── stage 1: fresh-resume ─────────────────────────────────")
         c1 = launch_client(binary, env, seeded.session_id, "client-A")
         clients.append(c1)
@@ -512,14 +489,11 @@ def main() -> int:
             results.append(r)
             report_stage(r, args.verbose)
 
-        # ── stage 2: second concurrent attach ───────────────────────────────
         print("\n── stage 2: second-attach ────────────────────────────────")
         c2 = launch_client(binary, env, seeded.session_id, "client-B")
         clients.append(c2)
         settle(debug_sock, seeded.session_id, "client-B", args.verbose)
         time.sleep(1.0)
-        # both clients now attached to the same session; read whichever the
-        # server routes to (most-recent connection) plus re-read after a beat
         for label in ("after-B-attach", "after-B-attach-2"):
             try:
                 r = diff_stage(f"second-attach/{label}", "active",
@@ -531,7 +505,6 @@ def main() -> int:
                 print(f"  ⚠ read failed: {e}")
             time.sleep(0.8)
 
-        # ── stage 3: reload ─────────────────────────────────────────────────
         print("\n── stage 3: reload ───────────────────────────────────────")
         try:
             dbg_output(debug_sock, "client:reload", session_id=seeded.session_id,
@@ -547,7 +520,6 @@ def main() -> int:
             results.append(r)
             report_stage(r, args.verbose)
 
-        # ── stage 4: detach + reattach ──────────────────────────────────────
         print("\n── stage 4: detach-reattach ──────────────────────────────")
         c1.shutdown()
         c2.shutdown()
@@ -578,7 +550,6 @@ def main() -> int:
             else:
                 print("  🔴 detector MISSED a forced duplicate -> results untrustworthy")
 
-        # ── summary ─────────────────────────────────────────────────────────
         print("\n" + "─" * 60)
         if args.self_test and not self_test_ok:
             print("  ⛔ INSTRUMENT INVALID: positive control failed.")

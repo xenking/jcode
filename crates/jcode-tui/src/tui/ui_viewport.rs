@@ -118,8 +118,6 @@ fn resolve_tail_follow_scroll(max_scroll: usize, viewport_height: usize) -> usiz
         return max_scroll;
     }
     let jump = max_scroll - prev;
-    // Never let the live tail drift more than a viewport behind (e.g. a huge
-    // paste); cap the lag so the catch-up is at most one screen.
     let max_lag = viewport_height.max(TAIL_CATCHUP_MIN_JUMP);
     if jump <= TAIL_CATCHUP_MIN_JUMP {
         super::set_tail_catchup_active(false);
@@ -176,7 +174,6 @@ pub(super) fn draw_messages(
 
     let total_lines = prepared.total_wrapped_lines();
     let viewport_height = render_area.height as usize;
-    // The todo header sits beneath the sticky previous-prompt preview.
     let (pinned_todo_band, pinned_todo_more_line) =
         pinned_todo_band_lines(app, text_render_area.width, render_area.height);
     let pinned_todo_band_rows = pinned_todo_band.len() as u16;
@@ -211,7 +208,6 @@ pub(super) fn draw_messages(
         app.pending_resize_anchor()
             .and_then(|pos| jcode_tui_messages::resolve_content_pos(&pos, &prepared, max_scroll))
     } else {
-        // The anchor describes a reading position; following the tail is not one.
         None
     };
     let user_scroll = app.scroll_offset().min(max_scroll);
@@ -225,8 +221,6 @@ pub(super) fn draw_messages(
         super::set_tail_catchup_active(false);
         user_scroll.min(max_scroll)
     } else {
-        // A clear is an explicit viewport boundary, not a jump to animate
-        // through old history. Never show rows preceding it while tailing.
         if let Some(start) = clear_start {
             super::set_tail_catchup_active(false);
             max_scroll.max(start)
@@ -240,8 +234,6 @@ pub(super) fn draw_messages(
     super::set_last_total_wrapped_lines(total_lines);
     super::set_last_resolved_chat_scroll(scroll);
     super::set_last_chat_viewport_height(viewport_height);
-    // Retain the frame itself: it is the geometry (per-item row ranges), and
-    // handlers outside `draw` resolve anchors against it.
     super::set_last_chat_frame(prepared.clone());
 
     let prompt_preview_lines = if crate::config::config().display.prompt_preview && scroll > 0 {
@@ -273,8 +265,6 @@ pub(super) fn draw_messages(
             height: 1,
         }
     }));
-    // Total synthetic rows reserved at the top of the viewport (previous-prompt
-    // preview first, then the todo band, then transcript content).
     let top_band_lines = pinned_todo_lines + prompt_preview_lines;
 
     let content_area = Rect {
@@ -293,8 +283,6 @@ pub(super) fn draw_messages(
     } else {
         None
     };
-    // The expand badge applies in every diff mode: from Off/File it opens the
-    // hidden diff in full inline, so resolve the visible edit regardless.
     let active_inline_edit_context =
         active_file_diff_context(prepared.as_ref(), scroll, visible_height);
 
@@ -346,12 +334,6 @@ pub(super) fn draw_messages(
         right_widths: vec![0; top_band_lines as usize],
         left_widths: vec![0; top_band_lines as usize],
         centered: content_margins.centered,
-        // Bind row `r` of the margin to transcript line `scroll_top + r` so info
-        // widgets are residents of the transcript: they ride with the content they
-        // were placed next to, whether the user is scrolling or new lines are
-        // appending while pinned at the bottom. The top band (pinned todos +
-        // prompt preview) is synthetic (not part of the scrolled transcript), so
-        // offset by it to keep the content rows aligned.
         scroll_top: scroll.saturating_sub(top_band_lines as usize),
         content_churning: app.is_processing()
             || !app.streaming_text().is_empty()
@@ -390,8 +372,6 @@ pub(super) fn draw_messages(
                 region.width.min(content_area.width)
             };
             let leftover = content_area.width.saturating_sub(occupied);
-            // Non-centered mode draws the image flush left, leaving all the
-            // slack on the right; centered mode splits it across both sides.
             let free_right = if margins.centered {
                 leftover / 2
             } else {
@@ -409,7 +389,6 @@ pub(super) fn draw_messages(
                 if margins.centered
                     && let Some(width) = margins.left_widths.get_mut(row)
                 {
-                    // Centered images leave half the slack on each side.
                     *width = (*width).min(free_right);
                 }
             }
@@ -443,8 +422,6 @@ pub(super) fn draw_messages(
             content: target.content.clone(),
             badge_rect: None,
         });
-        // Prefer a line in the block with enough free width so the badge
-        // doesn't cut off content (full-width blockquote lines especially).
         let badge_line = pick_copy_badge_line(
             target.badge_line,
             target.start_line,
@@ -551,9 +528,6 @@ pub(super) fn draw_messages(
         }
     }
 
-    // Refresh live relative ages (`finished Xs ago`) on visible todo completion
-    // reports in place so cached transcript frames stay current without
-    // invalidating the body cache.
     {
         let mut earliest_age_due_ms: Option<u64> = None;
         if let Some(body) = prepared
@@ -610,7 +584,6 @@ pub(super) fn draw_messages(
         super::todo_completion_flash::record_visible_age_deadline(earliest_age_due_ms);
     }
 
-    // A todo completion report that just arrived pulses its text color briefly.
     if policy.enable_decorative_animations
         && let Some((msg_idx, t)) =
             super::todo_completion_flash::update(app.display_messages(), now_ms)
@@ -927,9 +900,6 @@ pub(super) fn draw_messages(
                 continue;
             }
 
-            // Inline raster images are prepared lazily and off-thread: only
-            // the ones actually on screen get decoded/scaled, and a cold image
-            // schedules background prep instead of stalling this frame.
             let fit_ready = if is_fit && image_end > scroll && abs_idx < visible_end {
                 super::inline_image_ui::ensure_drawable(hash, fit_cols, total_height)
             } else {
@@ -938,8 +908,6 @@ pub(super) fn draw_messages(
 
             if image_end > scroll && abs_idx < visible_end {
                 if is_fit && !fit_ready {
-                    // Background prep in flight; leave the blank placeholder
-                    // rows this frame. A repaint is nudged on completion.
                     continue;
                 }
                 let marker_visible = abs_idx >= scroll && abs_idx < visible_end;
@@ -1075,14 +1043,9 @@ pub(super) fn draw_messages(
                 if region.height == 0 {
                     continue;
                 }
-                // Only inline raster images use the prewarm pipeline; mermaid
-                // crops build their own state at draw time. In pinned mode the
-                // raster images still render in the flow, so always prefetch.
                 if region.render != jcode_tui_messages::ImageRegionRender::Fit {
                     continue;
                 }
-                // Skip the ones already on screen; the draw pass above warmed
-                // them via ensure_drawable.
                 let on_screen = region.end_line > scroll && region.abs_line_idx < visible_end;
                 if on_screen {
                     continue;

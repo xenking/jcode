@@ -112,8 +112,6 @@ impl UnixTransport {
                          or connect with ensure_runtime.",
                         path.display()
                     ),
-                    // Also seen briefly while the bridge restarts, so do not
-                    // claim the socket is stale.
                     std::io::ErrorKind::ConnectionRefused => format!(
                         "harness refused the connection at {}. It may be restarting or stopped.",
                         path.display()
@@ -491,7 +489,6 @@ impl JcodeClient {
 
     pub(crate) fn over_ssh(transport: SshTransport, options: SshConnectOptions) -> Result<Self> {
         let process = Arc::clone(&transport.process);
-        // Also interrupts a blocked hello write, not just the reply wait.
         let (deadline, watchdog) = process.startup_deadline(options.connect_timeout);
         let connect = ConnectOptions {
             socket_path: None,
@@ -677,8 +674,6 @@ impl JcodeClient {
 
     /// Send a raw request and wait for its reply frame.
     pub fn request(&self, request: ApiRequest) -> Result<ServerFrame> {
-        // A long session's history is tens of MB in one reply: on a phone connection that takes
-        // longer than an ordinary request is allowed to.
         let timeout = match request {
             ApiRequest::GetHistory { .. } => self
                 .inner
@@ -801,8 +796,6 @@ impl JcodeClient {
     /// `ErrorKind::Protocol` so callers can stop retrying corrupt history.
     /// An ordinary EOF remains reconnectable (`ErrorKind::Disconnected`).
     pub fn disconnect_reason(&self) -> Option<Error> {
-        // A poisoned lock still holds the recorded cause. Report it rather
-        // than degrading to a generic disconnect.
         match self.inner.disconnect_reason.lock() {
             Ok(reason) => reason.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
@@ -893,8 +886,6 @@ impl JcodeClient {
             discovery: Some(discovery),
         })
     }
-
-    // --- Curated surface -----------------------------------------------------
 
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
         match self
@@ -1187,9 +1178,6 @@ impl JcodeClient {
             let deadline = std::time::Instant::now() + timeout;
             while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
                 match stream.next_timeout(remaining) {
-                    // Returning on timeout rather than failing keeps a missing
-                    // ack from failing an otherwise healthy turn: the stream is
-                    // the source of truth.
                     None => break,
                     Some(ApiEvent::MessageAccepted { .. }) => break,
                     Some(_) => continue,

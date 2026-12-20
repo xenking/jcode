@@ -99,8 +99,6 @@ impl<'turn> WorkerBudget<'turn> {
             budget.native_requests = native
                 .as_ref()
                 .is_some_and(|native| native.requests.is_some());
-            // One meter governs runtime. A session from before the ledger
-            // joins it with the time it has already spent.
             if native.is_none()
                 && let Some(limit) = limits.runtime_secs
             {
@@ -231,7 +229,6 @@ impl<'turn> WorkerBudget<'turn> {
             .find(|(_, used, max)| *used >= at_finish(*max))
         {
             session.stop_spawn_budget(*reason)?;
-            // A zero limit granted no request, so there is no work to close.
             if *max == 0 {
                 bail!(*reason);
             }
@@ -353,7 +350,6 @@ mod tests {
             known_cost_usd_micros: 500,
             ..Default::default()
         };
-        // Runtime is the ledger's, so it has no slot here.
         assert_eq!(
             measurements(limits, usage),
             [

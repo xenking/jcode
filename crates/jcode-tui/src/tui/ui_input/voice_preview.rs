@@ -161,7 +161,6 @@ pub(super) fn voice_waveform_line(
             let hr = voice_level_height(visible[i + 1], peak);
             let glyph = braille_pair(Some(hl), hr);
             let h = hl.max(hr);
-            // Quiet bars recede, loud bars glow warm.
             let color = rgb(
                 (110.0 + 145.0 * h) as u8,
                 (150.0 - 40.0 * h) as u8,

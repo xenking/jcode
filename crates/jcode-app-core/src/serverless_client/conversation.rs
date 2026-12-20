@@ -123,8 +123,6 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
                 .iter()
                 .map(serde_json::to_value)
                 .collect::<Result<_, _>>()?,
-            // Native-agent relay calls use an empty string for "no override".
-            // Never accidentally erase the gateway's default system prompt.
             system: (!system.is_empty()).then(|| system.to_string()),
             current_message: Some(serde_json::to_value(current)?),
         },

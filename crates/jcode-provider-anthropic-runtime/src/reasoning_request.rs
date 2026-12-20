@@ -7,8 +7,6 @@ const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 pub(super) fn adaptive_thinking(model: &str) -> ApiThinking {
     ApiThinking::Adaptive {
-        // Opus 5.5 intermediate progress is thinking, not text. Request summaries
-        // explicitly rather than accepting its default empty thinking blocks.
         display: Some("summarized"),
         block_binding: anthropic_thinking_always_on(model).then_some(ApiThinkingBlockBinding {
             prefix_mismatch_behavior: "drop_block",
@@ -70,9 +68,6 @@ impl RetrySettings {
     }
 
     pub(super) fn reshape(&self, request: &mut ApiRequest, model: &str, is_oauth: bool) {
-        // Controls and the top-level effort they pin belong to the original
-        // model's cache. The fallback model starts its own cache at the
-        // caller's effort, and may not accept per-message effort at all.
         jcode_provider_anthropic::effort_controls::strip_effort_controls(&mut request.messages);
         request.effort_record = None;
         request.model = super::strip_1m_suffix(model).to_string();

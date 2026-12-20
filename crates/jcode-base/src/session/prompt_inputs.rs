@@ -23,7 +23,6 @@ pub struct PersistedPromptInputs {
     pub global_agents_md_chars: usize,
     #[serde(default)]
     pub skills: Vec<SkillInfo>,
-    // Absent in snapshots written before the full static prompt was frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_prompt: Option<StaticPromptSnapshot>,
 }

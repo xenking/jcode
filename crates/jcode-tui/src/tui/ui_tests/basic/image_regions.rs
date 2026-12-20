@@ -42,10 +42,6 @@ fn inline_image_id_for(png_b64: &str) -> u64 {
     mermaid::inline_image_id("image/png", png_b64)
 }
 
-// ---------------------------------------------------------------------------
-// compute_image_regions
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_compute_image_regions_mermaid_placeholder_owns_blank_run() {
     let hash = 0x00AB_CDEF_1234_5678u64;
@@ -72,7 +68,6 @@ fn test_compute_image_regions_mermaid_placeholder_owns_blank_run() {
 fn test_compute_image_regions_inline_image_uses_marker_geometry() {
     let hash = 0xFEED_FACE_0000_0001u64;
     let mut lines = vec![Line::from("above")];
-    // Marker + 3 blanks (rows = 4), plus an extra unrelated blank below it.
     lines.extend(mermaid::inline_image_placeholder_lines(hash, 4, 20));
     lines.push(Line::from(""));
     lines.push(Line::from("below"));
@@ -112,10 +107,6 @@ fn test_compute_image_regions_inline_image_clamps_to_available_blanks() {
     );
     assert_eq!(regions[0].end_line, 2);
 }
-
-// ---------------------------------------------------------------------------
-// (a) prefix-reuse incremental rebuild re-offsets regions
-// ---------------------------------------------------------------------------
 
 /// Pure append: a region in the reused prefix keeps its absolute lines, the
 /// appended message's region lands at the same lines a full rebuild computes.
@@ -250,10 +241,6 @@ fn test_prefix_reuse_mid_edit_reoffsets_region_below_boundary() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// (b) prepend (suffix reuse) shifts existing regions by the head offset
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_prepend_shifts_suffix_image_regions_and_matches_full_build() {
     let width = 76;
@@ -276,8 +263,6 @@ fn test_prepend_shifts_suffix_image_regions_and_matches_full_build() {
         inline_images_visible: true,
         ..Default::default()
     };
-    // Older compacted history revealed above the unchanged tail; the revealed
-    // head itself contains an image-bearing tool message.
     let prepended_state = TestState {
         display_messages: vec![
             DisplayMessage::system("─ older history loaded ─"),
@@ -299,8 +284,6 @@ fn test_prepend_shifts_suffix_image_regions_and_matches_full_build() {
 
     let s = super::prepare::matching_suffix_len(base.as_ref(), &prepended_state.display_messages);
     assert!(s >= 2, "tail must hash-match under the prepend (got {s})");
-    // Reuse the tool+assistant tail; re-render the head (marker, revealed tool,
-    // and the user prompt whose displayed number shifts under the prepend).
     let drop_msgs = 1usize;
     let head_count = prepended_state.display_messages.len() - (3 - drop_msgs);
     let cut_wrapped = base.message_boundaries[drop_msgs - 1].wrapped_len;
@@ -351,8 +334,6 @@ fn test_prefix_reuse_edit_recomputes_region_height_not_stale() {
             DisplayMessage::assistant("rendered"),
         ],
         messages_version: 1,
-        // Tool images now start collapsed. Exercise the expanded geometry
-        // path explicitly so this still detects stale cached image heights.
         image_expand_level: Some(crate::tui::ImageExpandLevel::Large),
         side_pane_images: vec![anchored_tool_image_with(
             "region-tool-grow",
@@ -363,8 +344,6 @@ fn test_prefix_reuse_edit_recomputes_region_height_not_stale() {
         inline_images_visible: true,
         ..Default::default()
     };
-    // The producing message is edited in place and its image is replaced by a
-    // much taller render (same anchor id, new payload => new geometry).
     let edited_state = TestState {
         display_messages: vec![
             DisplayMessage::user("show the diagram"),

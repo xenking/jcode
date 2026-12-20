@@ -9,8 +9,6 @@ use tract_hir::infer::Factoid as _;
 use tract_hir::prelude::*;
 
 pub const MODEL_NAME: &str = "all-MiniLM-L6-v2";
-// tract 0.23 renamed the runnable plan alias and dropped its third (model)
-// type parameter. `into_runnable` now hands back an `Arc<RunnableModel<..>>`.
 type RunnableEmbeddingModel = std::sync::Arc<RunnableModel<TypedFact, Box<dyn TypedOp>>>;
 
 #[derive(Debug)]
@@ -137,7 +135,6 @@ impl Embedder {
             .model_for_path(&model_path)
             .context("Failed to load ONNX model")?;
 
-        // Determine each input's role (by name) and dtype (declared, else i64).
         let input_outlets = raw
             .input_outlets()
             .context("Failed to read model input outlets")?
@@ -188,7 +185,6 @@ impl Embedder {
             attention_mask[i] = 1;
         }
 
-        // Build each input tensor by role, cast to the model's declared dtype.
         let make = |data: &[i64], dt: DatumType| -> Result<Tensor> {
             let t: Tensor =
                 tract_ndarray::Array2::from_shape_vec((1, MAX_SEQ_LENGTH), data.to_vec())?.into();
@@ -546,7 +542,6 @@ mod tests {
         };
         let e = Embedder::load_from_dir(&dir).expect("load model");
 
-        // Captured on tract 0.21.10, first 8 of 384 dimensions.
         let expected: [f32; 8] = [
             0.040730, 0.103227, 0.065710, 0.032524, -0.012075, 0.005709, 0.029490, -0.038528,
         ];

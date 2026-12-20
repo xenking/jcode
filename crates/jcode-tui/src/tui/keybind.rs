@@ -132,8 +132,6 @@ pub fn load_workspace_navigation_keys() -> WorkspaceNavigationKeys {
 pub fn load_scroll_keys() -> ScrollKeys {
     let cfg = config();
 
-    // Default to Ctrl+Shift+K/J for incremental scroll; Ctrl+K/J (un-shifted)
-    // move by prompt. Alt+U/D for page scroll.
     let default_up = KeyBinding {
         code: KeyCode::Char('k'),
         modifiers: KeyModifiers::CONTROL | KeyModifiers::SHIFT,

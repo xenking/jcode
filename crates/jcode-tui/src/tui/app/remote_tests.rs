@@ -42,7 +42,6 @@ impl Provider for MockProvider {
 
 fn create_test_app() -> crate::tui::app::App {
     ensure_test_jcode_home_if_unset();
-    // Reset the process-wide ambient cache to isolate redraw assertions.
     crate::tui::app::helpers::clear_ambient_info_cache_for_tests();
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let rt = tokio::runtime::Runtime::new().expect("runtime");
@@ -100,8 +99,6 @@ fn rex_status_tracks_question_resume_success_and_acknowledgement() {
     );
     assert_eq!(app.rex_agent_state(), AgentState::Working);
 
-    // This turn was cancelled before a final response. Its Done acknowledgement
-    // can arrive after Interrupted, but must not turn Idle into Done.
     handle_server_event(&mut app, ServerEvent::Interrupted, &mut remote);
     handle_server_event(&mut app, ServerEvent::Done { id: 42 }, &mut remote);
     assert_eq!(app.rex_agent_state(), AgentState::Idle);
@@ -366,7 +363,6 @@ fn submit_prepared_remote_input_defers_until_history_loads() {
         .expect("prompt should be held until history loads");
     assert_eq!(held.raw_input, "hi");
 
-    // Once history loads, the post-connect dispatcher fires the held prompt.
     remote.mark_history_loaded();
     rt.block_on(process_remote_followups(&mut app, &mut remote));
 
@@ -500,8 +496,6 @@ fn process_remote_followups_auto_submits_staged_startup_prompt() {
     app.cursor_pos = app.input.len();
     app.submit_input_on_startup = true;
 
-    // The gate predicate is the actual fix site: a staged startup prompt counts
-    // as pending work even though no message was queued via `queued_messages`.
     assert!(
         !app.has_queued_followups(),
         "a staged startup prompt is not a queued follow-up"
@@ -661,7 +655,6 @@ fn hidden_reload_continuation_stays_busy_after_initial_history() {
         app.status,
         crate::tui::ProcessingStatus::Streaming
     ));
-    // Drain the paced buffer so Done exercises the terminal state immediately.
     let ops = app.stream_buffer.flush();
     app.apply_stream_ops(ops);
     handle_server_event(&mut app, ServerEvent::Done { id: request_id }, &mut remote);
@@ -835,7 +828,6 @@ fn startup_send_state_is_not_preserved_for_real_session_switch() {
 
 #[test]
 fn has_pending_startup_submission_requires_input_and_flag() {
-    // Guards the predicate that gates post-connect startup dispatch.
     let mut app = create_test_app();
     assert!(!app.has_pending_startup_submission());
 
@@ -894,7 +886,6 @@ fn process_remote_followups_reloads_server_even_before_history_loads() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    // Intentionally do NOT mark history loaded, mirroring the deferred path.
     assert!(!remote.has_loaded_history());
 
     app.pending_server_reload = true;
@@ -943,7 +934,6 @@ fn process_remote_followups_pauses_auto_reload_after_repeated_attempts() {
     let mut app = create_test_app();
     app.auto_server_reload = true;
 
-    // Simulate the server repeatedly reporting an update on every history event.
     let mut paused = false;
     for _ in 0..10 {
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
@@ -1104,12 +1094,10 @@ fn remote_history_watchdog_rerequests_history_when_stuck() {
         let (reader, _writer) = peer.into_split();
         let mut reader = tokio::io::BufReader::new(reader);
 
-        // First tick simply starts tracking the wait; no re-request yet.
         super::handle_tick(&mut app, &mut remote).await;
         assert!(app.remote_history_wait_started.is_some());
         assert_eq!(app.remote_history_recovery_attempts, 0);
 
-        // Simulate the connection having been stuck past the recovery delay.
         app.remote_history_wait_started = Instant::now().checked_sub(Duration::from_secs(60));
 
         let redraw = super::handle_tick(&mut app, &mut remote).await;
@@ -1153,8 +1141,6 @@ fn remote_history_watchdog_does_not_rerequest_while_frame_is_arriving() {
         let (reader, mut writer) = peer.into_split();
         let mut reader = tokio::io::BufReader::new(reader);
 
-        // Deliberately omit the newline so next_event retains this partial
-        // History-sized frame when its future is cancelled by the tick.
         writer
             .write_all(b"{\"type\":\"history\",\"messages\":[")
             .await
@@ -1230,7 +1216,6 @@ fn remote_history_watchdog_advises_restart_after_giving_up() {
         "hint should advise /restart: {}",
         messages.last().unwrap().content
     );
-    // last_attempt cleared so the hint is not repeated every tick.
     assert!(app.remote_history_recovery_last_attempt.is_none());
 
     // A subsequent tick must not add another hint.
@@ -1298,8 +1283,6 @@ fn forward_pending_reasoning_effort_sends_effort_request_to_server() {
         "picker-staged effort should suppress the duplicate Reasoning effort transcript line"
     );
 
-    // The companion ReasoningEffortChanged event should update state without
-    // emitting a second transcript message after ModelChanged.
     rt.block_on(async {
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         super::server_events::handle_server_event(
@@ -1319,8 +1302,6 @@ fn forward_pending_reasoning_effort_sends_effort_request_to_server() {
             "picker-staged ReasoningEffortChanged should not duplicate the model switch message"
         );
 
-        // A subsequent standalone ReasoningEffortChanged (e.g. from `/effort`)
-        // must still announce the change in the transcript.
         super::server_events::handle_server_event(
             &mut app,
             crate::protocol::ServerEvent::ReasoningEffortChanged {

@@ -188,8 +188,6 @@ fn loaded_conversation_survives_metadata_only_refresh_and_group_change() {
     );
     assert!(render(&mut picker).contains("Faithful assistant response"));
 
-    // Reproduce the screenshot: the preview finishes before the full list scan,
-    // whose summaries intentionally contain no messages_preview.
     picker.reseed_grouped(
         vec![ServerGroup {
             name: "live-server".into(),
@@ -315,7 +313,6 @@ fn resume_time_modes_pick_expected_timestamp() {
         now - Duration::days(3)
     );
 
-    // Long run after opening: message and activity follow the newest message.
     session.last_message_time = now - Duration::minutes(1);
     assert_eq!(
         at(&session, ResumeTimeMode::Message),

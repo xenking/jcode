@@ -5,7 +5,6 @@ fn daemon_poke_preserves_explicit_local_overnight_campaign() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
-        // Explicit campaigns remain independent of ordinary todo auto-poke.
         app.auto_poke_default_on = false;
         app.auto_poke_incomplete_todos = false;
         assert!(super::super::commands::handle_session_command(

@@ -127,7 +127,6 @@ async fn poll_tokens(
             .send()
             .await;
         match sent {
-            // The URL carries the verifier: never let it into an error.
             Err(error) => {
                 transport_errors += 1;
                 if transport_errors >= POLL_MAX_TRANSPORT_ERRORS {

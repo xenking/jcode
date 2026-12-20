@@ -192,7 +192,6 @@ fn history_row_ids_survive_turns_restart_and_a_compaction_that_moves_rows() {
         Some(stored_row_id(&session, 0, 0).as_str())
     );
 
-    // Another turn appends rows without changing earlier ids.
     session.add_message(Role::User, vec![text("turn three")]);
     session.add_message(Role::Assistant, vec![text("answer three")]);
     let after_turn = harness_history(&session);
@@ -206,15 +205,12 @@ fn history_row_ids_survive_turns_restart_and_a_compaction_that_moves_rows() {
         );
     }
 
-    // Restart: the persisted record reloads and renders the same ids.
     let persisted = serde_json::to_vec(&session).unwrap();
     let resumed: Session = serde_json::from_slice(&persisted).unwrap();
     let after_restart = harness_history(&resumed);
     assert_eq!(rows_by_id(&after_restart), after_turn_rows);
     assert_eq!(after_restart.len(), after_turn.len());
 
-    // Compaction prepends the notice and appends the divider, moving every
-    // stored row; their ids and content stay the same.
     session.record_compaction_event(
         &CompactionEvent {
             trigger: "manual".into(),
@@ -267,7 +263,6 @@ fn history_row_ids_survive_turns_restart_and_a_compaction_that_moves_rows() {
         0
     );
 
-    // A restart after compaction keeps the shifted rows and their ids.
     let persisted = serde_json::to_vec(&session).unwrap();
     let resumed_after_compaction: Session = serde_json::from_slice(&persisted).unwrap();
     let after_restart_compaction = harness_history(&resumed_after_compaction);

@@ -31,7 +31,6 @@ fn export_sharing_cpu_allocator_probe() {
                 data: "a".repeat(2 * 1024 * 1024),
             }],
         );
-        // Warm the regexes and allocator paths before measuring retained bytes.
         drop(session.redacted_for_export());
         let baseline = live();
         let started = std::time::Instant::now();
@@ -67,7 +66,6 @@ fn export_sharing_cpu_allocator_probe() {
     }
 }
 
-// The pre-optimization eager pass, retained independently as an output oracle.
 fn legacy_redact(blocks: &mut [ContentBlock]) {
     for block in blocks {
         match block {

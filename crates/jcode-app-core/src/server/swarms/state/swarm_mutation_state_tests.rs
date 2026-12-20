@@ -176,7 +176,6 @@ async fn control_driven_begin_re_dispatches_despite_persisted_final_state() {
         other => panic!("expected assign response, got {other:?}"),
     }
 
-    // Identical retry within the final-state TTL: must start a fresh attempt.
     let (retry_tx, _retry_rx) = tokio::sync::mpsc::unbounded_channel();
     let retry_state = begin_or_join_in_flight(&runtime, &key, "assign_task", "coord", 2, &retry_tx)
         .await

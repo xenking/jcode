@@ -37,8 +37,6 @@ fn test_reload_soft_interrupt_recovery_preserves_order_across_verdict_groups() {
         app.handle_server_event(
             ServerEvent::SoftInterruptsCancelled {
                 id: cancel_id,
-                // Deliberately reversed within the group, with the first send
-                // in the other group because its receipt was lost on reload.
                 cancelled: vec![soft_interrupt_client_id(43), soft_interrupt_client_id(42)],
                 not_queued: vec![soft_interrupt_client_id(41)],
             },
@@ -243,8 +241,6 @@ fn test_save_input_for_reload_persists_inflight_queued_continuation() {
         let mut app = create_test_app();
         let session_id = format!("test-391-inflight-{}", std::process::id());
 
-        // Simulate the reload racing the dispatch: one message still queued, one
-        // already dequeued into the in-flight pending slot.
         app.queued_messages.push("still queued".to_string());
         app.rate_limit_pending_message = Some(PendingRemoteMessage {
             jarvis_voice: false,
@@ -327,9 +323,6 @@ fn test_reload_preserves_completed_confidence_spike_challenge() {
         )
         .expect("save passing goal");
 
-        // Pin the default so the clean-cycle finish disarms rather than
-        // re-arming; this test is about the spike-challenge flag, not the
-        // default-on re-arm behavior.
         reloaded_app.auto_poke_default_on = false;
         assert!(reloaded_app.schedule_auto_poke_followup_if_needed());
         assert!(!reloaded_app.auto_poke_incomplete_todos);
@@ -349,8 +342,6 @@ fn test_completion_gate_nudges_stop_after_budget_exhausted() {
         let mut app = create_test_app();
         app.auto_poke_incomplete_todos = true;
 
-        // A completed todo with confidence below the gate threshold keeps the
-        // completion gate failing on every check.
         crate::todo::save_todos(
             app.session.id(),
             &[crate::todo::TodoItem {
@@ -384,9 +375,6 @@ fn test_completion_gate_nudges_stop_after_budget_exhausted() {
         )
         .expect("save passing ownership assessment");
 
-        // Each scheduled nudge consumes budget. Simulate the dispatch loop by
-        // clearing the queued state between iterations (as if the turn ran and
-        // the model made no todo progress).
         for attempt in 0..App::TODO_COMPLETION_GATE_MAX_ATTEMPTS {
             assert!(
                 app.schedule_auto_poke_followup_if_needed(),
@@ -609,7 +597,6 @@ fn ownership_gate_rechecks_actual_gap_changes_and_respects_budget() {
         let mut previous_message = None;
         for attempt in 0..=App::TODO_COMPLETION_GATE_MAX_ATTEMPTS {
             let mut goals = crate::todo::load_goals(app.session.id()).unwrap();
-            // Alternate a delivery gap with an iteration gap, not just wording.
             let delivery_gap = attempt % 2 == 0;
             goals[0].delivery_state = Some(if delivery_gap {
                 crate::todo::DeliveryState::PartiallyDelivered
@@ -727,7 +714,6 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
 #[test]
 fn documented_iteration_stops_do_not_retire_partially_delivered_goals() {
     with_temp_jcode_home(|| {
-        // Delivery follow-through is required even without quality reviews.
         write_test_config("[features]\ntodo_gate_digest = false\n");
         for maturity in [
             crate::todo::IterationMaturity::ConstraintsExhausted,
@@ -758,8 +744,6 @@ fn documented_iteration_stops_do_not_retire_partially_delivered_goals() {
                     .contains("Checking end-to-end ownership before finishing")
             }));
             assert_eq!(app.todo_completion_gate_attempts, 1);
-            // An unchanged delivery gap gets one actionable nudge, not a loop
-            // or a final-response handoff that falsely implies completion.
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(app.queued_messages.is_empty());
             assert!(!app.pending_queued_dispatch);
@@ -860,7 +844,6 @@ fn test_save_input_for_reload_removes_stale_file_when_state_is_empty() {
         let mut app = create_test_app();
         let session_id = format!("test-391-stale-{}", std::process::id());
 
-        // First reload snapshot holds a queued message.
         app.queued_messages.push("old queued".to_string());
         app.save_input_for_reload(&session_id);
 
@@ -883,7 +866,7 @@ fn test_save_input_for_reload_removes_stale_file_when_state_is_empty() {
         // remove it so a long-stale queue cannot resurrect on a later restore.
         #[cfg(unix)]
         {
-            let stale_age_secs = 400; // > 300s staleness cutoff
+            let stale_age_secs = 400;
             let target = std::time::SystemTime::now() - Duration::from_secs(stale_age_secs);
             let since_epoch = target
                 .duration_since(std::time::SystemTime::UNIX_EPOCH)
@@ -957,7 +940,6 @@ fn test_repeated_guardrail_refusals_stop_auto_poke_loop() {
                 remote,
             );
             app.handle_server_event(crate::protocol::ServerEvent::Done { id }, remote);
-            // Simulate the queued poke actually dispatching before the next turn.
             app.queued_messages.clear();
             app.hidden_queued_system_messages.clear();
             app.pending_queued_dispatch = false;
@@ -988,7 +970,6 @@ fn test_repeated_guardrail_refusals_stop_auto_poke_loop() {
             "the user should be told why auto-poke stopped"
         );
 
-        // A successful turn resets the streak once auto-poke is re-armed.
         commands::activate_auto_poke(&mut app);
         assert_eq!(app.consecutive_guardrail_stops, 0);
         app.is_processing = true;
@@ -1048,7 +1029,6 @@ fn test_gate_digest_is_disabled_at_turn_end() {
         )
         .expect("save passing goal");
 
-        // A point that was flagged during the turn and never resolved.
         crate::todo::append_gate_observations(
             app.session.id(),
             &[crate::todo::GateObservation {
@@ -1077,14 +1057,12 @@ fn test_gate_digest_is_disabled_at_turn_end() {
                 .content
                 .contains("double-check this turn's weak points")
         }));
-        // Discarded without delivering a review.
         assert!(
             crate::todo::load_gate_observations(app.session.id())
                 .expect("reload")
                 .is_empty()
         );
 
-        // Simulate the final-response turn completing. No extra turn is queued.
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
         assert!(!app.schedule_auto_poke_followup_if_needed());
@@ -1151,13 +1129,6 @@ fn test_gate_digest_explicit_opt_in_runs_once_before_completion() {
     });
 }
 
-// Regression: auto-poke is on by default (`features.auto_poke`), but the
-// scheduler used to disarm it permanently the first time a turn ended with no
-// todo list at all, and again whenever a cycle completed. In practice that
-// meant the default-on feature switched itself off within the first few turns
-// of every session and never poked again, which is exactly what the logs
-// showed (`AUTO_POKE_DECISION action=disarm reason=no_todos` on nearly every
-// session, followed by no pokes for the rest of the day).
 include!("auto_poke_cycles.rs");
 
 #[test]

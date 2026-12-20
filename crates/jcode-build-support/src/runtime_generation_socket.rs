@@ -22,7 +22,6 @@ pub(super) fn probe_stream_identity(
     #[cfg(not(unix))]
     let peer: Option<u32> = None;
     stream.write_all(b"{\"type\":\"ping\",\"id\":1}\n")?;
-    // Identity frames are tiny. Bound hostile/corrupt peers and ignored events.
     let mut reader = BufReader::new(stream).take(64 * 1024);
     for _ in 0..8 {
         let mut line = String::new();

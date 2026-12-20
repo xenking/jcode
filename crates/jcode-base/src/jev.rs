@@ -698,7 +698,6 @@ async fn read_quota_exceeded(
             .and_then(Value::as_str)
             .map(|value| value.chars().take(300).collect::<String>())
     };
-    // The gateway supplies the link; accept any secure link it sends.
     let upgrade_url = text("upgrade_url").filter(|url| url.starts_with("https://"));
     Some(crate::subscription_notice::QuotaExceeded {
         feature: text("purpose").unwrap_or_else(|| "decision".into()),
@@ -1131,7 +1130,6 @@ mod tests {
                 .0,
             JevProvider::Jcode
         );
-        // Typesafe direct wins over resellers of the same model.
         assert_eq!(
             resolve_with("auto", |env, _| (env != "JCODE_API_KEY")
                 .then(|| "k".into()))
@@ -1139,7 +1137,6 @@ mod tests {
             .0,
             JevProvider::TypeSafe
         );
-        // Deliberate BYOK remains available even when a Jcode login is present.
         assert_eq!(
             resolve_with("openrouter", |_, _| Some("all-present".into()))
                 .unwrap()

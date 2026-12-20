@@ -32,14 +32,11 @@ impl RecentSessionMetadata {
             .as_deref()
             .and_then(non_empty)
             .or_else(|| {
-                // Bookmarks labelled before labels doubled as titles.
                 self.saved
                     .then(|| self.save_label.as_deref().and_then(non_empty))
                     .flatten()
             })
             .or_else(|| self.generated_title.as_deref().and_then(non_empty))
-            // Todo groups are lane labels ("session-titles"), not conversation
-            // titles. Only sessions with no generated title fall back to them.
             .or_else(|| self.todo_title.as_deref().and_then(non_empty))
     }
 }

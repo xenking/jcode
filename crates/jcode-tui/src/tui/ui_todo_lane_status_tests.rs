@@ -16,7 +16,6 @@ fn roster_groups_working_agents_before_finished_ones() {
     let done = header.find("· ✓").unwrap();
     let sheep = header.find('🐑').unwrap();
     assert!(fox < done && done < sheep, "{header}");
-    // Nobody working: just the done group.
     let all_done = vec![
         agent("fox", "completed", None, None),
         agent("sheep", "completed", None, None),
@@ -32,14 +31,13 @@ fn roster_groups_working_agents_before_finished_ones() {
 #[test]
 fn failed_lane_blocks_its_phase_and_offers_retry() {
     let mut todos = grid_todos();
-    todos[5].status = "in_progress".into(); // docs lane still open
+    todos[5].status = "in_progress".into();
     todos[5].assigned_to = Some("session_crab_1700000000".into());
     let agents = vec![agent("crab", "failed", Some("build failed"), Some(5))];
     let rows = render(&todos, &agents, 120);
     assert!(rows[0].contains("⏸ phase 1 blocked"), "{rows:?}");
     let docs = rows.iter().find(|r| r.contains("docs")).unwrap();
     assert!(docs.contains("✗ build failed · swarm retry"), "{rows:?}");
-    // No failure: no blocked marker.
     let rows = render(&grid_todos(), &[], 120);
     assert!(!rows[0].contains("blocked"), "{rows:?}");
 }
@@ -66,7 +64,6 @@ fn live_worker_dot_spins_and_quiet_worker_turns_amber() {
         "finished lane does not spin: {rows:?}"
     );
 
-    // The placeholder is swapped for a spinner frame on draw.
     crate::tui::markdown::set_center_code_blocks(false);
     let payload = serde_json::json!({
         "todos": live_lane_todos(), "plan": {}, "goals": [], "agents": agents
@@ -80,7 +77,6 @@ fn live_worker_dot_spins_and_quiet_worker_turns_amber() {
         .collect();
     assert!(!text.contains(LIVE_DOT_SENTINEL), "sentinel replaced");
 
-    // Quiet for over two minutes: amber age instead of a plain one.
     let quiet = vec![agent("fox", "running", Some("justrust test"), Some(200))];
     let rows = render(&live_lane_todos(), &quiet, 120);
     assert!(

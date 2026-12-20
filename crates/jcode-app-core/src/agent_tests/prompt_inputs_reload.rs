@@ -102,7 +102,6 @@ async fn restored_session_keeps_the_system_prompt_it_was_sending() {
     assert!(before.contains("Original project rule."), "{before}");
     assert!(before.contains("\n- original-skill: "), "{before}");
 
-    // The rollout edits AGENTS.md and installs a skill, then the daemon execs.
     std::fs::write(
         project.join("AGENTS.md"),
         "Original project rule.\nA rule added by the rollout.\n",
@@ -121,15 +120,12 @@ async fn restored_session_keeps_the_system_prompt_it_was_sending() {
         "the restored session must resend the exact system prompt"
     );
 
-    // The new skill is still usable: it is announced in the transcript, which
-    // keeps the cached system prefix intact.
     assert!(restored.session.iter_messages().any(|message| {
         message.content.iter().any(|block| {
             matches!(block, ContentBlock::Text { text, .. } if text.contains("/rollout-skill "))
         })
     }));
 
-    // A brand-new session in the same directory reads the current files.
     let mut fresh = Agent::new_with_initial_working_dir(provider, registry, project.to_str());
     fresh.run_once_capture("new session").await.unwrap();
     let fresh_prompt = capture.0.lock().unwrap().last().cloned().unwrap();

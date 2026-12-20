@@ -120,7 +120,6 @@ pub(super) async fn snapshot(
         jcode_sys::monotonic_clock()?,
         SystemTime::now().duration_since(UNIX_EPOCH)?,
     );
-    // Neither /proc nor the session index should block a daemon runtime thread.
     let mut watches = std::mem::take(tracker);
     let (sessions, updated) = tokio::task::spawn_blocking(move || -> Result<_> {
         let clients = client_focus::registered_clients()?;
@@ -182,7 +181,6 @@ fn title_matches(window: &Window, session: &str, title: Option<&str>) -> bool {
         "jcode {}",
         process_title::terminal_session_label(&name, None)
     );
-    // The connection indicator replaces the session icon during a live turn.
     [id::session_icon(&name), "🔌", "🌐"].iter().any(|icon| {
         let base = process_title::terminal_window_title(icon, title, Some(&fallback), false);
         let Some(rest) = actual.strip_prefix(&base) else {

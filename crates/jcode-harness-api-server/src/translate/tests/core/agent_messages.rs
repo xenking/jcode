@@ -59,8 +59,6 @@ fn recipient_swarm_dms_require_the_daemon_capability() {
 
 #[test]
 fn an_agent_message_is_answered_while_the_sender_runs_a_turn() {
-    // A seat's agent runs `rig send` from its own turn, so its DM's terminal
-    // arrives while that turn is scoped. Dropping it hangs the caller.
     let mut state = agent_state();
     state.legacy_event_to_api(&json!({
         "type":"turn_state", "session_id":state.session_id,

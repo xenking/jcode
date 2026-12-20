@@ -69,7 +69,6 @@ pub(super) fn render(msg: &DisplayMessage) -> Vec<Line<'static>> {
         Span::styled(status, style),
     ])];
     let Some(record) = record else {
-        // No answer to show: keep the tool's own text so the reason stays visible.
         lines.extend(
             msg.content
                 .lines()

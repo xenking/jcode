@@ -159,7 +159,6 @@ fn claude_spend_credits(spend: &Value) -> Option<CreditsReport> {
             CreditsState::Unknown
         },
         unit: CreditUnit::Usd,
-        // A stated balance (prepaid credits) beats one derived from a cap.
         balance: stated_balance
             .or_else(|| used.zip(limit).map(|(used, limit)| (limit - used).max(0.0))),
         used,
@@ -252,7 +251,6 @@ pub(super) fn cursor_credits(json: &Value) -> Option<CreditsReport> {
     let limit = cents(plan.and_then(|p| p.get("limit")));
     let bonus = cents(plan.and_then(|p| p.get("bonusSpend"))).filter(|bonus| *bonus > 0.0);
     let on_demand = spend.and_then(|spend| {
-        // A personal cap when there is one, else the team pool.
         let (used, limit) = if spend.get("individualLimit").is_some() {
             (
                 cents(spend.get("individualUsed")),
@@ -469,8 +467,6 @@ mod tests {
             "48031.65 credits left \u{b7} 1968.35 of 50000 credits used"
         );
 
-        // A cap with no spend stated falls back to the prepaid balance instead
-        // of inventing a remaining figure.
         let json = serde_json::json!({
             "credits": {"has_credits": true, "balance": "450.25"},
             "spend_control": {

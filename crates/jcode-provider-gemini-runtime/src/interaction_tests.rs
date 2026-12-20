@@ -48,7 +48,6 @@ async fn capture(response: InteractionResponse) -> Vec<Result<StreamEvent>> {
 
 fn assert_spend(priced: u64, unpriced: u64) {
     let spend = spend_snapshot("gemini").unwrap();
-    // 4 fresh input, 8 cached input, and 4 output tokens = 52,000 USD nanos.
     assert!(
         (spend.all_time_usd - priced as f64 * 0.000052).abs() < 1e-12,
         "{spend:?}"

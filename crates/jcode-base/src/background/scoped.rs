@@ -84,7 +84,6 @@ mod tests {
             .await;
         let waiter = manager.wait(&info.task_id, Duration::from_secs(5), true);
         tokio::pin!(waiter);
-        // First poll subscribes before the initial async status read.
         tokio::select! {
             biased;
             _ = &mut waiter => panic!("wait returned before progress"),

@@ -103,7 +103,6 @@ fn scrollbar_thumb_overlay_draws_in_front_of_widget_border() {
     terminal
         .draw(|frame| {
             scrollbar.render(frame);
-            // Info widget box whose right border lands in the scrollbar column.
             frame.render_widget(
                 Block::default().borders(Borders::ALL),
                 Rect::new(4, 0, 6, 8),
@@ -112,13 +111,10 @@ fn scrollbar_thumb_overlay_draws_in_front_of_widget_border() {
         })
         .expect("draw");
     let buf = terminal.backend().buffer();
-    // Thumb: 10 rows * 10 / 40 = 3 rows at the top.
     assert_eq!(buf[(9, 0)].symbol(), "┤");
     assert_eq!(buf[(9, 1)].symbol(), "│");
     assert_eq!(buf[(9, 2)].symbol(), "╵");
-    // Track rows below the thumb keep the widget border visible.
     assert_eq!(buf[(9, 3)].symbol(), "│");
     assert_eq!(buf[(9, 7)].symbol(), "┘");
-    // Outside the thumb and widget, the track remains invisible.
     assert_eq!(buf[(9, 8)].symbol(), " ");
 }

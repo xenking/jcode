@@ -8,7 +8,6 @@ pub(super) async fn read_request_line(
     pending: &mut Vec<u8>,
     line: &mut String,
 ) -> std::io::Result<bool> {
-    // read_until leaves partial bytes in pending if another select! branch wins.
     reader.read_until(b'\n', pending).await?;
     if pending.is_empty() {
         return Ok(false);
@@ -116,7 +115,6 @@ impl ClientConnection {
             initialization_activity,
             active_terminal_env,
         } = handshake;
-        // Per-client state
         let client_is_processing = false;
         let (processing_done_tx, processing_done_rx) =
             mpsc::unbounded_channel::<ProcessingCompletion>();
@@ -133,15 +131,10 @@ impl ClientConnection {
         let recent_history_messages = None;
         let desktop = crate::tool::interactive::DesktopCapabilities::default();
         let supports_server_failover = false;
-        // Client selfdev status is determined by Subscribe request, not server's env
         let client_selfdev = false;
 
         let client_start = std::time::Instant::now();
 
-        // A target-aware Subscribe for an existing session restores that
-        // session's own model onto this placeholder. Choosing a fresh pool route
-        // for it is wasted work, and in a reload storm the forks serialize on that
-        // choice (seconds when an account's quota state changes mid-storm).
         let resumes_persisted_session = match &initial_request {
             Request::Subscribe {
                 target_session_id: Some(target),
@@ -165,7 +158,6 @@ impl ClientConnection {
         let last_available_models_snapshot = PublishedCatalog::default();
         let model_catalog_retry = ModelCatalogRetry::default();
 
-        // Create a new session for this client
         let t0 = std::time::Instant::now();
         let mut new_agent =
             crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async {
@@ -304,9 +296,6 @@ impl ClientConnection {
                 encode_event_into(&event, &mut event_buffer);
                 let mut w = writer_clone.lock().await;
                 if let Err(error) = w.write_all(&event_buffer).await {
-                    // A broken pipe here is routine (client reload/disconnect mid
-                    // broadcast), so it is debug; keep the line short either way: a
-                    // full Debug dump of e.g. a SwarmStatus event floods the log.
                     let event_desc = crate::logging::truncate_for_log(&format!("{:?}", event), 200);
                     let message = format!(
                         "event_forwarder write failed for connection {} while sending {}: {}",
@@ -327,8 +316,6 @@ impl ClientConnection {
         // Sending it via the channel causes race conditions where it can arrive after
         // other events (like History) that are written directly to the socket.
 
-        // Set up client debug command channel
-        // This client becomes the "active" debug client that receives client: commands
         let (debug_cmd_tx, debug_cmd_rx) = mpsc::unbounded_channel::<(u64, String)>();
         let client_debug_id = id::new_id("client");
         {
@@ -349,7 +336,6 @@ impl ClientConnection {
         // (e.g. when Copilot finishes async init after the initial History was sent)
         let bus_rx = Bus::global().subscribe();
 
-        // Set up stdin request forwarding: tools send StdinInputRequest, we forward to TUI
         let (stdin_req_tx, mut stdin_req_rx) =
             tokio::sync::mpsc::unbounded_channel::<crate::tool::StdinInputRequest>();
         {
@@ -388,7 +374,6 @@ impl ClientConnection {
                                     "client_lifecycle: AskUserRequest",
                                 );
                             }
-                            // Dropping the sender fails the waiting tool call.
                             Err(_) => {
                                 stdin_responses.lock().await.remove(&request_id);
                             }
@@ -420,7 +405,6 @@ impl ClientConnection {
         let mut idle_precompact_tick = tokio::time::interval(IDLE_PRECOMPACT_TICK);
         idle_precompact_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         idle_precompact_tick.reset();
-        // Session and payload of the last todo snapshot sent on this connection.
         let last_pushed_todos: Option<(String, String)> = None;
         let provisional_session = true;
         Ok(Self {
@@ -562,8 +546,6 @@ impl ClientConnection {
             event_handle.abort();
             drop(self.reader);
             drop(self.writer);
-            // Input prompts belong to this transport and cannot safely be replayed
-            // to a new client. Close response channels instead of waiting forever.
             self.stdin_forwarder.abort();
             if let Err(error) = self.stdin_forwarder.await
                 && !error.is_cancelled()

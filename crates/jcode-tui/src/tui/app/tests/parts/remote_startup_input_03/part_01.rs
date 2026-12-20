@@ -65,10 +65,8 @@ fn test_skill_invocation_not_queued() {
 
     app.submit_input();
 
-    // Should show error for unknown skill, not start processing
     assert!(!app.pending_turn);
     assert!(!app.is_processing);
-    // Should have an error message about unknown skill
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(app.display_messages()[0].role, "error");
 }
@@ -78,7 +76,6 @@ fn test_multiple_queued_messages() {
     let mut app = create_test_app();
     app.is_processing = true;
 
-    // Queue first message
     for c in "first".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -86,7 +83,6 @@ fn test_multiple_queued_messages() {
     app.handle_key(KeyCode::Enter, KeyModifiers::CONTROL)
         .unwrap();
 
-    // Queue second message
     for c in "second".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -94,7 +90,6 @@ fn test_multiple_queued_messages() {
     app.handle_key(KeyCode::Enter, KeyModifiers::CONTROL)
         .unwrap();
 
-    // Queue third message
     for c in "third".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -113,7 +108,6 @@ fn test_multiple_queued_messages() {
 fn test_queue_message_combines_on_send() {
     let mut app = create_test_app();
 
-    // Queue two messages directly
     app.queued_messages.push("message one".to_string());
     app.queued_messages.push("message two".to_string());
 
@@ -128,9 +122,8 @@ fn test_queue_message_combines_on_send() {
 fn test_interleave_message_separate_from_queue() {
     let mut app = create_test_app();
     app.is_processing = true;
-    app.queue_mode = false; // Default mode: Enter=interleave, Ctrl+Enter=queue
+    app.queue_mode = false;
 
-    // Type and submit via Enter (should interleave, not queue)
     for c in "urgent".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -138,11 +131,9 @@ fn test_interleave_message_separate_from_queue() {
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
 
-    // Should be in interleave_message, not queued
     assert_eq!(app.interleave_message.as_deref(), Some("urgent"));
     assert_eq!(app.queued_count(), 0);
 
-    // Now queue one
     for c in "later".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -150,7 +141,6 @@ fn test_interleave_message_separate_from_queue() {
     app.handle_key(KeyCode::Enter, KeyModifiers::CONTROL)
         .unwrap();
 
-    // Interleave unchanged, one message queued
     assert_eq!(app.interleave_message.as_deref(), Some("urgent"));
     assert_eq!(app.queued_count(), 1);
     assert_eq!(app.queued_messages()[0], "later");
@@ -162,10 +152,9 @@ fn test_handle_paste_single_line() {
 
     app.handle_paste("hello world".to_string());
 
-    // Small paste (< 5 lines) is inlined directly
     assert_eq!(app.input(), "hello world");
     assert_eq!(app.cursor_pos(), 11);
-    assert!(app.pasted_contents.is_empty()); // No placeholder storage needed
+    assert!(app.pasted_contents.is_empty());
 }
 
 #[test]
@@ -317,7 +306,6 @@ fn test_handle_paste_multi_line() {
 
     app.handle_paste("line 1\nline 2\nline 3".to_string());
 
-    // Small paste (< 5 lines) is inlined directly
     assert_eq!(app.input(), "line 1\nline 2\nline 3");
     assert!(app.pasted_contents.is_empty());
 }
@@ -328,7 +316,6 @@ fn test_handle_paste_large() {
 
     app.handle_paste("a\nb\nc\nd\ne".to_string());
 
-    // Large paste (5+ lines) uses placeholder
     assert_eq!(app.input(), "[pasted 5 lines]");
     assert_eq!(app.pasted_contents.len(), 1);
 }
@@ -416,27 +403,22 @@ fn test_paste_again_does_not_expand_an_edited_placeholder() {
 fn test_paste_expansion_on_submit() {
     let mut app = create_test_app();
 
-    // Type prefix, paste large content, type suffix
     app.handle_key(KeyCode::Char('A'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char(':'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char(' '), KeyModifiers::empty())
         .unwrap();
-    // Paste 5 lines to trigger placeholder
     app.handle_paste("1\n2\n3\n4\n5".to_string());
     app.handle_key(KeyCode::Char(' '), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('B'), KeyModifiers::empty())
         .unwrap();
 
-    // Input shows placeholder
     assert_eq!(app.input(), "A: [pasted 5 lines] B");
 
-    // Submit expands placeholder
     app.submit_input();
 
-    // Sent transcript renders the actual pasted content, while the composer above stayed compact.
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(app.display_messages()[0].content, "A: 1\n2\n3\n4\n5 B");
 
@@ -455,7 +437,6 @@ fn test_paste_expansion_on_submit() {
         _ => panic!("Expected Text content block"),
     }
 
-    // Pasted contents should be cleared
     assert!(app.pasted_contents.is_empty());
 }
 
@@ -463,18 +444,15 @@ fn test_paste_expansion_on_submit() {
 fn test_multiple_pastes() {
     let mut app = create_test_app();
 
-    // Small pastes are inlined
     app.handle_paste("first".to_string());
     app.handle_key(KeyCode::Char(' '), KeyModifiers::empty())
         .unwrap();
     app.handle_paste("second\nline".to_string());
 
-    // Both small pastes inlined directly
     assert_eq!(app.input(), "first second\nline");
     assert!(app.pasted_contents.is_empty());
 
     app.submit_input();
-    // Display and model both get the same content (no expansion needed)
     assert_eq!(app.display_messages()[0].content, "first second\nline");
     let provider_messages = app.materialized_provider_messages();
     let user_message = provider_messages
@@ -497,7 +475,6 @@ fn test_restore_session_adds_reload_message() {
     let _home = TempJcodeHome::new();
     let mut app = create_test_app();
 
-    // Create and save a session with a fake provider_session_id
     let mut session = Session::create(None, None);
     session.add_message(
         Role::User,
@@ -513,11 +490,8 @@ fn test_restore_session_adds_reload_message() {
     let session_id = session.id().to_owned();
     session.save().unwrap();
 
-    // Restore the session
     app.restore_session(&session_id);
 
-    // Only the original message is in the transcript; the reload notice is a
-    // transient status line, never a synthetic conversation row.
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(app.display_messages()[0].role, "user");
     assert_eq!(app.display_messages()[0].content, "test message");
@@ -537,7 +511,6 @@ fn test_restore_session_adds_reload_message() {
     // Provider session ID should be cleared (Claude sessions don't persist across restarts)
     assert!(app.provider_session_id.is_none());
 
-    // Clean up
     let _ = std::fs::remove_file(crate::session::session_path(&session_id).unwrap());
 }
 
@@ -679,7 +652,6 @@ fn test_reload_requests_exit_when_newer_binary() {
     assert!(app.reload_requested.is_some());
     assert!(app.should_quit);
 
-    // Ensure the "no newer binary" path is exercised too.
     app.reload_requested = None;
     app.should_quit = false;
     app.client_binary_mtime = Some(SystemTime::now() + Duration::from_secs(3600));
@@ -939,7 +911,6 @@ fn test_startup_update_diverged_offers_merge_without_failure_card() {
         "unexpected continue footer: {}",
         message.content
     );
-    // It should explain the divergence and offer the merge-agent hotkey.
     assert!(
         message.content.contains("diverged"),
         "missing divergence explanation: {}",
@@ -992,8 +963,6 @@ fn test_startup_update_error_replaces_checking_card() {
         .last()
         .expect("expected update display message");
     assert_eq!(message.title.as_deref(), Some("Update"));
-    // The failure card and notice are one short line each; the verbose error
-    // stays in the log.
     assert_eq!(message.content, "Status: failed (offline)");
     assert!(
         !message.content.contains('\n'),

@@ -265,10 +265,6 @@ pub(super) async fn handle_comm_message(
     if let Some(swarm_id) = swarm_id {
         let friendly_name = friendly_name_for_session(&from_session, swarm_members).await;
 
-        // Cross-swarm DMs: resolve `to_swarm` (label or id). When it names a
-        // different swarm, the DM targets `to_session` inside that swarm, or
-        // its coordinator when no session is given. Channels and broadcasts
-        // never cross swarm boundaries.
         let cross_swarm_id = match to_swarm.as_deref().map(str::trim) {
             Some(target) if !target.is_empty() => {
                 let live_swarm_ids: HashSet<String> = {
@@ -592,8 +588,6 @@ pub(super) async fn handle_comm_message(
             };
             let channel_members = index.members(&swarm_id, channel_name);
             if channel_members.is_empty() {
-                // No subscribers: fall back to the subtree scope rather than
-                // blasting the whole swarm.
                 subtree_broadcast_targets.clone()
             } else {
                 channel_members

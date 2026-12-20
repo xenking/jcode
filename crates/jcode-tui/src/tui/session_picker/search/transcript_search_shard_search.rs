@@ -11,9 +11,6 @@ fn search_shard(
     cancel: &AtomicBool,
     sender: mpsc::Sender<(String, SearchRank)>,
 ) {
-    // Finish the in-memory fuzzy pass before opening any large
-    // transcripts. Neither DP matching nor disk scans belong
-    // on the keystroke/render thread.
     let mut scores = WordScores::default();
     let mut fuzzy_candidates = Vec::new();
     // Metadata matches whose words may have come from a user
@@ -91,8 +88,6 @@ fn search_shard(
             transcripts.push((candidate, fuzzy_missing, rank));
         }
     }
-    // Fuzzy scoring adds evidence unavailable to the cheap
-    // pass. Use it to schedule disk reads, too.
     transcripts.sort_by_key(|(_, _, rank)| std::cmp::Reverse(*rank));
     let mut cold_transcripts = Vec::new();
     let mut warm_fuzzy = Vec::new();
@@ -173,9 +168,6 @@ fn search_shard(
             None => cold_transcripts.push((candidate, missing, rank)),
         }
     }
-    // Disk reads are slow. Read recent sessions first: they are the ones
-    // people usually look for, and their rows should not wait behind a week
-    // of older transcripts that merely fuzzy-match the metadata.
     cold_transcripts.sort_by_key(|(candidate, _, _)| std::cmp::Reverse(candidate.recency));
     let mut fuzzy_transcripts = Vec::new();
     for (candidate, fuzzy_missing, rank) in cold_transcripts {
@@ -196,10 +188,6 @@ fn search_shard(
                 ..rank
             };
             if short && rank.opening_prompt == 0 {
-                // Every word came from the user's own prompts: check for the
-                // retyped phrase now, while the file is warm, instead of
-                // after every other scan. Otherwise the intended session sits
-                // below weaker matches until the whole search finishes.
                 match &phrase {
                     Some(phrase) if user_typed(&evidence.sources) => {
                         found =
@@ -265,8 +253,6 @@ fn search_shard(
             }
         }
     }
-    // A follow-up prompt the user retyped outranks scattered
-    // word hits, the same as a retyped opening prompt.
     if let Some(phrase) = &phrase {
         for (id, paths, priority) in phrase_jobs {
             if cancel.load(Ordering::Relaxed) {

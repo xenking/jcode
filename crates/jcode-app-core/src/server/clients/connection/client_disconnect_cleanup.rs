@@ -68,8 +68,6 @@ enum DisconnectDisposition {
 }
 
 fn disconnect_disposition(disconnected_while_processing: bool) -> DisconnectDisposition {
-    // Losing the UI is only a session crash when it interrupts unfinished work.
-    // In particular, force-quitting Desktop after Done is an ordinary close.
     if !disconnected_while_processing {
         return DisconnectDisposition::Closed;
     }
@@ -85,8 +83,6 @@ fn disconnected_while_processing(
     client_is_processing: bool,
     processing_task: Option<&tokio::task::JoinHandle<()>>,
 ) -> bool {
-    // Socket EOF is prioritized over processing_done_rx. A finished task is
-    // authoritative even if the client's cached processing flag is still set.
     processing_task
         .map(|handle| !handle.is_finished())
         .unwrap_or(client_is_processing)
@@ -318,8 +314,6 @@ pub(super) async fn cleanup_client_connection(
         }
     }
 
-    // Release stale live ownership before slower cleanup so a reconnecting TUI can
-    // reclaim the same session without tripping duplicate-attach guards.
     tokio::task::yield_now().await;
 
     // Resume claims use this same lock before accessing the sessions map.
@@ -370,11 +364,6 @@ pub(super) async fn cleanup_client_connection(
 
             match lock_result {
                 Ok(mut agent) => {
-                    // Concurrency telemetry delivery blocks (bounded at
-                    // ~800ms) and is pure reporting. Finishing it inline held
-                    // the server-wide connections lock for ~250ms on every
-                    // disconnect, stalling the next client's attach. Detach
-                    // the guard and finish it on a blocking worker instead.
                     agent.finish_concurrency_tracking_in_background();
                     match disposition {
                         DisconnectDisposition::Closed => {
@@ -485,8 +474,6 @@ pub(super) async fn cleanup_client_connection(
         crate::session_effort::forget_session_effort(client_session_id);
 
         if let Some(ref swarm_id) = swarm_id {
-            // Remember how this member ended so awaits resolve to a real
-            // status instead of "unknown". Reloads come back, so skip them.
             let departed_status = match disposition {
                 DisconnectDisposition::Closed => Some("stopped"),
                 DisconnectDisposition::Crashed => Some("failed"),

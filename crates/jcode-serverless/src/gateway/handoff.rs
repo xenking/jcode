@@ -42,8 +42,6 @@ impl Pending {
         if let Some(expected) = self.request_sha256 {
             return Ok(expected == <[u8; 32]>::from(Sha256::digest(body)));
         }
-        // Pre-digest gateways could ignore these client opt-ins. Never enable
-        // them retroactively, or relax route, worker, history or input checks.
         let mut submitted: TurnRequest = serde_json::from_slice(body)?;
         if let (Some(saved), Some(incoming)) = (&self.request.context, &mut submitted.context) {
             incoming.feedback_enabled &= saved.feedback_enabled;
@@ -127,7 +125,6 @@ impl Lease {
             }
             crate::isolation::Handoff::Resume => {}
         }
-        // Consume under the exclusive lease before admitting any new side effects.
         let consume = || self.store.remove_scoped(&self.path);
         if pending.reserved_routes {
             self.routes
@@ -194,7 +191,6 @@ pub fn requested() -> bool {
     CURRENT.try_with(Boundary::can_yield).unwrap_or(false)
 }
 pub fn take_resume() -> Option<Value> {
-    // Ordinary turns run without a handoff task-local scope.
     CURRENT.try_with(|b| b.resumed.take()).unwrap_or(None)
 }
 pub fn yield_state(state: Value) -> bool {

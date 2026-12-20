@@ -376,8 +376,6 @@ fn a_placement_against_an_old_offer_revision_is_refused_by_w() {
         &request("openai-compatible:gpt-5.5"),
     )
     .unwrap();
-    // Login removed: W now serves a table without the second route, so the
-    // revision the placement names is gone.
     let after = fake_table(&[("gpt-5.5", &["low"])], &["read"]);
     assert_ne!(before.revision(), after.revision());
     let refusal = confirm_placement(&after, &placement).unwrap_err();

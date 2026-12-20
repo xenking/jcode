@@ -125,7 +125,6 @@ def main():
                     SCENARIOS[scenario](fixture)
                 else:
                     directory.mkdir()
-                    # Do not pass caller session/account/transport state to a test.
                     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                            "HOME": str(directory), "LANG": "C.UTF-8", "JCODE_BIN": binary,
                            "JCODE_SCRATCH_DIR": str(directory), "TMPDIR": str(directory),

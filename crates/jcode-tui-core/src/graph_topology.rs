@@ -68,9 +68,6 @@ pub fn build_graph_topology(
     let mut edges = Vec::new();
     let mut id_to_idx: HashMap<String, usize> = HashMap::new();
 
-    // Collect all memory nodes from both graphs.
-    // Sort keys for deterministic iteration order (HashMap order is random,
-    // which causes the graph layout to jitter on every frame redraw).
     let graphs: Vec<&MemoryGraph> = [project, global].into_iter().flatten().collect();
 
     for graph in &graphs {

@@ -123,15 +123,11 @@ fn model_families_get_only_their_effective_tool_workflow() {
 /// Verify skill prompts don't accidentally introduce "Claude Code" identity
 #[test]
 fn test_skill_prompt_integration() {
-    // Test that a skill prompt is properly appended and doesn't break anything
     let skill_prompt = "You are helping with a debugging task.";
     let prompt = build_system_prompt(Some(skill_prompt), &[]);
 
-    // The prompt should contain our default system prompt
-    // Identity line reworded in 24838926e ("docs: refine base agent guidance").
     assert!(prompt.contains("You are Jcode,"));
 
-    // The prompt should contain the skill prompt
     assert!(prompt.contains(skill_prompt));
 
     // The base prompt parts (excluding user-provided instruction files) should NOT contain
@@ -338,8 +334,6 @@ fn captured_agents_md_keeps_split_prompt_stable_after_file_write() {
             .contains("instructions written during the session")
     );
 
-    // A new session/workspace boundary captures a fresh snapshot rather than
-    // pinning the old instructions forever.
     let fresh_snapshot = load_agents_md_files_from_dirs(project_dir.path(), None);
     let (next_session, _) = build_system_prompt_split_with_agents_md(
         None,
@@ -568,16 +562,13 @@ fn test_swarm_prompt_prefers_project_then_global_then_default() {
 
     let project_dir = tempfile::TempDir::new().unwrap();
 
-    // No override files: built-in default.
     let prompt = load_swarm_prompt(Some(project_dir.path()));
     assert_eq!(prompt, DEFAULT_SWARM_PROMPT.trim());
 
-    // Global override wins over the default.
     std::fs::write(temp.path().join("swarm-prompt.md"), "global swarm routing").unwrap();
     let prompt = load_swarm_prompt(Some(project_dir.path()));
     assert_eq!(prompt, "global swarm routing");
 
-    // Project override wins over global.
     std::fs::create_dir_all(project_dir.path().join(".jcode")).unwrap();
     std::fs::write(
         project_dir.path().join(".jcode/swarm-prompt.md"),
@@ -587,7 +578,6 @@ fn test_swarm_prompt_prefers_project_then_global_then_default() {
     let prompt = load_swarm_prompt(Some(project_dir.path()));
     assert_eq!(prompt, "project swarm routing");
 
-    // A blank project file falls through to global instead of going empty.
     std::fs::write(project_dir.path().join(".jcode/swarm-prompt.md"), "   \n").unwrap();
     let prompt = load_swarm_prompt(Some(project_dir.path()));
     assert_eq!(prompt, "global swarm routing");
@@ -749,7 +739,6 @@ fn swarm_reminder_is_appended_to_user_message_only_in_swarm_mode() {
 
     let with = with_swarm_user_message_reminder("fix it  ", Some("swarm"));
     assert_eq!(with, format!("fix it\n\n{SWARM_USER_MESSAGE_REMINDER}"));
-    // Idempotent.
     assert_eq!(with_swarm_user_message_reminder(&with, Some("swarm")), with);
     assert_eq!(
         SWARM_USER_MESSAGE_REMINDER,
@@ -796,7 +785,6 @@ fn project_system_prompt_file_replaces_default_base_prompt() {
     assert!(prompt.contains("You are a custom agent."));
     assert!(!prompt.contains("Jcode is open source"));
 
-    // Empty override falls back to the built-in default.
     std::fs::write(jcode_dir.join("system-prompt.md"), "   \n").unwrap();
     assert_eq!(load_base_system_prompt(Some(&dir)), DEFAULT_SYSTEM_PROMPT);
 
@@ -907,7 +895,6 @@ fn desktop_prompt_detects_symlinked_nested_working_directory() {
     assert!(split.static_part.contains(DESKTOP_SELFDEV_MODE_PROMPT));
 }
 
-// Restore JCODE_HOME even when a regression assertion panics.
 fn with_prompt_guidance_home(test: impl FnOnce(&Path)) {
     let _guard = crate::storage::lock_test_env();
     struct RestoreHome(Option<std::ffi::OsString>);

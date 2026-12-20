@@ -28,10 +28,6 @@ fn dispatch_permission_notification(action: &str, description: &str, request_id:
     }
 }
 
-// ---------------------------------------------------------------------------
-// Action classification
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionTier {
@@ -83,10 +79,6 @@ pub struct Decision {
     pub message: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Action log / transcript
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionLog {
     pub action_type: String,
@@ -125,10 +117,6 @@ pub struct AmbientTranscript {
     pub conversation: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Tier-1 (auto-allowed) action names
-// ---------------------------------------------------------------------------
-
 const AUTO_ALLOWED: &[&str] = &[
     "read",
     "glob",
@@ -142,10 +130,6 @@ const AUTO_ALLOWED: &[&str] = &[
     "session_search",
     "codesearch",
 ];
-
-// ---------------------------------------------------------------------------
-// SafetySystem
-// ---------------------------------------------------------------------------
 
 pub struct SafetySystem {
     queue: Mutex<Vec<PermissionRequest>>,
@@ -213,8 +197,6 @@ impl SafetySystem {
                 }
             }
             *q = retained;
-            // The ambient runner calls this on every client disconnect. Only a
-            // queue that actually lost a request needs a durable rewrite.
             if !expired.is_empty() {
                 let _ = persist_queue(&q);
             }
@@ -251,7 +233,6 @@ impl SafetySystem {
         via: &str,
         message: Option<String>,
     ) -> Result<()> {
-        // Remove from queue
         if let Ok(mut q) = self.queue.lock() {
             q.retain(|r| r.id != request_id);
             let _ = persist_queue(&q);
@@ -351,10 +332,6 @@ impl Default for SafetySystem {
         Self::new()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Persistence helpers
-// ---------------------------------------------------------------------------
 
 fn queue_path() -> Result<std::path::PathBuf> {
     Ok(storage::jcode_dir()?.join("safety").join("queue.json"))
@@ -480,7 +457,6 @@ fn stale_request_reason(request: &PermissionRequest) -> Option<String> {
         Err(_) => return Some(format!("owner session '{}' was not found", session_id)),
     };
 
-    // Refresh crash status based on PID if needed.
     if session.detect_crash() {
         let _ = session.save();
     }
@@ -512,18 +488,10 @@ fn request_session_id(request: &PermissionRequest) -> Option<String> {
         })
 }
 
-// ---------------------------------------------------------------------------
-// ID generation helper
-// ---------------------------------------------------------------------------
-
 /// Generate a unique permission request id: `req_{timestamp}_{random}`
 pub fn new_request_id() -> String {
     crate::id::new_id("req")
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

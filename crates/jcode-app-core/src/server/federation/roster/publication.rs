@@ -188,9 +188,6 @@ async fn sample_hosts(roster: &Roster, handles: &ServerHandles, refresh: bool) {
         let session = binding.executor.as_str();
         if status.as_deref() == Some("stopped") {
             if !crate::turn_cancel_registry::has_active_turn(session) {
-                // This daemon executes the seat, and its own member state is
-                // stopped with no turn active, so local completion is
-                // executor proof rather than an observer's guess.
                 if let Err(error) = roster.record_local_completion(&[session.to_owned()]) {
                     crate::logging::warn(&format!("federation roster local stop proof: {error:#}"));
                 }
@@ -248,7 +245,6 @@ async fn publish(roster: &Roster, handles: &ServerHandles, previous: &mut Public
     }
     previous.retain(|session, _| receivers.contains_key(session));
     for (session, clients) in receivers {
-        // Clear the roster on a removed binding.
         let next = std::mem::take(rows.entry(session.clone()).or_default());
         if previous
             .get(&session)

@@ -189,7 +189,6 @@ fn wrap_preserves_styling_and_width() {
     ]);
     let wrapped = wrap_line(&line, 8, &ColumnWidth);
     assert!(wrapped.len() > 1);
-    // Every produced line is within the width budget.
     for l in &wrapped {
         assert!(
             ColumnWidth.measure(&l.plain_text()) <= 8,
@@ -197,7 +196,6 @@ fn wrap_preserves_styling_and_width() {
             l.plain_text()
         );
     }
-    // The bold word retains its styling across the wrap (it may be split).
     let has_bold = wrapped
         .iter()
         .flat_map(|l| l.spans.iter())

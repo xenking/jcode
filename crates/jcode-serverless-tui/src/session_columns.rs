@@ -111,7 +111,6 @@ const ORDER: [usize; 21] = [
 
 impl Columns {
     fn new(width: usize) -> Self {
-        // Keep versions, plan, and prompt on one row at normal terminal sizes.
         let (status, email, versions, plan, dir) = match width {
             148.. => (16, 25, 16, 10, 10),
             110.. => (10, 25, 15, 10, 0),
@@ -144,10 +143,7 @@ impl Columns {
         ];
         let gaps = fixed.iter().filter(|&&w| w > 0).count() + 1;
         let free = width.saturating_sub(fixed.iter().sum::<usize>() + gaps);
-        // Make room for an error preview without crowding out accounting on small terminals.
-        // Main-branch and auto-update flags sit next to the client version.
         let (main, auto) = if width >= 148 { (4, 4) } else { (0, 0) };
-        // Runtime, build, and flag columns borrow from the error preview, not the prompt.
         let borrowed = [runtime, build, main, auto, resources]
             .iter()
             .map(|&w| w + usize::from(w > 0))
@@ -423,7 +419,6 @@ fn client_flag(client_version: Option<&str>, flag: &str) -> &'static str {
     };
     let parts: Vec<&str> = meta.split('.').collect();
     if flag == "main" && parts.contains(&"dirty") {
-        // Uncommitted changes: not an unmodified main build.
         return "no";
     }
     let negative = FLAGS
@@ -506,8 +501,6 @@ fn freshness(raw: Option<&str>, baseline: Option<&str>) -> ratatui::style::Color
     if !stable.pre.is_empty() {
         return MUTED;
     }
-    // Green when at or ahead of the latest release at the time, then yellow,
-    // orange, red as the client falls further behind.
     if version.cmp_precedence(&stable) != std::cmp::Ordering::Less {
         return GOOD;
     }
@@ -873,7 +866,6 @@ pub(super) fn render_session_rows(
     } else {
         None
     };
-    // Selecting a row reveals a full-width preview, also available on narrow screens.
     let detail = (focused && matches!(page, SessionPage::Activity) && height >= 2)
         .then(|| {
             target
@@ -894,8 +886,6 @@ pub(super) fn render_session_rows(
         animated |= columns.0[0] != 0 && row.animated();
         let (tenant, session) = (row.tenant.as_str(), row.session.as_str());
         let (label, color) = row.status(snap, now, width);
-        // Gateway-proven onboarding session (tenant had never completed a turn).
-        // Marked on the email so the status column keeps its full width.
         let email = if row.background && columns.0[0] == 0 {
             format!("BG {}", snap.email(tenant))
         } else if row.onboarding {
@@ -1005,7 +995,6 @@ pub(super) fn render_session_rows(
                 &env_label,
                 hardware.as_deref().unwrap_or("-"),
                 error_cell.as_deref().unwrap_or("-"),
-                // Gateway sessions run here even when EXEC ENV points to a local worker.
                 "serverless",
                 &build_label(client.filter(|_| columns.0[16] > 0)),
                 client_flag(client.filter(|_| columns.0[17] > 0), "main"),

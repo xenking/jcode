@@ -30,7 +30,6 @@ async fn a_held_agent_lock_without_a_running_turn_applies_the_switch_now() {
     let (provider, agent, tx, mut rx) = test_agent("session_attach_set_model").await;
     after_first_prompt(&agent).await;
 
-    // Attach and history building hold the agent briefly; no turn runs.
     let holder = Arc::clone(&agent);
     let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {

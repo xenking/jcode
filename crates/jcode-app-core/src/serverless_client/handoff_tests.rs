@@ -142,7 +142,6 @@ async fn next_request(listener: &TcpListener) -> (BufReader<TcpStream>, String) 
         if headers.starts_with("POST ") || headers.starts_with("GET /health ") {
             return (socket, headers);
         }
-        // Progress polling races the response headers and may be abandoned.
         assert!(headers.is_empty() || headers.contains("/progress "));
     }
 }

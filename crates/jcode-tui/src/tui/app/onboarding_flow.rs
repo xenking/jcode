@@ -163,7 +163,7 @@ impl ImportReview {
 
     /// The candidate the cursor is currently on, if any. Returns `None` while
     /// the "Continue" pill is focused.
-    #[allow(dead_code)] // Accessor kept for the import-review UI; not wired to a caller yet.
+    #[allow(dead_code)]
     pub(crate) fn current(&self) -> Option<&crate::external_auth::ExternalAuthReviewCandidate> {
         if self.continue_focused {
             return None;
@@ -172,7 +172,7 @@ impl ImportReview {
     }
 
     /// 1-based position of the cursor row (for "1 of 3" display).
-    #[allow(dead_code)] // Accessor kept for the import-review UI; not wired to a caller yet.
+    #[allow(dead_code)]
     pub(crate) fn position(&self) -> usize {
         self.cursor + 1
     }
@@ -190,11 +190,9 @@ impl ImportReview {
             return;
         }
         if self.continue_focused {
-            // From Continue, step up onto the last row.
             self.continue_focused = false;
             self.cursor = self.candidates.len() - 1;
         } else if self.cursor == 0 {
-            // Above the first row sits the Continue pill.
             self.continue_focused = true;
         } else {
             self.cursor -= 1;
@@ -208,11 +206,9 @@ impl ImportReview {
             return;
         }
         if self.continue_focused {
-            // From Continue, step down onto the first row.
             self.continue_focused = false;
             self.cursor = 0;
         } else if self.cursor + 1 >= self.candidates.len() {
-            // Below the last row sits the Continue pill.
             self.continue_focused = true;
         } else {
             self.cursor += 1;
@@ -243,7 +239,7 @@ impl ImportReview {
 
     /// Whether the row under the cursor is currently checked. False while the
     /// "Continue" pill is focused.
-    #[allow(dead_code)] // Accessor kept for the import-review UI; not wired to a caller yet.
+    #[allow(dead_code)]
     pub(crate) fn current_checked(&self) -> bool {
         if self.continue_focused {
             return false;
@@ -307,7 +303,6 @@ impl ImportReview {
                 _ => return ReviewKey::Ignored,
             }
         } else if !self.choosing {
-            // Arrows/Tab move; Enter/Space commits the focused one.
             match code {
                 KeyCode::Left
                 | KeyCode::Up
@@ -319,12 +314,8 @@ impl ImportReview {
                 | KeyCode::Tab
                 | KeyCode::Char('j')
                 | KeyCode::Char('l') => self.summary_step(true),
-                // c is a direct shortcut into choose mode.
                 KeyCode::Char('c') | KeyCode::Char('C') => self.enter_choose_mode(),
-                // t jumps straight to the telemetry page.
                 KeyCode::Char('t') | KeyCode::Char('T') => self.open_telemetry(),
-                // y = "yes, import everything" regardless of pill focus, so
-                // the timeout is never a forced wait.
                 KeyCode::Char('y') | KeyCode::Char('Y') => return ReviewKey::Commit,
                 KeyCode::Enter | KeyCode::Char(' ') => match self.summary_pill {
                     SummaryPill::Continue => return ReviewKey::Commit,
@@ -338,19 +329,13 @@ impl ImportReview {
             match code {
                 KeyCode::Up | KeyCode::Char('k') => self.cursor_up(),
                 KeyCode::Down | KeyCode::Char('j') => self.cursor_down(),
-                // Left = Yes (import), Right = No (skip), for the highlighted row.
                 KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.set_current(true)
                 }
                 KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('n') | KeyCode::Char('N') => {
                     self.set_current(false)
                 }
-                // Space toggles the highlighted row between Yes and No.
                 KeyCode::Char(' ') => self.toggle_current(),
-                // Enter on a login row selects/deselects that row, so
-                // "picking an option" never commits the whole import out
-                // from under the user. Only Enter on the Continue pill
-                // (or `c`) commits.
                 KeyCode::Enter if !self.continue_focused => self.toggle_current(),
                 KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('C') => {
                     return ReviewKey::Commit;
@@ -799,11 +784,9 @@ mod tests {
         ));
         let nested = dir.join("projects/demo/agent-transcripts/uuid");
         std::fs::create_dir_all(&nested).unwrap();
-        // No matching files yet.
         assert!(!external_transcripts_present(&dir, "jsonl"));
         std::fs::write(nested.join("uuid.jsonl"), b"{}\n").unwrap();
         assert!(external_transcripts_present(&dir, "jsonl"));
-        // A different extension should not match.
         assert!(!external_transcripts_present(&dir, "json"));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -108,7 +108,6 @@ class DiscordReleaseTests(unittest.TestCase):
                     posts.append(json.loads(req.data))
                 if fail_delivery:
                     raise urllib.error.URLError("response lost: private-webhook-token")
-                # Simulate a concurrent human edit while Discord is in flight.
                 release["body"] += "\nhuman edit"
                 result = {"id": str(len(posts))}
             elif req.method == "PATCH":
@@ -145,7 +144,6 @@ class DiscordReleaseTests(unittest.TestCase):
             self.assertEqual(len(MODULE.delivery_records(release["body"], "v-test")), 1)
             self.assertIn(MODULE.announcement_marker("v-test"), release["body"])
             self.assertIsNone(self.run_announcement())
-            # A lost final marker is safe: the confirmed receipt remains.
             release["body"] = release["body"].replace(MODULE.announcement_marker("v-test"), "")
             self.run_announcement()
             self.assertEqual(len(posts), 1)
@@ -424,7 +422,6 @@ Fast startup.
         self.assertIn("**Bundled commits (14)**", msg)
         self.assertIn("- Add scriptable --api-key and --api-key-env login flags", msg)
         self.assertIn("- Fix auth_remote & model picker ranking", msg)
-        # Duplicate bundled commit matching a highlight should not be repeated.
         self.assertEqual(msg.count("Fifth highlight that must not be dropped"), 1)
         self.assertIn("- … and 11 more commits", msg)
         self.assertTrue(msg.endswith(f"[Download & release notes](<https://example.org/download>) · [All 14 commits](<{compare}>)"))
@@ -442,7 +439,6 @@ Fast startup.
             discord_file = discord_dir / "v9.0.0.json"
             changelog_file.write_text('{"version":"9.0.0","highlights":["Full feature set"]}', encoding="utf-8")
 
-            # 1. Explicit changelog_sha256 mismatch is ignored as stale.
             discord_file.write_text(
                 json.dumps({
                     "changelog_sha256": "0" * 64,
@@ -453,7 +449,6 @@ Fast startup.
             with mock.patch.object(MODULE, "ANNOUNCEMENT_DIR", discord_dir):
                 self.assertIsNone(MODULE.load_announcement("v9.0.0"))
 
-            # Matching changelog_sha256 is accepted.
             matching_sha = hashlib.sha256(changelog_file.read_bytes()).hexdigest()
             discord_file.write_text(
                 json.dumps({
@@ -498,7 +493,6 @@ Fast startup.
             with mock.patch.object(MODULE, "ANNOUNCEMENT_DIR", discord_dir):
                 self.assertIsNone(MODULE.load_announcement("v9.0.0"))
 
-            # Updating discord override in a newer commit makes it valid again.
             discord_file.write_text('["# jcode v9.0.0\\n\\nUpdated summary."]', encoding="utf-8")
             git("add", "discord/v9.0.0.json")
             git("commit", "-qm", "sync discord override")
@@ -524,13 +518,11 @@ Fast startup.
         truncated = MODULE.format_message(tag="v1.0.9", name="v1.0.9", body=long_body, url=url)
         self.assertLessEqual(MODULE.utf16_len(truncated), MODULE.DISCORD_LIMIT)
         self.assertTrue(truncated.endswith(f"\n… (full notes: <{url}>)"))
-        # Should end on a full bullet line before the suffix, not mid-emoji/mid-bullet.
         before_suffix = truncated.removesuffix(f"\n… (full notes: <{url}>)")
         self.assertTrue(before_suffix.endswith("🙂" * 40))
 
     def test_visual_bullets_have_individual_discord_comparisons(self) -> None:
         for path in MODULE.ANNOUNCEMENT_DIR.parent.glob("v*.json"):
-            # Do not retroactively require comparisons for published releases.
             version = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", path.stem)
             if not version or tuple(map(int, version.groups())) <= (1, 8, 0):
                 continue
@@ -709,7 +701,6 @@ Fast startup.
             self.assertIn(b'name="files[0]"; filename="v1.0.4-before-after.png"', body)
             self.assertIn(png_bytes, body)
 
-            # Reject attachment paths that escape changelog/discord/.
             (discord_dir / "v1.0.5.json").write_text(
                 json.dumps({"messages": ["hi"], "attachments": ["../escape.png"]}),
                 encoding="utf-8",

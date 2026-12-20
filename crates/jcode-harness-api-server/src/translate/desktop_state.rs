@@ -96,8 +96,6 @@ impl BridgeState {
             }
             _ => return None,
         };
-        // A reply names the request it answers; an unsolicited resync (id 0)
-        // has none.
         let id = event["id"].as_u64().unwrap_or(0);
         let reply_to = self
             .pending_desktop_state

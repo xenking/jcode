@@ -18,7 +18,6 @@ async fn await_members_blocking_to_background_upgrade_survives_waiter_disconnect
 
     let mut bus_rx = crate::bus::Bus::global().subscribe();
 
-    // First request: blocking. Spawns the watcher with a blocking-state copy.
     let (blocking_tx, blocking_rx) = mpsc::unbounded_channel();
     handle_comm_await_members(
         1,
@@ -40,9 +39,6 @@ async fn await_members_blocking_to_background_upgrade_survives_waiter_disconnect
     )
     .await;
 
-    // Duplicate request upgrades the same wait to background delivery. The
-    // watcher is already active, so no new one spawns; only the persisted
-    // prefs change.
     let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
     handle_comm_await_members(
         2,
@@ -86,8 +82,6 @@ async fn await_members_blocking_to_background_upgrade_survives_waiter_disconnect
     drop(blocking_tx);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // A non-satisfying event forces the watcher through its waiter check while
-    // zero socket waiters remain. Before the fix it exited here silently.
     let _ = swarm_event_tx.send(swarm_event(
         peer,
         swarm_id,

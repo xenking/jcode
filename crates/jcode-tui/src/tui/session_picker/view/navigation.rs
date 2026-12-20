@@ -34,7 +34,6 @@ impl SessionPicker {
     pub fn next(&mut self) {
         self.pending_search_submission = None;
         self.search_selection.stop();
-        // Onboarding actions form a short list above the resumable sessions.
         if self.onboarding_review_recent_project_highlighted() {
             self.onboarding_action = Some(OnboardingAction::StartNewSession);
             return;
@@ -42,7 +41,6 @@ impl SessionPicker {
         if self.onboarding_start_new_highlighted() {
             self.onboarding_action = None;
             if self.visible_sessions.is_empty() {
-                // Nothing below the actions, so stay on the last action.
                 self.onboarding_action = Some(OnboardingAction::StartNewSession);
             }
             return;
@@ -61,7 +59,6 @@ impl SessionPicker {
     pub fn previous(&mut self) {
         self.pending_search_submission = None;
         self.search_selection.stop();
-        // Onboarding: already on the first action -> nothing above it.
         if self.onboarding_review_recent_project_highlighted() {
             return;
         }
@@ -70,8 +67,6 @@ impl SessionPicker {
             return;
         }
         if self.visible_sessions.is_empty() {
-            // Onboarding picker with no transcripts: Up lands on the final
-            // onboarding action.
             if self.onboarding_banner.is_some() {
                 self.onboarding_action = Some(OnboardingAction::StartNewSession);
             }
@@ -83,8 +78,6 @@ impl SessionPicker {
             self.scroll_offset = 0;
             self.auto_scroll_preview = true;
         } else if self.onboarding_banner.is_some() {
-            // At the top of the session list in onboarding mode -> move up to
-            // the final onboarding action.
             self.onboarding_action = Some(OnboardingAction::StartNewSession);
         }
     }
@@ -98,9 +91,6 @@ impl SessionPicker {
         self.search_selection.stop();
         let before = self.scroll_offset;
         let target = before.saturating_add(amount);
-        // Clamp to the last rendered maximum when we have one (mouse momentum and
-        // post-first-render scrolling); otherwise advance freely and let the next
-        // render clamp (keyboard paging before the first preview render).
         self.scroll_offset = if self.preview_max_scroll > 0 {
             target.min(self.preview_max_scroll)
         } else {
@@ -140,9 +130,6 @@ impl SessionPicker {
     }
 
     fn mouse_scroll_amount(&mut self) -> u16 {
-        // One wheel notch advances the preview by the same number of lines as the
-        // main chat viewport's intent (`MOUSE_SCROLL_INTENT_LINES`), so the
-        // standalone picker feels consistent with the in-app overlay.
         self.last_mouse_scroll = Some(std::time::Instant::now());
         3
     }

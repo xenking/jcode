@@ -20,7 +20,6 @@ pub(super) fn handle_runtime_command_response(
         return Some(true);
     }
 
-    // Control responses are transcript notices, never conversation-turn activity.
     if let ServerEvent::RuntimeCommandResult {
         id,
         command,
@@ -29,7 +28,6 @@ pub(super) fn handle_runtime_command_response(
     } = event
     {
         remote.finish_runtime_command(*id);
-        // An accepted mode suggestion grows the pinned set like `/mode` does.
         if command == "mode"
             || (command == "skill_suggestion" && data.get("pinned_skills").is_some())
         {
@@ -167,7 +165,6 @@ pub(super) fn handle_tool_done(
         .complete_tool(&id, &name, &output, !failed);
     let duration_secs = duration_secs.or(completion.observed_duration);
     let display_output = if failed {
-        // A local edit diff is not evidence of what a failed remote tool did.
         let receipt = tool_receipt(&name, &output);
         if receipt.is_empty() {
             "Error: No diagnostic captured".to_string()

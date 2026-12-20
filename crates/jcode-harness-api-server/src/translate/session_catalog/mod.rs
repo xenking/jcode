@@ -45,7 +45,6 @@ impl BridgeState {
                     ids.retain(|id| !archive.sessions.contains_key(id));
                 }
                 let mut recent: Vec<_> = ids.into_iter().collect();
-                // A pin must rank ahead of recency, not just enter the candidate set.
                 recent.sort_by_cached_key(|id| {
                     std::cmp::Reverse((saved.contains(id), Self::session_modified_ms(id)))
                 });
@@ -93,9 +92,6 @@ impl BridgeState {
         drop(write_guard);
         let metadata_loaded = list_started.elapsed();
         jcode_harness_api::enrich_sessions_from_local_edit_stats(&mut sessions);
-        // Swarm workers are other sessions. Their model, effort and
-        // spend live in their own records, so the catalog carries them
-        // rather than making every client re-read transcripts.
         let workers = jcode_harness_api::local_worker_meta(&sessions);
         let completed = list_started.elapsed();
         diag!(

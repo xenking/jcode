@@ -74,9 +74,6 @@ pub(super) async fn maybe_handle_swarm_write_command(
         let Some(removed) = removed else {
             return Err(anyhow::anyhow!("No plan found for swarm '{}'", swarm_id));
         };
-        // Re-persist so the on-disk swarm state drops the plan too; otherwise
-        // the next server restart resurrects it and every fresh session in
-        // this working dir gets the stale plan graph pushed on subscribe.
         let swarm_state = SwarmState {
             members: Arc::clone(ctx.swarm_members),
             swarms_by_id: Arc::clone(ctx.swarms_by_id),
@@ -84,11 +81,6 @@ pub(super) async fn maybe_handle_swarm_write_command(
             coordinators: Arc::clone(ctx.swarm_coordinators),
         };
         persist_swarm_state_for(swarm_id, &swarm_state).await;
-        // Push the cleared state to attached clients. Without this, every
-        // connected TUI keeps rendering (and holding resident) the old item
-        // graph until its next reconnect; a 1.5k-item stale plan is ~650 KB
-        // of JSON pinned per client. Version advances past the removed plan
-        // so the client-side stale-regression guard accepts the update.
         let clear_event = ServerEvent::SwarmPlan {
             swarm_id: swarm_id.to_string(),
             version: removed.version.saturating_add(1),

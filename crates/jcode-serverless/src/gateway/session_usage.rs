@@ -93,7 +93,6 @@ pub(super) struct CompletedTurn {
 
 #[derive(Serialize, Deserialize)]
 struct Record {
-    // None for historical checkpoints, which do not attest to a turn count.
     count: Option<usize>,
     row: SessionUsageSnapshot,
 }
@@ -159,7 +158,6 @@ impl UsageRecords {
                     continue;
                 };
                 let row = &mut record.row;
-                // Existing records bypass the normal write-side preview path.
                 row.last_prompt = row.last_prompt.as_deref().and_then(|s| preview(s, 160));
                 row.plan_title = row.plan_title.as_deref().and_then(|s| preview(s, 256));
                 if let Some(error) = &mut row.last_error {

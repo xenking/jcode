@@ -193,7 +193,6 @@ mod tests {
         spawn_via_hook(&hook_path.to_string_lossy(), &command, temp.path())
             .expect("hook should spawn");
 
-        // The hook runs detached; poll briefly for its output.
         let mut recorded = String::new();
         for _ in 0..100 {
             if let Ok(data) = std::fs::read_to_string(&record)

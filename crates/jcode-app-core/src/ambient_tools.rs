@@ -13,10 +13,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex, OnceLock};
 
-// ---------------------------------------------------------------------------
-// Global state for ambient tools
-// ---------------------------------------------------------------------------
-
 /// Global ambient cycle result, set by EndAmbientCycleTool for the ambient
 /// runner to collect after the cycle completes.
 static AMBIENT_CYCLE_RESULT: OnceLock<Mutex<Option<AmbientCycleResult>>> = OnceLock::new();
@@ -76,10 +72,6 @@ fn ensure_ambient_session(ctx: &ToolContext) -> Result<()> {
         )
     }
 }
-
-// ===========================================================================
-// EndAmbientCycleTool
-// ===========================================================================
 
 pub struct EndAmbientCycleTool;
 
@@ -207,14 +199,11 @@ impl Tool for EndAmbientCycleTool {
             started_at: now, // approximate; the runner will override if it tracks start time
             ended_at: now,
             status: CycleStatus::Complete,
-            conversation: None, // populated by the runner after cycle completes
+            conversation: None,
         };
 
-        // Store for the ambient runner to pick up
         store_cycle_result(result);
 
-        // Also persist state immediately so a crash after this tool but before
-        // the runner collects won't lose the cycle.
         if let Ok(mut state) = AmbientState::load() {
             let next_desc = if let Some(ref sched) = next_schedule {
                 let mins = sched.wake_in_minutes.unwrap_or(30);
@@ -244,10 +233,6 @@ impl Tool for EndAmbientCycleTool {
         }
     }
 }
-
-// ===========================================================================
-// ScheduleAmbientTool
-// ===========================================================================
 
 pub struct ScheduleAmbientTool;
 
@@ -362,10 +347,6 @@ impl Tool for ScheduleAmbientTool {
         )
     }
 }
-
-// ===========================================================================
-// RequestPermissionTool
-// ===========================================================================
 
 pub struct RequestPermissionTool;
 
@@ -695,10 +676,6 @@ impl Tool for RequestPermissionTool {
     }
 }
 
-// ===========================================================================
-// ScheduleTool — available to normal sessions to queue future ambient tasks
-// ===========================================================================
-
 pub struct ScheduleTool;
 
 impl Default for ScheduleTool {
@@ -947,10 +924,6 @@ impl ScheduleTool {
     }
 }
 
-// ===========================================================================
-// Helpers
-// ===========================================================================
-
 fn parse_priority(s: Option<&str>) -> Priority {
     match s {
         Some("low") => Priority::Low,
@@ -1006,10 +979,6 @@ pub(crate) fn nudge_schedule_runner() {
         nudge();
     }
 }
-
-// ---------------------------------------------------------------------------
-// SendChannelMessageTool — send messages via any configured channel
-// ---------------------------------------------------------------------------
 
 pub struct SendChannelMessageTool;
 
@@ -1111,10 +1080,6 @@ impl Tool for SendChannelMessageTool {
         }
     }
 }
-
-// ===========================================================================
-// Tests
-// ===========================================================================
 
 #[cfg(test)]
 #[path = "ambient_tools/tests.rs"]

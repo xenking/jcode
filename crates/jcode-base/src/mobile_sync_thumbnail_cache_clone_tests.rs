@@ -79,7 +79,6 @@ fn differential_exact_policy_and_outputs() {
         }
         assert_state(&old, &new);
     }
-    // Exercise the all-hit reset boundary and oversize-before-duplicate order.
     let mut old = ThumbnailCache::new();
     let mut new = ThumbnailCache::new();
     for n in 0..MAX_ENTRIES {
@@ -105,7 +104,6 @@ fn differential_exact_policy_and_outputs() {
 fn benchmark_borrowed_candidates() {
     let image = tests::image(300_000);
     for round in 0..6 {
-        // Alternate execution order to reduce systematic warmup/order bias.
         for new_first in [round % 2 == 0, round % 2 != 0] {
             let mut cache = ThumbnailCache::new();
             for n in 0..MAX_ENTRIES {

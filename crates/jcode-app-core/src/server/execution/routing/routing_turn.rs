@@ -380,7 +380,6 @@ fn move_to(
     outcome: routing_service::Outcome,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
-    // The chat's one-line `old → new` row carries the routing reason.
     agent.set_setting_cause(format!("routing: {}", outcome.reason));
     let bound = bind(agent, &outcome.account, event_tx);
     agent.clear_setting_cause();
@@ -515,7 +514,6 @@ pub(super) async fn on_failure(
                 "routing could not apply the selected route: {error}"
             )))),
         },
-        // A failed turn is a cold seam, so there is no warm cache to compact.
         Ok(Plan::Move(outcome) | Plan::CompactThenMove(outcome)) => {
             let target = outcome.account.clone();
             if let Err(error) = bind(agent, &target, event_tx) {

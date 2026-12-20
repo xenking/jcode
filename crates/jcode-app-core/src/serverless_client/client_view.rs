@@ -70,7 +70,6 @@ pub fn publish(session: &str, tenant: &str, initial: Report) -> Result<watch::Se
                 }
                 _ => failures += 1,
             }
-            // Retain one cumulative report across resizes or a short outage.
             tokio::time::sleep(Duration::from_millis(500 << failures)).await;
         }
     });

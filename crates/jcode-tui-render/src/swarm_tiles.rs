@@ -109,16 +109,13 @@ fn choose_grid(
         return None;
     }
 
-    // Max columns that still give each cell at least the minimum inner width.
-    let min_cell_total = cfg.min_cell_inner_width + 2; // borders
+    let min_cell_total = cfg.min_cell_inner_width + 2;
     let max_cols_by_width =
         ((total_width + cfg.gap) / (min_cell_total + cfg.gap)).clamp(1, tile_count);
     if max_cols_by_width == 0 {
         return None;
     }
 
-    // Max rows that fit at least the minimum cell height. Guard against a
-    // degenerate `min_cell_height` of 0 (division by zero).
     let max_rows_by_height = (cfg.max_height / cfg.min_cell_height.max(1)).max(1);
     let max_visible_cells = (max_cols_by_width * max_rows_by_height).max(1);
 
@@ -128,7 +125,6 @@ fn choose_grid(
         if cell_w < min_cell_total {
             continue;
         }
-        // Rows needed for this column count, capped by what fits vertically.
         let rows_needed = tile_count.div_ceil(cols);
         let rows = rows_needed.min(max_rows_by_height).max(1);
         let shown = (cols * rows).min(tile_count).min(max_visible_cells);
@@ -137,10 +133,7 @@ fn choose_grid(
             continue;
         }
         let aspect = cell_w as f32 / cell_h as f32;
-        // Penalize empty slots in the last row (orphan tiles look unbalanced).
         let empty_slots = (cols * rows).saturating_sub(shown);
-        // Prefer aspect close to target; penalize raggedness; tie-break toward
-        // showing more tiles.
         let cost =
             (aspect - cfg.target_aspect).abs() + (empty_slots as f32) * 0.6 - (shown as f32) * 0.01;
         let shape = GridShape { cols, rows, shown };
@@ -159,7 +152,6 @@ fn render_cell(tile: &SwarmTile, inner_w: usize, inner_h: usize) -> Vec<Line<'st
     let border_style = Style::default().fg(Color::Rgb(80, 80, 92));
     let accent_style = Style::default().fg(tile.accent);
 
-    // ---- Title bar (drawn into the top border line) ----
     let glyph = tile.role_glyph.as_deref().unwrap_or("");
     let title_raw = if glyph.is_empty() {
         tile.title.clone()
@@ -172,7 +164,7 @@ fn render_cell(tile: &SwarmTile, inner_w: usize, inner_h: usize) -> Vec<Line<'st
     //   ╭─ <title> <dashes> <badge> ─╮
     // Fixed cost: ╭(1) ─(1) space(1) ... space(1) ─(1) ╮(1) = 6 columns plus
     // the dash-fill segment of at least 1. Badge is included only if it fits.
-    let fixed = 6usize; // corners + two leading dashes/space wrappers
+    let fixed = 6usize;
     let mut badge = format!("[{}]", tile.status);
     let mut badge_w = UnicodeWidthStr::width(badge.as_str());
 
@@ -186,7 +178,6 @@ fn render_cell(tile: &SwarmTile, inner_w: usize, inner_h: usize) -> Vec<Line<'st
     let mut title_w = UnicodeWidthStr::width(title_text.as_str());
 
     if fixed + title_w + min_dashes + badge_w + 1 > box_width {
-        // No room for the badge; drop it and give the title the space.
         badge = String::new();
         badge_w = 0;
         let title_budget = box_width.saturating_sub(fixed + min_dashes).max(1);
@@ -194,8 +185,6 @@ fn render_cell(tile: &SwarmTile, inner_w: usize, inner_h: usize) -> Vec<Line<'st
         title_w = UnicodeWidthStr::width(title_text.as_str());
     }
 
-    // Remaining columns become the dash filler. Subtract: corners(2),
-    // leading "─ "(2), title, trailing " ─"(2), and "[badge] " if present.
     let badge_segment = if badge.is_empty() { 0 } else { badge_w + 1 };
     let dashes = box_width
         .saturating_sub(2 + 2 + title_w + 2 + badge_segment)
@@ -219,7 +208,6 @@ fn render_cell(tile: &SwarmTile, inner_w: usize, inner_h: usize) -> Vec<Line<'st
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(inner_h + 2);
     lines.push(Line::from(top_spans));
 
-    // ---- Body: bottom-anchored tail of the stream ----
     let body_lines = wrap_tail(&tile.body, inner_w, inner_h);
     let blank_top = inner_h.saturating_sub(body_lines.len());
     let text_style = Style::default().fg(Color::Rgb(170, 172, 180));
@@ -230,7 +218,6 @@ fn render_cell(tile: &SwarmTile, inner_w: usize, inner_h: usize) -> Vec<Line<'st
         lines.push(content_line(&text, inner_w, border_style, text_style));
     }
 
-    // ---- Bottom border ----
     lines.push(Line::from(Span::styled(
         format!("╰{}╯", "─".repeat(box_width.saturating_sub(2))),
         border_style,
@@ -245,7 +232,6 @@ fn normalize_top_width(spans: &mut Vec<Span<'static>>, box_width: usize, border_
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
         .sum();
     if cur < box_width {
-        // Pad just before the trailing " ─╮".
         let pad = box_width - cur;
         let insert_at = spans.len().saturating_sub(1);
         spans.insert(insert_at, Span::styled("─".repeat(pad), border_style));
@@ -282,15 +268,12 @@ fn wrap_tail(body: &[String], width: usize, height: usize) -> Vec<String> {
         return Vec::new();
     }
     let mut rows: Vec<String> = Vec::new();
-    // Wrap from the end until we have enough rows.
     for logical in body.iter().rev() {
         let mut wrapped = if logical.is_empty() {
             vec![String::new()]
         } else {
             split_by_display_width(logical, width)
         };
-        // Keep wrapped chunks in natural (top-to-bottom) order, but we are
-        // walking logical lines bottom-up, so prepend.
         let mut prefix = std::mem::take(&mut wrapped);
         prefix.extend(rows);
         rows = prefix;
@@ -380,7 +363,6 @@ pub fn render_swarm_gallery(
     let cell_total_h = (cfg.max_height / rows.max(1)).clamp(cfg.min_cell_height, max_cell_h);
     let cell_inner_h = cell_total_h.saturating_sub(2);
 
-    // Render each shown tile into a grid of line buffers.
     let visible = &tiles[..shown];
     for row in 0..rows {
         let row_start = row * cols;
@@ -390,7 +372,6 @@ pub fn render_swarm_gallery(
         let row_end = (row_start + cols).min(shown);
         let row_tiles = &visible[row_start..row_end];
 
-        // Render each cell in this row.
         let cell_blocks: Vec<Vec<Line<'static>>> = row_tiles
             .iter()
             .map(|tile| render_cell(tile, cell_inner_w, cell_inner_h))
@@ -442,7 +423,6 @@ mod tests {
         let cfg = SwarmGalleryConfig::default();
         let lines = render_swarm_gallery(&tiles, 60, &cfg, None);
         assert!(!lines.is_empty());
-        // Top border present.
         let top = plain(&lines[0]);
         assert!(top.starts_with("╭─ alpha"), "got: {top}");
         assert!(top.contains("[running]"), "got: {top}");
@@ -518,13 +498,11 @@ mod tests {
     #[test]
     fn degenerate_config_does_not_panic() {
         let tiles = vec![tile("a", &["x"])];
-        // min_cell_height = 0 previously divided by zero in choose_grid.
         let cfg = SwarmGalleryConfig {
             min_cell_height: 0,
             ..Default::default()
         };
         let _ = render_swarm_gallery(&tiles, 60, &cfg, None);
-        // preferred < min previously panicked in clamp().
         let cfg = SwarmGalleryConfig {
             min_cell_height: 4,
             preferred_cell_height: 3,

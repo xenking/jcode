@@ -94,8 +94,6 @@ async fn connect(transcriber: Option<Arc<dyn AudioTranscriber>>) -> Bridge {
         .unwrap();
     let mut line = String::new();
     read_frame(&mut reader, &mut line).await.unwrap();
-    // The daemon sockets close with the listener at the end of this scope, so
-    // park them until the bridge task ends.
     tokio::spawn(async move {
         let _keep = (_daemon, probe, listener);
         std::future::pending::<()>().await
@@ -183,7 +181,6 @@ async fn bad_requests_are_refused_before_the_backend_is_called() {
     let oversize = "A".repeat(MAX_TRANSCRIBE_WAV_BASE64_BYTES + 4);
     let reply = bridge.transcribe(2, &oversize, None).await;
     assert_eq!(reply["code"], "audio_too_large");
-    // Under the base64 bound but over the decoded bound.
     let slack = audio(MAX_TRANSCRIBE_WAV_BYTES + 1);
     if slack.len() <= MAX_TRANSCRIBE_WAV_BASE64_BYTES {
         assert_eq!(
@@ -225,7 +222,6 @@ async fn one_transcription_runs_per_connection_and_the_connection_stays_live() {
     let busy = bridge.transcribe(3, &audio(8), None).await;
     assert_eq!(busy["code"], "invalid_request");
     assert_eq!(busy["reply_to"], 3);
-    // The bridge keeps answering other requests while the backend works.
     bridge.send(json!({"v":1,"id":4,"req":"ping"})).await;
     assert_eq!(bridge.next().await["ev"], "pong");
     stub.release.notify_one();

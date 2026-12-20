@@ -202,7 +202,6 @@ tag_and_push() {
         echo "Error: working tree changed during release preparation." >&2
         exit 1
     fi
-    # Read committed metadata, not a possibly dirty remote-mode working copy.
     package_version="$(git show "$head_commit:Cargo.toml" | python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["package"]["version"])')"
     [[ "$package_version" == "$VERSION_NUM" ]] || {
         echo "Error: committed package version $package_version does not match requested tag $VERSION." >&2
@@ -226,9 +225,6 @@ tag_and_push() {
         fi
     fi
 
-    # The workflow's publication gate is too late to prevent premature tags.
-    # Check the latest exact-commit CI run and every mandatory job before
-    # either creating a local tag or touching the remote.
     echo "▸ Requiring successful exact-SHA CI for $head_commit..."
     origin_url="$(git remote get-url origin)"
     repository="$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)"
@@ -257,8 +253,6 @@ tag_and_push() {
     if ! git show-ref --verify --quiet "refs/tags/$VERSION"; then
         git tag "$VERSION" "$head_commit" -m "$TITLE"
     fi
-    # Recheck existing local tags in case another process changed one while CI
-    # was queried. Never push an unverified commit or a same-named branch.
     [[ "$(git rev-parse "refs/tags/$VERSION^{commit}")" == "$head_commit" ]] || {
         echo "Error: Local tag changed during CI preflight. No tag was pushed." >&2
         exit 1

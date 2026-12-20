@@ -96,7 +96,6 @@ pub fn live_serving_reporter(
 
 /// Account-only executors can still report without inventing a model.
 pub fn report_live_served_account(route: &VaultAccountRoute) {
-    // The initial report is synchronous. There is no response model callback to retain.
     drop(live_serving_reporter(Some(route), None));
 }
 

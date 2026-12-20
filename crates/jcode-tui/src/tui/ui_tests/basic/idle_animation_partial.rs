@@ -44,8 +44,6 @@ impl IdleAnimationEnvGuard {
     fn enable() -> Self {
         let env = crate::storage::lock_test_env();
         crate::env::set_var("JCODE_IDLE_ANIMATION", "1");
-        // The config cache throttles env re-checks; flush it so this test
-        // observes the override immediately rather than a sibling's state.
         crate::config::invalidate_config_cache();
         Self { _env: env }
     }
@@ -61,8 +59,6 @@ impl Drop for IdleAnimationEnvGuard {
 fn idle_animation_state(anim_elapsed: f32) -> TestState {
     TestState {
         anim_elapsed,
-        // Empty transcript + Idle status is what `idle_donut_active` treats as
-        // an idle screen, which is when the animation renders.
         ..Default::default()
     }
 }
@@ -115,12 +111,10 @@ fn partial_repaint_matches_a_full_frame_at_the_same_animation_time() {
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
 
-    // Frame 1: full render at t0, which is what the run loop keeps around.
     let first = render_full(&idle_animation_state(1.0), 100, 40);
     let area = crate::tui::ui::last_idle_animation_area().expect("animated rectangle");
     let mut patched = first.backend().buffer().clone();
 
-    // Frame 2: the reference full render at t1.
     let second = render_full(&idle_animation_state(1.5), 100, 40);
     let expected = second.backend().buffer();
 
@@ -158,9 +152,6 @@ fn partial_repaint_matches_a_full_frame_at_the_same_animation_time() {
 fn advancing_the_animation_actually_changes_the_animated_rows() {
     pin_full_tier();
     let _idle_animation = IdleAnimationEnvGuard::enable();
-    // Guards against the partial-repaint test passing vacuously: if the
-    // animation were static, "matches a full frame" would be trivially true and
-    // the fast path could silently freeze the animation.
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
 
@@ -342,8 +333,6 @@ fn a_full_screen_overlay_stops_the_decorative_animation_cadence() {
     ];
 
     for (name, state) in overlays {
-        // Render the overlay: this is the frame that (correctly) publishes no
-        // animated rows, because the overlay covers the screen.
         let _ = render_full(&state, 160, 48);
         assert_eq!(
             crate::tui::ui::last_idle_animation_area(),
@@ -425,7 +414,6 @@ fn the_animation_can_still_start_from_a_state_with_nothing_published() {
     pin_full_tier();
     clear_flicker_frame_history_for_tests();
 
-    // Simulate "an overlay was up, so nothing is published".
     crate::tui::ui::record_idle_animation_area(None);
 
     let idle = idle_animation_state(1.0);
@@ -435,7 +423,6 @@ fn the_animation_can_still_start_from_a_state_with_nothing_published() {
          otherwise the animation could never start"
     );
 
-    // One on-demand frame is enough to publish the rows again.
     let _ = render_full(&idle, 160, 48);
     assert!(
         crate::tui::ui::last_idle_animation_area().is_some(),
@@ -477,8 +464,6 @@ fn copying_only_the_animated_rows_matches_cloning_the_whole_frame() {
             continue;
         };
 
-        // `optimized` mirrors the real path: one full seed, then per-tick copies
-        // of just the animated rectangle. `naive` re-clones everything each tick.
         let mut optimized = base.clone();
         let mut naive;
         let mut seeded = false;
@@ -548,8 +533,6 @@ fn copy_cells_in_copies_exactly_the_rectangle_and_nothing_else() {
     use ratatui::layout::Rect;
 
     let full = Rect::new(0, 0, 24, 10);
-    // Two distinguishable buffers: every cell encodes its own coordinates, so a
-    // copy that is off by one row or column is visible rather than plausible.
     let mut src = Buffer::empty(full);
     let mut dst = Buffer::empty(full);
     for y in 0..full.height {

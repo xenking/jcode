@@ -60,7 +60,6 @@ fn test_scheduled_queue_push_and_pop() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].id, "s1");
 
-    // Future item still in queue
     assert_eq!(queue.len(), 1);
     assert_eq!(queue.peek_next().unwrap().id, "s2");
 }
@@ -152,7 +151,6 @@ fn test_pop_ready_sorts_by_priority_then_time() {
 
     let ready = queue.pop_ready();
     assert_eq!(ready.len(), 2);
-    // High priority should come first
     assert_eq!(ready[0].id, "high_late");
     assert_eq!(ready[1].id, "low_early");
 }
@@ -281,11 +279,9 @@ fn test_ambient_state_record_cycle_with_schedule() {
 
 #[test]
 fn test_ambient_lock_release() {
-    // Use a temp dir so we don't conflict with real state
     let tmp_dir = tempfile::tempdir().unwrap();
     let lock_file = tmp_dir.path().join("test.lock");
 
-    // Manually create a lock to test release/drop
     std::fs::write(&lock_file, std::process::id().to_string()).unwrap();
     let lock = AmbientLock {
         lock_path: lock_file.clone(),
@@ -298,7 +294,7 @@ fn test_ambient_lock_release() {
 fn test_schedule_id_format() {
     let id = format!("sched_{:08x}", rand::random::<u32>());
     assert!(id.starts_with("sched_"));
-    assert_eq!(id.len(), 6 + 8); // "sched_" + 8 hex chars
+    assert_eq!(id.len(), 6 + 8);
 }
 
 #[test]

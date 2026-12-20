@@ -17,7 +17,6 @@ pub fn new_id(prefix: &str) -> String {
 /// Icon constraints match `SESSION_NAMES`: single codepoints with default
 /// emoji presentation (no VS16), see the comment there.
 const SERVER_MODIFIERS: &[(&str, &str)] = &[
-    // Natural places
     ("cove", "🌊"),
     ("grove", "🌳"),
     ("meadow", "🌾"),
@@ -34,7 +33,6 @@ const SERVER_MODIFIERS: &[(&str, &str)] = &[
     ("island", "🌴"),
     ("desert", "🌵"),
     ("beach", "🏄"),
-    // Built places
     ("harbor", "⚓"),
     ("camp", "⛺"),
     ("forge", "🔥"),
@@ -227,7 +225,6 @@ pub fn new_memorable_server_id() -> (String, String) {
     let ts = Utc::now().timestamp_millis();
     let rand: u64 = rand::random();
 
-    // Use the random value to pick a location noun.
     let idx = (rand as usize) % SERVER_MODIFIERS.len();
     let (word, _) = SERVER_MODIFIERS[idx];
 
@@ -315,9 +312,6 @@ fn select_available_session_name(
 /// e.g., "session_fox_1234567890_deadbeefcafebabe" -> Some("fox")
 pub fn extract_session_name(session_id: &str) -> Option<&str> {
     if let Some(rest) = session_id.strip_prefix("session_") {
-        // Session names are the first token after the prefix.
-        // This supports both old IDs (session_name_ts) and new IDs
-        // with an added random suffix (session_name_ts_rand).
         if let Some(pos) = rest.find('_') {
             let name = &rest[..pos];
             return Some(name.strip_prefix("exec-").unwrap_or(name));
@@ -380,16 +374,12 @@ mod tests {
     fn test_new_memorable_session_id() {
         let (full_id, short_name) = new_memorable_session_id();
 
-        // Full ID should start with "session_"
         assert!(full_id.starts_with("session_"));
 
-        // Short name should be non-empty
         assert!(!short_name.is_empty());
 
-        // Full ID should contain the short name
         assert!(full_id.contains(&short_name));
 
-        // Short name should have a specific icon (not default)
         let icon = session_icon(&short_name);
         assert_ne!(
             icon, "💫",
@@ -567,16 +557,12 @@ mod tests {
     fn test_new_memorable_server_id() {
         let (full_id, short_name) = new_memorable_server_id();
 
-        // Full ID should start with "server_"
         assert!(full_id.starts_with("server_"));
 
-        // Short name should be non-empty
         assert!(!short_name.is_empty());
 
-        // Full ID should contain the short name
         assert!(full_id.contains(&short_name));
 
-        // Short name should have a specific icon (not default)
         let icon = server_icon(&short_name);
         assert_ne!(
             icon, "🔮",

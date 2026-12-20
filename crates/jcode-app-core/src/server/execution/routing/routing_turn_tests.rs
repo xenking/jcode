@@ -585,7 +585,6 @@ async fn a_resumed_session_stays_on_the_labelled_key_that_served_it() {
         })
     };
     let mut agent = with_history(Agent::new(keyed(), Registry::empty()));
-    // The session was moved onto the second key, which is not the global one.
     let (tx, _events) = mpsc::unbounded_channel();
     bind(&mut agent, &account("opencode-go:second"), &tx).unwrap();
     routed_turn(&mut agent).await;

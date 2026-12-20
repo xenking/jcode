@@ -1,4 +1,3 @@
-// Included after the production event definitions and formatting functions.
 fn render<'a>(events: impl Iterator<Item = &'a SwarmEvent> + Clone, new: bool) -> String {
     if new {
         pretty_events(events)

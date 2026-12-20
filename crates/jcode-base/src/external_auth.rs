@@ -213,7 +213,6 @@ impl ExternalAuthAutoImportOutcome {
             return "No external logins were imported.".to_string();
         }
 
-        // Messages are tagged with a leading "✓"/"✕" marker by the importer.
         let imported: Vec<&String> = self
             .messages
             .iter()
@@ -1196,7 +1195,6 @@ mod render_markdown_tests {
             md.contains("- Cursor (from Cursor native): no usable auth token."),
             "got: {md}"
         );
-        // Markers themselves should be stripped from the rendered list.
         assert!(!md.contains('✓'), "got: {md}");
         assert!(!md.contains('✕'), "got: {md}");
     }

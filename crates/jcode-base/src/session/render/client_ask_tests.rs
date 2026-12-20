@@ -40,7 +40,6 @@ fn a_client_ask_record_renders_as_a_decision_row_not_a_prompt() {
             .starts_with("[Decision asked by Review hub")
     );
     assert!(rows.iter().all(|row| row.role != "user"), "{rows:?}");
-    // The model reads the same labelled text.
     let provider = session.messages_for_provider_uncached();
     assert!(provider.iter().any(|message| matches!(
         message.content.first(),

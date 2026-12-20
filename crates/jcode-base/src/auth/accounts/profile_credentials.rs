@@ -27,9 +27,6 @@ pub fn load_openai_compatible_profile_api_key(
             .ok()
             .map(|credentials| credentials.api_key);
     }
-    // The active labelled key wins. Without one this is the unlabelled key,
-    // read exactly as before. A failing `key_command` yields no key rather
-    // than silently serving another account.
     match active_api_key_credential(&profile.id) {
         Ok(Some(credential)) => Some(credential.api_key),
         Ok(None) => load_api_key_from_env_or_config(&profile.api_key_env, &profile.env_file),

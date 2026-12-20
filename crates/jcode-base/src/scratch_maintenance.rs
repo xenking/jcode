@@ -56,7 +56,6 @@ pub fn prune_stale_scratch() {
     if !scratch.is_dir() || !prune_due(&base) {
         return;
     }
-    // /proc cwd links are canonical, so compare against the canonical path.
     let scratch = std::fs::canonicalize(&scratch).unwrap_or(scratch);
     let busy = busy_process_dirs();
     let report = prune_stale_scratch_in(&scratch, SystemTime::now(), retention, &busy);
@@ -144,7 +143,6 @@ fn modified_since(path: &Path, cutoff: SystemTime) -> bool {
         match metadata.modified() {
             Ok(modified) if modified >= cutoff => return true,
             Ok(_) => {}
-            // Unknown mtime: be conservative and keep the entry.
             Err(_) => return true,
         }
         if metadata.is_dir()
@@ -201,7 +199,6 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let scratch = temp.path();
 
-        // Old build tree: every file and directory is old.
         let old = scratch.join("old-target/debug/deps");
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("libfoo.rlib"), b"x").unwrap();
@@ -210,14 +207,12 @@ mod tests {
         age(&scratch.join("old-target/debug"), 30 * DAY);
         age(&scratch.join("old-target"), 30 * DAY);
 
-        // Old top-level dir but a recently touched file deep inside.
         let active = scratch.join("active/deep");
         fs::create_dir_all(&active).unwrap();
         fs::write(active.join("fresh.log"), b"x").unwrap();
         age(&active, 30 * DAY);
         age(&scratch.join("active"), 30 * DAY);
 
-        // Old loose file and a fresh loose file.
         fs::write(scratch.join("old.txt"), b"x").unwrap();
         age(&scratch.join("old.txt"), 30 * DAY);
         fs::write(scratch.join("new.txt"), b"x").unwrap();

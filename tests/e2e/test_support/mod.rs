@@ -43,7 +43,6 @@ pub(crate) fn short_runtime_dir(name: String) -> std::path::PathBuf {
 
 fn lock_jcode_home() -> std::sync::MutexGuard<'static, ()> {
     let mutex = JCODE_HOME_LOCK.get_or_init(|| Mutex::new(()));
-    // Recover from poisoned state if a previous test panicked
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -68,8 +67,6 @@ impl TestEnvGuard {
         let temp_home = tempfile::Builder::new()
             .prefix("jcode-e2e-home-")
             .tempdir()?;
-        // No telemetry: a concurrency lease finishing at runtime shutdown otherwise recreates
-        // telemetry_concurrency_v2/ after the TempDir is removed, leaking one dir per test.
         std::fs::write(temp_home.path().join("no_telemetry"), b"")?;
         let prev_home = jcode_env::var_os("JCODE_HOME");
         let prev_runtime_dir = jcode_env::var_os("JCODE_RUNTIME_DIR");
@@ -640,10 +637,6 @@ pub(crate) async fn run_unix_transport_scenario() -> Result<TransportScenarioRes
             }
         }
 
-        // The assistant message persists asynchronously after `Done`. Poll the
-        // live session history (the same `agent.messages()` that resume reads)
-        // until both the user and assistant messages are present, so the resume
-        // snapshot is deterministic across transports.
         let persist_deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let messages = client.get_history().await?;
@@ -911,10 +904,6 @@ pub(crate) async fn wait_for_server_client(
                 while Instant::now() < ping_deadline {
                     match client.ping().await {
                         Ok(true) => {
-                            // A pre-subscribe Ping is handled as a one-shot lightweight
-                            // request so it does not allocate a live session. Drop that
-                            // readiness probe connection and return a fresh client for the
-                            // actual test Subscribe/Resume flow.
                             drop(client);
                             return server::Client::connect_with_path(socket_path.to_path_buf())
                                 .await;

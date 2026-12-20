@@ -52,8 +52,6 @@ pub(super) fn requested_effort(filter: &str) -> Option<&'static str> {
 }
 
 fn compact_rows(entries: &[PickerEntry]) -> Vec<usize> {
-    // Entries are already ranked, but variants of one route need not be
-    // adjacent. Keep the route's position even if its saved effort comes later.
     let mut slots = HashMap::new();
     let mut rows: Vec<usize> = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
@@ -73,7 +71,6 @@ fn compact_rows(entries: &[PickerEntry]) -> Vec<usize> {
         }
         let first = &entries[rows[slot]];
         if first.is_current || first.is_favorite {
-            // Favorites are effort-specific. Shift+Tab must reach every pin.
             if entry.is_current || entry.is_favorite {
                 rows.push(i);
             }
@@ -112,8 +109,6 @@ pub(super) fn filtered_rows(entries: &[PickerEntry], filter: &str) -> Vec<usize>
         return rows;
     }
 
-    // Score the model and route, not the `(effort)` suffix. The stable sort
-    // preserves release order for equal-quality hits, including expanded rows.
     let prepared = jcode_fuzzy::PreparedTokenQuery::new(&query);
     let lower = query.to_lowercase();
     let mut scored: Vec<_> = rows

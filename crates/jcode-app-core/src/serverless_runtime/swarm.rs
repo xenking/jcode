@@ -42,9 +42,7 @@ struct WorkerActivity {
 struct State {
     saved: Snapshot,
     active: HashMap<String, CancellationToken>,
-    // Room-scoped display data, independent of the coordinator's connection.
     live: HashMap<String, Arc<crate::server::CaptureStatus>>,
-    // Transient, never journal tool inputs or results.
     activity: HashMap<String, WorkerActivity>,
     queues: HashMap<String, Weak<Mutex<Vec<SoftInterruptMessage>>>>,
 }
@@ -122,7 +120,6 @@ impl Hub {
             Some(bytes) => serde_json::from_slice(&bytes)?,
             None => Snapshot::default(),
         };
-        // Never replay a side-effecting turn on restart.
         let mut recovered = !saved.waits.is_empty();
         for member in saved.members.values_mut() {
             if member.status.as_deref() == Some("running") {
@@ -295,8 +292,6 @@ impl Room {
         if delivered.is_empty() {
             return Ok(());
         }
-        // Never journal user interleaves or unrelated background messages.
-        // Matching consumes one entry so identical reports survive separately.
         queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -381,14 +376,12 @@ struct Coordinator {
     ctx: TenantContext,
     provider: Arc<dyn Provider>,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
-    // Keep the queue alive until detach, even if the agent was cancelled.
     queue: SoftInterruptQueue,
 }
 
 pub(crate) struct Endpoint {
     caller: String,
     room: Arc<Room>,
-    // Child endpoints do not possess a launch capability.
     launch: Option<Coordinator>,
 }
 impl Drop for Endpoint {
@@ -508,7 +501,6 @@ impl Tool for HostedTodo {
     }
     fn parameters_schema(&self) -> Value {
         let mut schema = self.1.parameters_schema();
-        // Gateway room wait IDs are not process-backed or daemon-local tasks.
         let fields = &mut schema["properties"]["add"]["items"]["properties"];
         fields["waiting_on"]["description"] = "Pause on this session's background task IDs only. Hosted swarm wait IDs are not task IDs. null clears.".into();
         fields["requires_user_auth"]["description"] = "Pause only for user authentication you cannot complete. Approvals, decisions, retries and waits on other agents do not qualify. null clears.".into();
@@ -1027,7 +1019,6 @@ impl Endpoint {
                     reasoning_effort: provider.reasoning_effort(),
                     ..session.limits()
                 });
-                // Do not grant ambient gateway tools or access to host history.
                 let allowed = [
                     "read",
                     "agentgrep",

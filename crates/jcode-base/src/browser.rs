@@ -290,7 +290,6 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
         Ok(update) => {
             if let Some(note) = update.describe() {
                 log.push_str(&format!("{note}\n"));
-                // Let the extension reconnect to the restarted host.
                 wait_for_bridge(kind, 10).await;
             }
         }
@@ -394,7 +393,6 @@ pub async fn ensure_browser_setup_for(target: BrowserDetection) -> Result<String
         }
     }
 
-    // Step 3: Check extension connectivity
     log.push_str(&format!("[3/3] Checking {} extension... ", name));
     let connected = bridge_ping_info(kind)
         .await
@@ -599,7 +597,6 @@ async fn download_bridge_release(
     };
     needed?;
 
-    // Find the host binary
     let host_asset_name = get_host_asset_name();
     let host_asset = assets
         .iter()
@@ -673,7 +670,6 @@ async fn download_bridge_release(
         BrowserFamily::Gecko => {}
     }
 
-    // Download host binary
     let host_url = host_asset["browser_download_url"]
         .as_str()
         .context("No host download URL")?;

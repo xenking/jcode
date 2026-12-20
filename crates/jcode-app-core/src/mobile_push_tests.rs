@@ -208,7 +208,6 @@ fn mobile_push_session_and_time_then_progress_and_prompt_then_reply() {
             "duration_secs": 252
         })
     );
-    // Cloud sessions, wakes without a run time, and sessions outside a repo.
     let cloud = PushLabels {
         origin: Some("Cloud".to_string()),
         ..PushLabels::default()
@@ -217,7 +216,6 @@ fn mobile_push_session_and_time_then_progress_and_prompt_then_reply() {
     assert_eq!(p.session_title.as_deref(), Some("Nightly"));
     assert_eq!(p.subtitle, None);
     assert_eq!(p.duration_secs, None);
-    // A question at the end still reports how long the turn ran.
     let p = build_payload_with(
         PushKind::TurnDone,
         "s",
@@ -278,8 +276,6 @@ fn mobile_push_repeat_guard_quiets_identical_errors_only() {
     let t0 = Instant::now();
     assert!(!guard.is_repeat("a", "503", t0));
     assert!(guard.is_repeat("a", "503", t0 + Duration::from_secs(60)));
-    // Another session, a different error, or any other push in between
-    // is news.
     assert!(!guard.is_repeat("b", "503", t0));
     assert!(!guard.is_repeat("a", "401", t0 + Duration::from_secs(61)));
     assert!(guard.is_repeat("a", "401", t0 + Duration::from_secs(62)));
@@ -300,8 +296,6 @@ fn mobile_push_machine_and_repo_labels() {
         "XPS 14"
     );
     assert_eq!(machine_label(Some("MacBook Pro"), None), "MacBook Pro");
-    // A product name that is only a SKU, or a board placeholder, says
-    // nothing: use the hostname.
     assert_eq!(
         machine_label(Some("20XW00FPUS"), Some("carbon.lan\n")),
         "carbon"
@@ -317,7 +311,6 @@ fn mobile_push_machine_and_repo_labels() {
     let repo = tmp.path().join("my-repo");
     let nested = repo.join("crates").join("core");
     std::fs::create_dir_all(&nested).unwrap();
-    // No repository above it: the directory names itself.
     assert_eq!(repo_label(&nested).as_deref(), Some("core"));
     std::fs::create_dir(repo.join(".git")).unwrap();
     assert_eq!(repo_label(&nested).as_deref(), Some("my-repo"));

@@ -149,7 +149,6 @@ fn openai_base(canonical: &str) -> &str {
     if model == "gpt-5.4-1m" {
         return "gpt-5.4";
     }
-    // Only strip a snapshot date, never an arbitrary model variant.
     if let Some((base, date)) = model.split_at_checked(model.len().saturating_sub(11))
         && date.len() == 11
         && date.bytes().enumerate().all(|(i, c)| {
@@ -277,7 +276,6 @@ pub fn openai_api_pricing_with_tier(
     if let Some((input, output, cached)) = openai_cache_write_models(base) {
         let (factor, note) = match tier {
             "priority" | "fast" => (2.0, "OpenAI API fast pricing"),
-            // Promotional through Feb 28 2027 Pacific time.
             "ultrafast" if matches!(base, "gpt-6.2-astra" | "gpt-6.2-sol") => {
                 let promo = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

@@ -319,8 +319,6 @@ pub fn canonicalize_worker_lane(
             stage: template.stage,
             group: template.group.clone(),
             lane_after: template.lane_after.clone(),
-            // Inside a worker's own list the lane is the worker's: it must
-            // never re-dispatch it, so ownership stays coordinator-side.
             lane_owner: None,
             lane_speed: None,
             ..todo.clone()
@@ -362,9 +360,6 @@ pub fn merge_worker_lane(
             if other_ids.contains(item.id.as_str()) {
                 item.id = format!("{}:{}", link.worker, item.id);
             }
-            // Background task IDs belong to the destination session, not the
-            // worker. New items get no references from the source session.
-            // The reason describes those IDs, so it travels with them.
             (item.waiting_on, item.waiting_reason) = match coordinator_todos
                 .iter()
                 .find(|old| lane_id(old) == link.lane && old.id == item.id)
@@ -379,8 +374,6 @@ pub fn merge_worker_lane(
     if link.independent_plan && lane.is_empty() {
         return None;
     }
-    // An ungrouped lane is keyed by its todo id; a worker that renamed or
-    // removed it would orphan the link, so keep that single item stable.
     if template.group.is_none() && lane.iter().all(|todo| todo.id != template.id) {
         return None;
     }
@@ -514,11 +507,9 @@ mod lane_sync_tests {
         let mut worker = lane_todos_for_worker(&coordinator(), "lane:1:parser");
         worker[0].status = "completed".into();
         worker[1].details = Some("touch src/lexer.rs".into());
-        // Split a step and try to escape the lane: both get pinned back.
         let mut extra = item("p3", "pending", Some(9), Some("elsewhere"));
         extra.content = "add lexer tests".into();
         worker.push(extra);
-        // Colliding id with another lane gets namespaced.
         worker.push(item("u1", "pending", None, None));
         let merged = merge_worker_lane(&coordinator(), &link(), &worker).unwrap();
         let ids: Vec<&str> = merged.iter().map(|t| t.id.as_str()).collect();
@@ -530,7 +521,6 @@ mod lane_sync_tests {
         assert_eq!(merged[0].status, "completed");
         assert_eq!(merged[1].details.as_deref(), Some("touch src/lexer.rs"));
         assert_eq!(merged[4].assigned_to, None, "other lanes untouched");
-        // Same input again is a no-op.
         assert_eq!(merge_worker_lane(&merged, &link(), &worker), None);
     }
 
@@ -801,7 +791,6 @@ mod spawn_lane_tests {
         // content must be the derived label, NOT the prompt's first line.
         assert_eq!(added.content, "fix parser error");
         assert_ne!(added.content, "Review the diff");
-        // details carries the full prompt.
         assert_eq!(
             added.details.as_deref(),
             Some("Review the diff\nand fix the bug")

@@ -21,7 +21,6 @@ fn worker_route_must_match_an_allowlist_entry_on_its_provider() {
         "openai",
         "gpt-6.2-sol@openai-otter"
     ));
-    // The account router moved a worker here: never allowed.
     assert!(!worker_route_allowed(
         &allowed,
         "claude-oauth",
@@ -92,9 +91,7 @@ fn pool_applies_per_route_and_overrides_requested_effort() {
     };
     assert_eq!(resolve("claude-oauth", "claude-sonnet-5-5", "low"), "high");
     assert_eq!(resolve("claude", "claude-sonnet-5-5", "max"), "xhigh");
-    // Empty list: every level allowed.
     assert_eq!(resolve("opencode-go", "deepseek-v4.1-flash", "low"), "low");
-    // Not in the pool: untouched here (the route guard refuses it).
     assert_eq!(resolve("claude", "claude-opus-5-5", "low"), "low");
     agents.apply_swarm_pool();
     assert!(agents.worker_may_use_model("claude:claude-sonnet-5-5"));

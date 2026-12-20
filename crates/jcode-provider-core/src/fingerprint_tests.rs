@@ -120,7 +120,6 @@ fn compute_legacy(
     system: Option<&Value>,
     tools: Option<&Value>,
 ) -> ComputedFingerprints {
-    // Match the original logger's separate serialization for hash and length.
     let hash = |value: &Value| stable_hash_str(&serde_json::to_string(value).unwrap_or_default());
     let len = |value: &Value| serde_json::to_string(value).unwrap_or_default().len();
     let item_hashes: Vec<_> = items.iter().map(hash).collect();
@@ -327,8 +326,6 @@ fn benchmark_complete_provider_fingerprint_computation() {
             black_box(optimized());
             black_box(previous());
         }
-        // Alternate order to reduce systematic cache/thermal bias. Excludes fixture setup,
-        // assertions, log formatting, baseline-map locking, and all logger/disk I/O.
         let rounds = 12;
         let mut old_elapsed = Duration::ZERO;
         let mut new_elapsed = Duration::ZERO;

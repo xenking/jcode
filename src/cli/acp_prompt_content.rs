@@ -64,8 +64,6 @@ pub(super) fn prompt_from_params(
             }
             Some("resource") => {
                 if let Some(resource) = block.get("resource") {
-                    // ACP represents video as an embedded resource, not an image
-                    // block. Only use the supplied blob, never open its URI.
                     if let Some(mime) = video_mime_type(resource) {
                         let blob = resource
                             .get("blob")

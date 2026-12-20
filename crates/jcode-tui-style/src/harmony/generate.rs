@@ -33,13 +33,7 @@ pub fn generate_from_seed(seed: (u8, u8, u8), background: (u8, u8, u8)) -> Palet
     let bg = Oklab::from_rgb(background);
     let light_background = bg.l > 0.5;
 
-    // Keep the seed's character but pull extreme saturation into the readable
-    // band, so a neon seed still yields a usable palette.
     let chroma = seed_lab.chroma().clamp(0.06, 0.14);
-    // A near-neutral seed (black, white, gray) carries no meaningful hue: its
-    // `a`/`b` are numerical noise, and using it would place every role at an
-    // arbitrary angle. Fall back to jcode's own blue so a gray seed yields a
-    // deliberate palette rather than a random one.
     const NEUTRAL_SEED_CHROMA: f32 = 0.02;
     let hue = if seed_lab.chroma() < NEUTRAL_SEED_CHROMA {
         Oklab::from_rgb(Role::User.default_rgb()).hue_degrees()
@@ -47,19 +41,11 @@ pub fn generate_from_seed(seed: (u8, u8, u8), background: (u8, u8, u8)) -> Palet
         seed_lab.hue_degrees()
     };
 
-    // Foreground lightness that contrasts with the background, and background
-    // lightness that stays close to it.
-    // Anchor foreground lightness a full contrast target away from the
-    // background, so *every* role starts readable and the lightness spread used
-    // for CVD separation is carved out of the remaining headroom rather than out
-    // of contrast.
     let fg_l = if light_background {
         (bg.l - CONTRAST_TARGET - 0.10).max(0.08)
     } else {
         (bg.l + CONTRAST_TARGET + 0.16).min(0.92)
     };
-    // Low-emphasis roles are held to the reduced target `readability` applies to
-    // them, so they read as quiet without reading as broken.
     let dim_l = if light_background {
         (bg.l - CONTRAST_TARGET * 0.75).max(0.12)
     } else {
@@ -118,7 +104,6 @@ pub fn generate_from_seed(seed: (u8, u8, u8), background: (u8, u8, u8)) -> Palet
         (fg_l + away * fraction * extent).clamp(COLORFUL_L_MIN, COLORFUL_L_MAX)
     };
 
-    // A pure gray at a given lightness, for the high-area structural roles.
     let neutral = |lightness: f32| -> (u8, u8, u8) {
         Oklab {
             l: lightness.clamp(COLORFUL_L_MIN, COLORFUL_L_MAX),
@@ -144,22 +129,10 @@ pub fn generate_from_seed(seed: (u8, u8, u8), background: (u8, u8, u8)) -> Palet
         .to_rgb()
     };
 
-    // A tetradic layout (0/90/180/270 from the seed): enough hue separation for
-    // roles to be distinguishable, while staying on a recognized scheme grid so
-    // the palette reads as designed rather than scattered.
-    // Offsets are also spread far enough that the must-distinguish pairs stay
-    // apart under red-green color vision deficiency, where hues collapse toward
-    // a blue-yellow axis and small separations vanish.
     let mut palette = Palette::default();
     for (role, rgb) in [
         (Role::User, at(0.0, fg_l, 1.0)),
         (Role::Ai, at(180.0, step(0.35), 1.0)),
-        // Accent/system and info/success are must-distinguish pairs, so give
-        // them large hue *and* lightness separation rather than hue alone.
-        // Under red-green color vision deficiency hue separation largely
-        // collapses onto a blue-yellow axis, so the must-distinguish pairs are
-        // separated by *lightness* as well. Lightness survives every CVD type,
-        // which is why accessible palettes lean on it rather than hue alone.
         (Role::Accent, at(270.0, wide(0.55), 1.2)),
         (Role::System, at(315.0, wide(-0.35), 1.0)),
         (Role::Info, at(45.0, wide(-0.5), 0.9)),
@@ -174,12 +147,6 @@ pub fn generate_from_seed(seed: (u8, u8, u8), background: (u8, u8, u8)) -> Palet
         // Neutrals: near-achromatic, so they never fight the accents.
         (Role::AiText, at(0.0, step(0.5), 0.12)),
         (Role::UserText, at(0.0, step(0.7), 0.1)),
-        // Truly neutral, not a tint of the seed. These roles cover most of the
-        // screen (`dim` alone is 77% of painted cells), so giving them even a
-        // slight seed tint makes the whole UI read as one washed-out hue. That
-        // was the actual defect behind a generated palette that scored well and
-        // still looked like a brown-olive smear. A gray of the right lightness
-        // carries no hue to be monotone about.
         (Role::Tool, neutral(dim_l)),
         (Role::Pending, neutral(dim_l)),
         (Role::Dim, neutral(dim_l - 0.06)),
@@ -235,10 +202,6 @@ fn separate_confusable_pairs(
     // role toward the background: an indistinguishable pair is bad, but an
     // unreadable role is worse, so contrast is the hard floor here.
     let bg_l = Oklab::from_rgb(background).l;
-    // The floor is the contrast target with the same small tolerance
-    // `readability` allows before it starts complaining (it flags below 85% of
-    // target). Using the bare target left almost no room to move, so pairs that
-    // were fixable stayed broken.
     let floor = CONTRAST_TARGET * 0.86;
     // Bound the band by the range where a color can still hold chroma, not just
     // by contrast. Allowing repair down to L~0.04 let it satisfy pair distance
@@ -256,26 +219,10 @@ fn separate_confusable_pairs(
     // each look locally reasonable, which is exactly how hand-tuned offsets
     // failed. Every candidate stays inside the readable band by construction.
     fn candidates(role: Role, lab: Oklab, low: f32, high: f32) -> Vec<Oklab> {
-        // Never let a candidate wash out. A near-neutral color satisfies pair
-        // distance cheaply, because it can travel the whole lightness range,
-        // while destroying the role's meaning. Visual inspection caught
-        // `success` drifting to near-white this way, and every distance-based
-        // check happily accepted it.
         const MIN_CHROMA: f32 = 0.05;
 
-        // Semantic roles carry a convention users rely on (red means error), so
-        // their hue may only be nudged, never reassigned. Decorative roles are
-        // free to move anywhere on the wheel.
-        // Rotation is bounded relative to the role's *conventional* hue, not to
-        // wherever a previous repair step left it. Bounding it relative to the
-        // current hue let repeated small rotations walk a semantic role right
-        // off its family one accepted move at a time.
         let anchor = conventional_hue(role);
         let max_rotation = if matches!(role, Role::Success | Role::Warning | Role::Error) {
-            // Enough to separate an amber warning from a red error without
-            // letting either leave its conventional family. The
-            // `semantic_roles_keep_their_conventional_hues` test enforces that
-            // boundary directly.
             45.0
         } else {
             180.0
@@ -292,10 +239,6 @@ fn separate_confusable_pairs(
             });
         }
         let chroma = lab.chroma().max(MIN_CHROMA);
-        // Sample the whole hue wheel, not a few offsets: the objective decides
-        // what is acceptable, so the candidate set should not pre-judge which
-        // rotations are allowed. Combine rotations with lightness moves too,
-        // since the hardest pairs need both at once.
         for rotation in (0..24)
             .map(|step| step as f32 * 15.0)
             .flat_map(|degrees| [degrees, -degrees])
@@ -363,8 +306,6 @@ fn separate_confusable_pairs(
 
         let original = (palette.rgb(left), palette.rgb(right));
         let mut trial = *palette;
-        // Score a candidate move by the palette's global weakest pair, so a
-        // move that helps this pair but hurts a neighbouring one is rejected.
         let mut score_of = |a: Option<Oklab>, b: Option<Oklab>| -> f32 {
             if let Some(a) = a {
                 trial.set(left, a.to_rgb());
@@ -423,9 +364,6 @@ fn separate_confusable_pairs(
                     palette.set(right, b.to_rgb());
                 }
             }
-            // No move improves the palette without leaving the readable band.
-            // Stopping is correct: the alternative is trading readability for
-            // distinctness, which produces a worse palette overall.
             None => return,
         }
     }
@@ -476,13 +414,13 @@ mod generation {
     #[test]
     fn generated_palettes_score_well_from_any_seed() {
         let seeds = [
-            (138, 180, 248), // jcode blue
-            (255, 0, 0),     // pure red
-            (0, 255, 0),     // pure green
-            (10, 10, 10),    // near black
-            (250, 250, 250), // near white
-            (128, 128, 128), // pure gray
-            (255, 0, 255),   // magenta
+            (138, 180, 248),
+            (255, 0, 0),
+            (0, 255, 0),
+            (10, 10, 10),
+            (250, 250, 250),
+            (128, 128, 128),
+            (255, 0, 255),
         ];
         for background in [DARK_BG, LIGHT_BG] {
             for seed in seeds {

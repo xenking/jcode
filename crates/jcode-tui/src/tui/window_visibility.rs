@@ -103,7 +103,6 @@ fn epoch() -> Instant {
 }
 
 fn now_ms() -> u64 {
-    // Never 0, which means "no probe yet".
     epoch().elapsed().as_millis() as u64 + 1
 }
 
@@ -160,7 +159,6 @@ pub(crate) fn current() -> Visibility {
     let state = Visibility::from_code(STATE.load(Ordering::Acquire));
     match age_of_last_probe() {
         None => Visibility::Unknown,
-        // Only a hidden answer changes behaviour, so only it can go stale.
         Some(age) if state == Visibility::Hidden && age > FRESH_FOR => Visibility::Unknown,
         Some(_) => state,
     }
@@ -227,8 +225,6 @@ fn parse_tmux(output: &str) -> Visibility {
         Visibility::Visible
     }
 }
-
-// --- niri -----------------------------------------------------------------
 
 #[cfg(unix)]
 fn probe_niri() -> Visibility {
@@ -440,7 +436,6 @@ mod tests {
             parse_niri(&all, &workspaces(&[1, 2]), &ancestors),
             Visibility::Visible
         );
-        // Display off: niri shows no workspace anywhere.
         assert_eq!(
             parse_niri(&windows(&[(500, 1, false)]), &workspaces(&[]), &ancestors),
             Visibility::Hidden

@@ -252,7 +252,6 @@ fn checkpoint_refuses_queue_write_failure_instead_of_losing_accepted_input() {
 #[test]
 fn busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved() {
     let _env = crate::storage::lock_test_env();
-    // Serialize process-wide environment outside the asynchronous runtime.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -299,7 +298,7 @@ fn idle_upgrade_reserves_explicit_candidate_and_blocks_racing_turn() {
     assert_eq!(prepared.path, path);
     assert!(gate.try_enter().is_err());
     assert!(gate.try_idle().is_none());
-    drop(prepared); // An exec failure releases the reservation, not the daemon.
+    drop(prepared);
     assert!(gate.try_enter().is_ok());
 }
 
@@ -331,8 +330,6 @@ fn failed_exec_releases_publication_fence_without_reentrant_logging() {
     };
     let bus = crate::bus::Bus::global();
     let checkpoint = bus.runtime_delivery_checkpoint().unwrap();
-    // Never execute a fixture or a real runtime from this unit test. A missing
-    // command deterministically exercises exec's error return in this process.
     let mut command = jcode_env::command("/jcode-test-missing-runtime/no-exec");
     let error = replace_after_delivery_checkpoint(&mut command, checkpoint, &prepared).unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);

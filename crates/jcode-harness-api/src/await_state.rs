@@ -109,8 +109,6 @@ pub fn pending_awaits_in(dir: &Path, session_id: &str, now_unix_ms: u64) -> Vec<
         {
             continue;
         }
-        // A foreground await keeps the turn busy, which the transcript already
-        // shows. Only a detached one leaves the coordinator looking idle.
         if !await_.background || !await_.wake || await_.requested_ids.is_empty() {
             continue;
         }
@@ -148,14 +146,11 @@ mod tests {
             "lead.json",
             r#"{"session_id":"lead","requested_ids":["session_kangaroo_1_a","session_fox_2_b"],"deadline_unix_ms":9000,"background":true,"wake":true}"#,
         );
-        // Resolved: its result is already in the transcript.
         write(
             dir.path(),
             "resolved.json",
             r#"{"session_id":"lead","requested_ids":["session_old_1_a"],"deadline_unix_ms":9000,"background":true,"wake":true,"final_response":{"completed":true,"members":[],"summary":"done","resolved_at_unix_ms":1}}"#,
         );
-        // Expired, another session, foreground, and wake-less await are not
-        // pending waits the coordinator is parked on.
         write(
             dir.path(),
             "expired.json",

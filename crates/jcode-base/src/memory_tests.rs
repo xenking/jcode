@@ -368,7 +368,6 @@ fn pending_memory_per_session_isolation() {
     assert_eq!(pending_a.prompt, "memory for A");
     assert!(!has_pending_memory(sid_a));
 
-    // Session B's memory should still be there
     assert!(has_pending_memory(sid_b));
     let pending_b = take_pending_memory(sid_b).expect("session B should have pending memory");
     assert_eq!(pending_b.prompt, "memory for B");
@@ -398,7 +397,6 @@ fn pending_memory_suppresses_payload_when_all_ids_already_known() {
         "payload made entirely of already-known memories must not inject"
     );
 
-    // A payload with at least one genuinely new memory still injects.
     set_pending_memory_with_ids(
         sid,
         "mix of old and new".to_string(),
@@ -445,7 +443,6 @@ fn mark_memories_known_blocks_reinjection_like_injection() {
     let sid = "test-session-self-echo";
     let other = "test-session-other";
 
-    // Simulates extraction: the memory came from sid's own transcript.
     mark_memories_known(sid, &["mem-echo".to_string()], "extracted from transcript");
 
     assert!(
@@ -617,7 +614,6 @@ fn graph_based_memory_operations() {
     with_temp_home(|_home| {
         let manager = MemoryManager::new_test();
 
-        // Create two memories
         let entry1 = MemoryEntry::new(
             MemoryCategory::Fact,
             "The capital of France is Paris, a city known for the Eiffel Tower",
@@ -630,27 +626,21 @@ fn graph_based_memory_operations() {
         let id1 = manager.remember_project(entry1).expect("remember 1");
         let id2 = manager.remember_project(entry2).expect("remember 2");
 
-        // Test tagging
         manager.tag_memory(&id1, "rust").expect("tag memory");
         manager.tag_memory(&id1, "language").expect("tag memory 2");
         manager.tag_memory(&id2, "rust").expect("tag memory 3");
 
-        // Check graph stats (memories, tags, edges, clusters)
         let (mems, tags, edges, _clusters) = manager.graph_stats().expect("stats");
         assert_eq!(mems, 2, "expected 2 memories");
         assert_eq!(tags, 2, "expected 2 tags: rust and language");
         assert!(edges >= 3, "expected at least 3 edges, got {}", edges);
 
-        // Test linking
         manager.link_memories(&id1, &id2, 0.8).expect("link");
 
-        // Test get_related
         let related = manager.get_related(&id1, 2).expect("get related");
         assert!(!related.is_empty());
-        // Should find id2 through the RelatesTo edge
         assert!(related.iter().any(|e| e.id == id2));
 
-        // Clean up
         manager.forget(&id1).expect("forget 1");
         manager.forget(&id2).expect("forget 2");
     });
@@ -676,7 +666,6 @@ fn test_mode_ignores_the_project_dir_and_cannot_see_real_project_memory() {
         ))
         .expect("remember real project memory");
 
-        // Same directory, but test mode: the write above is invisible.
         let isolated = MemoryManager::new_test().with_project_dir(project_dir);
         assert!(isolated.is_test_mode());
         let seen: Vec<String> = isolated
@@ -690,8 +679,6 @@ fn test_mode_ignores_the_project_dir_and_cannot_see_real_project_memory() {
             "test mode unexpectedly saw real project memory: {seen:?}"
         );
 
-        // And a non-test manager on the same dir does see it, proving the
-        // isolation above comes from test mode rather than a bad path.
         let reader = MemoryManager::new().with_project_dir(project_dir);
         let visible: Vec<String> = reader
             .load_project_graph()
@@ -1059,7 +1046,6 @@ fn hybrid_excludes_superseded_memories() {
         let new_id = manager.remember_project(new).expect("remember new");
         assert_ne!(old_id, new_id, "ids must differ");
 
-        // Supersede the old memory.
         let mut graph = manager.load_project_graph().expect("load");
         graph.supersede(&new_id, &old_id);
         manager.save_project_graph(&graph).expect("save");
@@ -1097,25 +1083,20 @@ The bug is in the mouse delta calc.";
 
     let focused = super::focus_query_text(raw);
 
-    // System-reminder block is gone.
     assert!(
         !focused.contains("Session Context"),
         "reminder not stripped: {focused}"
     );
     assert!(!focused.contains("<system-reminder>"));
-    // Tool noise is gone.
     assert!(
         !focused.contains("[Tool:"),
         "tool marker not stripped: {focused}"
     );
     assert!(!focused.contains("[Result:"));
-    // Role markers are gone.
     assert!(!focused.contains("User:"));
     assert!(!focused.contains("Assistant:"));
-    // Real prose is kept.
     assert!(focused.contains("scroll bug in navigation.rs"));
     assert!(focused.contains("mouse delta calc"));
-    // Leads with the latest user intent.
     assert!(
         focused.starts_with("how do I fix the scroll bug in navigation.rs"),
         "should lead with latest user message: {focused}"
@@ -1161,7 +1142,6 @@ fn focused_query_excludes_multiline_tool_errors_but_keeps_later_user_prose() {
 fn focus_query_text_falls_back_when_all_stripped() {
     let raw = "<system-reminder>\nonly boilerplate\n</system-reminder>\n[Tool: read]";
     let focused = super::focus_query_text(raw);
-    // Nothing substantive survives -> fall back to raw rather than empty.
     assert_eq!(focused, raw);
 }
 
@@ -1182,7 +1162,6 @@ fn jev_recall_prefilter_bounds_candidates_and_keeps_relevant_memories() {
     let kept = prefilter_for_jev(entries, "update the fundraising CRM notes for the SAFE");
     assert!(kept.len() <= MAX_JEV_RECALL_CANDIDATES);
     assert!(kept.iter().any(|e| e.content.contains("fundraising CRM")));
-    // At most three Jev batches of 24 per recall instead of ~84 for this store.
     assert!(kept.len().div_ceil(crate::memory_jev::MAX_BATCH_ENTRIES) <= 3);
 }
 

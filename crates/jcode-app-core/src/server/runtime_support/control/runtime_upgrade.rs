@@ -124,7 +124,6 @@ fn validate_path(candidate: &Path) -> Result<(PathBuf, FileIdentity)> {
         .canonicalize()
         .context("candidate does not exist")?;
     let metadata = identity(&path)?;
-    // Never interpret a script, launcher, URL or directory supplied as a binary.
     let mut magic = [0_u8; 4];
     std::fs::File::open(&path)?.read_exact(&mut magic)?;
     ensure!(
@@ -310,9 +309,6 @@ pub(super) async fn handle(
             Ok(UpgradeDecision::Busy) => return write_direct_event(writer, &status(id, "busy", "Runtime upgrade deferred: active turns or background tools are still running. Existing work was not interrupted.")).await,
             Err(error) => return write_direct_event(writer, &status(id, "invalid", format!("Runtime upgrade deferred: {error:#}"))).await,
         };
-        // Freeze the session index and reserve every idle agent until exec.
-        // This also catches autonomous/session-control work outside a model
-        // turn. Never wait for an agent lock or checkpoint an active agent.
         let delivery_checkpoint = match crate::bus::Bus::global().runtime_delivery_checkpoint() {
             Some(checkpoint) => checkpoint,
             None => {
@@ -340,7 +336,6 @@ pub(super) async fn handle(
             identity(&prepared.path)? == prepared.identity,
             "candidate changed before exec"
         );
-        // Bound the exclusive interval even if the requesting client stops reading.
         tokio::time::timeout(
             Duration::from_millis(500),
             write_direct_event(

@@ -60,11 +60,9 @@ fn disposable_targets_run_without_justification() {
             "set -e; W=$(mktemp -d); export HOME=\"$W/home\" TMPDIR=\"$W/tmp\"; rm -rf \"$TMPDIR/cache\"",
             "cd \"$JCODE_SCRATCH_DIR/x\" && echo x > app.log",
             "cd \"$JCODE_SCRATCH_DIR/x\" || exit; echo x > app.log",
-            // Rebinding a variable destroys nothing by itself.
             "HOME=/home/risk-fixture/repo cargo test",
             "HOME=/tmp/risk-fixture/../../home/risk-fixture/repo cargo test",
             "W=$(mktemp -d) || exit 1; echo x > \"$W/app.log\"",
-            // A literal variable gets the literal's verdict.
             "W=/home/risk-fixture/repo; rm -f \"$W/Cargo.toml\"",
             "cd \"$JCODE_SCRATCH_DIR/x\"; echo x > app.log",
         ],

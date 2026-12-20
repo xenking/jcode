@@ -261,7 +261,6 @@ mod tests {
             assert!(bytes_read > 0, "client should send request bytes");
             request_seen_tx.send(()).expect("report request received");
 
-            // Keep the socket open without sending status or response headers.
             let _ = release_rx.recv_timeout(Duration::from_secs(2));
         });
 
@@ -393,12 +392,9 @@ mod tests {
     /// Regression test for issue #885: stream_read_error should be retried.
     #[test]
     fn openai_compatible_stream_read_error_is_transient() {
-        // Formatted output from extract_error_with_retry when receiving:
-        // { "type": "error", "error": { "type": "upstream_error", "code": "stream_read_error" } }
         assert!(is_transient_transport_error(
             "upstream_error: stream_read_error"
         ));
-        // Also test the identifier in isolation (case-insensitive)
         assert!(is_transient_transport_error("stream_read_error"));
     }
 }

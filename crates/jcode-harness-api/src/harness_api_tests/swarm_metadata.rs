@@ -214,7 +214,6 @@ fn live_coordinator_snapshot_under_jcode_home_nests_workers_despite_runtime_dir(
         assert!(worker.swarm_status.is_some());
     }
     assert_eq!(sessions[2].agent_label.as_deref(), Some("desktop-compact"));
-    // Before the fix only the runtime dir was read: nothing nests.
     let mut before = vec![session("session_fish_1794718668083_01dd7767afb8aa44")];
     enrich_sessions_from_swarm_state(&mut before, runtime.0.join("durable-state/swarm"));
     assert_eq!(before[0].parent_session_id, None);

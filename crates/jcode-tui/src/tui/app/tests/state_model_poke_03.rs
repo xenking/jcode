@@ -48,7 +48,6 @@ fn test_cloud_handoff_defers_turn_end_auto_poke_without_disarming_it() {
             assert!(app.auto_poke_incomplete_todos);
             assert!(app.last_auto_poke_fingerprint.is_none());
 
-            // Cancellation restores normal scheduling, not a disabled poke.
             super::commands_cloud::handle_cloud_command(&mut app, "/cloud cancel", &session);
             assert!(app.schedule_turn_end_followups());
             assert!(!app.queued_messages.is_empty());
@@ -569,8 +568,6 @@ fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
 
 #[test]
 fn test_model_picker_reuses_cached_entries_until_invalidated() {
-    // The cache key includes account/config paths. Keep them stable while
-    // account-selection regressions scope their own temporary homes.
     let _env_lock = crate::storage::lock_test_env();
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
@@ -660,7 +657,6 @@ fn test_new_local_session_does_not_run_post_login_model_refresh() {
     let _guard = rt.enter();
     let app = App::new_for_test_harness(provider, registry);
 
-    // Give any accidentally spawned startup work a chance to execute.
     std::thread::sleep(Duration::from_millis(50));
 
     assert!(
@@ -1295,8 +1291,6 @@ fn test_model_picker_state_space_preserves_provider_labels_after_route_hydration
             );
         }
 
-        // A model is listed once, with the hydrated route of that row; the
-        // reasoning levels it accepts are the picker's second step.
         assert_eq!(
             routes_by_model.get("gpt-5.5"),
             Some(&("OpenAI".to_string(), "openai-oauth".to_string()))
@@ -1791,7 +1785,6 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
         .expect("entry should be in filtered list");
 
     app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    // Step one opens the level list; step two sends the switch.
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .expect("model picker selection should open the effort step");
     assert!(
@@ -2168,7 +2161,6 @@ fn test_typing_login_auto_inserts_filter_space() {
     assert_eq!(picker.kind, crate::tui::PickerKind::Login);
     assert_eq!(picker.filter, "");
 
-    // A habitual manually-typed space is swallowed instead of doubling up.
     app.handle_key(KeyCode::Char(' '), KeyModifiers::empty())
         .unwrap();
     assert_eq!(app.input(), "/login ");
@@ -2728,7 +2720,6 @@ fn test_btw_opens_a_side_card_even_when_turn_is_in_progress() {
         assert!(app.is_processing, "parent turn should keep running");
         assert!(app.queued_messages().is_empty());
         assert!(app.hidden_queued_system_messages.is_empty());
-        // The card is visible at once and its own request waits for the turn.
         let card = app.btw_card().expect("side card opens mid-turn");
         assert_eq!(card.question, "should this fork context?");
         assert!(card.waiting, "the request queues behind the running turn");
@@ -2864,12 +2855,8 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         assert!(super::commands::is_poke_message(summary));
         assert!(super::commands::is_todo_confidence_summary_message(summary));
         assert!(summary.starts_with(crate::todo::TODO_COMPLETION_CONTINUATION_MESSAGE));
-        // The continuation self-identifies as an automated follow-up so the model
-        // does not mistake it for a user message, but never discloses private
-        // calibration details.
         assert!(summary.starts_with("[auto]"));
         assert!(!summary.to_ascii_lowercase().contains("threshold"));
-        // The model is told exactly which completed todos to recheck.
         assert!(summary.contains("Finish risky provider path"));
         assert!(summary.contains("Document straightforward behavior"));
         assert!(
@@ -2878,9 +2865,6 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
                 .any(|msg| msg.content.contains("Double-checking confidence"))
         );
 
-        // Dispatching the follow-up does not disarm the gate. If the model
-        // finishes another turn without improving completion confidence, the
-        // same validation follow-up is queued again.
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
         app.is_processing = true;
@@ -2889,8 +2873,6 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         assert!(app.pending_queued_dispatch);
         assert_eq!(app.queued_messages.len(), 1);
 
-        // Once the model records sufficient completion confidence through the
-        // todo tool, the next completion check requests one clean final answer.
         let mut validated = crate::todo::load_todos(app.session.id()).expect("load todos");
         for todo in &mut validated {
             todo.completion_confidence = Some(crate::todo::ConfidenceState::Verified);
@@ -2912,8 +2894,6 @@ fn test_finish_turn_auto_poke_queues_confidence_summary_when_todos_done() {
         app.pending_queued_dispatch = false;
         app.is_processing = true;
         super::local::finish_turn(&mut app);
-        // Auto-poke is default-on, so a completed cycle re-arms for the next
-        // batch of work rather than silently switching the feature off.
         assert_eq!(app.auto_poke_incomplete_todos, app.auto_poke_default_on);
         assert!(app.pending_queued_dispatch);
         assert_eq!(
@@ -3238,7 +3218,6 @@ fn test_finish_turn_does_not_challenge_moderate_or_unrecorded_confidence_jumps()
                 }],
             )
             .unwrap();
-            // Missing goal metadata is not unfinished ownership work either.
             crate::todo::save_goals(app.session.id(), &[]).unwrap();
             for id in 42..44 {
                 app.is_processing = true;

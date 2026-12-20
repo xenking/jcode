@@ -166,8 +166,6 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 .as_deref()
                 .map(|detail| format!(" — {}", detail))
                 .unwrap_or_default();
-            // Stable task label: what this agent was spawned/assigned for.
-            // Skip when the transient detail already says the same thing.
             let task_suffix = match member.task_label.as_deref() {
                 Some(task)
                     if !task.trim().is_empty()
@@ -198,7 +196,6 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 _ => String::new(),
             };
 
-            // Live activity: what the agent is doing right now.
             let activity_suffix = match member.activity.as_ref() {
                 Some(activity) if activity.is_processing => {
                     match activity.current_tool_name.as_deref() {
@@ -209,7 +206,6 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 _ => String::new(),
             };
 
-            // Progress: todos completed / total.
             let progress_suffix = match (member.todos_completed, member.todos_total) {
                 (Some(done), Some(total)) if total > 0 => {
                     format!("\n    Progress: {}/{} todos", done, total)
@@ -236,7 +232,6 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 format!("\n    Work: {}", work_meta.join(" · "))
             };
 
-            // Model line.
             let effort_suffix = member
                 .provider_effort
                 .as_deref()
@@ -296,7 +291,6 @@ pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> S
                 format!("\n    Meta: {}", extra_meta.join(" · "))
             };
 
-            // Automatically captured recent worker output.
             let report_suffix = match member.latest_completion_report.as_deref() {
                 Some(report) if !report.trim().is_empty() => {
                     format!("\n    Recent output: {}", truncate_report(report))
@@ -734,7 +728,6 @@ mod truncation_tests {
 
     #[test]
     fn history_truncation_handles_multibyte_boundaries() {
-        // 600 Vietnamese chars: byte index 500 lands inside a code point.
         let content = "ủ".repeat(600);
         let out = truncate_history_content(&content, 500);
         assert!(out.ends_with("..."));
@@ -748,8 +741,6 @@ mod truncation_tests {
 
     #[test]
     fn format_comm_context_history_does_not_panic_on_multibyte() {
-        // Craft content whose byte index 500 lands strictly inside a code point:
-        // 499 ASCII bytes then a 3-byte char occupying bytes 499..502.
         let content = format!("{}{}", "a".repeat(499), "ủ".repeat(50));
         assert!(
             !content.is_char_boundary(500),

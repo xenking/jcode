@@ -80,7 +80,7 @@ mod imp {
 
     struct Watcher {
         inotify: jcode_sys::Inotify,
-        dirs: HashMap<i32, (PathBuf, bool)>, // wd -> (path, is_git_metadata)
+        dirs: HashMap<i32, (PathBuf, bool)>,
         root: PathBuf,
     }
 
@@ -211,7 +211,6 @@ mod imp {
         let mut buf = vec![0u8; 64 * 1024];
         let mut pending = false;
         loop {
-            // Block indefinitely when idle; once dirty, wait out the debounce.
             let timeout = if pending {
                 DEBOUNCE.as_millis() as i32
             } else {
@@ -236,8 +235,6 @@ mod imp {
                 let name = String::from_utf8_lossy(&ev.name).into_owned();
 
                 if ev.mask & libc::IN_Q_OVERFLOW != 0 {
-                    // Lost events: refresh now and stay healthy; a probe
-                    // reads full state anyway.
                     pending = true;
                     continue;
                 }
@@ -345,16 +342,13 @@ mod imp {
             }
             assert!(super::HEALTHY.load(Ordering::Acquire));
 
-            // Ignored dir: no event.
             std::fs::write(root.join("target/junk"), "x").unwrap();
             std::thread::sleep(Duration::from_millis(600));
             assert_eq!(HITS.load(Ordering::SeqCst), 0);
 
-            // Unstaged edit in a nested dir.
             std::fs::write(root.join("src/a.txt"), "b").unwrap();
             assert!(wait_for(1));
 
-            // New directory created after start is picked up.
             std::fs::create_dir_all(root.join("src/new")).unwrap();
             std::thread::sleep(Duration::from_millis(400));
             let before = HITS.load(Ordering::SeqCst);

@@ -510,7 +510,6 @@ fn blocked_marker_overrides_live_worker_and_clears_with_the_dependency() {
     assert_eq!(strip[0].style.fg, Some(rgb(225, 165, 90)));
     assert!(!Line::from(strip).to_string().contains(LIVE_DOT_SENTINEL));
 
-    // A todo that is only waiting on a task is not blocked work.
     item.blocked_by.clear();
     item.waiting_on = vec!["build".into()];
     item.waiting_reason = Some("Build still running".into());
@@ -804,8 +803,6 @@ fn header_labels_each_phase_with_its_pips() {
         "{rows:?}"
     );
     let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
-    // Every phase is listed; ungrouped todos are lanes of their own, each
-    // led by its status.
     assert_eq!(
         &trimmed[1..],
         &[
@@ -866,7 +863,6 @@ fn narrow_rows_fold_finished_titles_and_never_wrap() {
     }
     let rows = render(&grid_todos(), &[], 50);
     let parser = rows.iter().find(|r| r.contains("parser")).unwrap();
-    // Long rows cap each title rather than hiding later ones.
     assert!(
         parser.contains("parser       Extract…, Update…, Add lex…")
             || parser.matches(", ").count() == 2,
@@ -1130,7 +1126,6 @@ fn lanes_of_later_phases_are_dimmed() {
         "later phase lane is dimmed"
     );
     assert_eq!(style_of("Build and commit").fg, dim);
-    // Lane names wear their phase label's colour and weight.
     let bold =
         |style: ratatui::style::Style| style.add_modifier.contains(ratatui::style::Modifier::BOLD);
     assert_eq!(style_of("parser").fg, style_of("phase 1").fg);
@@ -1141,8 +1136,8 @@ fn lanes_of_later_phases_are_dimmed() {
 
 fn live_lane_todos() -> Vec<TodoItem> {
     let mut todos = grid_todos();
-    todos[1].assigned_to = Some("fox".into()); // parser: in progress
-    todos[3].assigned_to = Some("sheep".into()); // ui: all done
+    todos[1].assigned_to = Some("fox".into());
+    todos[3].assigned_to = Some("sheep".into());
     todos
 }
 

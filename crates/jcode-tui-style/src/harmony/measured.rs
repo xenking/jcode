@@ -25,14 +25,6 @@ pub(super) fn visual_variety(palette: &Palette) -> Criterion {
     let concentration = graph::hue_concentration(palette, &topology);
     let chroma = graph::area_chroma(palette, &topology);
 
-    // A screen dominated by one hue is only a problem when that hue is also
-    // washed out. Dracula concentrates hard (0.94) on a *saturated* violet and
-    // reads as deliberately tinted; the generated olive palette concentrated
-    // just as hard (0.93) on a desaturated olive-gray and read as drab. So the
-    // penalty applies to the combination, not to concentration alone.
-    //
-    // A near-neutral dominant color is the normal, good case: jcode's default
-    // `dim` is pure gray, which carries no hue to be monotone about.
     const MONOTONE_CONCENTRATION: f32 = 0.85;
     const TINTED_CHROMA: f32 = 0.05;
     let washed = concentration > MONOTONE_CONCENTRATION

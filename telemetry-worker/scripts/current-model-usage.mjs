@@ -1,5 +1,3 @@
-// Read-only alternative to refreshing D1's model_prices. Only this fixed SELECT
-// goes to D1. The catalog, price rows and valuation query stay local.
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {

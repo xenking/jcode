@@ -3,14 +3,12 @@ fn test_prompt_jump_ctrl_digit_is_recency_rank_in_app() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 1, 20);
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     let (prompt_up_code, prompt_up_mods) = prompt_up_key(&app);
     app.handle_key(prompt_up_code, prompt_up_mods).unwrap();
     assert!(app.scroll_offset > 0);
 
-    // Ctrl+5 now means "5th most-recent prompt" (clamped to oldest).
     app.handle_key(KeyCode::Char('5'), KeyModifiers::CONTROL)
         .unwrap();
     assert!(app.scroll_offset > 0);
@@ -21,7 +19,6 @@ fn test_scroll_cmd_j_k_fallback_in_app() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 1, 20);
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     let (up_code, up_mods) = scroll_up_fallback_key(&app);
@@ -46,7 +43,6 @@ fn test_ctrl_l_renders_clear_screen_with_history_in_scrollback() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
 
-    // Seed viewport geometry (viewport height, max scroll) with a real frame.
     let before = render_and_snap(&app, &mut terminal);
     assert!(
         before.contains("Intro line"),
@@ -347,7 +343,6 @@ fn test_ctrl_up_from_draft_restores_it_walking_back_down() {
     assert_eq!(app.input, "draft line one\ndraft line two");
     assert_eq!(app.cursor_pos, "draft line".len());
 
-    // The draft is handed back once; walking off the end again clears.
     app.handle_key(KeyCode::Up, KeyModifiers::CONTROL).unwrap();
     app.input = "newer prompt".to_string();
     app.history_draft = None;
@@ -383,13 +378,11 @@ fn test_undo_after_ctrl_up_drops_stale_history_draft() {
     app.input = "v1".to_string();
     app.cursor_pos = app.input.len();
 
-    // Ctrl+Up stashes the draft; Ctrl+Z brings it back.
     app.handle_key(KeyCode::Up, KeyModifiers::CONTROL).unwrap();
     app.handle_key(KeyCode::Char('z'), KeyModifiers::CONTROL)
         .unwrap();
     assert_eq!(app.input, "v1");
 
-    // The user keeps editing, then accepts a match through Ctrl+R.
     app.input = "v2".to_string();
     app.cursor_pos = app.input.len();
     app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
@@ -463,7 +456,6 @@ fn test_remote_prompt_jump_ctrl_brackets() {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     assert_eq!(app.scroll_offset, 0);
@@ -489,7 +481,6 @@ fn test_remote_prompt_jump_ctrl_esc_fallback_on_macos() {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     assert_eq!(app.scroll_offset, 0);
@@ -566,7 +557,6 @@ fn test_remote_prompt_jump_ctrl_digit_is_recency_rank() {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     let (prompt_up_code, prompt_up_mods) = prompt_up_key(&app);
@@ -574,7 +564,6 @@ fn test_remote_prompt_jump_ctrl_digit_is_recency_rank() {
         .unwrap();
     assert!(app.scroll_offset > 0);
 
-    // Ctrl+5 now means "5th most-recent prompt" (clamped to oldest).
     rt.block_on(app.handle_remote_key(KeyCode::Char('5'), KeyModifiers::CONTROL, &mut remote))
         .unwrap();
     assert!(app.scroll_offset > 0);
@@ -779,8 +768,6 @@ fn test_ctrl_l_puts_prompt_indicator_at_top_of_screen() {
         "the transcript is cleared from the screen:\n{after}"
     );
 
-    // Scrolling up leaves the collapsed state and brings history straight back
-    // without first travelling through a viewport of blank spacer rows.
     app.scroll_up(5);
     assert!(
         !app.terminal_clear_collapsed(),
@@ -822,7 +809,6 @@ fn test_local_escape_with_pending_prompt_redirects_to_it() {
         Some("Interrupting... sending your next prompt".to_string())
     );
 
-    // The turn loop's cancel path then schedules queued dispatch.
     app.schedule_queued_dispatch_after_interrupt();
     assert!(app.pending_queued_dispatch);
 }
@@ -901,7 +887,6 @@ fn test_remote_escape_with_pending_prompt_runs_it_after_interrupt() {
     assert!(!app.is_processing, "held until Interrupted");
     assert_eq!(app.pending_soft_interrupts, vec!["do this instead"]);
 
-    // Interrupted arrives: the prompt is recovered and sent as the next turn.
     app.handle_server_event(crate::protocol::ServerEvent::Interrupted, &mut remote);
     assert!(app.pending_queued_dispatch);
     app.pending_queued_dispatch = false;

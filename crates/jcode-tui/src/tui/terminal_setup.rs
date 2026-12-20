@@ -316,15 +316,12 @@ mod tests {
 
     #[test]
     fn wezterm_is_diagnosed_case_insensitively() {
-        // TERM_PROGRAM casing varies between launch methods.
         assert_eq!(diagnose(Some("WezTerm"), false), SetupTarget::WezTerm);
         assert_eq!(diagnose(Some("wezterm"), false), SetupTarget::WezTerm);
     }
 
     #[test]
     fn unknown_terminals_fall_back_to_the_apple_terminal_explanation() {
-        // The fallback explains the underlying 0x0d collision and names capable
-        // terminals, which is useful advice for any unsupported terminal.
         assert_eq!(
             diagnose(Some("Apple_Terminal"), false),
             SetupTarget::AppleTerminal
@@ -391,7 +388,6 @@ mod tests {
 
         let written =
             std::fs::read_to_string(wezterm_config_path(home.path())).expect("read config");
-        // A WezTerm config is only valid if it returns the config object.
         assert!(written.contains("config_builder()"));
         assert!(written.contains(WEZTERM_CONFIG_LINE));
         assert!(written.trim_end().ends_with("return config"));
@@ -425,7 +421,6 @@ mod tests {
         let Applied::Manual { message } = apple_terminal_guidance() else {
             panic!("Terminal.app cannot be fixed by writing config");
         };
-        // The user needs to know why, and what actually resolves it.
         assert!(message.contains("0x0d"));
         assert!(message.contains("Ghostty") && message.contains("iTerm2"));
         assert!(message.contains(&apple_terminal_shift_return_value()));
@@ -451,15 +446,12 @@ mod tests {
 
     #[test]
     fn apple_terminal_key_encodes_shift_plus_return() {
-        // `$` is Terminal.app's Shift prefix; \015 is octal for 0x0d (Return).
         assert_eq!(APPLE_TERMINAL_SHIFT_RETURN_KEY, "$\\015");
         assert_eq!(u8::from_str_radix("15", 8).unwrap(), b'\r');
     }
 
     #[test]
     fn tmux_block_sets_every_option_required_for_forwarding() {
-        // Missing any one of these silently leaves Shift+Enter broken, so assert
-        // all three rather than just that we wrote something.
         assert!(TMUX_CONFIG_BLOCK.contains("set -s extended-keys on"));
         assert!(TMUX_CONFIG_BLOCK.contains("set -s extended-keys-format csi-u"));
         assert!(TMUX_CONFIG_BLOCK.contains("terminal-features 'xterm*:extkeys'"));
@@ -483,7 +475,6 @@ mod tests {
 
     #[test]
     fn tmux_hand_written_equivalent_config_is_respected() {
-        // A user who already configured this by hand should not get a duplicate.
         let hand_rolled = "set -s extended-keys on\nset -s extended-keys-format csi-u\n";
         assert!(tmux_config_is_configured(hand_rolled));
         assert!(tmux_config_with_block(hand_rolled).is_none());
@@ -516,8 +507,6 @@ mod tests {
 
     #[test]
     fn every_target_explains_how_to_activate_the_change() {
-        // Writing config without telling the user to reload leaves them thinking
-        // the fix did not work.
         for target in [
             SetupTarget::AppleTerminal,
             SetupTarget::Tmux,

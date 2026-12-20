@@ -28,9 +28,6 @@ pub fn build_tool(t: &ToolDefinition) -> Value {
         ),
         _ => None,
     };
-    // Responses strict mode makes every property required. These built-ins
-    // already validate and fill omitted options locally; keep the original
-    // required fields while opting these two definitions out explicitly.
     let supports_strict = omission_hint.is_none() && schema_supports_strict(&compatible_schema);
     let description = omission_hint.map_or_else(
         || t.description.clone(),
@@ -44,8 +41,6 @@ pub fn build_tool(t: &ToolDefinition) -> Value {
     serde_json::json!({
         "type": "function",
         "name": t.name,
-        // Prompt-visible. Approximate token cost for this field:
-        // t.description_token_estimate().
         "description": description,
         "strict": supports_strict,
         "parameters": parameters,

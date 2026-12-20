@@ -115,8 +115,6 @@ impl Agent {
             self.session.worker_isolation(),
         );
         if changed {
-            // The cached tool surface was computed for the old policy. The
-            // tool list leads the cached prefix, so the next request is cold.
             self.tool_lock.unlock();
             self.cache_tracker.reset();
             self.kv_cache_monitor.reset();

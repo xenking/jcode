@@ -912,7 +912,6 @@ fn banked_reset_report(provider: &crate::usage::ProviderUsage) -> Option<UsageBa
                     .collect()
             })
             .unwrap_or_default(),
-        // Only the session offer is claimable from here, at the five-hour wall.
         limit_reached: session
             && provider
                 .limits

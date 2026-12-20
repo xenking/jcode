@@ -11,8 +11,6 @@ pub(in crate::tui::app) fn strip_reasoning_lines(content: &str) -> String {
         }
         out_lines.push(line);
     }
-    // Collapse runs of blank lines created by removed reasoning blocks, and trim
-    // leading/trailing blank lines.
     let mut result = String::with_capacity(content.len());
     let mut prev_blank = true; // suppress leading blanks
     for line in out_lines {

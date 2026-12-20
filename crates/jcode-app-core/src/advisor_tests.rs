@@ -119,7 +119,6 @@ fn digest_keeps_requests_and_calls_but_not_raw_output() {
     );
     assert!(digest.text.contains("AGENT: Done, the bug is fixed."));
     assert!(digest.text.contains("→ 5000 lines"));
-    // 5000 lines of output collapse to a short excerpt.
     assert!(digest.text.len() < 2_000, "{}", digest.text.len());
     assert_eq!(digest.tool_calls, 2);
     assert_eq!(digest.omitted_steps, 0);

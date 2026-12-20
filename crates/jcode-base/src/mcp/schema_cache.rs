@@ -157,7 +157,6 @@ impl McpSchemaCache {
         };
         match serde_json::from_str::<Self>(&content) {
             Ok(cache) if cache.version == CACHE_VERSION => cache,
-            // Version mismatch or parse error: ignore and start fresh.
             _ => Self::default(),
         }
     }

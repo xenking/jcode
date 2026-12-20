@@ -92,9 +92,6 @@ pub(super) async fn prepare_serverless_transport(
                     if !interactive_background_boot {
                         return Err(error);
                     }
-                    // Offline or gateway unreachable: keep the session usable
-                    // by falling back to a plain local runtime on the same
-                    // per-run socket instead of leaving the TUI with no server.
                     crate::logging::warn(&format!(
                         "serverless unavailable, falling back to local runtime: {error:#}"
                     ));

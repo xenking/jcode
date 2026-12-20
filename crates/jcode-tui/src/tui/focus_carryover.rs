@@ -86,7 +86,6 @@ mod tests {
     fn only_this_process_marker_counts() {
         assert!(marker_matches(Some("42"), 42));
         assert!(marker_matches(Some(" 42\n"), 42));
-        // Inherited by a child process: different pid, so it starts focused.
         assert!(!marker_matches(Some("41"), 42));
         assert!(!marker_matches(Some("1"), 42));
         assert!(!marker_matches(Some(""), 42));

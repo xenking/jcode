@@ -187,7 +187,6 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-    // Global counting is process-wide; serialize tests that use it.
     static GLOBAL_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]

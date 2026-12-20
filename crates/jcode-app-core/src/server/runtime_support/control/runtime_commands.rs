@@ -274,8 +274,6 @@ pub(super) async fn execute(
                 [] => {}
                 [arg] if matches!(arg.as_str(), "stats" | "status" | "show") => {}
                 [arg] if arg == "resume" => {
-                    // Clearing the breaker is not consent to run a queued wake.
-                    // Explicit Send releases this fence before claiming its turn.
                     let _stop = if agent.cache_pause_status()?.is_some() {
                         Some(crate::turn_activity::global().stop(agent.session_id())?)
                     } else {

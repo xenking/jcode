@@ -86,10 +86,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     // current `inline` default. Cheap (single file read, marker-gated), and it
     // must run before the config cache is first populated.
     crate::config::Config::migrate_legacy_swarm_spawn_mode_once();
-    // One-time config migration: force idle_animation off for all existing
-    // users; anyone re-enabling it afterwards keeps their choice.
     crate::config::Config::migrate_idle_animation_off_once();
-    // One-time config migration: the old 90 s dictation timeout cut long dictations.
     crate::config::Config::migrate_legacy_dictation_timeout_once();
 
     if let Some(profile_name) = args
@@ -301,8 +298,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let api_socket = api_socket
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(jcode_harness_api_server::api_socket_path);
-            // The global `--socket` (and `JCODE_SOCKET`) already selects the
-            // daemon socket; `set_socket_path` exported it during startup.
             let legacy_socket = jcode_harness_api_server::legacy_socket_path();
             jcode_harness_api_server::run_bridge(api_socket, legacy_socket).await?;
         }
@@ -1070,10 +1065,6 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
     let startup_hints = if args.fresh_spawn {
         None
     } else {
-        // Prefer existing setup hints (alignment/welcome/terminal nudges); only
-        // surface the keybinding-conflict heads-up when nothing else is queued,
-        // so we never clobber an early-launch tip. The conflict hint is
-        // self-debouncing (shown once per distinct conflict set).
         setup_hints::maybe_show_setup_hints()
             .or_else(|| {
                 setup_hints::maybe_show_keymap_conflict_hint(&crate::config::config().keybindings)
@@ -1116,8 +1107,6 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
     }
 
     startup_profile::mark("client_mode_start");
-    // A serverless run's owned server is being started in the background;
-    // render now and let the client connect when its socket comes up.
     let serverless_pending = SERVERLESS_SERVER_PENDING.load(std::sync::atomic::Ordering::SeqCst);
     let mut server_running = if args.fresh_spawn {
         true

@@ -311,8 +311,6 @@ impl App {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires_secs);
             let credentials = loop {
                 if is_cancelled() {
-                    // /cancel clears the pending state; stay silent. An empty
-                    // message keeps `fail` from publishing.
                     break Err(String::new());
                 }
                 match crate::auth::muse::poll_login_by_code(
@@ -474,8 +472,6 @@ impl App {
             // Approved event without slot credentials: never a login.
             return true;
         };
-        // Re-check the captured flag: a /cancel that raced the event (or
-        // fired between the take and now) must not save.
         if cancelled.load(std::sync::atomic::Ordering::Acquire) {
             return true;
         }

@@ -266,7 +266,6 @@ fn test_input_composer_drag_selects_and_copies_typed_text() {
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     render_and_snap(&app, &mut terminal);
 
-    // The composer registers a copy snapshot of the typed text (no prompt).
     assert_eq!(
         crate::tui::ui::input_pane_line_text(0).as_deref(),
         Some("select this draft")
@@ -296,7 +295,6 @@ fn test_input_composer_drag_selects_and_copies_typed_text() {
         app.status_notice(),
         Some("Copied selection · highlight remains visible".to_string())
     );
-    // The highlight stays visible after copying (c7afd6620), but the drag ends.
     assert!(!app.copy_selection_mode);
     assert!(!app.copy_selection_dragging);
     assert!(app.copy_selection_anchor.is_some());
@@ -313,7 +311,6 @@ fn test_input_composer_selection_never_includes_prompt_prefix() {
     let backend = ratatui::backend::TestBackend::new(80, 24);
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     let rendered = render_and_snap(&app, &mut terminal);
-    // Sanity: the prompt decoration is actually on screen ("1>" for the first prompt).
     assert!(rendered.contains("1>"), "expected prompt prefix on screen");
 
     let points = input_pane_screen_points(80, 24);
@@ -377,7 +374,6 @@ fn test_input_composer_multiline_selection_preserves_newlines() {
 fn test_input_composer_soft_wrapped_selection_copies_unwrapped_text() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
-    // Narrow terminal so this single logical line soft-wraps across rows.
     let text = "abcdefghij klmnopqrst uvwxyz0123456789";
     app.input = text.to_string();
     app.cursor_pos = app.input.len();
@@ -435,7 +431,6 @@ fn test_chat_drag_into_composer_clamps_to_chat_pane() {
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     render_and_snap(&app, &mut terminal);
 
-    // Anchor on a chat transcript cell.
     let (chat_col, chat_row, chat_point) = (0..24u16)
         .flat_map(|row| (0..80u16).map(move |col| (col, row)))
         .find_map(|(col, row)| {
@@ -457,7 +452,6 @@ fn test_chat_drag_into_composer_clamps_to_chat_pane() {
         })
         .expect("a second distinct chat cell");
 
-    // Composer row to drag into.
     let input_points = input_pane_screen_points(80, 24);
     let (input_col, input_row) = input_points
         .iter()
@@ -476,8 +470,6 @@ fn test_chat_drag_into_composer_clamps_to_chat_pane() {
         },
         |_| true,
     );
-    // Move within the chat pane first (real drags pass through cells), then
-    // into the composer.
     app.handle_copy_selection_mouse_with(
         MouseEvent {
             kind: MouseEventKind::Drag(MouseButton::Left),
@@ -532,7 +524,6 @@ fn test_input_composer_click_still_moves_caret() {
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     render_and_snap(&app, &mut terminal);
 
-    // Click (press + release, no drag) in the middle of the typed text.
     let points = input_pane_screen_points(80, 24);
     let (col, row, point) = points
         .iter()
@@ -557,7 +548,6 @@ fn test_input_composer_click_still_moves_caret() {
         app.cursor_pos, point.column,
         "plain click in the composer must reposition the caret"
     );
-    // No selection was made or copied by the plain click.
     assert!(app.copy_selection_anchor.is_none());
     assert_ne!(app.status_notice(), Some("Copied selection".to_string()));
 }

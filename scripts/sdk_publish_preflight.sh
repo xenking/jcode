@@ -57,7 +57,6 @@ else
   note_problem "not logged in. Run \`npm login\`."
 fi
 
-# A scoped name needs its scope to exist and to be yours.
 scope="${name%%/*}"
 if [ "$scope" != "$name" ]; then
   if npm view "$name" version >/dev/null 2>&1; then

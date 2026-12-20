@@ -502,7 +502,7 @@ impl NetworkRecoveryTracker {
 
         self.online_retries += 1;
         let attempt = self.online_retries;
-        let backoff_secs = 1u64 << (attempt - 1); // 1s, 2s, 4s
+        let backoff_secs = 1u64 << (attempt - 1);
         on_notice(NetworkWaitNotice::OnlineRetry {
             attempt,
             max: MAX_ONLINE_NETWORK_RETRIES,
@@ -700,8 +700,6 @@ mod tests {
     #[test]
     fn classifies_real_world_outage_errors() {
         let real_errors = [
-            // DNS failure: wifi down when a new request starts, or link up
-            // before DHCP delivers DNS servers.
             "Failed to send request to Anthropic API: error sending request for url \
              (https://api.anthropic.com/v1/messages): client error (Connect): dns error: \
              failed to lookup address information: Name or service not known",
@@ -712,7 +710,6 @@ mod tests {
             "Failed to send request to Anthropic API: error sending request for url \
              (https://api.anthropic.com/v1/messages): client error (SendRequest): \
              http2 error: keep-alive timed out: operation timed out",
-            // Wi-Fi roam between access points mid-request.
             "Failed to send request to Anthropic API: error sending request for url \
              (https://api.anthropic.com/v1/messages?beta=true): client error (SendRequest): \
              http2 error: stream error received: unspecific protocol error detected",
@@ -721,16 +718,13 @@ mod tests {
             "error sending request for url (https://generativelanguage.googleapis.com/v1beta/models): \
              client error (SendRequest): connection error: peer closed connection without \
              sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof",
-            // Connect-phase timeout.
             "error sending request for url (https://html.duckduckgo.com/html/): \
              client error (Connect): operation timed out",
-            // Connection-level timeout on an established connection.
             "error sending request for url (https://dblp.org/search/author/api): \
              client error (SendRequest): connection error: timed out",
             // TLS handshake dying mid-outage.
             "error sending request for url (https://generativelanguage.googleapis.com/v1beta/models): \
              client error (Connect): tls handshake eof",
-            // Body cut off mid-stream.
             "error decoding response body: request or response body error: operation timed out",
         ];
         for error in real_errors {
@@ -820,15 +814,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_tracker_waits_for_offline_then_resets_online_budget() {
         let hooks = test_hooks::TestNetworkHooks::from_probe_sequence(vec![
-            true,  // online retry 1
-            true,  // online retry 2
-            false, // offline detected
-            false, // still offline after first wait
-            true,  // restored!
-            true,  // post-restore online retry 1 (budget was reset!)
-            true,  // post-restore online retry 2
-            true,  // post-restore online retry 3
-            true,  // 4th consecutive online failure -> exhausted
+            true, true, false, false, true, true, true, true, true,
         ]);
 
         test_hooks::with_test_network_hooks(hooks, async {

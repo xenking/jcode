@@ -410,7 +410,6 @@ impl StoredMessage {
         for block in &self.content {
             match block {
                 ContentBlock::Text { text, .. } => {
-                    // Return first non-empty text block
                     let text = text.trim();
                     if !text.is_empty() {
                         return text.replace('\n', " ");

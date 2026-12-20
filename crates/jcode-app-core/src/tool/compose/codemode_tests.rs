@@ -684,8 +684,6 @@ async fn pre_tool_hook_gates_each_nested_call() {
     assert!(out.contains("#1 shout ok"), "{out}");
     assert!(out.contains("#2 shout failed"), "{out}");
     let seen = std::fs::read_to_string(seen).unwrap();
-    // The gate saw the codemode call itself plus both nested calls, each by
-    // its real tool name.
     let mine: Vec<&str> = seen
         .lines()
         .filter_map(|l| l.strip_prefix("codemode-hook-gate "))
@@ -833,7 +831,6 @@ async fn mcp_fake_server_end_to_end() {
     assert!(out.contains("\"square\": 25"), "{out}");
     assert!(out.contains("mcp__fake__add ok"), "{out}");
     assert!(out.contains("[4 tool calls"), "{out}");
-    // 50KB of item payload stayed inside the VM.
     assert!(!out.contains("yyyyyyyyyy"), "{out}");
     assert!(out.len() < 4_000, "{}", out.len());
 }
@@ -921,8 +918,6 @@ async fn a_server_that_fails_to_connect_does_not_stall_scripts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_warm_session_never_waits() {
     let registry = registry().await;
-    // Cached tools are already advertised, so a connecting server with tools
-    // is not "cold".
     registry
         .reconcile_mcp_tools(vec![("mcp__late__ping".into(), Arc::new(LateMcpTool))])
         .await;

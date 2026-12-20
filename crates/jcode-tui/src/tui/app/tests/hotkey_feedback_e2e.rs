@@ -24,8 +24,6 @@ fn unknown_ctrl_chord_sets_hotkey_feedback_with_suggestion() {
     let mut app = create_test_app();
     assert!(app.hotkey_feedback.is_none());
 
-    // Ctrl+M is unbound (no control-key handler claims 'm'); the nearest
-    // known hotkey is Alt+M (side panel toggle).
     app.handle_key(KeyCode::Char('m'), KeyModifiers::CONTROL)
         .unwrap();
 
@@ -103,11 +101,9 @@ fn plain_typing_never_sets_hotkey_feedback() {
 fn unknown_chord_notice_is_rate_limited_per_chord() {
     let mut app = create_test_app();
 
-    // Ctrl+; is unbound with no near suggestion.
     for _ in 0..6 {
         app.handle_key(KeyCode::Char(';'), KeyModifiers::CONTROL)
             .unwrap();
-        // Reset the time-based limiter so only the per-chord cap applies.
         app.last_unknown_hotkey_notice = None;
     }
     assert!(app.unknown_hotkey_seen.get("Ctrl+;").copied().unwrap_or(0) <= 3);

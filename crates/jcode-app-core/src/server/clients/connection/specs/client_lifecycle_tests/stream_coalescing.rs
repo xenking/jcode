@@ -89,7 +89,6 @@ async fn streamed_text_is_coalesced_only_when_every_client_is_unfocused() {
             "held text must precede the end of the turn"
         );
         if unfocused {
-            // 600ms of stream in 250ms batches.
             assert!(
                 (2..=4).contains(&text_events),
                 "expected a few batches, got {text_events}"

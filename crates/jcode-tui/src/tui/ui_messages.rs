@@ -125,9 +125,6 @@ fn render_single_line_system_notice(
     msg: &DisplayMessage,
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
-    // Ordinary notices are always compact, not just plain one-line strings.
-    // Keep deliberately requested reports, command output and login prompts
-    // readable. Markdown or a newline alone is not a reason to expand a notice.
     if matches!(
         msg.title.as_deref(),
         Some("Skills" | "Context" | "Support" | "Cloud transfer" | "Todo completion" | "Rewind")
@@ -328,10 +325,6 @@ fn render_plaintext_lines(content: &str, wrap_width: usize) -> Vec<Line<'static>
             continue;
         }
 
-        // Preserve the line's leading indentation (tabs normalized to spaces).
-        // Wrapped continuation lines reuse this indent so authored plaintext
-        // layout (indented commands, aligned blocks) survives. If the indent
-        // leaves no room for content, fall back to no continuation indent.
         let indent: String = raw_line
             .chars()
             .take_while(|c| *c == ' ' || *c == '\t')
@@ -345,20 +338,14 @@ fn render_plaintext_lines(content: &str, wrap_width: usize) -> Vec<Line<'static>
         };
         let body = raw_line.trim_start_matches([' ', '\t']);
 
-        // Width available to content on each wrapped line.
         let avail = wrap_width.saturating_sub(cont_indent.width()).max(1);
 
-        // `current` always begins with the active indent; `content_width`
-        // tracks how much real content sits after that indent on this visual
-        // line (so we know whether to insert a separating space and when to
-        // wrap).
         let mut current = indent.clone();
         let mut content_width = 0usize;
 
         for word in body.split_whitespace() {
             let word_width = word.width();
 
-            // Hard-split a token wider than the available content width.
             if word_width > avail {
                 if content_width > 0 {
                     lines.push(Line::from(std::mem::take(&mut current)));
@@ -476,8 +463,6 @@ pub(crate) fn is_routine_swarm_await_result(msg: &DisplayMessage) -> bool {
     if !matches!(role, "system" | "background_task" | "swarm") {
         return false;
     }
-    // Hosted workers report their own outcomes separately. A satisfied wait
-    // only acknowledges the watch, not the success of the underlying work.
     if role == "background_task"
         && let Some(outcome) = hosted_swarm_wait_outcome(&msg.content)
     {
@@ -566,8 +551,6 @@ pub(crate) fn render_system_message(
             title.to_string(),
             Style::default().fg(system_message_color()).bold(),
         ))];
-        // Generic markdown links append the full destination visibly. Keep this
-        // label short, and resolve its click from the owning message instead.
         for line in summary.lines() {
             if let Some((label, _url)) = parse_oauth_sign_in_link(line) {
                 lines.push(Line::from(Span::styled(
@@ -627,8 +610,6 @@ pub(crate) fn render_system_message(
     if let Some(lines) = render_kv_cache_footer(msg, width) {
         return lines;
     }
-    // Routine notices occupy one row regardless of compact_notifications.
-    // Explicit reports and interactive prompts keep their full layout.
     if let Some(lines) = render_single_line_system_notice(msg, width) {
         return lines;
     }
@@ -663,9 +644,6 @@ pub(crate) fn render_system_message(
     // indentation and leave long paragraphs unwrapped (stretching edge to edge).
     // Either way, color is forced to the system color so output stays distinct.
     let mut lines = if content_has_markdown_formatting(&display_content) {
-        // Keep single newlines as hard breaks rather than letting markdown
-        // collapse them into one paragraph, then wrap to width so long lines
-        // still respect the layout/gutters.
         let hard_broken = preserve_hard_line_breaks_for_markdown(&display_content);
         let rendered = markdown::render_markdown_with_width(&hard_broken, Some(wrap_width));
         markdown::wrap_lines(rendered, wrap_width)
@@ -747,9 +725,6 @@ fn preserve_hard_line_breaks_for_markdown(content: &str) -> Cow<'_, str> {
         }
         let next = lines[idx + 1];
         let next_trimmed = next.trim_start();
-        // Don't touch paragraph breaks (blank line follows), fenced code, or the
-        // current/next line being a markdown block construct that already forces
-        // its own line.
         let current_blank = line.trim().is_empty();
         let next_blank = next.trim().is_empty();
         let next_is_block = next_trimmed.starts_with('#')
@@ -764,7 +739,6 @@ fn preserve_hard_line_breaks_for_markdown(content: &str) -> Cow<'_, str> {
         if in_fence || current_blank || next_blank || next_is_block {
             out.push('\n');
         } else {
-            // Hard break: two trailing spaces before the newline.
             out.push_str("  \n");
         }
     }

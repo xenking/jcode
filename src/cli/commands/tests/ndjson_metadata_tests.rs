@@ -66,7 +66,7 @@ fn server_reload_report_preserves_json_fields_and_exit_status_contract() {
     let cases = [
         (false, false, false, false, false),
         (true, true, false, true, false),
-        (true, false, false, false, false), // queued until the hosted turn drains
+        (true, false, false, false, false),
         (true, false, true, true, false),
         (true, false, true, false, true),
     ];

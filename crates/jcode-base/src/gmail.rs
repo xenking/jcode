@@ -299,7 +299,6 @@ impl GmailClient {
             .post(&endpoint)
             .header("x-api-key", &cfg.api_key)
             .json(&payload);
-        // JSON serialization is eager, so only the request bytes need survive the await.
         drop(payload);
         let resp = req.send().await?;
         let status = resp.status();
@@ -334,7 +333,6 @@ impl GmailClient {
         cfg: &ComposioConfig,
         connected_account_id: &str,
     ) -> Result<Value> {
-        // INITIATED links auto-expire after ~10 minutes; poll up to ~5 minutes.
         const MAX_ATTEMPTS: u32 = 150;
         const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
         let endpoint = format!(
@@ -433,7 +431,6 @@ impl GmailClient {
             .post(&endpoint)
             .header("x-api-key", &cfg.api_key)
             .json(&payload);
-        // JSON serialization is eager, so only the request bytes need survive the await.
         drop(payload);
         let resp = req.send().await?;
         let status = resp.status();
@@ -751,7 +748,6 @@ impl<'a> Recipients<'a> {
             let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
                 continue;
             };
-            // A raw CR/LF would let a value inject arbitrary extra headers.
             if value.contains(['\r', '\n']) {
                 anyhow::bail!("{} header must not contain line breaks", name);
             }
@@ -1324,7 +1320,6 @@ mod tests {
         let client = GmailClient::with_backend(GmailBackend::Composio(cfg()));
         assert_eq!(client.backend_label(), "composio");
         assert!(client.is_configured());
-        // Composio connections request full Gmail scopes.
         assert!(client.can_send());
         assert!(client.can_delete());
     }
@@ -1335,20 +1330,18 @@ mod tests {
         assert_eq!(short, "hi");
         let long = "x".repeat(1000);
         let capped = truncate_error(&long);
-        assert!(capped.len() <= 401 + 3); // 400 chars + ellipsis byte
+        assert!(capped.len() <= 401 + 3);
         assert!(capped.ends_with('…'));
     }
 
     #[test]
     fn needs_connection_reflects_connected_account_presence() {
-        // Composio without a connected account needs an interactive connect.
         let mut without = cfg();
         without.connected_account_id = None;
         let client = GmailClient::with_backend(GmailBackend::Composio(without));
         assert!(client.supports_connect());
         assert!(client.needs_connection());
 
-        // With a connected account it is ready to make calls.
         let client = GmailClient::with_backend(GmailBackend::Composio(cfg()));
         assert!(!client.needs_connection());
 
@@ -1382,7 +1375,6 @@ mod mime_tests {
         let encoded = encode_header_value("Re: pricing \u{2014} inquiry");
         assert!(encoded.starts_with("=?UTF-8?B?"), "got: {encoded}");
         assert!(encoded.ends_with("?="));
-        // Round-trip: decoding the base64 payload restores the original.
         let payload = encoded
             .trim_start_matches("=?UTF-8?B?")
             .trim_end_matches("?=");
@@ -1418,7 +1410,6 @@ mod mime_tests {
         .unwrap();
         assert!(raw.contains("In-Reply-To: <CAOU+8LMfxVaPMmigYAtdJK0z0Y@mail.gmail.com>"));
         assert!(raw.contains("References: <CAOU+8LMfxVaPMmigYAtdJK0z0Y@mail.gmail.com>"));
-        // Already-bracketed IDs are not double wrapped.
         let raw2 = build_raw_mime(
             &Recipients::to("a@b.c"),
             "Re: hi",
@@ -1458,7 +1449,6 @@ mod mime_tests {
         assert!(headers.contains("Cc: cc@x.y\r\n"));
         assert!(headers.contains("Bcc: bflora@ycombinator.com, other@x.y\r\n"));
 
-        // Multipart messages carry the same address headers.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "hi").unwrap();

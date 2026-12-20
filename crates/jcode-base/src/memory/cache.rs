@@ -4,8 +4,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
-// === Graph Cache ===
-
 struct GraphCacheEntry {
     graph: MemoryGraph,
     modified: Option<SystemTime>,

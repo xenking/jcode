@@ -61,7 +61,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
     }
     image.save(&path)?;
-    // Register cleanup before terminal setup, including partial setup failures.
     let mut cleanup = Cleanup {
         path: path.clone(),
         raw: false,

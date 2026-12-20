@@ -9,10 +9,8 @@ impl App {
         }
         let mut pos = self.cursor_pos;
 
-        // Move back one char
         pos = core::prev_char_boundary(&self.input, pos);
 
-        // Skip trailing whitespace
         while pos > 0 {
             let ch = self.input[pos..].chars().next().unwrap_or(' ');
             if !ch.is_whitespace() {
@@ -21,7 +19,6 @@ impl App {
             pos = core::prev_char_boundary(&self.input, pos);
         }
 
-        // Skip word characters
         while pos > 0 {
             let prev = core::prev_char_boundary(&self.input, pos);
             let ch = self.input[prev..].chars().next().unwrap_or(' ');
@@ -42,7 +39,6 @@ impl App {
         }
         let mut pos = self.cursor_pos;
 
-        // Skip current word
         while pos < len {
             let ch = self.input[pos..].chars().next().unwrap_or(' ');
             if ch.is_whitespace() {
@@ -51,7 +47,6 @@ impl App {
             pos = core::next_char_boundary(&self.input, pos);
         }
 
-        // Skip whitespace
         while pos < len {
             let ch = self.input[pos..].chars().next().unwrap_or(' ');
             if !ch.is_whitespace() {

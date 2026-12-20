@@ -347,7 +347,6 @@ mod tests {
         );
         assert!(cmd.contains(r#"'it'\''s'"#));
 
-        // No args matches the plain command.
         assert_eq!(
             super::paused_jcode_shell_command_with_args("/usr/local/bin/jcode", &[]),
             super::paused_jcode_shell_command("/usr/local/bin/jcode"),

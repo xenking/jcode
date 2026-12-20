@@ -123,9 +123,6 @@ pub fn activity_indicator_frame_index(
     if enable_decorative_animations {
         spinner_frame_index(elapsed, fps)
     } else {
-        // Keep ticking at the smooth liveness rate instead of freezing on a
-        // single frame. The single-cell fast path repaints this cheaply, so it
-        // can animate well above ~1 Hz without a full-frame redraw.
         spinner_frame_index(elapsed, LIVENESS_SPINNER_FPS)
     }
 }
@@ -178,12 +175,9 @@ pub fn blend_color(from: Color, to: Color, t: f32) -> Color {
 pub fn effort_ramp(t: f32) -> Color {
     match t.clamp(0.0, 1.0) {
         t if t < 0.15 => dim_color(),
-        // Cool: low rungs.
         t if t < 0.3 => rgb(110, 150, 200),
         t if t < 0.45 => rgb(110, 180, 240),
-        // Neutral middle.
         t if t < 0.6 => rgb(170, 175, 180),
-        // Warm, then hot.
         t if t < 0.75 => rgb(224, 164, 88),
         t if t < 0.9 => rgb(232, 115, 74),
         _ => rgb(224, 69, 63),
@@ -191,30 +185,23 @@ pub fn effort_ramp(t: f32) -> Color {
 }
 
 pub fn rainbow_prompt_color(distance: usize) -> Color {
-    // Rainbow colors (hue progression): red -> orange -> yellow -> green -> cyan -> blue -> violet
     const RAINBOW: [(u8, u8, u8); 7] = [
-        (255, 80, 80),   // Red (softened)
-        (255, 160, 80),  // Orange
-        (255, 230, 80),  // Yellow
-        (80, 220, 100),  // Green
-        (80, 200, 220),  // Cyan
-        (100, 140, 255), // Blue
-        (180, 100, 255), // Violet
+        (255, 80, 80),
+        (255, 160, 80),
+        (255, 230, 80),
+        (80, 220, 100),
+        (80, 200, 220),
+        (100, 140, 255),
+        (180, 100, 255),
     ];
 
-    // Gray target (dim_color())
     const GRAY: (u8, u8, u8) = (80, 80, 80);
 
-    // Exponential decay factor - how quickly we fade to gray
-    // decay = e^(-distance * rate), rate of ~0.4 gives nice falloff
     let decay = (-0.4 * distance as f32).exp();
 
-    // Select rainbow color based on distance (cycle through)
     let rainbow_idx = distance.min(RAINBOW.len() - 1);
     let (r, g, b) = RAINBOW[rainbow_idx];
 
-    // Blend rainbow color with gray based on decay
-    // At distance 0: 100% rainbow, as distance increases: approaches gray
     let blend = |rainbow: u8, gray: u8| -> u8 {
         (rainbow as f32 * decay + gray as f32 * (1.0 - decay)) as u8
     };
@@ -253,13 +240,11 @@ pub fn animated_tool_color(elapsed: f32, enable_decorative_animations: bool) -> 
         return tool_color();
     }
 
-    // Cycle period of ~1.5 seconds
-    let t = (elapsed * 2.0).sin() * 0.5 + 0.5; // 0.0 to 1.0
+    let t = (elapsed * 2.0).sin() * 0.5 + 0.5;
 
-    // Interpolate between cyan and purple
-    let r = (80.0 + t * 106.0) as u8; // 80 -> 186
-    let g = (200.0 - t * 61.0) as u8; // 200 -> 139
-    let b = (220.0 + t * 35.0) as u8; // 220 -> 255
+    let r = (80.0 + t * 106.0) as u8;
+    let g = (200.0 - t * 61.0) as u8;
+    let b = (220.0 + t * 35.0) as u8;
 
     rgb(r, g, b)
 }
@@ -302,17 +287,12 @@ mod tests {
 
     #[test]
     fn liveness_spinner_advances_smoothly_within_a_few_frames() {
-        // The single-cell fast path patches one status cell per 80ms tick, so the
-        // non-decorative liveness spinner should advance well faster than ~1 Hz
-        // (it should not still read as frozen between consecutive fast-path ticks).
         let frame_at = |elapsed: f32| activity_indicator(elapsed, 12.5, false);
-        // One 80ms fast-path tick should already move to the next frame.
         assert_ne!(
             frame_at(0.0),
             frame_at(0.08),
             "liveness spinner should advance every fast-path tick (80ms)"
         );
-        // It must be meaningfully faster than the old ~1.5 Hz cadence.
         const {
             assert!(
                 LIVENESS_SPINNER_FPS >= 8.0,

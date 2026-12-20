@@ -29,8 +29,6 @@ pub(super) fn parse_gpt_frontier_version(model: &str) -> Option<Vec<u64>> {
             version.push(number);
             continue;
         }
-        // One alphabetic codename is allowed without a release-specific list.
-        // Additional suffixes (including an attached specialization) are not.
         if named_profile || !part.bytes().all(|byte| byte.is_ascii_lowercase()) {
             return None;
         }

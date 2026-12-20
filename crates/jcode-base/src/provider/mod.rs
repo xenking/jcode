@@ -730,8 +730,6 @@ impl MultiProvider {
             }
 
             if !self.provider_is_configured(candidate) {
-                // Only the reconciled slot check establishes a missing runtime.
-                // Keep looking for an approved route before suggesting login.
                 active_runtime_missing = true;
                 crate::logging::warn(&format!(
                     "Failover{}: skipping active provider {} (not configured)",
@@ -1116,8 +1114,6 @@ impl MultiProvider {
         if !crate::subscription_catalog::apply_runtime_env() {
             anyhow::bail!(crate::subscription_catalog::CLOUD_NOT_CONFIGURED);
         }
-        // A gateway that serves no model routes says so on /me. Name the real
-        // reason instead of failing later at the transport.
         if crate::subscription_catalog::models_served() == Some(false) {
             anyhow::bail!(crate::subscription_catalog::CLOUD_SERVES_NO_MODELS);
         }
@@ -1522,7 +1518,6 @@ impl MultiProvider {
         let already_has = self.copilot_provider().is_some();
         if !already_has {
             let status = crate::auth::AuthStatus::check_fast();
-            // The composition-root factory schedules tier detection itself.
             if status.copilot_has_api_token
                 && let Some(provider) =
                     external::instantiate_expected_external_provider(external::COPILOT_RUNTIME)
@@ -2200,8 +2195,6 @@ impl Provider for MultiProvider {
     fn set_model(&self, model: &str) -> Result<()> {
         self.spawn_anthropic_catalog_refresh_if_needed();
         self.spawn_openai_catalog_refresh_if_needed();
-        // Model/profile switches change route availability details; rebuild
-        // the catalog on next read instead of serving the memoized copy.
         self.invalidate_routes_memo();
 
         let requested_model = model.trim();
@@ -2212,7 +2205,6 @@ impl Provider for MultiProvider {
         if requested_model.is_empty() {
             anyhow::bail!("Model cannot be empty");
         }
-        // A grouped catalog row is named by its stem. Select the concrete id.
         if let Some(concrete) =
             effort_variant_catalog::concrete_selection(requested_model, &self.model())
         {
@@ -2225,8 +2217,6 @@ impl Provider for MultiProvider {
         {
             return self.set_model_on_saved_account(method, label, target_model);
         }
-        // Bare model changes keep the selected login. Explicit generic routes
-        // opt back into the normal active-account preference.
         if let Some((prefix, _)) = requested_model.split_once(':')
             && let Some(route) =
                 jcode_provider_core::AuthRoute::parse_explicit_credential_prefix(prefix)
@@ -2598,7 +2588,7 @@ impl Provider for MultiProvider {
                 .map(|o| o.handles_tools_internally())
                 .unwrap_or(false),
             ActiveProvider::Bedrock => false, // jcode executes Bedrock tool calls
-            ActiveProvider::OpenRouter => false, // jcode executes tools
+            ActiveProvider::OpenRouter => false,
         }
     }
 
@@ -2639,8 +2629,6 @@ impl Provider for MultiProvider {
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
-        // The level of a grouped row is part of the concrete id: switch ids on
-        // the runtime that already serves the row, keeping its login and route.
         if effort_variant_catalog::ladder_of(&self.model()).is_some() {
             let concrete = effort_variant_catalog::concrete_at_level(&self.model(), effort)
                 .ok_or_else(|| {
@@ -3287,8 +3275,6 @@ mod bedrock_placeholder_default_tests {
 
     #[test]
     fn bedrock_placeholder_skips_unusable_routes() {
-        // A newer Opus that needs a missing inference profile is unavailable
-        // and must not become the default.
         let routes = vec![
             route("anthropic.claude-opus-5-20260101-v1:0", false),
             route("anthropic.claude-sonnet-4-20250514-v1:0", true),

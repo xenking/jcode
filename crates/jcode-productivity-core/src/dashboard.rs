@@ -12,7 +12,6 @@ use std::sync::{Arc, LazyLock};
 const W: f32 = 1200.0;
 const H: f32 = 1440.0;
 
-// Palette (dark, high-contrast, screenshot-friendly).
 const BG: &str = "#0b0f17";
 const CARD: &str = "#151b27";
 const CARD2: &str = "#1b2230";
@@ -60,7 +59,6 @@ fn ascii_only(s: &str) -> String {
             out.push(c);
         }
     }
-    // Collapse runs of whitespace left behind by removed emoji.
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -100,7 +98,6 @@ impl Svg {
     /// `size` tall, with its top-left at (x, y).
     fn bolt(&mut self, x: f32, y: f32, size: f32, fill: &str) {
         let s = size;
-        // Simple zig-zag bolt polygon.
         let pts = [
             (0.55, 0.0),
             (0.10, 0.58),
@@ -124,7 +121,6 @@ impl Svg {
 pub fn render_svg(r: &ProductivityReport) -> String {
     let mut svg = Svg::new();
 
-    // Background with a subtle top gradient bar.
     svg.rect(0.0, 0.0, W, H, 0.0, BG);
     svg.body.push_str(&format!(
         "<defs><linearGradient id='hd' x1='0' y1='0' x2='1' y2='0'>\
@@ -136,7 +132,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
 
     let pad = 56.0;
 
-    // ---- Header ----
     svg.text(pad, 92.0, "jcode", 30.0, ACCENT, 800, "start");
     svg.text(pad, 92.0 + 0.0, "", 1.0, TEXT, 400, "start");
     svg.text(
@@ -161,7 +156,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
         "start",
     );
 
-    // Power score pill (right aligned).
     let pill_w = 320.0;
     let pill_x = W - pad - pill_w;
     svg.rect(pill_x, 128.0, pill_w, 78.0, 18.0, CARD2);
@@ -184,7 +178,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
         800,
         "end",
     );
-    // Lightning bolt to the left of the score number.
     let score_w = score.chars().count() as f32 * 22.0;
     svg.bolt(
         pill_x + pill_w - 24.0 - score_w - 34.0,
@@ -193,7 +186,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
         ACCENT3,
     );
 
-    // ---- Stat cards grid ----
     let grid_top = 240.0;
     let cols = 4usize;
     let gap = 20.0;
@@ -238,11 +230,9 @@ pub fn render_svg(r: &ProductivityReport) -> String {
 
     let after_grid = grid_top + 3.0 * (card_h + gap) + 16.0;
 
-    // ---- Two-column section: hour rhythm + weekday ----
     let sec_h = 250.0;
     let half_w = (W - 2.0 * pad - gap) / 2.0;
 
-    // Hour-of-day chart.
     let hx = pad;
     let hy = after_grid;
     svg.rect(hx, hy, half_w, sec_h, 16.0, CARD);
@@ -273,7 +263,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
         &r.hour_hist,
     );
 
-    // Weekday chart.
     let wx = pad + half_w + gap;
     let wy = after_grid;
     svg.rect(wx, wy, half_w, sec_h, 16.0, CARD);
@@ -289,7 +278,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
 
     let after_charts = after_grid + sec_h + gap;
 
-    // ---- Two-column: top tools + top projects ----
     let list_h = 330.0;
     let tx = pad;
     let ty = after_charts;
@@ -327,7 +315,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
 
     let after_lists = after_charts + list_h + gap;
 
-    // ---- Badges strip ----
     if !r.badges.is_empty() {
         let by = after_lists;
         let bh = 70.0;
@@ -348,7 +335,6 @@ pub fn render_svg(r: &ProductivityReport) -> String {
         }
     }
 
-    // ---- Footer ----
     svg.text(
         pad,
         H - 30.0,
@@ -385,13 +371,11 @@ fn draw_hour_bars(svg: &mut Svg, x: f32, y: f32, w: f32, h: f32, hist: &[u32; 24
     for (i, &v) in hist.iter().enumerate() {
         let bh = (v as f32 / max) * h;
         let bx = x + i as f32 * (bar_w + gap);
-        // track
         svg.rect(bx, y, bar_w, h, 3.0, TRACK);
         if bh > 0.5 {
             svg.rect(bx, y + (h - bh), bar_w, bh, 3.0, ACCENT);
         }
     }
-    // hour ticks
     for &hh in &[0usize, 6, 12, 18, 23] {
         let bx = x + hh as f32 * (bar_w + gap) + bar_w / 2.0;
         svg.text(

@@ -332,7 +332,6 @@ fn start(source: Source, session: Option<String>, indicators: VoiceIndicators) -
         eprintln!("jcode companion: voice denied by session check");
         return None;
     }
-    // The backend and model chosen in Settings, never a hard-wired Nari.
     let dictation = jcode_base::config::config().dictation.clone();
     let plan = match jcode_voice::plan_streaming(&dictation, jcode_voice::StreamingBackend::api_key)
     {
@@ -503,7 +502,6 @@ impl Capture {
             self.levels.pop_front();
         }
         self.levels.push_back(self.recording.audio_level());
-        // Live text: keep Finished for `wait_final`, which drains after stop.
         while let Some(event) = self.recording.try_event() {
             match event {
                 NariEvent::Transcript(text) => self.live = text,
@@ -541,7 +539,6 @@ impl ActivityReporter {
             .spawn(move || {
                 while let Ok(mut activity) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
-                        // Never coalesce away a terminal state change.
                         if matches!(newer, VoiceActivity::Recording { .. })
                             && !matches!(activity, VoiceActivity::Recording { .. })
                             && let Err(error) = send_activity(&target, activity)

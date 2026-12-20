@@ -1001,8 +1001,6 @@ mod debug_summary_tests {
 
     #[test]
     fn summary_explains_pss_with_process_buckets() {
-        // Numbers mirror a real client capture: 146MB PSS with 22MB live heap,
-        // 110MB allocator retention, 11MB file-backed PSS, 10 threads.
         let mb = 1024 * 1024_u64;
         let payload = serde_json::json!({
             "process": {
@@ -1028,7 +1026,6 @@ mod debug_summary_tests {
 
         assert_eq!(summary["process_pss_bytes"], 146 * mb);
         assert_eq!(summary["total_app_owned_estimate_bytes"], 5 * mb);
-        // Retention capped at pss_anon - allocated = 105MB.
         let process_buckets = summary["process_buckets"].as_array().unwrap();
         assert_eq!(
             process_buckets[0]["name"],
@@ -1037,7 +1034,6 @@ mod debug_summary_tests {
         assert_eq!(process_buckets[0]["bytes"], 105 * mb);
         assert_eq!(process_buckets[1]["name"], "file_backed_pss_bytes");
         assert_eq!(process_buckets[1]["bytes"], 11 * mb);
-        // Explained = 5 (app) + 105 (retained) + 11 (file) + ~0.7MB stacks.
         let explained = summary["total_explained_bytes"].as_u64().unwrap();
         assert!(explained >= 121 * mb, "explained={explained}");
         let coverage = summary["coverage_ratio"].as_f64().unwrap();
@@ -1054,7 +1050,6 @@ mod debug_summary_tests {
 
     #[test]
     fn summary_coverage_never_exceeds_one() {
-        // Overlapping estimates (app-owned + retention) must clamp at PSS.
         let payload = serde_json::json!({
             "process": {
                 "os": { "pss_bytes": 100_u64, "pss_anon_bytes": 100_u64, "pss_file_bytes": 50_u64 },

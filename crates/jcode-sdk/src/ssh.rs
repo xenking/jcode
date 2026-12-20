@@ -370,7 +370,6 @@ impl WeakSharedSshTransport {
 #[cfg(unix)]
 struct SharedSshInner {
     options: SshConnectOptions,
-    // Drop the process before the directory, even on setup errors.
     master: Mutex<Option<Result<Arc<SshProcess>>>>,
     directory: tempfile::TempDir,
 }
@@ -432,8 +431,6 @@ impl SharedSshTransport {
                 "shared SSH startup and handshake timed out",
             )
         };
-        // A timed acquisition prevents queued concurrent callers exceeding their
-        // own budget while a single caller authenticates the initial master.
         let mut state = loop {
             match self.inner.master.try_lock() {
                 Ok(state) => break state,
@@ -530,7 +527,6 @@ pub(crate) struct SshProcess {
     status: Mutex<Option<std::process::ExitStatus>>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    // Session channels retain the master even after the public owner is dropped.
     #[cfg(unix)]
     shared_owner: Mutex<Option<Arc<SharedSshInner>>>,
     #[cfg(unix)]
@@ -571,7 +567,6 @@ impl SshProcess {
         if let Ok(mut child) = self.child.lock()
             && let Some(mut child) = child.take()
         {
-            // A dedicated process group also closes ProxyCommand helpers.
             #[cfg(unix)]
             if let Err(error) = jcode_sys::kill_group(child.id() as i32, libc::SIGKILL)
                 && error.raw_os_error() != Some(libc::ESRCH)

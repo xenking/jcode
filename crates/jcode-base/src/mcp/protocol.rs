@@ -557,7 +557,6 @@ impl McpServerConfig {
                 });
             let target = target.and_then(|mut url| {
                 if url.set_username("").is_err() || url.set_password(None).is_err() {
-                    // Never display userinfo from an opaque, unsanitizable URL.
                     return None;
                 }
                 url.set_query(None);
@@ -760,7 +759,7 @@ impl McpConfig {
         };
 
         if jcode_mcp.exists() {
-            return; // Not first run
+            return;
         }
 
         let Ok(codex_config) = crate::storage::user_home_path(".codex/config.toml") else {
@@ -903,7 +902,6 @@ impl McpConfig {
             return config;
         };
 
-        // Global servers under top-level `mcpServers`.
         if let Some(map) = value.get("mcpServers")
             && let Ok(servers) = serde_json::from_value::<
                 std::collections::HashMap<String, McpServerConfig>,
@@ -912,7 +910,6 @@ impl McpConfig {
             config.servers.extend(servers);
         }
 
-        // Per-project servers under `projects.<abs_path>.mcpServers`.
         if let (Some(cwd), Some(projects)) =
             (cwd, value.get("projects").and_then(|p| p.as_object()))
         {
@@ -1057,7 +1054,6 @@ impl McpConfig {
             }
         }
 
-        // Project-local config files, resolved against the project directory.
         if let Some(project_root) = project_dir {
             Self::merge_servers_preferring_runnable(
                 &mut merged.servers,
@@ -1174,7 +1170,6 @@ pub fn fingerprint_config(config: &McpServerConfig) -> String {
     config.command.hash(&mut hasher);
     for arg in &config.args {
         arg.hash(&mut hasher);
-        // Separator so ["a","b"] and ["ab"] differ.
         0u8.hash(&mut hasher);
     }
     let sorted_env: SortedMap<&String, &String> = config.env.iter().collect();

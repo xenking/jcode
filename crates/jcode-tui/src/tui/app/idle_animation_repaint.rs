@@ -86,7 +86,6 @@ mod tests {
             Some(Duration::from_secs(5))
         ));
 
-        // No full frame drawn yet: there is nothing to patch over.
         assert!(!idle_animation_partial_repaint_allowed(true, None));
     }
 

@@ -25,13 +25,10 @@ pub(super) async fn ensure_lightweight_swarm_member(
         return;
     }
 
-    // Subscribe owns live session membership. Honor its disabled state.
     if sessions.contains(session_id).await {
         return;
     }
 
-    // Headless `jcode run` saves a stub before executing tools. Reject unknown IDs
-    // and read the caller's cwd from its stub. CommSpawn's cwd belongs to the worker.
     let Ok(stub) = crate::session::Session::load_startup_stub(session_id) else {
         return;
     };
@@ -60,11 +57,7 @@ pub(super) async fn ensure_lightweight_swarm_member(
     // exited). Tracked as a follow-up; the single-caller case (the primary
     // use case: headless run + swarm spawn) works correctly.
     let (member_event_tx, mut member_event_rx) = mpsc::unbounded_channel::<ServerEvent>();
-    tokio::spawn(async move {
-        while member_event_rx.recv().await.is_some() {
-            // Drain events to keep the channel alive
-        }
-    });
+    tokio::spawn(async move { while member_event_rx.recv().await.is_some() {} });
 
     let mut members = swarm_members.write().await;
     // Re-check under the write lock: another request may have registered

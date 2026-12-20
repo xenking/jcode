@@ -376,8 +376,6 @@ pub(super) fn handle_history_event(
     if let Some(tiers) = available_service_tiers {
         app.remote_available_service_tiers = Some(tiers);
     }
-    // History is authoritative from here on: a later ModelChanged is a
-    // real switch and must announce itself.
     app.remote_session_facts_provisional = false;
     app.clear_remote_startup_phase();
     app.session
@@ -427,9 +425,6 @@ pub(super) fn handle_history_event(
     if !authoritative && images.is_empty() {
         // A catalog refresh does not carry an image snapshot.
     } else if history_images_match_retained(&images, &app.remote_side_pane_images) {
-        // The already-retained image set is identical (count + per-image
-        // byte length + metadata). Drop the incoming copy immediately so
-        // two full base64 payloads are never alive side by side.
         if !images.is_empty() {
             crate::logging::info(&format!(
                 "History images identical to retained set ({} images); dropping incoming copy",
@@ -446,9 +441,6 @@ pub(super) fn handle_history_event(
         history_lap = Instant::now();
         app.persist_remote_model_catalog_cache();
     }
-    // `/model` may have been opened while the initial session catalog
-    // was still loading. Replace that loading row as soon as history
-    // supplies the authoritative snapshot.
     app.refresh_open_model_picker_after_catalog_update();
     // The model-catalog response reuses the History event shape with
     // every server-identity and session-list field left empty. Applying
@@ -589,8 +581,6 @@ pub(super) fn handle_history_event(
             history_handler_start.elapsed().as_millis()
         ));
         remote.mark_history_loaded();
-        // History arrived: cancel the "stuck on loading session…"
-        // recovery watchdog so it doesn't re-request on a later tick.
         app.clear_remote_history_wait();
         if !crate::tui::is_ssh_remote()
             && messages.is_empty()
@@ -660,15 +650,6 @@ pub(super) fn handle_history_event(
                     &mut restored_messages,
                 );
                 app.replace_display_messages(restored_messages);
-                // A same-session forced re-apply (rewind / rewind-undo
-                // truncation, or a deferred bootstrap) rebuilds the
-                // transcript without running the session_changed
-                // clears above. Drop any streaming preview diagram so
-                // it cannot keep rendering a mermaid block from a
-                // message that was just truncated away. This is safe
-                // for a genuinely live stream: every streaming render
-                // frame re-registers the preview
-                // (markdown_render_full.rs set_streaming_preview_diagram).
                 if !session_changed {
                     crate::tui::mermaid::clear_streaming_preview_diagram();
                     // A rewind (or rewind-undo) re-apply can race a

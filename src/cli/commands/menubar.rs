@@ -148,7 +148,6 @@ pub fn ensure_menubar_helper_running() {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
-    // Allow users to opt out entirely.
     if jcode_env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
         return;
     }
@@ -332,8 +331,6 @@ fn is_menubar_sandbox(
     if test_session || temp_server {
         return true;
     }
-    // passwd lookup failed: no trustworthy home, so no safe global lock
-    // location. Fail closed rather than trusting a possibly overridden $HOME.
     let Some(real_home) = real_home else {
         return true;
     };
@@ -350,7 +347,6 @@ fn is_menubar_sandbox(
     let real_jcode_home = real_home.map(|home| home.join(".jcode"));
     let real_jcode_home = real_jcode_home.as_deref();
 
-    // No explicit override: the real user's default `~/.jcode`.
     let Some(custom_home) = custom_home else {
         return false;
     };
@@ -418,7 +414,6 @@ mod macos {
             .open(&lock_path)
         {
             Ok(file) => file,
-            // If we cannot open the lock file at all, don't block the indicator.
             Err(_) => {
                 return Some(SingletonLock {
                     file: dummy_file()?,
@@ -426,11 +421,9 @@ mod macos {
             }
         };
 
-        // LOCK_NB makes this non-blocking.
         match jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
             Ok(()) => Some(SingletonLock { file }),
             Err(err) => match err.raw_os_error() {
-                // Another helper holds the lock: we are the duplicate, bail out.
                 Some(libc::EWOULDBLOCK) => None,
                 // Unexpected error: don't permanently suppress the indicator.
                 _ => Some(SingletonLock { file }),
@@ -536,7 +529,6 @@ mod macos {
         };
 
         let app = NSApplication::sharedApplication(mtm);
-        // Accessory: no Dock icon, no main menu, just a menu bar item.
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
         let status_bar = NSStatusBar::systemStatusBar();
@@ -620,8 +612,6 @@ mod macos {
         status_item.setMenu(Some(&menu));
 
         let last_sessions: RefCell<Vec<SessionPresence>> = RefCell::new(Vec::new());
-        // Streaming state the icon was last built for, so the image is only
-        // swapped when it flips rather than on every refresh tick.
         let icon_streaming = std::cell::Cell::new(false);
         // Classification does not change for a session ID. Cache it so a large
         // population of internal workers costs one metadata read each rather
@@ -629,8 +619,6 @@ mod macos {
         let root_visibility: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
         let app_for_refresh = app.clone();
         let refresh = move || {
-            // `[menubar] enabled = false` turns the helper off without the user
-            // having to find and kill the process.
             if !super::menubar_enabled_in_config() {
                 app_for_refresh.terminate(None);
                 return;
@@ -661,7 +649,6 @@ mod macos {
             let counts = counts_for_presence(&sessions);
             if let Some(button) = status_item.button(mtm) {
                 let title = format_menubar_title(counts);
-                // Let the status button choose contrast for its actual menu bar.
                 button.setTitle(&NSString::from_str(&title));
                 let streaming = counts.streaming > 0;
                 if streaming != icon_streaming.get() {
@@ -673,15 +660,12 @@ mod macos {
             }
             summary_item.setTitle(&NSString::from_str(&format_menubar_summary(counts)));
 
-            // Only touch the menu structure when the session set changed, so
-            // an open menu is not visually disturbed every second.
             if *last_sessions.borrow() != sessions {
                 rebuild_session_items(&menu, &handler, mtm, &sessions);
                 *last_sessions.borrow_mut() = sessions;
             }
         };
 
-        // Initial render before the run loop starts spinning.
         refresh();
 
         spawn_refresh_timer(refresh);

@@ -158,11 +158,9 @@ impl Lookup {
     /// whether or not a flag is present; the others only with `-r`.
     fn scan_declaration(&mut self, args: &[Token], readonly_word: bool) {
         let flags = flag_letters(args);
-        // A nameref makes a later assignment write another variable.
         if flags.contains('n') {
             self.variables_unknown = true;
         }
-        // `-p` prints and `-f` names functions; neither declares a variable.
         if flags.contains('p') || flags.contains('f') {
             return;
         }

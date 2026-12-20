@@ -193,7 +193,6 @@ pub(super) fn stdin_scripts(
         in_function: false,
         // A child shell may run functions exported from this command.
         whole_command: false,
-        // The body is part of the same command and inherits its mode.
         simple: state.simple,
     };
     if state.env.frozen() {
@@ -255,8 +254,6 @@ pub(super) fn run_traps(
     scope.in_trap = true;
     for (action, set_with) in scope.traps.clone() {
         let mut now = state.clone();
-        // The action runs later, so it keeps the facts recorded with it: a
-        // PATH assignment written after the `trap` still applies to it.
         now.env.learn(&set_with.facts());
         now.env.settle_branches(&set_with);
         walk_source(&action, ctx, findings, now, scope);

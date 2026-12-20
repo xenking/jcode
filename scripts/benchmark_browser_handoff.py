@@ -515,7 +515,6 @@ def self_test():
             assert response.status == 200
         assert not fixture.state(token)['confirmation_dom_observed']
         assert server_outcome(fixture.state(token))
-        # Exercise all task variants, required route order, bad fields, and hidden receipts.
         for phase in ('discovery', 'heldout'):
             for task in TASKS:
                 token, url = fixture.add(task, phase)

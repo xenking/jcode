@@ -82,7 +82,6 @@ if [[ "$FOCUSED" != "$WID" ]]; then
 fi
 
 echo "→ injecting real Alt+Shift+E via wtype (through the compositor)…"
-# wtype: press Alt down, Shift down, e, release in reverse.
 wtype -M alt -M shift -k e -m shift -m alt
 sleep 1.5
 

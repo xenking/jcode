@@ -316,8 +316,6 @@ async fn copied_session_compaction_request_budget() {
     };
     let before_request = manager.messages_for_api_with_vision(&messages, true);
     let before = count(&before_request);
-    // Reconstruct the previous implementation's request: it included every
-    // archive page. No private content is printed or checked into the repo.
     let archive = fixture.compaction.snapcompact.as_ref().unwrap();
     let omitted = archive
         .pages
@@ -541,16 +539,14 @@ fn test_new_message_after_restore_reenables_compaction() {
 fn test_token_estimate() {
     let _lock = crate::storage::lock_test_env();
     let manager = CompactionManager::new();
-    // 100 chars = ~25 tokens (plus 18k overhead for full budget)
     let messages = vec![make_text_message(Role::User, &"x".repeat(100))];
     let estimate = manager.token_estimate_with(&messages);
-    // With DEFAULT_TOKEN_BUDGET and 18k overhead: 25 + 18000 = 18025
     assert!((18_000..19_000).contains(&estimate));
 }
 
 #[test]
 fn test_should_compact() {
-    let mut manager = CompactionManager::new().with_budget(100); // Very small budget
+    let mut manager = CompactionManager::new().with_budget(100);
 
     let mut messages = Vec::new();
     for i in 0..20 {
@@ -669,7 +665,6 @@ async fn test_force_compact_applies_summary() {
         "summary should be applied after compaction task completes"
     );
 
-    // After compaction, compacted_count should be > 0
     assert!(manager.compacted_count > 0);
 
     let msgs = manager.messages_for_api_with(&messages);
@@ -683,8 +678,6 @@ async fn test_force_compact_applies_summary() {
         _ => panic!("expected text summary block"),
     }
 }
-
-// ── ensure_context_fits tests ──────────────────────────────
 
 /// Regression: a hard compact that runs while a background (reactive)
 /// compaction is in flight must abort the background task and discard its
@@ -704,7 +697,6 @@ async fn test_hard_compact_aborts_inflight_background_compaction() {
         manager.notify_message_added();
     }
 
-    // Start a background reactive compaction (85% usage, below critical).
     manager.update_observed_input_tokens(850);
     let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
     manager.maybe_start_compaction_with(&messages, provider);
@@ -715,8 +707,6 @@ async fn test_hard_compact_aborts_inflight_background_compaction() {
     let inflight_cutoff = manager.pending_cutoff;
     assert!(inflight_cutoff > 0, "background task should have a cutoff");
 
-    // Now pressure spikes to critical and we hard-compact synchronously while
-    // the background task is still pending.
     let dropped = manager
         .hard_compact_with(&messages)
         .expect("hard compact should succeed");
@@ -734,9 +724,6 @@ async fn test_hard_compact_aborts_inflight_background_compaction() {
 
     let compacted_after_hard = manager.compacted_count;
 
-    // Simulate the (now-aborted) background task completion path. With the fix
-    // there is no pending task, so this is a no-op and must NOT advance
-    // compacted_count again.
     manager.check_and_apply_compaction_with(&messages);
     assert_eq!(
         manager.compacted_count, compacted_after_hard,
@@ -783,7 +770,6 @@ async fn test_stale_background_result_discarded_when_context_shrinks() {
     // leaving only a small active tail.
     manager.compacted_count = messages.len() - 3;
 
-    // Drain the background task to completion, then apply.
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         manager.check_and_apply_compaction_with(&messages);
@@ -819,7 +805,6 @@ async fn test_guard_at_95_triggers_hard_compact() {
         ));
         manager.notify_message_added();
     }
-    // 96% usage — above critical threshold
     manager.update_observed_input_tokens(960);
 
     let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
@@ -864,7 +849,6 @@ async fn test_guard_at_100_percent_drops_messages() {
         api_messages.len() < messages.len(),
         "API messages should be fewer after hard compact"
     );
-    // First message should be the emergency summary
     match &api_messages[0].content[0] {
         ContentBlock::Text { text, .. } => {
             assert!(text.contains("Previous Conversation Summary"));
@@ -873,8 +857,6 @@ async fn test_guard_at_100_percent_drops_messages() {
         _ => panic!("expected text summary block"),
     }
 }
-
-// ── hard_compact_with edge cases ────────────────────────────────
 
 #[test]
 fn test_hard_compact_too_few_messages() {
@@ -910,7 +892,6 @@ fn test_hard_compact_preserves_recent_turns() {
     assert!(dropped < 25, "should not drop ALL messages");
 
     let api_messages = manager.messages_for_api_with(&messages);
-    // Should have summary + recent turns
     assert!(
         api_messages.len() >= 2,
         "should keep at least MIN_TURNS_TO_KEEP + summary"
@@ -921,12 +902,8 @@ fn test_hard_compact_preserves_recent_turns() {
     );
 }
 
-// ── safe_compaction_cutoff: tool call/result pair integrity ─────────
-
 #[test]
 fn test_safe_cutoff_preserves_tool_pairs() {
-    // Messages: [user, assistant(tool_use), user(tool_result), assistant, user]
-    // If cutoff tries to split between tool_use and tool_result, it should back up
     let messages = vec![
         make_text_message(Role::User, "do something"),
         Message {
@@ -956,9 +933,7 @@ fn test_safe_cutoff_preserves_tool_pairs() {
         make_text_message(Role::User, "thanks"),
     ];
 
-    // Try to cut between tool_use (index 1) and tool_result (index 2)
     let cutoff = safe_compaction_cutoff(&messages, 2);
-    // Should move back to include the tool_use at index 1
     assert!(
         cutoff <= 1,
         "cutoff should back up to include tool_use (got {})",
@@ -1035,12 +1010,10 @@ fn test_safe_cutoff_handles_chained_tool_dependencies_without_rescan() {
     );
 }
 
-// ── emergency_truncate_with ─────────────────────────────────────
-
 #[test]
 fn test_emergency_truncate_large_tool_results() {
     let mut manager = CompactionManager::new().with_budget(1_000);
-    let big_result = "x".repeat(10_000); // Way over EMERGENCY_TOOL_RESULT_MAX_CHARS (4000)
+    let big_result = "x".repeat(10_000);
     let mut messages = vec![
         make_text_message(Role::User, "run something"),
         Message {
@@ -1077,7 +1050,6 @@ fn test_emergency_truncate_large_tool_results() {
         .unwrap();
     assert_eq!(truncated, 1, "should truncate exactly 1 tool result");
 
-    // Check the truncated content
     if let ContentBlock::ToolResult { content, .. } = &messages[2].content[0] {
         assert!(
             content.len() < big_result.len(),
@@ -1114,8 +1086,6 @@ fn test_emergency_truncate_skips_small_results() {
     assert_eq!(truncated, 0, "should not truncate small results");
 }
 
-// ── Double compaction ───────────────────────────────────────────
-
 #[test]
 fn test_hard_compact_twice() {
     let mut manager = CompactionManager::new().with_budget(500);
@@ -1129,14 +1099,12 @@ fn test_hard_compact_twice() {
     }
     manager.update_observed_input_tokens(480);
 
-    // First hard compact
     let dropped1 = manager
         .hard_compact_with(&messages)
         .expect("first compact should work");
     assert!(dropped1 > 0);
     let count_after_first = manager.compacted_count;
 
-    // Simulate more messages arriving after first compact
     for i in 30..45 {
         messages.push(make_text_message(
             Role::User,
@@ -1146,7 +1114,6 @@ fn test_hard_compact_twice() {
     }
     manager.update_observed_input_tokens(490);
 
-    // Second hard compact
     let dropped2 = manager
         .hard_compact_with(&messages)
         .expect("second compact should work");
@@ -1156,7 +1123,6 @@ fn test_hard_compact_twice() {
         "compacted_count should increase"
     );
 
-    // Summary should mention both compactions
     let api_messages = manager.messages_for_api_with(&messages);
     assert!(api_messages.len() < messages.len());
     match &api_messages[0].content[0] {
@@ -1313,8 +1279,6 @@ fn test_invalid_compacted_count_does_not_resurrect_full_transcript_after_new_tur
     }
 }
 
-// ── messages_for_api_with after compaction ──────────────────────
-
 #[test]
 fn test_messages_for_api_with_summary_prepended() {
     let mut manager = CompactionManager::new().with_budget(500);
@@ -1330,7 +1294,6 @@ fn test_messages_for_api_with_summary_prepended() {
         .expect("should compact");
 
     let api_msgs = manager.messages_for_api_with(&messages);
-    // First message should be the summary
     assert_eq!(api_msgs[0].role, Role::User);
     match &api_msgs[0].content[0] {
         ContentBlock::Text { text, .. } => {
@@ -1338,7 +1301,6 @@ fn test_messages_for_api_with_summary_prepended() {
         }
         _ => panic!("expected text"),
     }
-    // Remaining should be recent turns from original messages
     assert!(api_msgs.len() < messages.len());
 }
 
@@ -1478,13 +1440,10 @@ fn persisted_state_comparison_probe() {
     );
 }
 
-// ── context_usage accuracy ──────────────────────────────────────
-
 #[test]
 fn test_context_usage_with_both_estimate_and_observed() {
     let _lock = crate::storage::lock_test_env();
     let mut manager = CompactionManager::new().with_budget(200_000);
-    // Build messages totalling ~50k chars = ~12.5k token estimate
     let mut messages = Vec::new();
     for i in 0..50 {
         messages.push(make_text_message(
@@ -1494,7 +1453,6 @@ fn test_context_usage_with_both_estimate_and_observed() {
         manager.notify_message_added();
     }
 
-    // Without observed tokens, usage should be based on char estimate
     let usage_no_observed = manager.context_usage_with(&messages);
     assert!(
         usage_no_observed < 0.2,
@@ -1502,7 +1460,6 @@ fn test_context_usage_with_both_estimate_and_observed() {
         usage_no_observed
     );
 
-    // With observed tokens at 160k, should use observed (higher) value
     manager.update_observed_input_tokens(160_000);
     let usage_with_observed = manager.context_usage_with(&messages);
     assert!(
@@ -1525,7 +1482,6 @@ fn test_context_usage_after_compaction_resets_observed() {
     }
     manager.update_observed_input_tokens(960);
 
-    // Hard compact should reset observed_input_tokens
     manager
         .hard_compact_with(&messages)
         .expect("should compact");
@@ -1536,7 +1492,6 @@ fn test_context_usage_after_compaction_resets_observed() {
 
     // After compaction, usage should be based on char estimate of remaining messages only
     let post_usage = manager.context_usage_with(&messages);
-    // The remaining messages are small, so usage should be well below the critical threshold
     assert!(
         post_usage < CRITICAL_THRESHOLD,
         "post-compaction usage should be below critical: {}",
@@ -1555,7 +1510,6 @@ fn test_recover_within_budget_drops_messages_without_truncation() {
         ));
         manager.notify_message_added();
     }
-    // Push well over budget so recovery triggers.
     manager.update_observed_input_tokens(2_000);
 
     let recovery = manager
@@ -1565,8 +1519,6 @@ fn test_recover_within_budget_drops_messages_without_truncation() {
         recovery.dropped.unwrap_or(0) > 0,
         "should drop old messages"
     );
-    // Dropping turns alone should fit the small remaining tail, so no
-    // truncation escalation is needed.
     assert_eq!(
         recovery.truncated, 0,
         "should not truncate when dropping turns fits the budget"
@@ -1842,7 +1794,6 @@ fn shake_session(pairs: usize, tokens_each: usize) -> Vec<Message> {
 }
 
 fn shake_manager() -> CompactionManager {
-    // Isolate from global config mutated by parallel tests.
     let mut m = CompactionManager::new().with_budget(1_000_000);
     m.set_context_cap_override(Some(usize::MAX));
     m.mode = crate::config::CompactionMode::Reactive;
@@ -1951,7 +1902,6 @@ fn shake_never_runs_while_prompt_cache_is_warm() {
         m.plan_shake(&msgs, t0 + Duration::from_secs(86_400), None)
             .is_none()
     );
-    // Disabled config: never.
     m.compaction_config.shake = false;
     assert!(
         m.plan_shake(&msgs, t0 + Duration::from_secs(900), Some(300))
@@ -2013,7 +1963,6 @@ fn restored_manager_seeds_the_cold_cache_clock() {
     let mut warm = shake_manager();
     warm.seed_last_provider_request_at(Some(now - Duration::from_secs(60)));
     assert!(warm.plan_shake(&msgs, now, Some(3_600)).is_none());
-    // No persisted value at all: still nothing to compare against.
     let mut unseeded = shake_manager();
     unseeded.seed_last_provider_request_at(None);
     assert!(unseeded.plan_shake(&msgs, now, Some(3_600)).is_none());
@@ -2349,7 +2298,6 @@ async fn snapcompact_defers_decisions_without_full_summarizer() {
     assert!(result.snapcompact.is_some());
     assert!(result.decisions_job.is_some());
 
-    // Without image input the text summarizer still runs.
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let text_only = generate_compaction_artifact(
         Arc::new(MockSummaryProvider),
@@ -2635,9 +2583,7 @@ fn cache_expiry_snapcompact_never_runs_while_cache_is_warm() {
             "warm at +{secs}s"
         );
     }
-    // Unknown/persistent cache: never.
     assert!(!m.plan_cache_expiry_compaction(&msgs, t0 + Duration::from_secs(86_400), None));
-    // Disabled flags or below threshold: never.
     m.compaction_config.snapcompact_cache_expiry = false;
     assert!(!m.plan_cache_expiry_compaction(&msgs, t0 + Duration::from_secs(900), Some(300)));
     m.compaction_config.snapcompact_cache_expiry = true;
@@ -2677,11 +2623,9 @@ async fn cache_expiry_snapcompact_runs_on_first_turn_after_ttl_once() {
         m.pending_trigger.as_deref(),
         Some(CACHE_EXPIRY_COMPACTION_TRIGGER)
     );
-    // In flight, then the same cold stretch: no second run.
     assert!(!m.plan_cache_expiry_compaction(&msgs, after, Some(300)));
     m.pending_task.take().unwrap().abort();
     assert!(!m.plan_cache_expiry_compaction(&msgs, after + Duration::from_secs(60), Some(300)));
-    // A new response starts a new stretch.
     let t1 = after + Duration::from_secs(61);
     m.note_provider_response(t1, Some(0));
     assert!(!m.plan_cache_expiry_compaction(&msgs, t1 + Duration::from_secs(10), Some(300)));

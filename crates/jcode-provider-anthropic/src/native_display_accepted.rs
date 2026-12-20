@@ -1,4 +1,3 @@
-// Frozen accepted 3de375bd4 formatter before borrowing replay call inputs.
 use super::*;
 
 pub(super) fn accepted_format_content_blocks_with_native(

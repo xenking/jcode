@@ -62,7 +62,6 @@ pub(super) fn merge_goals(stored: &[TodoGoal], incoming: Option<Vec<TodoGoal>>) 
         let previous = stored
             .iter()
             .find(|prev| goal_group_key(prev.group.as_deref()) == goal.group);
-        // Histories are maintained by the tool, never accepted from incoming writes.
         if let Some(previous) = previous {
             goal.closed_feedback_loop_history = previous.closed_feedback_loop_history.clone();
             goal.feedback_loop_relevance_history = previous.feedback_loop_relevance_history.clone();
@@ -121,7 +120,6 @@ pub(super) fn merge_goals(stored: &[TodoGoal], incoming: Option<Vec<TodoGoal>>) 
                 goal.cannot_complete = prev.cannot_complete.clone();
             }
         }
-        // An empty reason is the documented way to resume a goal.
         goal.cannot_complete = goal
             .cannot_complete
             .take()

@@ -63,7 +63,6 @@ def revision(dep, lock):
 
 
 def project_manifest(manifest, name, dep, url, rev):
-    # Rewrite the existing inline table and leave feature/optional changes in place.
     selector = git_selector(dep)
     if not selector:
         raise ValueError(f"{name}: upstream git dependency must be pinned")
@@ -121,7 +120,6 @@ def protect(repo, checkout, upstream, resolve):
                     not new_rev or ours.get("rev") != new_rev):
                 selector = git_selector(new)
                 pin = "=".join(selector) if selector else "unqualified Git HEAD"
-                # Report both the declared pin and the resolved commit, if available.
                 resolved = f" ({new_rev})" if new_rev else ""
                 raise ValueError(f"{path}: upstream changed {name} to {pin}{resolved}; "
                                  f"update {fork_url} and pin that revision on the fork before merging")

@@ -36,8 +36,6 @@ fn notice_names_the_environment_variable_when_the_env_wins() {
         notice.contains("GEMINI_API_KEY environment variable"),
         "{notice}"
     );
-    // The point of the notice: say the prompt is not stuck, and how to keep
-    // the existing key.
     assert!(notice.contains("Ctrl+C"), "{notice}");
 
     crate::env::remove_var("GEMINI_API_KEY");

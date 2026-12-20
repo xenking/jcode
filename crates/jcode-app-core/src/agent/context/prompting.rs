@@ -358,7 +358,6 @@ impl Agent {
             }],
             Some(crate::session::StoredDisplayRole::System),
         );
-        // Persist the model-visible message before committing its baseline.
         self.session.save()?;
         self.prompt.set_file_versions(versions);
         self.record_prompt_inputs()
@@ -400,8 +399,6 @@ impl Agent {
     }
 }
 
-// Pinned skills and modes: which are active for a session, how a client's
-// selection is reconciled with it, and how a change is announced to the model.
 impl Agent {
     /// Synchronize the remote client's selected skill, accepting only names
     /// present in the daemon's own registry snapshot.
@@ -585,8 +582,6 @@ impl Agent {
                     remove.insert(index);
                     continue;
                 }
-                // Never remove a sent notice on a new transition. The new
-                // notice explicitly supersedes the previous instructions.
                 if legacy {
                     remove.insert(last_index);
                 }

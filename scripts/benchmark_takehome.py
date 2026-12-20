@@ -152,15 +152,12 @@ def run_single_agent() -> dict:
         session_id, name = create_session(workspace)
         print(f"Session: {name}")
 
-        # Initial cycles
         cycles = get_cycles(workspace)
         print(f"Baseline: {cycles} cycles")
 
-        # Send optimization task asynchronously
         print("\nStarting optimization (async)...")
         prompt = make_single_prompt(workspace)
 
-        # Use message_async to start the job
         ok, output, err = send_cmd(f"message_async:{prompt}", session_id, timeout=30)
         if not ok:
             print(f"Failed to start async job: {err}")
@@ -172,12 +169,11 @@ def run_single_agent() -> dict:
 
         timeout_seconds = TIMEOUT_MINUTES * 60
         last_cycles = BASELINE
-        check_interval = 30  # Check every 30 seconds
+        check_interval = 30
 
         while time.time() - start_time < timeout_seconds:
             elapsed = time.time() - start_time
 
-            # Check job status
             ok, status_output, _ = send_cmd(f"job_status:{job_id}", session_id, timeout=10)
             if ok:
                 try:
@@ -189,7 +185,6 @@ def run_single_agent() -> dict:
                 except:
                     pass
 
-            # Check current cycles in workspace
             cycles = get_cycles(workspace)
             if cycles < best_cycles:
                 best_cycles = cycles
@@ -200,7 +195,6 @@ def run_single_agent() -> dict:
 
             time.sleep(check_interval)
 
-        # Final check
         cycles = get_cycles(workspace)
         if cycles < best_cycles:
             best_cycles = cycles
@@ -246,7 +240,6 @@ def run_swarm(n_agents: int = 2) -> dict:
     best_cycles = BASELINE
 
     try:
-        # Create ONE session - it becomes coordinator and spawns agents
         session_id, name = create_session(workspace)
         print(f"Coordinator: {name}")
 
@@ -292,7 +285,6 @@ DO NOT modify tests/ folder."""
         while time.time() - start_time < timeout_seconds:
             elapsed = time.time() - start_time
 
-            # Check job status
             ok, status_output, _ = send_cmd(f"job_status:{job_id}", session_id, timeout=10)
             if ok:
                 try:
@@ -307,15 +299,13 @@ DO NOT modify tests/ folder."""
                 except:
                     pass
 
-            # Check swarm members (to see how many agents were spawned)
             ok, swarm_output, _ = send_cmd("swarm:members", session_id, timeout=10)
-            if ok and elapsed < 60:  # Only print once early on
+            if ok and elapsed < 60:
                 try:
                     print(f"[{elapsed/60:.1f}m] Swarm: {swarm_output[:100]}...")
                 except:
                     pass
 
-            # Check current cycles
             cycles = get_cycles(workspace)
             if cycles < best_cycles:
                 best_cycles = cycles
@@ -326,7 +316,6 @@ DO NOT modify tests/ folder."""
 
             time.sleep(check_interval)
 
-        # Final check
         cycles = get_cycles(workspace)
         if cycles < best_cycles:
             best_cycles = cycles

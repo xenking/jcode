@@ -59,8 +59,6 @@ fn hosted_routes_do_not_alias() {
 #[kani::proof]
 #[kani::unwind(16)]
 fn hosted_worker_keys_preserve_scope() {
-    // Distinct backing allocations. Check both provenance and full slice
-    // length across the entire supported range, not just equal contents.
     let a = "a".repeat(128);
     let b = "b".repeat(128);
     let m: usize = kani::any();

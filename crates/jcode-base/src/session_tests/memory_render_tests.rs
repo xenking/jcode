@@ -104,7 +104,6 @@ fn stored_memory_entries_survive_reload_for_injections_and_tool_rows() {
     assert_eq!(injected.items[0].content, numbered);
     let tool_row = rendered.iter().find(|row| row.role == "tool").unwrap();
     assert_eq!(tool_row.memory.as_deref(), Some(&recalled));
-    // Both survive the stored form a reload reads.
     let stored = session.messages.last().unwrap();
     let stored: jcode_session_types::StoredMessage =
         serde_json::from_value(serde_json::to_value(stored).unwrap()).unwrap();
@@ -204,14 +203,12 @@ fn only_typed_notification_rows_make_a_turn_notification_only() {
         assert!(session.ends_with_notification_only_turn(), "{role:?}");
     }
 
-    // The same words typed as a human row are a human turn.
     session.add_message(
         Role::User,
         user("Agent sauropod finished with status failed."),
     );
     assert!(!session.ends_with_notification_only_turn(), "human text");
 
-    // A human row bundled with notifications keeps the turn human, in either order.
     session.add_message(Role::Assistant, user("ack"));
     notice(&mut session, Role_::System, "notice");
     session.add_message(Role::User, user("decide: ship it"));
@@ -227,8 +224,6 @@ fn only_typed_notification_rows_make_a_turn_notification_only() {
         "human then notice"
     );
 
-    // A notice injected after a tool result (the 06:57 background completion)
-    // is still a wake: the result row carries no human text.
     session.add_message(Role::Assistant, user("ack"));
     session.add_message(
         Role::User,
@@ -257,7 +252,6 @@ fn only_typed_notification_rows_make_a_turn_notification_only() {
         "human after tool result"
     );
 
-    // A relayed human prompt is not a notification.
     session.add_message(Role::Assistant, user("ack"));
     notice(&mut session, Role_::JarvisUser, "relayed prompt");
     assert!(!session.ends_with_notification_only_turn(), "jarvis user");

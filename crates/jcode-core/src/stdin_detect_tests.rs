@@ -191,8 +191,6 @@ fn test_direct_children_lists_immediate_children() {
 
     let kids = linux::direct_children(pid);
 
-    // Verify parentage BEFORE killing the parent, otherwise the child
-    // reparents to init (ppid 1) and the check races.
     let mut all_parented_by_pid = !kids.is_empty();
     for kid in &kids {
         let status = std::fs::read_to_string(format!("/proc/{}/status", kid)).unwrap_or_default();
@@ -233,19 +231,15 @@ fn test_process_that_reads_then_exits() {
     let pid = child.id();
     std::thread::sleep(std::time::Duration::from_millis(200));
 
-    // Should be reading initially
     let state_before = linux::check(pid);
 
-    // Write a line - head should read it and exit
     if let Some(ref mut stdin) = child.stdin {
         stdin.write_all(b"hello\n").ok();
         stdin.flush().ok();
     }
 
-    // Wait for exit
     let status = child.wait().expect("failed to wait");
 
-    // After exit, checking the pid should not report Reading
     let state_after = is_waiting_for_stdin(pid);
 
     assert_eq!(
@@ -264,7 +258,6 @@ fn test_process_that_reads_then_exits() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_process_with_closed_stdin_not_reading() {
-    // Spawn a process with stdin completely closed (null)
     let mut child = jcode_env::command("cat")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -272,7 +265,6 @@ fn test_process_with_closed_stdin_not_reading() {
         .expect("failed to spawn cat");
 
     let pid = child.id();
-    // cat with /dev/null as stdin should read EOF immediately and exit
     std::thread::sleep(std::time::Duration::from_millis(200));
 
     let state = is_waiting_for_stdin(pid);
@@ -280,7 +272,6 @@ fn test_process_with_closed_stdin_not_reading() {
     child.kill().ok();
     child.wait().ok();
 
-    // cat with /dev/null gets EOF immediately, should not be stuck reading
     assert_ne!(state, StdinState::Reading);
 }
 
@@ -289,7 +280,6 @@ fn test_process_with_closed_stdin_not_reading() {
 fn test_multiple_sequential_reads() {
     use std::io::Write;
 
-    // Use a program that reads multiple lines
     let mut child = jcode_env::command("head")
         .arg("-n2")
         .stdin(Stdio::piped())
@@ -300,7 +290,6 @@ fn test_multiple_sequential_reads() {
     let pid = child.id();
     std::thread::sleep(std::time::Duration::from_millis(200));
 
-    // Should be reading first line
     let state1 = linux::check(pid);
     assert_eq!(
         state1,
@@ -308,14 +297,12 @@ fn test_multiple_sequential_reads() {
         "should be waiting for first line"
     );
 
-    // Send first line
     if let Some(ref mut stdin) = child.stdin {
         stdin.write_all(b"line1\n").ok();
         stdin.flush().ok();
     }
     std::thread::sleep(std::time::Duration::from_millis(100));
 
-    // Should be reading second line
     let state2 = linux::check(pid);
     assert_eq!(
         state2,
@@ -323,7 +310,6 @@ fn test_multiple_sequential_reads() {
         "should be waiting for second line"
     );
 
-    // Send second line
     if let Some(ref mut stdin) = child.stdin {
         stdin.write_all(b"line2\n").ok();
         stdin.flush().ok();

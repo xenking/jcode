@@ -83,8 +83,6 @@ impl App {
             });
             app.resume_session_id = resume_session;
             app.set_status_notice(format!("SSH: {host} (remote server)"));
-            // `/cloud` hands a mid-task session over and asks the new runtime
-            // to keep going without the user retyping anything. One-shot.
             if let Ok(message) = jcode_env::var("JCODE_CLOUD_CONTINUE_MESSAGE") {
                 crate::env::remove_var("JCODE_CLOUD_CONTINUE_MESSAGE");
                 if !message.trim().is_empty() {
@@ -104,11 +102,8 @@ impl App {
         let reload_fast_start = jcode_env::var("JCODE_RELOAD_FAST_START")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
-        // One-shot handoff flag. A later ordinary resume in the same process
-        // must retain the existing eager local-history behavior.
         crate::env::remove_var("JCODE_RELOAD_FAST_START");
 
-        // Load session to get canary status (for "client self-dev" badge)
         if let Some(ref session_id) = resume_session {
             if reload_fast_start {
                 crate::logging::info(&format!(
@@ -194,8 +189,6 @@ impl App {
         // Paint persisted todos with the first frame, not a throttled tick after
         // the server has finished loading the resumed conversation.
         app.refresh_pinned_todos_now();
-        // After `resume_session_id`: the hint needs to know whether this is a
-        // new session (configured effort applies) or a resumed one.
         if local_resume_from.is_none() {
             app.apply_remote_header_hint();
         } else {

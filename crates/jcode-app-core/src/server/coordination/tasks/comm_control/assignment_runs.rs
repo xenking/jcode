@@ -181,7 +181,6 @@ pub(in crate::server) fn spawn_assigned_task_run(
             Err(error) => Err(error),
         };
         let completion_report = agent.recent_assistant_output_tail_after(start_message_index);
-        // The lease preserves ownership without holding Agent across queue drains.
         drop(agent);
         if let Err(error) = heartbeat_stop_tx.send(true) {
             crate::logging::debug(&format!("Task heartbeat already stopped: {error}"));
@@ -490,7 +489,6 @@ pub(in crate::server) fn task_progress_event_sender(
 
             let _ = output.send(event);
         }
-        // Keep the scoped channel alive through the tap drain, including abort.
         drop(events);
     });
     TaskProgressEvents {

@@ -873,9 +873,6 @@ impl SelfDevTool {
         context: Option<String>,
         ctx: &ToolContext,
     ) -> Result<ToolOutput> {
-        // Queue the build. Disable per-task notify/wake delivery: this action
-        // waits inline for completion, so a separate completion notification
-        // would be redundant noise.
         let build_reason = reason
             .or_else(|| context.clone())
             .or_else(|| Some("selfdev build-reload".to_string()));
@@ -901,15 +898,12 @@ impl SelfDevTool {
             .map(|value| value.to_string());
 
         let Some(task_id) = task_id else {
-            // Should not happen for a freshly queued build, but degrade
-            // gracefully: surface the build output and let the agent reload.
             return Ok(ToolOutput::new(format!(
                 "{}\n\nCould not determine the build task id, so the automatic reload was skipped. Reload manually with `selfdev reload` once the build finishes.",
                 build_output.output
             )));
         };
 
-        // Wait inline for the build (and anything queued ahead of it) to finish.
         let wait = std::time::Duration::from_secs(SelfDevTool::build_reload_wait_secs());
         let wait_result = background::global().wait(&task_id, wait, false).await;
 
@@ -936,9 +930,6 @@ impl SelfDevTool {
             })));
         }
 
-        // Resolve the final build outcome from the persisted request when
-        // available (it carries published version / validation), falling back
-        // to the background task status otherwise.
         let build_request = request_id
             .as_deref()
             .and_then(|id| match BuildRequest::load(id) {
@@ -1005,7 +996,6 @@ impl SelfDevTool {
             })));
         }
 
-        // Build succeeded: reload onto the freshly published binary.
         let reload_output = self
             .do_reload(
                 context,

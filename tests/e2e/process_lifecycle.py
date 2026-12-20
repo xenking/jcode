@@ -83,8 +83,6 @@ class Lifecycle(unittest.TestCase):
         daemon = self.run_cli("serve", "--socket", str(self.sock))
         self.eventually(self.sock.exists, timeout=15)
         with self.connect():
-            # A real ACP-like attach is unnecessary to prove the listener won't
-            # retire a connection while reading its first request.
             time.sleep(2)
             self.assertIsNone(daemon.poll())
         start = time.monotonic()

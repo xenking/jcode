@@ -34,9 +34,6 @@ pub fn model_generation_rank(model: &str) -> usize {
     // Reserve a bounded range before curated ranks for future GPT generations.
     // Parse numeric components, not lexicographic strings (6.10 > 6.2).
     const CURATED_BASE: usize = 1_000_000;
-    // The catalog puts the configured default first, not necessarily the
-    // newest release. Rank newer flagships numerically whether bundled or
-    // discovered, leaving older and specialized models in curated order.
     if let (Some(version), Some(default)) = (
         frontier_gpt_version(normalized),
         frontier_gpt_version(crate::DEFAULT_OPENAI_MODEL),
@@ -77,7 +74,6 @@ fn frontier_gpt_version(model: &str) -> Option<(usize, usize)> {
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
     let version = match (major.parse::<usize>(), minor.parse::<usize>()) {
         (Ok(major), Ok(minor)) => (major, minor),
-        // Aliases and overflowing versions are not comparable frontier releases.
         _ => return None,
     };
     (version.0 < 1000 && version.1 < 1000).then_some(version)
@@ -668,8 +664,6 @@ mod unified_rank_tests {
 
     #[test]
     fn discovered_future_frontier_wins_in_both_fallback_paths() {
-        // These models need not exist in the bundled arrays. Routes represent
-        // the live discovery output consumed by the TUI and server.
         for future in [
             // The fork default is gpt-6.2-sol, so only later versions count.
             "gpt-6.3-astra",
@@ -886,7 +880,6 @@ mod unified_rank_account_tests {
                     icon: None,
                 },
             ];
-            // Failing on Antigravity quota excludes sibling Antigravity models and picks next pool member.
             let ranked = rank_fallback_routes(
                 &routes,
                 "gemini-4-neon-low",

@@ -80,7 +80,6 @@ fn fit_json(value: &Value, budget_tokens: usize) -> Option<String> {
         let cap = max_fitting(MIN_STRING_CHARS, longest, |cap| fits(cap, widest).is_some());
         return fits(cap, widest).or(Some(out));
     }
-    // Strings at their floor are not enough: cap arrays too.
     let items = max_fitting(MIN_ARRAY_ITEMS, widest, |items| {
         fits(MIN_STRING_CHARS, items).is_some()
     });
@@ -231,10 +230,8 @@ mod tests {
         assert!(kept <= budget, "{kept} > {budget}");
         let body = out.split("\n\n[MCP result trimmed").next().unwrap();
         let fitted: Value = serde_json::from_str(body).unwrap();
-        // Every item survives; only the long strings were shortened.
         assert_eq!(fitted["items"].as_array().unwrap().len(), 5);
         assert!(fitted["items"][0]["body"].as_str().unwrap().contains("[+"));
-        // The squeeze is adaptive: far more than the floor was kept.
         assert!(fitted["items"][0]["body"].as_str().unwrap().len() > 1_000);
     }
 

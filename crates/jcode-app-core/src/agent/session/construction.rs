@@ -199,7 +199,6 @@ impl Agent {
             tool_selection.allowed_tools,
             tool_selection.disabled_tools,
         );
-        // begin_concurrency_tracking below writes the presence markers.
         agent.session.mark_active_unregistered();
         if agent.session.provider_key().is_none() {
             agent.session.apply_route(crate::session::Route {

@@ -19,7 +19,6 @@ use uuid::Uuid;
 pub use jcode_provider_core::CredentialMode as AnthropicCredentialMode;
 use jcode_provider_core::{ANTHROPIC_OAUTH_BETA_HEADERS, anthropic_effectively_1m};
 
-// 0 follows persisted configuration, 1/2 are explicit process-local overrides.
 static CACHE_TTL_1H: AtomicU8 = AtomicU8::new(0);
 
 /// Override cache TTL for this process. UI preferences should use Config instead.

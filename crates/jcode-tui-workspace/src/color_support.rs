@@ -13,7 +13,6 @@ pub enum ColorCapability {
 static CAPABILITY: OnceLock<ColorCapability> = OnceLock::new();
 
 pub fn color_capability() -> ColorCapability {
-    // This crate's unit tests assert exact truecolor output; never depend on the runner's COLORTERM.
     if cfg!(test) {
         return ColorCapability::TrueColor;
     }
@@ -168,7 +167,6 @@ fn nearest_cube_components(v: u8) -> ([u8; 2], usize) {
             best = i as u8;
         }
     }
-    // Check whether the next step up ties the best distance.
     let next = best as usize + 1;
     if next < CUBE_VALUES.len() && (v as i16 - CUBE_VALUES[next] as i16).unsigned_abs() == best_dist
     {
@@ -305,19 +303,18 @@ mod tests {
     #[test]
     fn test_pure_black() {
         let idx = rgb_to_xterm256(0, 0, 0);
-        assert_eq!(idx, 16); // cube index 0,0,0
+        assert_eq!(idx, 16);
     }
 
     #[test]
     fn test_pure_white() {
         let idx = rgb_to_xterm256(255, 255, 255);
-        assert_eq!(idx, 231); // cube index 5,5,5
+        assert_eq!(idx, 231);
     }
 
     #[test]
     fn test_mid_gray() {
         let idx = rgb_to_xterm256(128, 128, 128);
-        // Should pick grayscale 243 (value 128) or nearby
         assert!(
             (232..=255).contains(&u16::from(idx)),
             "Expected grayscale, got {}",
@@ -338,19 +335,19 @@ mod tests {
     #[test]
     fn test_red() {
         let idx = rgb_to_xterm256(255, 0, 0);
-        assert_eq!(idx, 196); // cube 5,0,0
+        assert_eq!(idx, 196);
     }
 
     #[test]
     fn test_green() {
         let idx = rgb_to_xterm256(0, 255, 0);
-        assert_eq!(idx, 46); // cube 0,5,0
+        assert_eq!(idx, 46);
     }
 
     #[test]
     fn test_blue() {
         let idx = rgb_to_xterm256(0, 0, 255);
-        assert_eq!(idx, 21); // cube 0,0,5
+        assert_eq!(idx, 21);
     }
 
     #[test]

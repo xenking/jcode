@@ -321,8 +321,6 @@ pub(super) async fn generate_compaction_artifact_indexed(
         None
     };
 
-    // The image archive replaces the full-context summary for vision models.
-    // Decision extraction is best effort, and text-only models also get a summary.
     if let Some((mut summary, archive, decisions_job)) = rendered {
         if !snapcompact_pages_usable(provider.supports_image_input(), &provider.model()) {
             let mut prior = existing_summary.clone();
@@ -370,7 +368,6 @@ pub(super) async fn generate_compaction_artifact_indexed(
         });
     }
 
-    // Include the archive source when falling back to text-only compaction.
     if let Some(summary) = existing_summary.as_mut()
         && let Some(archive) = summary.snapcompact.take()
     {
@@ -380,8 +377,6 @@ pub(super) async fn generate_compaction_artifact_indexed(
             .replace(['\u{e}', '\u{f}'], "");
     }
 
-    // This projection is owned by the summarizer. The journal and foreground
-    // request keep their prefix intact until the completed fold is applied.
     if (!prefer_local || snapcompact_failed)
         && let Some(shake) = shake_config
     {
@@ -396,7 +391,6 @@ pub(super) async fn generate_compaction_artifact_indexed(
     let max_prompt_chars = prompt_byte_budget(&*provider);
     let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
 
-    // Generate summary using simple completion
     let (summary, usage) = provider
         .complete_simple_with_usage(
             &prompt,
@@ -701,8 +695,6 @@ pub(super) fn validate_compaction_summary(summary: String) -> Result<String> {
 }
 
 fn looks_like_refusal(text: &str) -> bool {
-    // Only inspect the opening so a real summary that mentions an earlier
-    // refusal later on is still accepted.
     let head: String = text.chars().take(160).collect::<String>().to_lowercase();
     let head = head.replace('\u{2019}', "'");
     const PATTERNS: [&str; 8] = [

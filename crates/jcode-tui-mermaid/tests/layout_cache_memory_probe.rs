@@ -117,7 +117,6 @@ fn layout_cache_stays_bounded_under_50_distinct_renders() {
         rss_delta as f64 / 1048576.0
     );
 
-    // (a) Entry count bounded, consistently reported by stats and memory profile.
     assert!(
         stats.layout_cache_entries <= limit,
         "entries {} exceed LAYOUT_CACHE_MAX {limit}",
@@ -129,7 +128,6 @@ fn layout_cache_stays_bounded_under_50_distinct_renders() {
     );
     assert_eq!(memory.layout_cache_limit, limit);
 
-    // (b) Approximate resident bytes bounded by the documented worst case.
     assert!(
         stats.layout_cache_approx_bytes <= APPROX_BYTES_CAP,
         "layout cache approx bytes {} exceed the ~2.5MB worst-case bound",
@@ -161,7 +159,6 @@ fn layout_cache_stays_bounded_under_50_distinct_renders() {
         "LRU eviction must cap residency at LAYOUT_CACHE_MAX"
     );
 
-    // (c) Whole-process growth stays sane.
     assert!(
         rss_delta < RSS_DELTA_CAP,
         "RSS delta {rss_delta} bytes exceeds {RSS_DELTA_CAP} bytes"

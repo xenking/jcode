@@ -116,7 +116,6 @@ async fn a_cold_restart_keeps_the_native_post_compaction_occupancy() {
     let post_tokens = post_tokens.expect("native compaction reports a post size");
     assert!(post_tokens < 402_000, "fixture must shrink: {post_tokens}");
 
-    // A cold restart: only the saved session is available.
     drop(agent);
     let saved = Session::load(&session_id).expect("session reload");
     assert_eq!(
@@ -481,8 +480,6 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     }
 }
 
-// ── InterruptSignal tests ────────────────────────────────────────────────
-
 /// A session carrying every conversation class reports one sub-row per class,
 /// attributes tool results to their tool, and keeps the Conversation category
 /// equal to the sum of its parts.
@@ -654,7 +651,6 @@ async fn deduplicated_tool_guidance_survives_compaction_of_its_first_copy() {
     assert_eq!(before.len(), 3);
     assert_eq!(before.iter().filter(|r| r.contains(guidance)).count(), 1);
 
-    // Fold the first call and its result, the only full copy.
     let fold = agent
         .session
         .provider_messages()
@@ -684,7 +680,6 @@ async fn deduplicated_tool_guidance_survives_compaction_of_its_first_copy() {
     assert!(after[0].starts_with("Command started in background (task_id: 2)."));
     assert!(after[0].ends_with(guidance), "{}", after[0]);
     assert!(!after[1].contains(guidance), "{}", after[1]);
-    // The stored history keeps the pointer; only the request changes.
     assert!(
         agent
             .session

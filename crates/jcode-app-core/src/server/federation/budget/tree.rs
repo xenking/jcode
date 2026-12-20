@@ -247,9 +247,6 @@ impl BudgetTree {
             let current = self.seat(seat)?;
             (current.envelope, current.cap)
         };
-        // The grant is a transfer from the parent: the seat's own authorized
-        // envelope grows by exactly the granted amount before the hold is
-        // checked against every ancestor, including this seat itself.
         self.extend_envelope(seat, amount)?;
         if narrowed
             && let Some(seat) = self.seats.get_mut(&seat)

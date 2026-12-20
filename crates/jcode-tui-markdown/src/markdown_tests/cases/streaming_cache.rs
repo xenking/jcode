@@ -230,15 +230,12 @@ fn test_debug_memory_profile_reports_highlight_cache_usage() {
 fn test_incremental_renderer_basic() {
     let mut renderer = IncrementalMarkdownRenderer::new(Some(80));
 
-    // First render
     let lines1 = renderer.update("Hello **world**");
     assert!(!lines1.is_empty());
 
-    // Same text should return cached result
     let lines2 = renderer.update("Hello **world**");
     assert_eq!(lines1.len(), lines2.len());
 
-    // Appended text should work
     let lines3 = renderer.update("Hello **world**\n\nMore text");
     assert!(lines3.len() > lines1.len());
 }
@@ -247,13 +244,11 @@ fn test_incremental_renderer_basic() {
 fn test_incremental_renderer_streaming() {
     let mut renderer = IncrementalMarkdownRenderer::new(Some(80));
 
-    // Simulate streaming tokens
     let _ = renderer.update("Hello ");
     let _ = renderer.update("Hello world");
     let _ = renderer.update("Hello world\n\n");
     let lines = renderer.update("Hello world\n\nParagraph 2");
 
-    // Should have rendered both paragraphs
     assert!(lines.len() >= 2);
 }
 
@@ -361,7 +356,6 @@ fn test_pending_placeholder_line_detection() {
     ));
     assert!(line_is_mermaid_pending_placeholder(&placeholder));
 
-    // Centered display modes prepend a padding span.
     let padded = Line::from(vec![
         Span::raw("        "),
         Span::styled(
@@ -388,8 +382,6 @@ fn test_pending_placeholder_line_detection() {
         Span::raw(" "),
         Span::raw("math..."),
     ])));
-    // Real content that merely follows the placeholder text is not a
-    // placeholder line.
     assert!(!line_is_mermaid_pending_placeholder(&Line::from(
         "a sentence about rendering mermaid diagrams"
     )));
@@ -403,13 +395,11 @@ fn test_pending_placeholder_line_detection() {
 #[test]
 fn test_incremental_renderer_rerenders_pending_mermaid_after_epoch_bump() {
     let mut renderer = IncrementalMarkdownRenderer::new(Some(80));
-    // Unique content so no earlier test populated the render cache for it.
     let text = "Plan:\n\n```mermaid\nflowchart LR\n  E1[EpochBump] --> E2[FastPath]\n```\n";
 
     let lines =
         jcode_tui_mermaid::with_image_protocol_override(Some(true), || renderer.update(text));
     if !lines.iter().any(line_is_mermaid_pending_placeholder) {
-        // Cache already warm (render finished before this update); nothing to pin.
         return;
     }
 
@@ -595,7 +585,6 @@ fn test_incremental_renderer_reuses_the_head_of_a_long_prose_reply() {
         "only the last paragraph should be re-rendered: {stable} stable of {total} lines"
     );
 
-    // Chunked arrival (several paragraphs per update) must settle the same way.
     let mut chunked = IncrementalMarkdownRenderer::new(Some(60));
     let mut end = 0usize;
     while end < sample.len() {
@@ -605,7 +594,6 @@ fn test_incremental_renderer_reuses_the_head_of_a_long_prose_reply() {
     }
     assert!(chunked.stable_prefix().1 > 0);
 
-    // Text that is not an extension of the last render starts over.
     let rewritten = renderer.update("Something else entirely.\n\nSecond paragraph.");
     assert!(
         rewritten

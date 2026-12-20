@@ -44,13 +44,14 @@ pub fn release_semver(value: &str) -> Option<String> {
 
 fn prerelease_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        // Preserve the release identity policy that numeric identifiers start at 1.
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         && (!value.bytes().all(|byte| byte.is_ascii_digit()) || !value.starts_with('0'))
 }
 
 /// Extract the numeric core of a package or build version, ignoring its prerelease.
-#[allow(dead_code)] // Used by build.rs, not runtime release identity parsing.
+#[allow(dead_code)]
 pub fn semver_core(value: &str) -> Option<(u32, u32, u32)> {
     let trimmed = value.trim().trim_start_matches('v');
     let core = trimmed.split_once('-').map_or(trimmed, |(core, _)| core);
@@ -60,7 +61,6 @@ pub fn semver_core(value: &str) -> Option<(u32, u32, u32)> {
         parts.next()?.parse(),
         parts.next()?.parse(),
     ) else {
-        // Invalid and overflowing components are not semantic versions.
         return None;
     };
     Some((major, minor, patch))
@@ -74,7 +74,7 @@ fn numeric_component(value: &str) -> bool {
 }
 
 /// Snapshot contents are build inputs even when no Git checkout is available.
-#[allow(dead_code)] // Used by build.rs, but not by the runtime identity parser.
+#[allow(dead_code)]
 pub fn metadata_rerun_inputs(path: Option<&OsStr>) -> Vec<String> {
     let mut inputs = vec![
         "cargo:rerun-if-env-changed=JCODE_BUILD_METADATA_FILE".to_owned(),

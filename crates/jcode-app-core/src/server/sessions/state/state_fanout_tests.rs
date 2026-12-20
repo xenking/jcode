@@ -30,9 +30,6 @@ fn event_fanout_moves_payload_to_final_live_receiver() {
 
 #[test]
 fn thousand_snapshots_avoid_single_recipient_heap_storage() {
-    // Structural accounting, not a global allocator measurement: every nonempty
-    // Vec owns heap storage, whereas Empty and One have no recipient allocation.
-    // This deliberately excludes channel internals and payload allocations.
     for count in [0, 1, 4] {
         let channels: Vec<_> = (0..count)
             .map(|_| mpsc::unbounded_channel::<ServerEvent>())
@@ -96,7 +93,6 @@ async fn original_vs_new_full_session_fanout_microprobe() {
         }
         member.event_tx = member.event_txs.values().next().unwrap().clone();
         let members = members(member);
-        // Warm both code paths and channel blocks before measuring.
         for original in [true, false] {
             for _ in 0..100 {
                 if original {
@@ -118,7 +114,6 @@ async fn original_vs_new_full_session_fanout_microprobe() {
         let mut original_samples = Vec::new();
         let mut new_samples = Vec::new();
         for round in 0..ROUNDS {
-            // Alternate which implementation gets the first measurement.
             for original in [round % 2 == 0, round % 2 != 0] {
                 let started = Instant::now();
                 for _ in 0..EVENTS {
@@ -128,7 +123,6 @@ async fn original_vs_new_full_session_fanout_microprobe() {
                         fanout_session_event(&members, &session_id, event("delta")).await
                     };
                     assert_eq!(delivered, count);
-                    // Match bounded steady-state delivery, never queue a burst.
                     for rx in &mut receivers {
                         assert_text(rx, "delta");
                     }
@@ -153,7 +147,6 @@ async fn original_vs_new_full_session_fanout_microprobe() {
 
 type Members = Arc<RwLock<HashMap<String, SwarmMember>>>;
 
-// Keep this fixture local so these transport tests do not depend on swarm tests.
 fn swarm_member(session_id: &str) -> (SwarmMember, mpsc::UnboundedReceiver<ServerEvent>) {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     (
@@ -426,7 +419,6 @@ async fn fanouts_with_nothing_to_prune_share_the_registry_read_lock() {
     member.event_tx = live.clone();
     member.event_txs.insert("client".into(), live);
     let members = members(member);
-    // Any reader of the roster (status snapshots, other fan-outs) holds this.
     let _reader = members.read().await;
     let within = std::time::Duration::from_secs(1);
     let session_fanout = fanout_session_event(&members, session_id, event("session"));

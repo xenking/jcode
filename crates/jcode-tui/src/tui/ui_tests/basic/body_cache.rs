@@ -558,7 +558,6 @@ fn test_prepare_body_incremental_applies_compaction_prompt_offset() {
         None
     };
 
-    // first prompt is hidden+1, second prompt is hidden+2 on the full path.
     assert_eq!(prompt_number_for(&full, "first prompt"), Some(hidden + 1));
     assert_eq!(prompt_number_for(&full, "second prompt"), Some(hidden + 2));
 
@@ -1165,7 +1164,6 @@ fn test_body_cache_drops_superseded_message_versions() {
     for version in 1..=5 {
         cache.insert(key_for(80, version), prepared(), version as usize, 0);
     }
-    // Other layouts are kept for fast width toggles.
     cache.insert(key_for(120, 3), prepared(), 3, 0);
 
     assert_eq!(cache.entries.len(), 2);

@@ -288,7 +288,7 @@ type StartupTranscript = (
 struct PendingModelPickerLoad {
     request_id: u64,
     signature: ModelPickerCacheSignature,
-    #[allow(dead_code)] // kept for picker load timing diagnostics
+    #[allow(dead_code)]
     picker_started: Instant,
     receiver: mpsc::Receiver<anyhow::Result<ModelPickerRoutesResult>>,
     /// Write the normalized routes back into `remote_model_options` when the
@@ -725,7 +725,6 @@ struct CommandSuggestionsSignature {
 /// the most recently reported per-turn values used for cache TTL display.
 #[derive(Clone, Debug, Default)]
 struct TokenAccounting {
-    // Total session token usage (accumulated across all turns)
     total_input_tokens: u64,
     total_output_tokens: u64,
     // Total session KV cache usage for turns where the provider reported cache telemetry.
@@ -848,7 +847,6 @@ impl std::ops::Deref for StreamText {
 struct StreamingProgress {
     streaming_text: StreamText,
     response_output: response_output::ResponseOutput,
-    // Live token usage (per turn)
     streaming_input_tokens: u64,
     streaming_output_tokens: u64,
     streaming_cache_read_tokens: Option<u64>,
@@ -943,47 +941,35 @@ pub struct App {
     auto_scroll_paused: bool,
     active_skill: Option<String>,
     is_processing: bool,
-    // Live streaming/turn progress (text, per-turn tokens, TPS tracking).
     streaming: StreamingProgress,
     /// Keeps the machine awake while a turn is processing/streaming.
     power_inhibitor: crate::power_inhibit::PowerInhibitor,
     should_quit: bool,
-    // Message queueing
     queued_messages: Vec<String>,
     queued_images: Vec<(String, String)>,
     /// Slash (`/...`) and shell (`!...`) commands queued with Ctrl+Enter while
     /// a turn was running. They run as real commands once the turn ends.
     queued_commands: Vec<String>,
-    // Each command runs as an independent prompt with its own marker indices.
     queued_command_attachments: Vec<Vec<(String, String)>>,
     hidden_queued_system_messages: Vec<String>,
     // Upstream provider (e.g., which provider OpenRouter routed to)
     upstream_provider: Option<String>,
-    // Display-only inference facts. Never write these back to the selection.
     serving_route: Option<serverless_serving::ServingRoute>,
     // Active stream connection type (websocket/https/etc.)
     connection_type: Option<String>,
     // Provider-supplied human-readable transport detail for the current stream
     status_detail: Option<String>,
-    // Session-wide token + cache accounting (accumulated across all turns).
     token_accounting: TokenAccounting,
     // KV cache baseline tracking + per-turn miss attribution.
     kv_cache: KvCacheState,
-    // Accumulated session cost + cached per-model pricing.
     cost: CostState,
-    // Context limit tracking (for compaction warning)
     context_limit: u64,
     remote_context_meter_request: Option<u64>,
     remote_compaction_threshold: Option<usize>,
     context_warning_shown: bool,
-    // Context info (what's loaded in system prompt)
     context_info: crate::prompt::ContextInfo,
-    // Monotonic revision for prompt/context-affecting state. Info widgets use this to avoid stale
-    // cached context after compaction, prompt rebuilds, tool-definition refreshes, or message edits.
     context_revision: u64,
-    // Track last streaming activity for "stale" detection
     last_stream_activity: Option<Instant>,
-    // Wall-clock time when the last assistant response was completed/pushed
     last_response_at: Option<std::time::SystemTime>,
     // When the user last pressed a key, mouse-scrolled, or pasted.
     //
@@ -1002,32 +988,21 @@ pub struct App {
     deferred_stream_done_identity: Option<crate::protocol::TurnIdentity>,
     remote_turn_fence: remote::turn_identity::TurnFence,
     remote_queue_retry_not_before: Option<Instant>,
-    // Server-reported processing snapshot captured from resume/history before live events arrive.
     remote_resume_activity: Option<RemoteResumeActivity>,
-    // First tick at which a queued follow-up was observed sitting undispatched
-    // while the client was idle. Drives the starvation watchdog that recovers a
-    // stranded auto-poke continuation instead of spinning forever.
     queued_followup_starved_since: Option<Instant>,
     // Esc redirected the turn to a pending follow-up prompt. Remote servers
     // send Done before Interrupted, so the follow-up waits for Interrupted
     // (or this deadline) or the late Interrupted would clobber the new turn.
     remote_interrupt_ack_deadline: Option<Instant>,
-    // Reload reconnect is waiting for server history before deciding whether to continue.
     pending_reload_reconnect_status: Option<PendingReloadReconnectStatus>,
     // Keep recovery identities after dispatch so delayed History cannot requeue
     // the same continuation. Reset only when a new server reload begins.
     scheduled_reload_recoveries: HashSet<(String, String)>,
-    // A reload recovery continuation was queued. It must run as its own turn
-    // so user follow-ups queued before the reload still wait for that turn to end.
     reload_recovery_dispatch_pending: bool,
-    // Current status
     status: ProcessingStatus,
-    // Subagent status (shown during Task tool execution)
     subagent_status: Option<String>,
-    // Batch progress (shown during batch tool execution)
     batch_progress: Option<crate::bus::BatchProgress>,
     processing_started: Option<Instant>,
-    // Start of the current live segment, retained across transport recovery.
     visible_turn_started: Option<Instant>,
     poke_timing: turn_timing::PokeTiming,
     // When the last API response completed (for cache TTL tracking)
@@ -1036,11 +1011,8 @@ pub struct App {
     // meaningful for the same provider and model; switching either should make cache state cold.
     last_api_completed_provider: Option<String>,
     last_api_completed_model: Option<String>,
-    // Input tokens from the last completed turn (for cache TTL display)
     last_turn_input_tokens: Option<u64>,
-    // Pending turn to process (allows UI to redraw before processing starts)
     pending_turn: bool,
-    // When armed by /poke, automatically continue prompting until todos are complete.
     auto_poke_incomplete_todos: bool,
     /// Whether auto-poke is on by default for this session (`features.auto_poke`).
     /// When true, finishing a poke cycle (all todos complete, or a turn with no
@@ -1087,7 +1059,6 @@ pub struct App {
     /// so blindly poking loops forever (observed live: one refused API call
     /// every ~7s until manually interrupted).
     consecutive_guardrail_stops: u8,
-    // When armed by /overnight, automatically continue guarded follow-up turns until wake/wrap.
     timed_loop: Option<timed_loop::TimedLoop>,
     overnight_auto_poke: Option<OvernightAutoPokeState>,
     // Pending cross-provider resend after a failover warning/countdown.
@@ -1101,18 +1072,13 @@ pub struct App {
     // Interactive "switch to next best model/method and resend" offer surfaced
     // after a provider turn error; accepted with a keypress.
     pending_fallback_offer: Option<PendingFallbackOffer>,
-    // F2 is scoped to one failed request. Never mix it into the reload or user queues.
     local_resume: Option<serverless_recovery::LocalResume>,
-    // Remote sessions: the failed turn payload staged by an accepted fallback
-    // offer, dispatched once the server confirms the route switch.
     pending_fallback_resend: Option<FallbackResendPayload>,
     // Interactive "spawn a jcode agent to merge the diverged update" offer shown
     // after an update fails because the local checkout and upstream diverged.
     // Accepted with the same key as the fallback offer.
     pending_merge_offer: Option<PendingMergeOffer>,
-    // Local session file write to flush once the first "sending" frame is visible.
     session_save_pending: bool,
-    // Tool calls detected during streaming (shown in real-time with details)
     streaming_tool_calls: Vec<ToolCall>,
     // Assistant transcript messages committed during the current provider
     // attempt (at ToolStart boundaries). A RetryRollback removes exactly this
@@ -1121,21 +1087,15 @@ pub struct App {
     attempt_committed_assistant_messages: usize,
     // Provider-specific session ID for conversation resume
     provider_session_id: Option<String>,
-    // One-step undo snapshot captured before the most recent local rewind.
     rewind_undo_snapshot: Option<LocalRewindUndoSnapshot>,
-    // Cancel flag for interrupting generation
     cancel_requested: bool,
-    // Quit confirmation: tracks when first Ctrl+C was pressed
     quit_pending: Option<Instant>,
     // Ctrl+C/Ctrl+D presses sent as interrupts during the current turn.
     // The runtime may never confirm a stop (a tool that ignores cancellation),
     // so after a bounded number of presses the client detaches and exits
     // instead of trapping the user in an unstoppable session.
     processing_interrupt_presses: u8,
-    // Debounce redraw storms while the terminal is being resized.
     last_resize_redraw: Option<Instant>,
-    // A throttled resize still needs one trailing geometry reset and repaint at
-    // the final terminal dimensions.
     resize_redraw_pending: bool,
     // Cached MCP server names and tool counts (updated on connect/disconnect)
     mcp_server_names: Vec<(String, usize)>,
@@ -1144,30 +1104,15 @@ pub struct App {
     // measured per-attempt instead of inheriting the whole-turn elapsed time
     // (which would immediately render yellow on later round-trips of a turn).
     connection_phase_started: Option<Instant>,
-    // Semantic stream buffer for chunked output
     stream_buffer: StreamBuffer,
-    // Track thinking start time for extended thinking display
     thinking_start: Option<Instant>,
-    // Whether we've inserted the current turn's thought line
     thought_line_inserted: bool,
-    // Buffer for accumulating thinking content during a thinking session
     thinking_buffer: String,
     // Whether the legacy single-line thought prefix was emitted this session
     thinking_prefix_emitted: bool,
-    // Whether we are currently streaming reasoning (dim+italic) text
     reasoning_streaming: bool,
-    // Incomplete trailing reasoning line awaiting a newline. Rendered live as the
-    // streaming buffer's tail (dim+italic) so reasoning trickles in token-by-token;
-    // promoted to a committed line once its newline arrives.
     reasoning_pending_line: String,
-    // Byte length of the live partial-reasoning markup currently appended to
-    // `streaming_text` (the rendered tail of `reasoning_pending_line`). Truncated
-    // and re-appended on each delta so the in-progress line updates in place.
     reasoning_partial_len: usize,
-    // Byte offset in `streaming_text` where the current reasoning block began
-    // (recorded by `open_reasoning_region`). Used in `current` mode to slice the
-    // closed reasoning block back out of the stream in place, keeping any answer
-    // text that preceded it in order.
     reasoning_block_start: Option<usize>,
     // Reasoning traces anchored during the current turn (`current`
     // reasoning-display mode). Each entry tracks the display index plus the
@@ -1177,44 +1122,31 @@ pub struct App {
     // submitted, keeping `current` mode ephemeral across turns without ever
     // moving a trace while it is visible.
     turn_reasoning_traces: Vec<TurnReasoningTrace>,
-    // Hot-reload: if set, exec into new binary with this session ID (no rebuild)
     reload_requested: Option<String>,
     // Hot-rebuild: if set, do full git pull + cargo build + tests then exec
     rebuild_requested: Option<String>,
     // Update: if set, check for and download update from GitHub releases then exec
     update_requested: Option<String>,
-    // Interactive background client maintenance action currently running
     background_client_action: Option<crate::bus::ClientMaintenanceAction>,
-    // Reload the updated/rebuilt client once the current turn is idle
     pending_background_client_reload: Option<(String, crate::bus::ClientMaintenanceAction)>,
-    // Restart: if set, exec into current binary with this session ID (no build)
     restart_requested: Option<String>,
     restart_local_requested: Option<String>,
-    // Exit-mode idle hibernation: quit and leave a waiter that resumes this session
     hibernate_exit_requested: Option<String>,
-    // `/cloud` or `/local` finished: reattach at the new location on quit.
     cloud_handoff_requested: Option<CloudHandoff>,
-    // Running `/cloud` or `/local` job (wakes the machine, moves the session).
     cloud_job: Option<commands_cloud::CloudJob>,
     pending_cloud_handoff: Option<commands_cloud::PendingCloudHandoff>,
-    // Request id of a ready handoff that already interrupted the running turn.
     cloud_interrupt_sent_for: Option<u64>,
     // Remote mode: the daemon turn must be cancelled for a ready handoff.
     cloud_remote_interrupt_pending: bool,
     cloud_recovery: cloud_recovery::CloudRecovery,
-    // Pasted content storage (displayed as placeholders, expanded on submit)
     pasted_contents: Vec<String>,
     // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
     // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by
     // slot index, so restoring the marker (Ctrl+Z after Esc) reattaches them.
     detached_images: std::collections::HashMap<usize, (String, String)>,
-    // Expanded prompt history (Alt+E) backfill: (transcript rows when the last
-    // older-history load was requested, loads requested since the toggle).
     prompt_history_backfill: (Option<usize>, u8),
-    // One-shot flag: the next submitted prompt is routed to a new headed session.
     route_next_prompt_to_new_session: bool,
-    // Restore-time flag: auto-submit restored input after startup.
     submit_input_on_startup: bool,
     /// Debug guard: tracks the last reason the startup auto-submit was deferred
     /// so `process_remote_followups` logs each distinct blocker exactly once
@@ -1275,9 +1207,7 @@ pub struct App {
     /// action from blocking on a cold session-list disk scan.
     onboarding_recent_project_prefetch:
         Option<std::sync::Arc<std::sync::Mutex<Option<Option<std::path::PathBuf>>>>>,
-    // Inline UI state for copy badges ([Alt] [⇧] [S])
     copy_badge_ui: CopyBadgeUiState,
-    // Modal in-app selection/copy state for the chat viewport.
     copy_selection_mode: bool,
     copy_selection_anchor: Option<crate::tui::CopySelectionPoint>,
     copy_selection_cursor: Option<crate::tui::CopySelectionPoint>,
@@ -1290,7 +1220,6 @@ pub struct App {
     copy_selection_edge_autoscroll: Option<(crate::tui::CopySelectionPane, bool)>,
     /// Temporary composer viewport while dragging, independent of the caret.
     input_selection_scroll: Option<usize>,
-    // Debug socket broadcast channel (if enabled)
     debug_tx: Option<tokio::sync::broadcast::Sender<super::backend::DebugEvent>>,
     // Remote provider info (set when running in remote mode)
     remote_client_instance_id: String,
@@ -1360,21 +1289,16 @@ pub struct App {
     remote_skills: Vec<String>,
     /// Skill suggestion and pinned-mode states pushed by the daemon.
     skill_advice: remote::SkillAdviceView,
-    // Total session token usage (from server in remote mode)
     remote_total_tokens: Option<(u64, u64)>,
-    // Detailed persisted token/cache usage totals (from server in remote mode)
     remote_token_usage_totals: Option<crate::protocol::TokenUsageTotals>,
     // Last provider-reported context (prompt) size restored from History. The
     // remote client holds no local transcript copy, so this is the only way the
     // context figure survives a restart before the next turn reports usage.
     remote_context_tokens: Option<u64>,
-    // Whether the remote session is canary/self-dev (from server)
     remote_is_canary: Option<bool>,
-    // Remote server version (from server)
     remote_server_version: Option<String>,
     // Whether the remote server has a newer binary available
     remote_server_has_update: Option<bool>,
-    // Auto-reload server when stale (set on first connect if server_has_update)
     pending_server_reload: bool,
     // Real session id captured from a History event whose payload we deferred
     // because of a server/runtime version mismatch. The deferral returns before
@@ -1389,16 +1313,11 @@ pub struct App {
     // false-positive "update available" loop. Past a small threshold we stop
     // auto-reloading and surface a message instead of flickering forever.
     server_auto_reload_attempts: u32,
-    // Remote server short name (e.g., "running", "blazing")
     remote_server_short_name: Option<String>,
-    // Remote server icon (e.g., "🔥", "🌫️")
     remote_server_icon: Option<String>,
-    // Current message request ID (for remote mode - to match Done events)
     current_message_id: Option<u64>,
-    // Whether running in remote mode
     is_remote: bool,
     runtime_mode: AppRuntimeMode,
-    // Remote rewind/undo request waiting for the server's replacement History payload.
     pending_remote_rewind_notice: Option<PendingRemoteRewindNotice>,
     // Opaque server-owned SSH session navigation and child-creation state.
     ssh_sessions: remote::ssh_sessions::State,
@@ -1412,9 +1331,7 @@ pub struct App {
     remote_history_wait_started: Option<Instant>,
     remote_history_recovery_attempts: u32,
     remote_history_recovery_last_attempt: Option<Instant>,
-    // Server was just spawned - allow initial connection retries in run_remote
     server_spawning: bool,
-    // Whether running in replay mode (readonly playback of a saved session)
     pub is_replay: bool,
     // Suppress terminal title updates for off-screen/silent replay instances.
     suppress_terminal_title_updates: bool,
@@ -1424,7 +1341,6 @@ pub struct App {
     replay_processing_started_ms: Option<f64>,
     // Remember tool call ids that have appeared in the provider transcript
     tool_call_ids: HashSet<String>,
-    // Remember tool call ids that already have outputs
     tool_result_ids: HashSet<String>,
     // Number of provider messages already indexed for missing tool-output repair
     tool_output_scan_index: usize,
@@ -1450,56 +1366,37 @@ pub struct App {
     /// Transcript index and contents of the newest file-activity row, so
     /// consecutive peer edits stack into it instead of adding rows.
     file_activity_stack: Option<(usize, Vec<remote_notifications::FileActivityEdit>)>,
-    // Latest swarm plan snapshot (local or remote server event stream)
     swarm_plan_items: Vec<crate::plan::PlanItem>,
     swarm_plan_version: Option<u64>,
     swarm_plan_swarm_id: Option<String>,
     // Number of connected clients (remote mode only)
     remote_client_count: Option<usize>,
-    // Build version tracking for auto-migration
     known_stable_version: Option<String>,
-    // Last time we checked for stable version
     last_version_check: Option<Instant>,
-    // Pending migration to new stable version
     pending_migration: Option<String>,
-    // Session to resume on connect (remote mode)
     resume_session_id: Option<String>,
-    // Exit code to use when quitting (for canary wrapper communication)
     requested_exit_code: Option<i32>,
-    // Memory feature toggle for this session
     memory_enabled: bool,
-    // Automatic end-of-turn review toggle for this session
     autoreview_enabled: bool,
-    // Automatic end-of-turn judge toggle for this session
     autojudge_enabled: bool,
-    // Last requested `/improve` or `/refactor` mode for this session.
     improve_mode: Option<ImproveMode>,
-    // Persist a submitted loop-mode change at this session's turn boundary.
     pending_improve_mode_session: Option<String>,
     // Suppress duplicate memory injection messages for near-identical prompts.
     last_injected_memory_signature: Option<(String, Instant)>,
-    // Swarm feature toggle for this session
     swarm_enabled: bool,
     // Debug-only: force the inline swarm gallery active (bypasses spawn-mode
     // and members-present gating) so visual tests can drive it deterministically.
     debug_force_inline_gallery: bool,
-    // Currently selected agent index in the inline swarm panel (display order).
     swarm_panel_selected: usize,
     // Whether the inline swarm panel has keyboard focus (navigable list + detail).
     swarm_panel_focused: bool,
-    // Whether the focused swarm panel owns the main transcript viewport.
     swarm_panel_full_page: bool,
-    // Diff display mode (cycle with /diff)
     diff_mode: crate::config::DiffDisplayMode,
-    // Center all content (from config)
     pub(crate) centered: bool,
-    // Pinned diagram pane (mode, focus, selection, size, zoom)
     diagram: diagram_pane::DiagramPane,
-    // Scroll offset for pinned diff pane
     diff_pane_scroll: usize,
     diff_pane_scroll_x: i32,
     side_panel_image_zoom_percent: u8,
-    // Full-screen preview of a clicked panel image. Panel scroll/focus stay intact.
     panel_image_preview: Option<u64>,
     diff_pane_focus: bool,
     diff_pane_auto_scroll: bool,
@@ -1556,26 +1453,15 @@ pub struct App {
     /// Tracks synchronous tool waiting vs thinking/editing time for the session.
     sync_wait_ratio: crate::tui::sync_wait_ratio::Tracker,
     last_side_panel_refresh: Option<Instant>,
-    // Most recently persisted focus target for dictation routing.
     last_client_focus_recorded_at: Option<Instant>,
     last_client_focus_session_id: Option<String>,
-    // Most recently focused side panel page, used to restore visibility when toggled off.
     last_side_panel_focus_id: Option<String>,
-    // Side panel takes over the whole transcript column (Alt+M cycle: split -> fullscreen -> hidden).
     side_panel_fullscreen: bool,
     // User explicitly hid the side panel with the side-panel toggle key. While set, incoming snapshots may update
     // pages but must not reopen the panel by restoring focused_page_id.
     side_panel_user_hidden: bool,
-    // True when the user explicitly hid the side panel (e.g. Alt+M) rather than
-    // it being auto-hidden. This makes the hide "sticky" so transient image
-    // repopulation (such as after a server reload/reconnect) does not re-reveal
-    // a panel the user deliberately closed.
     side_panel_explicit_hidden: bool,
-    // Pin read images to side pane
     pin_images: bool,
-    // Inline transcript images render expanded (true) or as collapsed label
-    // stubs (false). Toggled with Alt+Shift+I; persisted in UI preferences so
-    // it survives restarts and session resumes.
     inline_images_visible: bool,
     // Per-image inline expand level (Fit/Large), keyed by image id. Cycled
     // by clicking the `expand` badge under an image. Absent ids are `Fit`.
@@ -1587,11 +1473,8 @@ pub struct App {
     // Auto-hide deadline for the pinned image side pane only.
     pinned_images_auto_hide_deadline: Option<Instant>,
     pinned_images_seen_count: usize,
-    // Show a native terminal scrollbar in the chat viewport.
     chat_native_scrollbar: bool,
-    // Show a native terminal scrollbar in the side panel.
     side_panel_native_scrollbar: bool,
-    // Passive inline UI (informational blocks shown above input).
     inline_view_state: Option<super::InlineViewState>,
     /// True when `inline_view_state` belongs to the `/btw` card, so nothing else
     /// clears a picker's inline view by accident.
@@ -1601,7 +1484,6 @@ pub struct App {
     btw_ui: btw::BtwUi,
     /// The card was just opened and its ephemeral turn has not run yet.
     pending_btw_turn: bool,
-    // Pending `ask` tool questions; mirrored into inline_view_state for rendering.
     ask_picker: Option<ask_picker::AskPickerState>,
     pending_ask_pickers: std::collections::VecDeque<ask_picker::AskPickerState>,
     /// Open routing spending-limit gate, mirrored into `inline_view_state`.
@@ -1627,7 +1509,6 @@ pub struct App {
     auth_catalog_refresh_pending: bool,
     pending_model_picker_load: Option<PendingModelPickerLoad>,
     model_picker_load_request_id: u64,
-    // Pending model switch from picker (for remote mode async processing)
     pending_model_switch: Option<String>,
     pending_route_selection: Option<crate::provider::RouteSelection>,
     pending_automatic_failover_route: Option<crate::provider::RouteSelection>,
@@ -1647,9 +1528,6 @@ pub struct App {
     // prompts submitted in this window are held so the first request cannot race
     // the model switch and use stale provider/model state.
     remote_model_switch_in_flight: bool,
-    // A model switch the daemon accepted but deferred until the running turn
-    // ends: (request id, requested model). The session keeps its current
-    // model meanwhile, so this is shown beside it and never replaces it.
     queued_model_switch: Option<(u64, String)>,
     pending_prompt_after_model_switch: Option<input::PreparedInput>,
     // A manually submitted prompt that arrived before the remote session's
@@ -1663,39 +1541,26 @@ pub struct App {
     /// User echo for a headed fork prompt sent before bootstrap History arrives.
     /// History replaces the transcript, so the echo must be applied afterwards.
     pending_startup_prompt_echo: Option<String>,
-    // Pending account switch from inline picker (for remote mode async processing)
     pending_account_picker_action: Option<crate::tui::AccountPickerAction>,
     /// Last sent account switch, used only as the cycle cursor until acknowledged.
     pending_account_switch_target: Option<crate::tui::AccountPickerAction>,
-    // Keybindings for model switching
     model_switch_keys: ModelSwitchKeys,
-    // Keybindings for effort switching
     effort_switch_keys: super::keybind::EffortSwitchKeys,
     speed_switch_keys: super::keybind::SpeedSwitchKeys,
-    // Keybindings for scrolling
     scroll_keys: ScrollKeys,
-    // Keybinding for centered-mode toggle
     centered_toggle_keys: CenteredToggleKeys,
-    // Configurable pane / mode toggle keybindings
     toggle_keys: super::keybind::ToggleKeys,
-    // Keybindings for Niri-style workspace navigation
     workspace_navigation_keys: WorkspaceNavigationKeys,
     // Optional configured keybinding for external dictation
     dictation_key: OptionalBinding,
-    // Optional configured keybinding for spawning a fresh session in a new terminal
     new_terminal_key: OptionalBinding,
-    // Optional configured keybinding for opening the /resume session picker
     open_resume_key: OptionalBinding,
-    // Keybinding that starts/stops built-in voice input (Ctrl+Space default)
     voice_input_key: OptionalBinding,
-    // Active built-in voice input (Nari streaming), if recording or finishing
     voice_input: Option<voice_input::VoiceInput>,
-    // Last voice key press, to tell a held key's auto-repeat from a new press
     voice_input_last_press: Option<Instant>,
     // Push-to-talk captured outside this client (`jcode companion`), with the
     // time it was last updated so a vanished sender cannot leave it stuck.
     external_voice: Option<(crate::protocol::VoiceActivity, Instant)>,
-    // Optional configured keybinding for accepting the post-error fallback offer
     fallback_switch_key: OptionalBinding,
     // Config reload generation the keybinding snapshot above was parsed at.
     // Polled on idle ticks so config.toml keybinding edits hot-reload
@@ -1705,28 +1570,16 @@ pub struct App {
     dictation_session: Option<dictation::ActiveDictation>,
     // Whether an external dictation command is currently running
     dictation_in_flight: bool,
-    // Ownership token for the current dictation request.
     dictation_request_id: Option<String>,
-    // Session that owned the current dictation request when it was started.
     dictation_target_session_id: Option<String>,
-    // Keep the current chat viewport while typing instead of snapping to bottom.
     typing_scroll_lock: bool,
-    // Scroll bookmark: stashed scroll position for quick teleport back
     scroll_bookmark: Option<usize>,
-    // Stashed input: saved via Ctrl+S for later retrieval
     stashed_input: Option<input::ComposerDraft>,
-    // Undo history for in-progress input editing (Ctrl+Z)
     input_undo_stack: Vec<(String, usize)>,
     input_typing_undo: Option<(Instant, usize)>,
-    // Draft replaced by an explicit jump into prompt history (Ctrl+Up),
-    // restored when Down walks back past the newest entry
     history_draft: Option<(String, usize)>,
-    // Short-lived notice for status feedback (model switch, cycle diff mode, etc.)
     status_notice: Option<(String, Instant)>,
     rollout_hold: Option<crate::protocol::RolloutAdmissionHold>,
-    // Distinct learned-keybinding nudge ("you keep doing X the slow way, press
-    // <key>"). Rendered in its own pop-out color, separate from status_notice,
-    // and shown at most once per session.
     learn_hint: Option<(String, Instant)>,
     // Whether a learned-keybinding nudge has already been surfaced this session.
     learn_hint_shown_this_session: bool,
@@ -1734,57 +1587,35 @@ pub struct App {
     // Whether the swarm-config-is-a-prompt hint has been surfaced this session.
     swarm_hint_shown_this_session: bool,
     subscribe_nudge: subscribe_nudge::SubscribeNudgeState,
-    // Inline hotkey feedback: "pressed X → does Y" for rare known chords or
-    // "X isn't bound · nearest: ..." for unknown; same slot as learn_hint.
     hotkey_feedback: Option<(String, Instant)>,
-    // Lazily-loaded persisted per-action hotkey usage counters.
     hotkey_usage: Option<hotkey_feedback::HotkeyUsageState>,
-    // Per-chord counts of unknown-hotkey notices shown this session.
     unknown_hotkey_seen: std::collections::HashMap<String, u32>,
-    // When the last unknown-hotkey notice was shown, for rate limiting.
     last_unknown_hotkey_notice: Option<Instant>,
-    // Persistent startup notice card (e.g. launch-hotkeys / welcome tip) shown on
-    // the idle screen of a fresh session. Stashed so it can be re-applied after
-    // the remote History bootstrap clears the transcript for a brand-new session,
-    // which otherwise makes the card flash for a moment and disappear.
     pending_startup_notice: Option<(String, String)>,
-    // Experimental feature warnings already shown in this session.
     experimental_feature_warnings_seen: HashSet<String>,
-    // Active first-use experimental warning for the currently running tool.
     active_experimental_feature_notice: Option<String>,
-    // Message to interleave during processing (set via Ctrl+Enter in queue mode)
     interleave_message: Option<String>,
-    // Attachments associated with the staged interleave message.
     interleave_images: Vec<(String, String)>,
-    // Message sent as soft interrupt but not yet injected (shown in queue preview until injected)
     pending_soft_interrupts: Vec<String>,
     // Key by request ID, since distinct videos can have identical marker text.
     pending_soft_interrupt_images: Vec<(u64, Vec<(String, String)>)>,
     // Authoritative daemon-owned queue, displayed alongside legacy pending follow-ups.
     server_queued_prompts: Vec<crate::protocol::QueuedPrompt>,
     queued_prompt_edit_supported: bool,
-    // The daemon holds this prompt until editing ends.
     queued_prompt_edit: Option<queue_edit::QueuedPromptEdit>,
     selected_queued_prompt: Option<usize>,
-    // Queue control errors are not conversation-turn errors. Keep unsent
-    // payloads until the daemon confirms its durable mutation.
     pending_queue_requests: Vec<(u64, Option<crate::protocol::QueuedPrompt>)>,
     uncertain_queue_prompts: Vec<crate::protocol::QueuedPrompt>,
     queue_snapshot_request_id: Option<u64>,
-    // Soft interrupts written to the socket but not yet acknowledged by the server.
     pending_soft_interrupt_requests: Vec<(u64, String)>,
     // Every soft interrupt still shown as pending, by request id. Unlike the
     // list above this survives the ack, so recovery can name them to the server.
     sent_soft_interrupts: Vec<(u64, String)>,
-    // In-flight by-id cancel used to recover stranded soft interrupts.
     soft_interrupt_recovery: Option<(u64, Instant)>,
-    // Whether the current remote turn should trigger autoreview after completion.
     autoreview_after_current_turn: bool,
-    // Whether the current remote turn should trigger autojudge after completion.
     autojudge_after_current_turn: bool,
     // Startup message to preload into the next spawned split window.
     pending_split_startup_message: Option<String>,
-    // Parent/original session that feedback flows should report back to after a split launch.
     pending_split_parent_session_id: Option<String>,
     // Startup user prompt to auto-submit in the next spawned split window.
     pending_split_prompt: Option<PendingSplitPrompt>,
@@ -1794,28 +1625,19 @@ pub struct App {
     pending_split_provider_key_override: Option<String>,
     // Human-friendly label for the next spawned split window flow.
     pending_split_label: Option<String>,
-    // Timestamp for showing a temporary client-side running state while a split launch is in flight.
     pending_split_started_at: Option<Instant>,
     // Ask the remote followup loop to issue a split request once idle.
     pending_split_request: bool,
     // Ask the followup loop to issue a transfer request once idle.
     pending_transfer_request: bool,
-    // Local transfer preparation currently running in the background.
     pending_local_transfer: Option<PendingLocalTransfer>,
-    // Queue mode: if true, Enter during processing queues; if false, Enter queues to send next
-    // Toggle with Ctrl+Tab or Ctrl+T
     queue_mode: bool,
-    // Automatically reload the remote server when a newer server binary is detected.
     auto_server_reload: bool,
     // After an interrupt, wait one redraw before auto-dispatching queued followups so
     // the queued preview can render in the interrupted state first.
     pending_queued_dispatch: bool,
-    // Tab completion state: (base_input, suggestion_index)
-    // base_input is the original input before cycling, suggestion_index is current position
     tab_completion_state: Option<(String, usize)>,
-    // Selected row in the visible command suggestion list.
     command_suggestion_selected: usize,
-    // Time when app started (for startup animations)
     app_started: Instant,
     // Whether the client terminal currently has focus. When the terminal window
     // or tab is backgrounded (FocusLost), decorative animations and periodic
@@ -1829,32 +1651,23 @@ pub struct App {
     client_focus_confirmed: bool,
     // Optional client runtime memory logger for low-overhead attribution journaling.
     runtime_memory_log: Option<RuntimeMemoryLogController>,
-    // Once-per-idle-period retained-heap trim state (see idle_heap_release.rs).
     idle_heap_release: idle_heap_release::IdleHeapRelease,
     idle_hibernation: idle_hibernation::IdleHibernation,
-    // Binary modification time when client started (for smart reload detection)
     client_binary_mtime: Option<std::time::SystemTime>,
-    // Rate limit state: when rate limit resets (if rate limited)
     rate_limit_reset: Option<Instant>,
-    // Message being sent when rate limit hit (to auto-retry in remote mode)
     rate_limit_pending_message: Option<PendingRemoteMessage>,
     // Consecutive turn errors that classify as credential/auth failures.
     // Reset on turn success or auth change; drives the credential-failure
     // circuit breaker that halts automatic resends (see
     // CREDENTIAL_FAILURE_BREAKER_THRESHOLD).
     consecutive_credential_failures: u32,
-    // Last turn-level stream error (used by /fix to choose recovery actions)
     last_stream_error: Option<String>,
     // Raw text of the most recent user prompt that started a turn. Restored to the
     // input box if the turn fails (e.g. "token refresh needed") so the user does not
     // lose what they typed and can resend after recovering.
     last_submitted_input: Option<String>,
-    // Prompt restored after a turn error, withdrawn if the server later resumes
-    // that turn (e.g. after a reload) so it does not linger in the input line.
     restored_failed_input: Option<String>,
-    // Store reload info to pass to agent after reconnection (remote mode)
     reload_info: Vec<String>,
-    // Debug trace for scripted testing
     debug_trace: DebugTrace,
     // Incremental markdown renderer for streaming text (uses RefCell for interior mutability)
     streaming_md_renderer: RefCell<IncrementalMarkdownRenderer>,

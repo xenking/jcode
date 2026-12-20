@@ -22,7 +22,6 @@ fn clamped(previous: u64, previous_estimate: usize, reported: u64, estimate: usi
 
 #[test]
 fn inflated_report_is_clamped_to_the_growth_the_estimate_can_explain() {
-    // Content grew by ~1_600 estimated tokens; the report claims 450_290 more.
     let accepted = clamped(433_676, 280_000, 883_966, 281_628);
     assert!(
         accepted < 460_000,
@@ -38,7 +37,6 @@ fn inflated_report_is_clamped_to_the_growth_the_estimate_can_explain() {
 
 #[test]
 fn the_next_honest_report_is_kept() {
-    // The very next report for the same content is 447_092 and must pass through.
     assert_eq!(
         clamped(433_676, 280_000, 447_092, 281_628),
         447_092,
@@ -48,8 +46,6 @@ fn the_next_honest_report_is_kept() {
 
 #[test]
 fn a_large_tool_result_still_counts() {
-    // A 100K-token tool result arrives: the estimate grows with it, so the report
-    // that follows is explainable.
     assert_eq!(
         clamped(433_676, 280_000, 560_000, 380_000),
         560_000,
@@ -86,8 +82,6 @@ fn an_unavailable_estimate_never_trims_the_report() {
 
 #[test]
 fn a_report_after_compaction_is_kept() {
-    // Compaction clears the anchor; the post-compaction report is small and must
-    // not be measured against the pre-compaction transcript.
     let mut manager = CompactionManager::new();
     manager.update_observed_input_tokens_with_estimate(447_092, 281_628);
     manager.update_observed_input_tokens(0);

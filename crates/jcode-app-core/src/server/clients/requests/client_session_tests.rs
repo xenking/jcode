@@ -382,7 +382,6 @@ fn subscribe_working_dir_ignores_home_when_session_has_a_project_dir() {
         "home must not clobber an established project cwd"
     );
 
-    // A session with no cwd yet, or one already in home, may legitimately use home.
     assert_eq!(
         subscribe_working_dir_replacement(None, "/home/tester", Some(home)),
         Some("/home/tester".to_string())
@@ -393,20 +392,16 @@ fn subscribe_working_dir_ignores_home_when_session_has_a_project_dir() {
         "an unchanged cwd needs no reassignment"
     );
 
-    // Genuine project-to-project moves still apply.
     assert_eq!(
         subscribe_working_dir_replacement(Some(project), "/home/tester/work/other", Some(home)),
         Some("/home/tester/work/other".to_string())
     );
 
-    // A subdirectory of home that is not home itself is a real project path.
     assert_eq!(
         subscribe_working_dir_replacement(Some(project), "/home/tester/scratch", Some(home)),
         Some("/home/tester/scratch".to_string())
     );
 
-    // Blank/whitespace reports are never applied, and an unknown home disables
-    // the guard rather than rejecting valid directories.
     assert_eq!(
         subscribe_working_dir_replacement(Some(project), "   ", Some(home)),
         None
@@ -426,25 +421,21 @@ fn effective_subscribe_working_dir_binds_all_consumers_to_one_directory() {
     let home = std::path::Path::new("/home/tester");
     let project = "/home/tester/work/project";
 
-    // Rejected home report: every consumer keeps the project dir.
     assert_eq!(
         effective_subscribe_working_dir(Some(project), "/home/tester", Some(home)),
         project
     );
 
-    // Accepted move: every consumer follows to the new dir.
     assert_eq!(
         effective_subscribe_working_dir(Some(project), "/home/tester/work/other", Some(home)),
         "/home/tester/work/other"
     );
 
-    // No prior cwd: the report is authoritative, including home.
     assert_eq!(
         effective_subscribe_working_dir(None, "/home/tester", Some(home)),
         "/home/tester"
     );
 
-    // Unchanged report resolves to the same dir rather than dropping it.
     assert_eq!(
         effective_subscribe_working_dir(Some(project), project, Some(home)),
         project
@@ -484,7 +475,6 @@ async fn apply_subscribe_working_dir_keeps_project_when_client_reports_home() {
         "a home-dir subscribe must not clobber the project cwd"
     );
 
-    // A genuine project-to-project move still applies.
     let other = home.join("jcode-481-other");
     let other_str = other.to_string_lossy().to_string();
     apply_or_defer_subscribe_working_dir(&agent, &other_str, "session_test_481");

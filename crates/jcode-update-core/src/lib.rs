@@ -232,13 +232,10 @@ const UPDATE_ERROR_SUMMARY_MAX_CHARS: usize = 72;
 /// in the log.
 pub fn summarize_update_error(error: &str) -> String {
     let text = error.trim();
-    // Divergence is matched verbatim by callers that offer a merge affordance,
-    // so never rewrite it.
     if summary_is_divergence(text) || git_pull_failure_is_divergence(text) {
         return GIT_PULL_DIVERGED_SUMMARY.to_string();
     }
 
-    // Strip the wrapper prefixes callers stack on top of each other.
     let mut stripped = text;
     while let Some(next) = ["Update failed:", "Update check failed:", "Check failed:"]
         .iter()
@@ -260,7 +257,6 @@ pub fn summarize_update_error(error: &str) -> String {
         return known.to_string();
     }
 
-    // Keep one clause: drop any trailing context sentence and punctuation.
     let clause = first_line
         .split_once(". ")
         .map(|(head, _)| head)
@@ -386,7 +382,6 @@ pub fn verify_asset_checksum_text(contents: &str, asset_name: &str, bytes: &[u8]
 pub fn version_is_newer(release: &str, current: &str) -> bool {
     let parse = |value: &str| semver::Version::parse(value.strip_prefix('v').unwrap_or(value));
     let (Ok(release), Ok(current)) = (parse(release), parse(current)) else {
-        // Never install based on a partially parsed or unknown identity.
         return false;
     };
     // Ord includes build metadata as a deterministic tie-breaker, but update

@@ -183,7 +183,6 @@ async fn report_identity_survives_a_hosting_daemon_restart() {
     };
     let mut bus = crate::bus::Bus::global().subscribe();
 
-    // First completion advances the in-memory sequence on the base code.
     let first_completion = ("ready".to_string(), Some("one".to_string()));
     let mut sender = ReportSender::default();
     let first = sender.begin(&w_store, attempt, &first_completion).unwrap();
@@ -199,7 +198,6 @@ async fn report_identity_survives_a_hosting_daemon_restart() {
         .await
     );
 
-    // The second completion's reply is lost, then the hosting daemon restarts.
     let current = ("ready".to_string(), Some("two".to_string()));
     assert!(sender.ready(seat, &current));
     *transport.drops.lock().unwrap() = 1;

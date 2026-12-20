@@ -16,7 +16,6 @@ impl EventMapper {
             return Vec::new();
         }
         {
-            // Progress updates are re-sent unchanged; one notice per change.
             let mut activity = self
                 .activity
                 .lock()

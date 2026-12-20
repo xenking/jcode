@@ -274,7 +274,6 @@ pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
 /// Whether `session_id` is backed by a remote execution worker (used to route
 /// shell hooks and probe the remote environment).
 pub fn has_remote_worker(session_id: &str) -> bool {
-    // Reserve the namespace even before binding and after guard teardown.
     session_id.starts_with(SWARM_CHILD_PREFIX)
         || !matches!(session_worker_config(session_id), Target::Local)
 }
@@ -362,8 +361,6 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
     }
     match client_for_once(session_id).await {
         Err(error) if worker_required(session_id) => {
-            // The device is offline. Wait (no tokens) for it to reattach,
-            // then retry once; never run on the runtime host instead.
             match wait_for_env(session_id, None, REQUIRED_WORKER_RECONNECT_WAIT).await {
                 EnvWaitOutcome::Online(_) => client_for_once(session_id).await,
                 EnvWaitOutcome::TimedOut => Err(error.context(
@@ -633,7 +630,6 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     })
 }
 
-// Keep the original public path for runtime and TUI callers.
 pub use jcode_tool_types::UnknownToolOutcome;
 
 /// Probe the remote execution environment's OS, arch, hostname, cwd, and git branch.

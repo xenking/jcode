@@ -331,8 +331,6 @@ def run(binary, desktop_ui_test=None):
                 notice = remote.wait(closed(request_id), "ask_closed on remote", timeout=5)
             except TimeoutError:
                 notice = None
-            # What the owner saw: the card left on the other client still takes a
-            # click, and the daemon rejects it.
             stale = remote.request("ask_response", session_id=session, request_id=request_id,
                                    response=answer("Beta"))
             turn_done(local)
@@ -509,7 +507,6 @@ def run(binary, desktop_ui_test=None):
 
             if native:
                 assert native.wait(timeout=TIMEOUT) == 0, (root / "desktop-native.log").read_text()
-                # libtest exits zero if the filter matched no tests.
                 assert "1 passed" in (root / "desktop-native.log").read_text()
                 notice = peer.wait(closed(request_id), "paired client closes after Desktop submit")
                 assert notice["closure"]["outcome"] == "answered", notice

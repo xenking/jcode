@@ -41,7 +41,6 @@ pub(super) fn append(home: Option<&Path>, entry: &Entry<'_>) {
     if std::fs::create_dir_all(home).is_err() {
         return;
     }
-    // One write of the whole line keeps concurrent sessions from interleaving.
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

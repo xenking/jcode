@@ -13,8 +13,6 @@ fn image_sizes(messages: &[Message]) -> Vec<usize> {
 
 #[test]
 fn screenshot_heavy_tail_is_bounded_before_and_after_compaction_and_restore() {
-    // Five recent prompts, each with two 4 MiB screenshots. Even after text
-    // compaction the last ten messages alone exceed a 32 MiB request limit.
     let shot = ("image/png".to_owned(), "A".repeat(4 * 1024 * 1024));
     let prompt = Message::user_with_images("compare these", vec![shot.clone(), shot]);
     let mut history = vec![Message::user("earlier turn"); 800];

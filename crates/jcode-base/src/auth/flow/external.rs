@@ -75,8 +75,6 @@ fn openclaw_auth_path() -> Result<PathBuf> {
     let agents_root = crate::storage::user_home_path(".openclaw/agents")?;
     let agent_dirs = || -> Vec<PathBuf> {
         let mut dirs = Vec::new();
-        // Check the default agent first so multi-agent installs resolve
-        // deterministically to the main store.
         dirs.push(agents_root.join("main"));
         if let Ok(entries) = std::fs::read_dir(&agents_root) {
             let mut rest: Vec<PathBuf> = entries

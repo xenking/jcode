@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// One-off mover: copy BULK_EVENTS rows (and their detail rows) from the main
-// telemetry D1 into jcode-telemetry-bulk, then delete them from main.
-// Resumable: progress is keyed by the main-DB events.id cursor per family, and
-// inserts are INSERT OR IGNORE on event_id, so re-running is safe.
-//
-// Usage: CLOUDFLARE_API_TOKEN=... node scripts/move-bulk-events.mjs [--dry-run]
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 
@@ -39,7 +33,6 @@ async function q(db, sql, params = []) {
           body: JSON.stringify({ sql, params }), signal: AbortSignal.timeout(120_000) },
       );
     } catch (e) {
-      // Network failures (timeouts, resets) are transient: back off and retry.
       if (attempt >= 20) throw e;
       console.error(`network error, retrying: ${e.cause?.code || e.message}`);
       await sleep(Math.min(30000, 1000 * 2 ** Math.min(attempt, 5)));
@@ -70,7 +63,6 @@ function insertSql(table, rows, drop = []) {
   return `INSERT OR IGNORE INTO ${table} (${cols.join(",")}) VALUES\n${values}`;
 }
 
-// Keep statements under D1's 100 KB SQL limit.
 async function insertChunked(db, table, rows, drop) {
   let chunk = [];
   let size = 0;
@@ -86,15 +78,12 @@ async function insertChunked(db, table, rows, drop) {
 }
 
 const state = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
-// Families are independent, so move them concurrently.
 await Promise.all(Object.entries(FAMILIES).map(async ([event, detail]) => {
   let cursor = state[event] ?? 0;
   let moved = 0;
   const started = Date.now();
   for (;;) {
     const rows = await q(MAIN,
-      // Moved rows are deleted, so always take the oldest remaining rows via
-      // idx_events_event_created_telemetry (no full sort). In dry-run use the cursor.
       `SELECT * FROM events INDEXED BY idx_events_event_created_telemetry
        WHERE event = ? AND id > ? ORDER BY event, created_at LIMIT ?`, [event, DRY ? cursor : 0, PAGE]);
     if (!rows.length) break;
@@ -106,7 +95,6 @@ await Promise.all(Object.entries(FAMILIES).map(async ([event, detail]) => {
     if (!DRY) {
       await insertChunked(BULK, "events", rows, ["id"]);
       if (details.length) await insertChunked(BULK, detail, details);
-      // Verify every row landed before deleting anything from main.
       const landed = await q(BULK,
         `SELECT COUNT(*) n FROM events WHERE event_id IN (${inList})`);
       if (landed[0].n !== eventIds.length) throw new Error(`verify failed at id ${cursor}`);

@@ -150,8 +150,6 @@ impl LidOverride {
             }
         } else {
             if !active {
-                // Let a later turn try again, e.g. after the user adds the
-                // sudoers rule or toggles the config back on.
                 self.disabled = false;
             }
             self.disengage();
@@ -162,15 +160,11 @@ impl LidOverride {
     fn engage(&mut self) -> io::Result<()> {
         match self.read_journal() {
             Some(journal) if journal.owner_pid == self.pid => {
-                // Same PID: this process re-exec'd itself (daemon hot reload)
-                // while engaged. The journal already holds the true originals.
                 self.backend.block(&journal.snapshot)?;
                 self.engaged = true;
                 return Ok(());
             }
             Some(journal) if (self.is_alive)(journal.owner_pid) => {
-                // Another live jcode process owns the override, so the lid is
-                // already blocked. Leave it alone.
                 return Ok(());
             }
             Some(journal) => {
@@ -189,7 +183,6 @@ impl LidOverride {
             },
         )?;
         if let Err(error) = self.backend.block(&snapshot) {
-            // Keep the recovery journal if rollback fails so another run can restore it.
             if let Err(restore_error) = self.backend.restore(&snapshot) {
                 return Err(io::Error::new(
                     error.kind(),
@@ -385,7 +378,6 @@ mod macos {
 
         fn block(&self, original: &LidSnapshot) -> io::Result<()> {
             match original {
-                // Sleep is already disabled by the user: nothing to change.
                 LidSnapshot::Macos {
                     sleep_disabled: true,
                 } => Ok(()),
@@ -420,7 +412,6 @@ fn parse_guid(text: &str) -> Option<(u32, u16, u16, [u8; 8])> {
     if hex.len() != 32 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    // Exactly 32 validated hex digits fit in u128. Decode without a fallible reparse.
     let value = hex.bytes().fold(0u128, |value, digit| {
         let digit = match digit {
             b'0'..=b'9' => digit - b'0',
@@ -536,7 +527,7 @@ mod tests {
         }
     }
 
-    const USER_SETTING: u32 = 1; // e.g. "Sleep"
+    const USER_SETTING: u32 = 1;
 
     fn fake(fail_block: bool) -> (Fake, Arc<Mutex<u32>>) {
         let value = Arc::new(Mutex::new(USER_SETTING));
@@ -594,12 +585,11 @@ mod tests {
         let path = dir.path().join(JOURNAL_FILE);
         let (backend, value) = fake(false);
 
-        let mut crashed = make(backend.clone(), &path, 5000); // pid 5000 is "dead"
+        let mut crashed = make(backend.clone(), &path, 5000);
         crashed.set_active(true);
-        std::mem::forget(crashed); // simulate kill -9: no Drop, no restore
+        std::mem::forget(crashed);
         assert_eq!(*value.lock().unwrap(), 0);
 
-        // An idle daemon tick repairs it.
         let mut next = make(backend, &path, 20);
         next.set_active(false);
         assert_eq!(*value.lock().unwrap(), USER_SETTING);
@@ -620,7 +610,6 @@ mod tests {
         next.set_active(true);
         assert!(next.is_engaged());
         next.set_active(false);
-        // Must be the user's value, not the "blocked" value the crash left.
         assert_eq!(*value.lock().unwrap(), USER_SETTING);
     }
 
@@ -656,7 +645,7 @@ mod tests {
 
         let mut before = make(backend.clone(), &path, 10);
         before.set_active(true);
-        std::mem::forget(before); // execv replaces the image without Drop
+        std::mem::forget(before);
 
         let mut after = make(backend, &path, 10);
         after.set_active(true);
@@ -694,7 +683,7 @@ mod tests {
 
     #[test]
     fn guid_round_trips() {
-        let text = "381b4222-f694-41f0-9685-ff5bb260df2e"; // Balanced plan
+        let text = "381b4222-f694-41f0-9685-ff5bb260df2e";
         let (d1, d2, d3, d4) = parse_guid(text).unwrap();
         assert_eq!(d1, 0x381b4222);
         assert_eq!(d2, 0xf694);

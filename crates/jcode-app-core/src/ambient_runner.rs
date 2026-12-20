@@ -244,7 +244,6 @@ impl AmbientRunnerHandle {
         }
         drop(queue);
 
-        // No active cycle — save as directive and trigger a wake
         let source_id = format!("{}_{}", source, chrono::Utc::now().timestamp());
         if let Err(e) = ambient::add_directive(text.to_string(), source_id) {
             logging::error(&format!("Failed to save {} directive: {}", source, e));
@@ -636,8 +635,6 @@ impl AmbientRunnerHandle {
                 logging::info("Ambient runner: IMAP reply poller spawned");
             }
 
-            // Spawn reply pollers for all configured message channels
-            // (Telegram, Discord, etc.)
             let channel_registry = crate::channel::ChannelRegistry::from_config(&safety_config);
             channel_registry.spawn_reply_loops(std::sync::Arc::new(self.clone()));
         }
@@ -694,7 +691,6 @@ impl AmbientRunnerHandle {
                 .swap(false, Ordering::Relaxed);
             if ambient_allowed && (disconnected || Instant::now() >= next_safety_sweep) {
                 next_safety_sweep = Instant::now() + SAFETY_SWEEP_INTERVAL;
-                // The timer also covers sessions without a client transport.
                 match self
                     .inner
                     .safety
@@ -743,7 +739,6 @@ impl AmbientRunnerHandle {
                             false
                         }));
             if !should_run {
-                // The fallback poll is only for out-of-process file/config edits.
                 let sleep = next_cycle
                     .into_iter()
                     .chain(next_queue_check)
@@ -762,7 +757,6 @@ impl AmbientRunnerHandle {
                 continue;
             }
 
-            // Try to acquire lock
             let lock = match AmbientLock::try_acquire() {
                 Ok(Some(lock)) => lock,
                 Ok(None) => {
@@ -777,7 +771,6 @@ impl AmbientRunnerHandle {
                 }
             };
 
-            // Run a cycle
             logging::info("Ambient runner: starting ambient cycle");
             self.set_running_detail("starting cycle").await;
 
@@ -787,7 +780,6 @@ impl AmbientRunnerHandle {
                 Err(error) => Err(anyhow::anyhow!("Ambient route selection failed: {error:#}")),
             };
 
-            // Clear the soft interrupt queue — cycle is done
             {
                 let mut aq = self.inner.active_cycle_queue.write().await;
                 *aq = None;
@@ -800,7 +792,6 @@ impl AmbientRunnerHandle {
                         result.memories_modified, result.compactions
                     ));
 
-                    // Update state
                     if let Err(e) = self.with_manager(|mgr| mgr.record_cycle_result(result.clone()))
                     {
                         logging::warn(&format!("Ambient runner: failed to record cycle: {e:#}"));
@@ -808,7 +799,6 @@ impl AmbientRunnerHandle {
 
                     scheduler.on_successful_cycle();
 
-                    // Save transcript
                     let transcript = crate::safety::AmbientTranscript {
                         session_id: format!("ambient_{}", Utc::now().format("%Y%m%d_%H%M%S")),
                         started_at: result.started_at,
@@ -836,7 +826,6 @@ impl AmbientRunnerHandle {
                     };
                     let _ = self.inner.safety.save_transcript(&transcript);
 
-                    // Send notifications (fire-and-forget)
                     if cycle_should_notify(&result, transcript.pending_permissions) {
                         self.inner.notifier.dispatch_cycle_summary(&transcript);
                     } else {
@@ -855,14 +844,11 @@ impl AmbientRunnerHandle {
                 }
             }
 
-            // Release lock
             let _ = lock.release();
 
-            // Calculate next sleep interval
             let interval = scheduler.calculate_interval(None);
             let sleep_secs = interval.as_secs().max(30);
 
-            // Update state with scheduled wake
             if let Err(e) = self.with_manager(|mgr| {
                 if matches!(
                     mgr.status(),
@@ -983,7 +969,6 @@ impl AmbientRunnerHandle {
         self.set_running_detail("gathering context").await;
         let (system_prompt, initial_message) = self.build_cycle_context(provider).await?;
 
-        // Visible mode: spawn a full TUI instead of running headlessly
         if visible {
             match self
                 .run_cycle_visible(
@@ -999,7 +984,6 @@ impl AmbientRunnerHandle {
             }
         }
 
-        // Headless mode: run agent directly
         self.set_running_detail("setting up tools").await;
 
         let cycle_provider = provider.fork();
@@ -1013,7 +997,6 @@ impl AmbientRunnerHandle {
         let ambient_session_id = agent.session_id().to_string();
         ambient_session::register_ambient_session(ambient_session_id.clone());
 
-        // Clear any previous cycle result
         ambient_tools::take_cycle_result();
 
         // Expose the agent's soft interrupt queue so Telegram replies can be injected mid-cycle
@@ -1026,7 +1009,6 @@ impl AmbientRunnerHandle {
 
         let run_result = agent.run_once_capture(&initial_message).await;
 
-        // Check if end_ambient_cycle was called
         if let Some(result) = ambient_tools::take_cycle_result() {
             ambient_session::unregister_ambient_session(&ambient_session_id);
             let conversation = agent.export_conversation_markdown();
@@ -1039,7 +1021,6 @@ impl AmbientRunnerHandle {
             });
         }
 
-        // Agent didn't call end_ambient_cycle - try continuation
         if let Err(ref error) = run_result {
             logging::warn(&format!(
                 "Ambient cycle: agent error without calling end_ambient_cycle: {error:#}"
@@ -1055,7 +1036,6 @@ impl AmbientRunnerHandle {
 
         let continuation_result = agent.run_once_capture(continuation).await;
 
-        // Check again
         if let Some(result) = ambient_tools::take_cycle_result() {
             ambient_session::unregister_ambient_session(&ambient_session_id);
             let conversation = agent.export_conversation_markdown();
@@ -1068,7 +1048,6 @@ impl AmbientRunnerHandle {
             });
         }
 
-        // Forced end
         ambient_session::unregister_ambient_session(&ambient_session_id);
         logging::warn("Ambient cycle: forced end after 2 attempts without end_ambient_cycle");
         let reason = continuation_result
@@ -1107,19 +1086,16 @@ impl AmbientRunnerHandle {
 
         self.set_running_detail("launching visible TUI").await;
 
-        // Save context for the spawned process
         let context = VisibleCycleContext {
             system_prompt,
             initial_message,
         };
         context.save()?;
 
-        // Clear any previous result file
         if let Ok(result_path) = VisibleCycleContext::result_path() {
             let _ = std::fs::remove_file(&result_path);
         }
 
-        // Spawn kitty with `jcode ambient run-visible`
         logging::info("Ambient visible: spawning kitty with jcode TUI");
         let child = launch_visible();
 
@@ -1134,7 +1110,6 @@ impl AmbientRunnerHandle {
                     Err(e) => logging::warn(&format!("Ambient visible: wait error: {}", e)),
                 }
 
-                // Try to read the cycle result from the file
                 if let Ok(result_path) = VisibleCycleContext::result_path()
                     && result_path.exists()
                     && let Ok(result) =
@@ -1170,7 +1145,6 @@ impl AmbientRunnerHandle {
                     "Ambient visible: failed to spawn kitty ({}), falling back to headless",
                     e
                 ));
-                // Fall back to headless mode
                 Ok(VisibleCycleOutcome::FallBackHeadless)
             }
         }
@@ -1181,8 +1155,6 @@ enum VisibleCycleOutcome {
     Completed(Box<AmbientCycleResult>),
     FallBackHeadless,
 }
-
-// ---------------------------------------------------------------------------
 
 #[async_trait::async_trait]
 impl crate::channel::InboundMessages for AmbientRunnerHandle {

@@ -14,8 +14,6 @@ struct Failure {
     prompt: Option<String>,
 }
 
-// A gap is the space before a completed turn, or after the final reply. Each
-// can contain any number of failed inputs, even identical consecutive retries.
 #[derive(Default)]
 struct Gap {
     inputs: Vec<usize>,
@@ -126,8 +124,6 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
             prompt: None,
         });
     }
-    // Onboarding stops at the first reply. Use its submission previews to
-    // restore inputs missing from the checkpoint, not to replace full text.
     let first = &mut gaps[0].failures;
     let mut prompt = None;
     let mut cursor = 0;
@@ -164,8 +160,6 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
         }
     }
     let Some(usage) = &info.usage else { return };
-    // Status retains just one error, including across later successes. It is
-    // not evidence that the last successful prompt was the failing command.
     if let Some(error) = &usage.last_error
         && !gaps
             .iter()
@@ -306,7 +300,6 @@ pub(super) fn merge(
         let mut inputs = gap.inputs.into_iter().rev().peekable();
         for mut f in gap.failures.into_iter().rev() {
             if matches!(completed, history::Completed::Auxiliary) {
-                // Its gateway preview is the envelope, not another command.
                 f.prompt = None;
             }
             if let Some(&index) = inputs.peek()

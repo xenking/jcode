@@ -186,15 +186,6 @@ class EmulatedClient:
     thread: threading.Thread | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     frames: int = 0
-    # (monotonic_time, composer_text) for every change, recorded by the reader
-    # thread itself.
-    #
-    # Sampling the screen from the main thread needed the same lock the reader
-    # holds while feeding bytes, and rendering 48 rows under that lock starved
-    # the reader. That inflated every "time until the character appeared" reading
-    # into the hundreds of milliseconds: the harness was measuring its own
-    # contention, not the app. Recording here means the timestamp is exactly when
-    # the bytes were rendered.
     composer_history: list[tuple[float, str | None]] = field(default_factory=list)
     # A crash inside the reader thread would otherwise look exactly like "the
     # client produced no output", which sends debugging in the wrong direction.
@@ -328,16 +319,8 @@ def settle(cmd_path: Path, resp_path: Path, timeout_s: float = 60.0) -> bool:
     return False
 
 
-# The composer renders with a turn-numbered prompt, e.g. `1> `. Anchoring on that
-# is what makes this detector trustworthy: matching the typed text anywhere on
-# screen reports a `/` from the header's paths before anything is typed, and
-# "whichever line changed" drifts because the whole layout reflows.
 COMPOSER_PROMPT = re.compile(r"^\s*(\d+)>\s?(.*)$")
 
-# The context/token readout is right-aligned onto the composer row and contains a
-# `/` of its own (e.g. `3.1k/1.0M ...`). Left in place it makes the detector claim
-# a slash is on screen before anything is typed, so it has to be removed rather
-# than matched around.
 TRAILING_STATUS = re.compile(r"\s{2,}\S+/\S+\s+[▱▰]*\s*\d+%\s*$")
 
 
@@ -369,7 +352,6 @@ def composer_shows(client: EmulatedClient, text: str) -> bool:
 @dataclass
 class KeystrokeObservation:
     typed: str
-    # Every composer value the screen actually held after this keystroke.
     timeline: list[tuple[float, str | None]]
     first_seen_ms: float | None
     flickered: bool
@@ -536,8 +518,6 @@ def main() -> int:
         for run_idx in range(max(1, args.repeat)):
             session_id = create_session(debug_sock, REPO_ROOT)
 
-            # A *fresh spawn* is the reported condition, so each repetition gets a
-            # brand new client rather than reusing a warmed-up one.
             rc_cmd = run / f"cmd_{run_idx}"
             rc_resp = run / f"resp_{run_idx}"
             client = launch_client(binary, env, session_id, rc_cmd, rc_resp)
@@ -568,7 +548,6 @@ def main() -> int:
             # header and transcript.
             baseline = client.lines()
 
-            # Negative control. If the detector reports the text as visible
             if args.dump_screen:
                 print("  --- screen before typing ---")
                 for y, line in enumerate(baseline):
@@ -585,10 +564,6 @@ def main() -> int:
                 client.shutdown()
                 return 0
 
-            # Negative control. If the detector reports the text as visible
-            # *before* it is typed, then a later "clean" verdict means nothing.
-            # This is what caught an earlier version of this harness matching the
-            # `/` inside the header's path.
             if composer_shows(client, "/"):
                 print("  detector has no discriminating power: it sees '/' "
                       "before anything was typed. Screen:")
@@ -634,8 +609,6 @@ def main() -> int:
                     print(f"        loop round-trip={o.loop_round_trip_ms}ms  "
                           f"screen={o.composer_on_screen!r}")
 
-            # Ask this client why its frames were slow *before* stopping it, so a
-            # long paint delay is attributed to a render stage instead of guessed.
             try:
                 payload = json.loads(
                     client_cmd(rc_cmd, rc_resp, "draw-stats 16", timeout_s=5.0))

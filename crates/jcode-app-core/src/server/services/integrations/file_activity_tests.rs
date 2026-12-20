@@ -91,7 +91,6 @@ fn notice_is_one_short_line_with_agent_path_counts_and_intent() {
         notice,
         "moss edited src/parser.rs +3-1 L45-60 overlap: fix the parser"
     );
-    // The diff preview is never part of the model-facing notice.
     assert!(!notice.contains('\n'));
 
     let mut bare = entry("fox", "src/lib.rs", 10, 0);

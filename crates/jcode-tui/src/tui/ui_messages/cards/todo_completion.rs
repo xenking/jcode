@@ -159,7 +159,6 @@ fn render_with_gate_diagnostics(
     let width = width.max(1) as usize;
     let mut lines =
         render_finished_todo_summary(&snapshot.todos, "", width, Some("Todo completion"));
-    // Keep the age on the last lane row, below the optional plan heading.
     if let Some(completed_at) = snapshot.completed_at
         && let Some(last) = lines.last_mut()
     {

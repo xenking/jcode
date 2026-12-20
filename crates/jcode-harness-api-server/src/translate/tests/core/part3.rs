@@ -74,7 +74,6 @@ fn usage_invalidation_maps_each_provider_and_rejects_bad_input() {
             let frames = state.legacy_event_to_api(&json!({"type": "ack", "id": legacy["id"]}));
             assert_eq!(frames[0].reply_to, Some(7));
             assert!(matches!(frames[0].event, ApiEvent::Ok));
-            // The daemon's trailing `done` must not be mistaken for a turn ending.
             assert!(
                 state
                     .legacy_event_to_api(&json!({"type": "done", "id": legacy["id"]}))
@@ -443,7 +442,6 @@ fn a_catalog_stripped_of_its_routes_is_not_the_catalog() {
     let mut state = state_with_session();
     let frames = state.legacy_event_to_api(&stripped);
     assert!(matches!(&frames[..], [frame] if matches!(frame.event, ApiEvent::ModelInfo { .. })));
-    // Nothing loaded: the next runtime-info request asks for the full catalog.
     let out = state.api_request_to_legacy(&json!({
         "req": "get_runtime_info", "id": 82, "session_id": "s1"
     }));
@@ -458,7 +456,6 @@ fn a_catalog_stripped_of_its_routes_is_not_the_catalog() {
         "available_models": ["m", "n"], "available_model_routes": [route]
     }));
     assert!(matches!(&frames[0].event, ApiEvent::RuntimeInfo { routes, .. } if routes.len() == 1));
-    // Once the full catalog is held, a stripped push keeps its routes.
     let frames = state.legacy_event_to_api(&stripped);
     assert!(matches!(&frames[1].event, ApiEvent::RuntimeInfo { routes, .. } if routes.len() == 1));
 }
@@ -640,7 +637,6 @@ fn catalog_fanout_does_not_erase_the_effort_the_attach_probe_reported() {
         "type": "available_models_updated", "provider_name": "OpenAI",
         "provider_model": "gpt-6.2-sol", "available_models": ["gpt-6.2-sol"]
     }));
-    // The probe answers with the session's persisted key and its effort.
     state.note_models(&json!({
         "provider_name": "openai-oauth@openai-otter", "provider_model": "gpt-6.2-sol",
         "reasoning_effort": "high", "available_models": ["gpt-6.2-sol"]
@@ -671,7 +667,6 @@ fn a_catalog_fanout_flipping_models_does_not_lose_the_switched_to_models_effort(
         "provider_name": "OpenAI", "provider_model": "gpt-6.2-astra",
         "reasoning_effort": "xhigh", "available_models": ["gpt-6.2-astra"]
     }));
-    // The queued switch applies at turn end.
     let frames = state.legacy_event_to_api(&json!({
         "type": "model_changed", "id": 7, "model": "claude-opus-5-5",
         "provider_name": "Claude", "reasoning_effort": "high",
@@ -680,12 +675,10 @@ fn a_catalog_fanout_flipping_models_does_not_lose_the_switched_to_models_effort(
         matches!(&frames[0].event, ApiEvent::ModelInfo { reasoning_effort, .. }
         if reasoning_effort.as_deref() == Some("high"))
     );
-    // A fanout built before the switch still names the previous model...
     state.legacy_event_to_api(&json!({
         "type": "available_models_updated", "provider_name": "OpenAI",
         "provider_model": "gpt-6.2-astra", "available_models": ["gpt-6.2-astra"]
     }));
-    // ...and the next one names the new model again, without any effort.
     let frames = state.legacy_event_to_api(&json!({
         "type": "available_models_updated", "provider_name": "Claude",
         "provider_model": "claude-opus-5-5", "available_models": ["claude-opus-5-5"]
@@ -696,7 +689,6 @@ fn a_catalog_fanout_flipping_models_does_not_lose_the_switched_to_models_effort(
         "{:?}",
         frames[0].event
     );
-    // The previous model keeps its own level too.
     let frames = state.legacy_event_to_api(&json!({
         "type": "available_models_updated", "provider_name": "OpenAI",
         "provider_model": "gpt-6.2-astra", "available_models": ["gpt-6.2-astra"]
@@ -831,8 +823,6 @@ fn delayed_history_activity_cannot_resurrect_or_stop_a_newer_turn() {
 #[test]
 fn list_and_attach_expose_swarm_ownership_without_nesting_forks() {
     let home = ScopedJcodeHome::new("swarm-sidebar");
-    // Keep the runtime override isolated as well, including under test runners
-    // that already set JCODE_RUNTIME_DIR.
     let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     struct RuntimeGuard(Option<OsString>);
     impl Drop for RuntimeGuard {
@@ -1148,7 +1138,6 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     assert_eq!(stats.cache_read_tokens, Some(7));
     assert_eq!(stats.cache_creation_tokens, Some(8));
     assert_eq!(stats.duration_secs, None);
-    // Arrival times come from the stored record, not from when a client renders.
     assert_eq!(messages[0].timestamp_ms, Some(1_794_720_060_000));
     assert_eq!(messages[1].timestamp_ms, Some(1_794_720_074_000));
     assert_eq!(messages[3].content, "remote answer");
@@ -1201,7 +1190,6 @@ fn attachment_recovery_preserves_directive_in_both_history_state_orders() {
                     .iter()
                     .any(|f| matches!(f.event, ApiEvent::SessionRecovery { .. }))
             );
-            // Each new attachment gets its own single opportunity.
             let (history, _) = recovery_attach(&mut state, target);
             assert_eq!(state.legacy_event_to_api(&history).len(), 3);
         }
@@ -1425,7 +1413,6 @@ fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session_id, "session_edits");
     assert_eq!(sessions[0].edit_stats, Some(stats));
-    // Repeated refresh reads the updated sidecar, without a daemon restart.
     jcode_harness_api::record_session_edit(&home.path.join("sessions"), "session_edits", stats)
         .unwrap();
     let out = state.api_request_to_legacy(&json!({"req":"list_sessions","id":78}));
@@ -1754,7 +1741,6 @@ fn untitled_indexed_sessions_are_named_after_their_first_prompt_once() {
         )
         .unwrap();
     assert_eq!(cached, "Rename the sidebar rows");
-    // A cached title is served without rescanning the transcript.
     std::fs::write(
         home.path.join("sessions/session_fox_1_aa.json"),
         json!({"id": "session_fox_1_aa", "title": null, "messages": [

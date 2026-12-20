@@ -230,7 +230,6 @@ pub fn focused_cli_window() -> Result<Option<FocusedCliWindow>> {
     })() {
         Ok(stamp) => Some(stamp),
         Err(error) => {
-            // A missing registry is normal until a CLI first registers.
             jcode_base::logging::debug(&format!(
                 "Cannot read client registry timestamp: {error:#}"
             ));
@@ -680,7 +679,6 @@ fn extract_session_short_name_from_window_title(title: &str) -> Option<String> {
     let (_, rest) = title
         .split_once("jcode/")
         .or_else(|| title.split_once("jcode "))?;
-    // The TUI appends live metrics after " · " (for example "· last ~18s").
     let rest = rest.split(" · ").next().unwrap_or(rest);
     let candidate = rest.split('[').next().unwrap_or(rest).trim();
     let token = candidate.split_whitespace().next_back()?;
@@ -707,8 +705,6 @@ struct ClientCandidate {
 }
 
 fn inspect_client_process(pid: u32) -> Option<ClientCandidate> {
-    // Prefer the live client session marker over `/proc/<pid>/cmdline --resume`,
-    // which goes stale as soon as a client switches sessions with `/resume` or `/new`.
     if let Some(session_id) = jcode_base::client_focus::registered_client_session(pid)
         .or_else(|| read_resumed_session_id(pid))
     {

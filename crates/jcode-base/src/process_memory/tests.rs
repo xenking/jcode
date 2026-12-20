@@ -139,7 +139,6 @@ fn parse_retention_trim_threshold_handles_default_disable_and_values() {
         parse_retention_trim_threshold(Some("garbage")),
         DEFAULT_RETENTION_TRIM_THRESHOLD_BYTES
     );
-    // 0 disables retention trimming entirely.
     assert_eq!(parse_retention_trim_threshold(Some("0")), u64::MAX);
     assert_eq!(
         parse_retention_trim_threshold(Some(" 128 ")),
@@ -162,15 +161,11 @@ fn release_retained_heap_if_excessive_skips_below_threshold() {
 #[test]
 fn retention_growth_trigger_measures_growth_above_baseline() {
     let mb = 1024 * 1024;
-    // At or below baseline: no growth.
     assert!(!retention_growth_exceeds(100 * mb, 100 * mb, 64 * mb));
     assert!(!retention_growth_exceeds(50 * mb, 100 * mb, 64 * mb));
-    // Growth below threshold stays quiet (the post-trim residual case).
     assert!(!retention_growth_exceeds(163 * mb, 100 * mb, 64 * mb));
-    // Growth at/above threshold fires.
     assert!(retention_growth_exceeds(164 * mb, 100 * mb, 64 * mb));
     assert!(retention_growth_exceeds(300 * mb, 100 * mb, 64 * mb));
-    // Threshold 0 always fires.
     assert!(retention_growth_exceeds(0, 0, 0));
 }
 
@@ -223,7 +218,6 @@ fn glibc_only_allocator_paths_are_gated_on_gnu_not_just_linux() {
     ));
 
     if cfg!(feature = "jemalloc") {
-        // jemalloc supersedes both system-allocator arms.
         assert!(!glibc_arm_active);
         assert!(!fallback_arm_active);
     } else {
@@ -314,9 +308,6 @@ fn snapshot_populates_thread_and_stack_and_pss_split_fields() {
         "main stack should be nonzero"
     );
     let os = snapshot.os.expect("linux os info");
-    // smaps_rollup reports Pss_Anon/Pss_File on kernels >= 4.14; both
-    // should be present and their sum should not exceed total PSS by more
-    // than rounding.
     let pss = os.pss_bytes.expect("pss");
     let anon = os.pss_anon_bytes.expect("pss_anon");
     let file = os.pss_file_bytes.expect("pss_file");

@@ -61,7 +61,6 @@ async fn only_live_identities_are_required_and_only_in_the_owning_tenant() -> Re
     let mut legacy = snapshot(&["active"]);
     legacy.routing = None;
     assert!(begin_import(writer.store(), &legacy).await?.is_none());
-    // Slot movement, refresh and removing an unused login are all valid.
     assert!(
         begin_import(writer.store(), &snapshot(&["other", "active"]))
             .await?
@@ -155,7 +154,6 @@ async fn pending_oauth_handoff_needs_a_slot_check_even_without_a_live_process() 
         .await?
         .reserve(Some(first(&snapshot(&["active"]))))?;
     assert!(routes.bridge("pending", now_unix_s() + 60).await?);
-    // The marker and the pending receipt refer to the same identity.
     {
         let guard = begin_import(writer.store(), &reordered).await?.unwrap();
         assert_eq!(guard.live_oauth.len(), 1);

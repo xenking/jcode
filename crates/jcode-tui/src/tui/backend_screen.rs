@@ -4,7 +4,6 @@ use crate::protocol::{ScreenContextAction, ScreenSnapshot};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
 
-// Kept separate from ordinary request IDs. Acks carry no turn semantics.
 static NEXT_SCREEN_ID: AtomicU64 = AtomicU64::new(1 << 63);
 fn request(session: &str, action: ScreenContextAction) -> Request {
     Request::ScreenContext {
@@ -73,8 +72,6 @@ async fn forward_latest(
     loop {
         latest.changed().await?;
         if let Some(last) = last_write {
-            // Throttle actual writes too, including after socket stalls. While
-            // waiting, watch replaces all intermediate observations in place.
             tokio::time::sleep_until(last + Duration::from_millis(2_050)).await;
         }
         let snapshot = latest.borrow_and_update().clone();
@@ -131,8 +128,6 @@ impl RemoteConnection {
                 }
             }
             .await;
-            // Best effort cleanup on collector/socket failure. On abort, the
-            // session transfer/disconnect owner guard clears server state.
             let _ = write_control(&writer, &feed_session, ScreenContextAction::Disable).await;
             if let Err(error) = result {
                 crate::logging::warn(&format!("Jarvis screen metadata feed stopped: {error:#}"));

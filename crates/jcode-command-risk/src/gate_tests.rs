@@ -81,8 +81,6 @@ fn reflection_explains_justification_length_rule() {
 
 #[test]
 fn a_blind_retry_does_not_satisfy_the_gate() {
-    // This is the property that makes it more than a speed bump: repeating the
-    // identical call, with no added reasoning, fails exactly as before.
     let assessment = assess("rm -rf $TARGET", &ctx());
     let first = gate(&assessment, &none());
     let second = gate(&assessment, &none());
@@ -92,7 +90,6 @@ fn a_blind_retry_does_not_satisfy_the_gate() {
 
 #[test]
 fn empty_affirmations_are_rejected() {
-    // "yes" carries no information about what the user wanted.
     let assessment = assess("rm -rf $TARGET", &ctx());
     for token in ["yes", "ok", "confirmed", "proceed.", "Go ahead!", "y", ""] {
         assert!(

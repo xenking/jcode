@@ -5,10 +5,6 @@ use super::{
     take_pending_directives,
 };
 
-// ---------------------------------------------------------------------------
-// Ambient System Prompt Builder
-// ---------------------------------------------------------------------------
-
 /// Health stats for the memory graph, used in the ambient system prompt.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryGraphHealth {
@@ -48,7 +44,6 @@ pub fn gather_memory_graph_health(
 ) -> MemoryGraphHealth {
     let mut health = MemoryGraphHealth::default();
 
-    // Accumulate stats from project + global graphs
     for graph in [
         memory_manager.load_project_graph(),
         memory_manager.load_global_graph(),
@@ -62,21 +57,18 @@ pub fn gather_memory_graph_health(
         health.active += active_count;
         health.inactive += inactive_count;
 
-        // Low confidence: effective confidence < 0.1
         health.low_confidence += graph
             .memories
             .values()
             .filter(|m| m.active && m.effective_confidence() < 0.1)
             .count();
 
-        // Missing embeddings
         health.missing_embeddings += graph
             .memories
             .values()
             .filter(|m| m.active && m.embedding.is_none())
             .count();
 
-        // Count contradiction edges
         for edges in graph.edges.values() {
             for edge in edges {
                 if matches!(edge.kind, crate::memory_graph::EdgeKind::Contradicts) {
@@ -85,7 +77,6 @@ pub fn gather_memory_graph_health(
             }
         }
 
-        // Use last_cluster_update as a proxy for last consolidation
         if let Some(ts) = graph.metadata.last_cluster_update {
             match health.last_consolidation {
                 Some(existing) if ts > existing => health.last_consolidation = Some(ts),
@@ -95,7 +86,6 @@ pub fn gather_memory_graph_health(
         }
     }
 
-    // Contradicts edges are bidirectional, so divide by 2
     health.contradictions /= 2;
 
     // Duplicate candidates would require embedding similarity scan;
@@ -115,7 +105,6 @@ pub fn gather_memory_graph_health(
 pub fn gather_feedback_memories(memory_manager: &crate::memory::MemoryManager) -> Vec<String> {
     let mut feedback = Vec::new();
 
-    // --- Source 1: Recent ambient transcripts ---
     let transcripts_dir = match crate::storage::jcode_dir() {
         Ok(d) => d.join("ambient").join("transcripts"),
         Err(_) => return feedback,
@@ -125,9 +114,7 @@ pub fn gather_feedback_memories(memory_manager: &crate::memory::MemoryManager) -
         && let Ok(dir) = std::fs::read_dir(&transcripts_dir)
     {
         let mut files: Vec<_> = dir.flatten().collect();
-        // Sort by filename descending (most recent first)
         files.sort_by_key(|entry| std::cmp::Reverse(entry.file_name()));
-        // Only look at the last 5 transcripts
         files.truncate(5);
 
         for entry in files {
@@ -150,7 +137,6 @@ pub fn gather_feedback_memories(memory_manager: &crate::memory::MemoryManager) -
         }
     }
 
-    // --- Source 2: Memory graph entries tagged "ambient" or "system" ---
     for graph in [
         memory_manager.load_project_graph(),
         memory_manager.load_global_graph(),
@@ -202,8 +188,6 @@ pub fn gather_recent_sessions(since: Option<DateTime<Utc>>) -> Vec<RecentSession
                 continue;
             }
             let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
-                // If we can't read mtime, keep the file as a candidate so we
-                // don't silently drop a possibly-recent session.
                 candidates.push((path, std::time::SystemTime::UNIX_EPOCH));
                 continue;
             };
@@ -214,14 +198,9 @@ pub fn gather_recent_sessions(since: Option<DateTime<Utc>>) -> Vec<RecentSession
             candidates.push((path, modified));
         }
     }
-    // Newest files first so we can stop early once we have enough.
     candidates.sort_by(|a, b| b.1.cmp(&a.1));
 
     let mut recent = Vec::new();
-    // Load somewhat more than the final limit by mtime so the subsequent
-    // id-based sort/truncate picks the true most-recent set even when file
-    // mtime order and id (timestamp) order disagree near the boundary, while
-    // still bounding work far below "load every session file".
     let load_budget = RECENT_SESSION_LIMIT
         .saturating_mul(4)
         .max(RECENT_SESSION_LIMIT);
@@ -234,11 +213,9 @@ pub fn gather_recent_sessions(since: Option<DateTime<Utc>>) -> Vec<RecentSession
             && let Ok(session) = crate::session::Session::load(stem)
         {
             loaded += 1;
-            // Skip debug sessions
             if session.is_debug() {
                 continue;
             }
-            // Only include sessions updated after cutoff
             if session.updated_at() < cutoff {
                 continue;
             }
@@ -248,7 +225,6 @@ pub fn gather_recent_sessions(since: Option<DateTime<Utc>>) -> Vec<RecentSession
             let extraction = if session.has_no_messages() {
                 "no messages"
             } else {
-                // Heuristic: if session closed normally, assume extracted
                 match session.status() {
                     crate::session::SessionStatus::Closed => "extracted",
                     crate::session::SessionStatus::Crashed { .. } => "missed",
@@ -266,7 +242,6 @@ pub fn gather_recent_sessions(since: Option<DateTime<Utc>>) -> Vec<RecentSession
         }
     }
 
-    // Sort by most recent first (id embeds a timestamp).
     recent.sort_by(|a, b| b.id.cmp(&a.id));
     recent.truncate(RECENT_SESSION_LIMIT);
     recent
@@ -293,7 +268,6 @@ pub fn build_ambient_system_prompt(
          development environment.\n\n",
     );
 
-    // --- Current State ---
     prompt.push_str("## Current State\n");
     if let Some(last_run) = state.last_run {
         let ago = Utc::now() - last_run;
@@ -320,7 +294,6 @@ pub fn build_ambient_system_prompt(
     ));
     prompt.push('\n');
 
-    // --- Scheduled Queue ---
     prompt.push_str("## Scheduled Queue\n");
     if queue.is_empty() {
         prompt.push_str("Empty -- do general ambient work.\n");
@@ -369,7 +342,6 @@ pub fn build_ambient_system_prompt(
     }
     prompt.push('\n');
 
-    // --- Recent Sessions ---
     prompt.push_str("## Recent Sessions (since last cycle)\n");
     if recent_sessions.is_empty() {
         prompt.push_str("No sessions since last cycle.\n");
@@ -385,7 +357,6 @@ pub fn build_ambient_system_prompt(
     }
     prompt.push('\n');
 
-    // --- Memory Graph Health ---
     prompt.push_str("## Memory Graph Health\n");
     prompt.push_str(&format!(
         "- Total memories: {} ({} active, {} inactive)\n",
@@ -419,7 +390,6 @@ pub fn build_ambient_system_prompt(
     }
     prompt.push('\n');
 
-    // --- User Feedback History ---
     prompt.push_str("## User Feedback History\n");
     if feedback_memories.is_empty() {
         prompt.push_str("No feedback memories found about ambient mode yet.\n");
@@ -430,7 +400,6 @@ pub fn build_ambient_system_prompt(
     }
     prompt.push('\n');
 
-    // --- Resource Budget ---
     prompt.push_str("## Resource Budget\n");
     prompt.push_str(&format!("- Provider: {}\n", budget.provider));
     prompt.push_str(&format!(
@@ -448,7 +417,6 @@ pub fn build_ambient_system_prompt(
     ));
     prompt.push('\n');
 
-    // --- User Directives (from email/Telegram replies) ---
     let pending_directives = take_pending_directives();
     if !pending_directives.is_empty() {
         prompt.push_str("## User Directives (from replies)\n");
@@ -466,7 +434,6 @@ pub fn build_ambient_system_prompt(
         prompt.push('\n');
     }
 
-    // --- Instructions ---
     prompt.push_str(
         "## Instructions\n\n\
          Use the tools that are already available to you in this session. Do \

@@ -380,7 +380,6 @@ fn injected_system_reminder_never_shows_raw_tags() {
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     remote.mark_history_loaded();
 
-    // The reply-routing reminder after a swarm delivery adds no row.
     handle_server_event(
         &mut app,
         soft_interrupt_injected("Cross-swarm DM from fox (swarm 'a'): done", Some("system")),
@@ -398,7 +397,6 @@ fn injected_system_reminder_never_shows_raw_tags() {
     );
     assert_eq!(app.display_messages().len(), before);
 
-    // Any other reminder keeps its own row, minus the tags.
     app.push_display_message(crate::tui::DisplayMessage::system("unrelated notice"));
     handle_server_event(
         &mut app,
@@ -624,8 +622,6 @@ fn assert_compact_reminder_live(reminder: &str) {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     remote.mark_history_loaded();
-    // The fork keeps an explicitly declared user role (see
-    // legacy_todo_delivery_does_not_create_an_owner_prompt) and labels the row.
     for (body, role) in [(reminder, Some("system")), (reminder, None)] {
         handle_server_event(&mut app, soft_interrupt_injected(body, role), &mut remote);
         let row = app.display_messages().last().unwrap();

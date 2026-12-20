@@ -336,7 +336,6 @@ fn test_local_queued_command_runs_on_idle_tick_and_restores_draft() {
     app.handle_key(KeyCode::Enter, KeyModifiers::CONTROL)
         .unwrap();
 
-    // The user starts drafting the next prompt before the turn ends.
     type_text(&mut app, "next idea");
     app.is_processing = false;
     super::local::handle_tick(&mut app);

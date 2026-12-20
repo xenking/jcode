@@ -60,7 +60,6 @@ import pyte
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ROWS, COLS = 48, 160
 
-# Terminal capability replies, so the client's startup probes do not stall.
 _TERM_REPLIES = [
     (b"\x1b[6n", b"\x1b[1;1R"),
     (b"\x1b[c", b"\x1b[?62;c"),
@@ -266,7 +265,6 @@ def settle(cmd_path: Path, resp_path: Path, timeout_s: float = 60.0) -> bool:
     return False
 
 
-# ── flicker detection ────────────────────────────────────────────────────────
 def menu_rows(rows: list[str], needles: tuple[str, ...]) -> int:
     """How many rows currently show slash-command menu entries."""
     return sum(1 for r in rows if any(n in r for n in needles))
@@ -307,7 +305,6 @@ def watch_menu(client: Screen, needles: tuple[str, ...], seconds: float,
         "disappearances": len(disappearances),
         "transitions": [{"at_ms": round(t * 1000, 1), "kind": k}
                         for t, k in transitions][:40],
-        # Row-count churn: the popup resizing every frame also reads as flicker.
         "distinct_row_counts": sorted({c for _, c in samples}),
     }
 
@@ -424,12 +421,9 @@ def main() -> int:
             return 3
         time.sleep(2.0)
 
-        # Type `/` to open the slash-command popup, then watch the *screen*.
         client.send(b"/")
         time.sleep(0.35)
         rows = client.rows()
-        # Discover the popup's own text from the live screen rather than
-        # hard-coding command names, so this keeps working as commands change.
         candidates = ("/help", "/model", "/clear", "/resume", "/config")
         needles = tuple(c for c in candidates if any(c in r for r in rows))
         if not needles:

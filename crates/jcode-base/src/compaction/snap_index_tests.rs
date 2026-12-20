@@ -366,8 +366,6 @@ fn snap_index_copied_real_session_golden_and_timing() {
     let expected =
         legacy::build_snapcompact_index(&messages, 0, &rendered.source_text, &page_ranges);
     let old_elapsed = started.elapsed();
-    // Keep the 500 ms budget, but use a median rather than failing on a
-    // scheduler tick while other isolated worktrees build on the same host.
     let mut cold_times = Vec::new();
     let mut actual = String::new();
     for _ in 0..3 {

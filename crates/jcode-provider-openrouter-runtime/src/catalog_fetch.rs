@@ -152,7 +152,6 @@ mod tests {
             "https://api.meta.ai/v1",
             Some("muse-subscription")
         ));
-        // Trailing slash normalized.
         assert!(is_native_muse_catalog_request(
             "https://api.meta.ai/v1/",
             Some("muse-subscription")
@@ -289,7 +288,6 @@ mod tests {
             None => jcode_env::remove_var("JCODE_HOME"),
         }
         assert_eq!(models[0].id, "muse-spark-1.3");
-        // Loopback base is not the pinned official base, so it must not use the native route.
         let path = path_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();

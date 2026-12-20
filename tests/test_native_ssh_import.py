@@ -363,14 +363,14 @@ class ImportPTY(login.LoginPTY):
         """Prove highlighting Yes alone does nothing, then choose No with Enter."""
         self.pump(0.2)
         mark = len(self.output)
-        os.write(self.master, b"\x1b[A")  # Default No -> Yes, without confirming.
+        os.write(self.master, b"\x1b[A")
         self.pump(0.2)
         os.write(self.master, b"\x1b[B\r")  # Back to No, then cancel.
         return mark
 
     def quit(self):
         super().quit()
-        self.pump(0.2)  # Include buffered terminal bytes written just before exit.
+        self.pump(0.2)
 
 
 def assert_snapshot(snapshot, provider, baseline, expected, imported, calls):
@@ -416,7 +416,6 @@ def run_provider(config, provider, root, env, local_before, expected):
         after_import = None
         for action in ("picker_cancel", "filtered_cancel", "arrow_cancel", "cancel", "import", "repeat"):
             print(f"CHECK {provider} {action}", flush=True)
-            # Fresh TUI prevents an old success/error repaint satisfying this step.
             with ImportPTY(config, env, root, session_id) as tui:
                 tui.wait(f"SSH {config['HOST']}")
                 tui.wait(sentinel)
@@ -459,7 +458,6 @@ def run_provider(config, provider, root, env, local_before, expected):
             require(not TOKEN_RE.search(json.dumps(history).encode()), "Synthetic token in actual remote history")
         require(scan_files(root, local_before) == local_before, "Local source changed after reattach")
     finally:
-        # Never claim remote cleanup: persistent daemons are the coordinator's.
         try:
             snapshot = remote_control(config, "inspect")
             print(json.dumps({"isolated_remote_root": config["ROOT"], "owner": config["OWNER"],
@@ -685,6 +683,5 @@ if __name__ == "__main__":
             if configuration:
                 run_acceptance(configuration)
         except Exception as error:
-            # Never emit traceback/exception payloads from subprocess or JSON errors.
             print("FAIL native SSH import acceptance (" + type(error).__name__ + "); private output withheld", file=sys.stderr)
             sys.exit(1)

@@ -145,8 +145,6 @@ impl Provider for OpenRouterProvider {
                     "type": "function",
                     "function": {
                         "name": t.name,
-                        // Prompt-visible. Approximate token cost for this field:
-                        // t.description_token_estimate().
                         "description": t.description,
                         // Sanitized so bare `{"type":"object"}` MCP tool
                         // schemas do not 400 on strict endpoints (issue #446).
@@ -156,7 +154,6 @@ impl Provider for OpenRouterProvider {
             })
             .collect();
 
-        // Build request
         let mut request = serde_json::json!({
             "model": model,
             "messages": api_messages,
@@ -338,7 +335,6 @@ impl Provider for OpenRouterProvider {
                 {
                     return;
                 }
-                // Keep the retry state out of the enclosing scoped task's stack frame.
                 Box::pin(run_stream_with_retries(
                     client,
                     transport,
@@ -740,7 +736,6 @@ impl Provider for OpenRouterProvider {
         let models = self.fetch_models().await?;
         self.promote_placeholder_default_model(&models);
         if self.supports_provider_features {
-            // Also prefetch endpoints for the current model so preferred_provider() works immediately.
             let model = self.model();
             if load_endpoints_disk_cache(&model).is_none() {
                 let _ = self.fetch_endpoints(&model).await;
@@ -906,8 +901,6 @@ impl Provider for OpenRouterProvider {
             static_context_limits: self.static_context_limits.clone(),
             static_image_input_support: self.static_image_input_support.clone(),
             send_openrouter_headers: self.send_openrouter_headers,
-            // A fork is a new conversation (new session or subagent), so it
-            // gets its own stable id.
             conversation_id: new_conversation_id(),
             models_cache: Arc::clone(&self.models_cache),
             model_catalog_refresh: Arc::clone(&self.model_catalog_refresh),

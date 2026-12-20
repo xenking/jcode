@@ -15,8 +15,6 @@ async fn await_members_watcher_survives_broadcast_lag() {
         swarm_id.to_string(),
         HashSet::from([requester.to_string(), peer.to_string()]),
     )])));
-    // Tiny capacity so a burst of unconsumed events deterministically lags the
-    // watcher's broadcast receiver.
     let (swarm_event_tx, swarm_event_rx) = broadcast::channel(1);
     drop(swarm_event_rx);
 

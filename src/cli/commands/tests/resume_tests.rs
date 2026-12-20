@@ -181,7 +181,6 @@ async fn resume_route_flags_keep_the_account_the_user_named() {
     assert_eq!(provider.model(), spec);
     agent.mark_closed();
 
-    // No flags keep the saved route.
     assert_eq!(
         run_options::requested_resume_route(&auto, None, &agent),
         None

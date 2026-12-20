@@ -624,7 +624,6 @@ mod tests {
         assert!((cost.output_usd_per_mtok - 0.5).abs() < 1e-9);
         assert_eq!(cost.cache_read_usd_per_mtok, Some(0.03));
 
-        // Unknown models stay unpriced.
         assert!(lookup("openai-compatible:kilocode", "z-ai/no-such-model").is_none());
         // First-party providers never use the fallback (curated lists stay curated).
         assert!(lookup("claude:api-key", "z-ai/glm-5.3-flash").is_none());
@@ -736,7 +735,6 @@ mod tests {
             },
         )]);
 
-        // Built-in local/keyless profiles run the model for free.
         assert!(lookup("openai-compatible:ollama", "gpt-oss:20b").is_none());
         assert!(lookup("openai-compatible:lmstudio", "gpt-oss:20b").is_none());
         // An unknown hosted reseller still gets the inferred price, flagged
@@ -806,7 +804,6 @@ mod tests {
             ),
         ]);
 
-        // A mapped profile reads its own table.
         let owned = lookup("openai-compatible:deepseek", "deepseek-chat").expect("priced");
         assert!((owned.input_usd_per_mtok - 0.28).abs() < 1e-9);
 
@@ -1076,7 +1073,6 @@ mod tests {
             ),
         ]);
 
-        // [1m] suffix strips before lookup.
         let opus = lookup("claude:api-key", "claude-opus-4-6[1m]").expect("priced");
         assert!((opus.input_usd_per_mtok - 5.0).abs() < 1e-9);
 

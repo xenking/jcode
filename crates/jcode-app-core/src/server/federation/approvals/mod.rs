@@ -253,8 +253,6 @@ impl Approvals {
         Ok(())
     }
 
-    // ---- R side -----------------------------------------------------------
-
     fn handle_request(
         &self,
         peer: DaemonId,
@@ -646,8 +644,6 @@ impl Approvals {
         Ok(reply)
     }
 
-    // ---- W side -----------------------------------------------------------
-
     fn raise(
         self: &Arc<Self>,
         route: RemoteRoute,
@@ -972,8 +968,6 @@ impl Approvals {
             _ => {}
         }
     }
-
-    // ---- background -------------------------------------------------------
 
     async fn deliver_batch(&self) -> Result<()> {
         outbox::deliver_batch(self).await

@@ -431,7 +431,6 @@ fn load_sessions_hides_external_sessions_when_opted_out() {
         "external sessions must be hidden when display.external_sessions is false"
     );
 
-    // And they come back when the opt-out is lifted.
     drop(_opt_out);
     crate::config::Config::invalidate_cache();
     invalidate_session_list_cache();
@@ -563,7 +562,6 @@ fn load_codex_preview_reads_only_tail_of_large_transcript() {
     let transcript_path = temp.path().join("rollout-big.jsonl");
 
     let mut contents = String::new();
-    // session_meta header line (always skipped).
     contents.push_str(
         "{\"timestamp\":\"2026-04-10T19:05:54.536Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"019d-big\"}}\n",
     );
@@ -578,7 +576,6 @@ fn load_codex_preview_reads_only_tail_of_large_transcript() {
         contents.len() as u64 > EXTERNAL_PREVIEW_TAIL_BYTES,
         "test transcript must exceed the tail cap"
     );
-    // Distinctive recent messages at the very end.
     contents.push_str(
         "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"RECENT_USER_MARKER\"}]}}\n",
     );
@@ -588,7 +585,6 @@ fn load_codex_preview_reads_only_tail_of_large_transcript() {
     std::fs::write(&transcript_path, &contents).expect("write big transcript");
 
     let preview = load_codex_preview_from_path(&transcript_path).expect("preview");
-    // Preview is capped at PREVIEW_MESSAGE_LIMIT messages.
     assert!(
         preview.len() <= PREVIEW_MESSAGE_LIMIT,
         "preview should be capped, got {}",
@@ -772,8 +768,6 @@ fn load_sessions_prefers_generated_title_over_todo_lane_label() {
     assert!(loaded.search_index.contains("generated first prompt"));
     assert!(!loaded.search_index.contains("improve resume session names"));
 
-    // A todo group is a lane label, so it only names sessions that have no
-    // generated title at all.
     let mut untitled = Session::load(session_id).expect("load session");
     untitled.apply_titles(crate::session::Titles {
         title: None,

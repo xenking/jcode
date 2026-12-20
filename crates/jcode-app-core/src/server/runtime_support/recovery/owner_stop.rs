@@ -136,7 +136,6 @@ fn signal_term(pid: u32, whole_group: bool) -> std::io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    // Already gone.
     Ok(())
 }
 
@@ -168,8 +167,6 @@ fn read(path: &Path) -> Result<Option<OwnerStop>> {
     }
     match crate::storage::read_json(path) {
         Ok(stop) => Ok(Some(stop)),
-        // An unparseable file still means the owner wrote it. Failing closed
-        // keeps a damaged record from resuming turns the owner ended.
         Err(error) => {
             crate::logging::warn(&format!("Unreadable owner stop record: {error:#}"));
             Ok(Some(OwnerStop {

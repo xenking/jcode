@@ -129,8 +129,6 @@ impl DesktopStateClient {
 
     /// Read `space` and receive what other connections change from then on.
     pub fn subscribe(&self, space: &str) -> Result<(DesktopStateSnapshot, DesktopStateStream)> {
-        // Listen before asking, so a push between the reply and this call
-        // cannot be lost.
         let events = self.client.events(None);
         let snapshot = self.snapshot(ApiRequest::DesktopStateSubscribe {
             space: space.to_owned(),
@@ -609,7 +607,6 @@ mod tests {
             );
             reply.reply_to = Some(hello.id);
             write_frame(&mut writer, &reply).expect("reply");
-            // Hold the connection open until the client hangs up.
             let _ = read_frame::<_, ClientFrame>(&mut reader);
         });
         let client =

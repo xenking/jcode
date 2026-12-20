@@ -170,7 +170,6 @@ pub struct KindVisibility {
 /// For the content-relative travel metric to reflect real scroll deltas, prefer
 /// [`analyze_frames_with_scroll`].
 pub fn analyze_frames(frames: &[Vec<PlacedRect>]) -> StabilityReport {
-    // Default: assume each step advances the transcript top by exactly one line.
     let scroll_tops: Vec<i64> = (0..frames.len() as i64).collect();
     analyze_frames_with_scroll(frames, &scroll_tops)
 }
@@ -190,7 +189,6 @@ pub fn analyze_frames_with_scroll(
         ..Default::default()
     };
     if frames.len() < 2 {
-        // Still record presence so single-frame callers see widget set.
         if let Some(first) = frames.first() {
             let mut by_kind: BTreeMap<&'static str, WidgetMotion> = BTreeMap::new();
             for r in first {
@@ -210,7 +208,6 @@ pub fn analyze_frames_with_scroll(
     let mut by_kind: BTreeMap<&'static str, WidgetMotion> = BTreeMap::new();
     let mut unstable_steps = 0usize;
 
-    // Count presence in the very first frame.
     for r in &frames[0] {
         let m = by_kind.entry(r.kind).or_default();
         m.frames_present += 1;
@@ -231,11 +228,9 @@ pub fn analyze_frames_with_scroll(
             .unwrap_or(step as i64 + 1)
             - scroll_tops.get(step).copied().unwrap_or(step as i64);
 
-        // Index current frame by kind for lookup.
         let cur_index = |kind: &str| cur.iter().find(|r| r.kind == kind).copied();
         let prev_index = |kind: &str| prev.iter().find(|r| r.kind == kind).copied();
 
-        // Gather the union of kinds present in either frame.
         let mut kinds: Vec<&'static str> = Vec::new();
         for r in prev.iter().chain(cur.iter()) {
             if !kinds.contains(&r.kind) {
@@ -262,10 +257,6 @@ pub fn analyze_frames_with_scroll(
                     }
                     m.x_travel += dx as u32;
                     m.y_travel += dy as u32;
-                    // Residual after removing the expected scroll-ride. Small residuals
-                    // are per-frame jiggle (drift against the text); a large residual
-                    // means the widget jumped to a different pocket (a recycle), which
-                    // is counted separately so it doesn't masquerade as smooth travel.
                     let signed_dy = c.y as i64 - p.y as i64;
                     let residual = (signed_dy + scroll_delta).abs();
                     if residual <= RIDE_TOLERANCE {
@@ -483,7 +474,6 @@ fn right_widths_for_scroll(
     let mut right = Vec::with_capacity(view);
     for row in 0..view {
         let center = scroll + row;
-        // Worst-case (max) used width across the look-ahead band -> min free width.
         let lo = center.saturating_sub(w);
         let hi = (center + w).min(total.saturating_sub(1));
         let mut max_used = 0u16;
@@ -537,7 +527,6 @@ pub fn simulate_scroll_mode(
             right_reliable,
             left_reliable: Vec::new(),
             scroll_top: scroll,
-            // Every simulated frame is mid-scroll.
             content_churning: true,
         };
         // Greedy mode forgets all anchors each frame, so every frame independently

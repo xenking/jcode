@@ -464,7 +464,6 @@ pub(super) fn store_response_limits(
     seven: Option<(f32, String)>,
 ) -> UsageData {
     let entry = update(key, |entry| {
-        // Freeze any outstanding probe deadline before replacing last_good.
         entry.retry_not_before_ms = deadline(entry);
         if entry.reset_status.is_some() && entry.reset_observed_ms.is_none() {
             entry.reset_observed_ms = entry.last_good.as_ref().and_then(|good| {
@@ -524,8 +523,6 @@ pub(super) fn store_response_limits(
             seven_day_resets_at: seven.map(|value| value.1),
             seven_observed_ms: seven_time,
             extra_usage_enabled,
-            // Response headers carry no credit figures. Keep what the last
-            // full response said.
             credits: previous.and_then(|good| good.credits.clone()),
             ..Default::default()
         };
@@ -552,13 +549,11 @@ pub(super) fn store_response_limits(
         }
         entry.error = None;
         entry.error_unix_ms = None;
-        // Headers neither observe nor refresh reset eligibility.
     });
     entry_usage(&entry)
 }
 
 pub(super) fn clear_auth_failure(key: &str) {
-    // Avoid creating a cache entry or writing on every normal token refresh.
     if !load()
         .get(key)
         .and_then(|entry| entry.error.as_deref())
@@ -613,7 +608,6 @@ pub(super) fn store_success_with_reset_status(
         credits: data.credits.clone(),
     };
     let entry = update(key, |entry| {
-        // Migrate an old rate-limit record before clearing its error.
         if entry.adaptive_interval_secs == 0 && entry.error.as_deref().is_some_and(is_rate_limit) {
             entry.adaptive_interval_secs = RATE_LIMIT_BACKOFF.as_secs() * 2;
         }

@@ -984,8 +984,6 @@ async fn a_reloaded_exhausted_pool_reports_the_window_without_retaining_the_erro
     );
 }
 
-// A steep climb (30% to 70% in an hour) used to lower the account's ceiling to
-// 55% and move the next session off it. Only `limit_pct` is a ceiling now.
 #[tokio::test]
 async fn a_steep_climb_does_not_lower_the_ceiling() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
@@ -1022,8 +1020,6 @@ async fn an_account_behind_a_down_required_proxy_is_skipped() {
     assert!(matches!(plan, Plan::Move(ref outcome) if outcome.account == account("claude:b")));
 }
 
-// A login the user keeps in Manual is not in the policy. A session he put on
-// it stays there, even cold and even with a better pooled account around.
 #[tokio::test]
 async fn a_session_on_an_account_outside_the_list_is_never_moved() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
@@ -1051,7 +1047,6 @@ async fn a_manually_picked_account_survives_the_next_cold_decision() {
     let kept = service.plan(&cold).await;
     assert!(!matches!(kept, Plan::Move(ref outcome) if outcome.account == account("claude:a")));
 
-    // Unknown accounts and non-auto modes leave the intents alone.
     service.keep_manual_account("session-2", "claude:nope");
     assert!(!service.env.state().sessions.contains_key("session-2"));
     env.routing.lock().unwrap().mode = RoutingMode::Shadow;
@@ -1178,7 +1173,6 @@ async fn no_alternative_when_the_only_other_accounts_cannot_serve() {
         RoutingMode::Auto,
         &[("claude:a", 1), ("claude:b", 2), ("claude:c", 3)],
     );
-    // The others are spent or evicted: routing could not move the turn.
     env.set_used("claude:b", 99.0);
     env.on_limit("claude:b", OnLimit::Block);
     env.availability.lock().unwrap().insert(
@@ -1246,8 +1240,6 @@ async fn wall_redeems_a_wasting_grant_and_the_session_stays() {
     assert_eq!(decisions, ["redeem", "stay"]);
 }
 
-// A failed or uncertain claim is never retried into a second grant: the next
-// decision treats the grant as gone and moves on.
 #[tokio::test]
 async fn a_failed_redeem_is_never_retried() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
@@ -1268,8 +1260,6 @@ async fn a_failed_redeem_is_never_retried() {
     assert_eq!(env.redeemed().len(), 1);
 }
 
-// Rule 5: the sweep redeems a grant ten minutes before it lapses when that
-// restores used quota, once, and leaves later grants alone.
 #[tokio::test]
 async fn sweep_redeems_grants_due_within_ten_minutes_once() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
@@ -1294,7 +1284,6 @@ async fn sweep_redeems_grants_due_within_ten_minutes_once() {
     );
 }
 
-// Rule 7: a child's first turn starts on the account its parent runs on.
 #[tokio::test]
 async fn a_child_starts_on_its_parent_account() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
@@ -1316,14 +1305,12 @@ async fn a_child_starts_on_its_parent_account() {
     assert!(matches!(plan, Plan::Move(ref outcome) if outcome.account == account("claude:b")));
 }
 
-// Gate: a grant with later use is offered, and answering it redeems.
 #[tokio::test]
 async fn gate_redeem_answer_claims_the_offered_grant() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
     env.on_limit("claude:a", OnLimit::Ask);
     env.set_used("claude:a", 99.0);
     env.set_used("claude:b", 10.0);
-    // Lapses well after the next wall: not free, so a human decides.
     env.grant("claude:a", NOW + 30 * 86_400);
     let service = Arc::new(RoutingService::new(env.clone()));
     let (tx, mut events) = mpsc::unbounded_channel();

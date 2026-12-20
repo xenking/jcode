@@ -254,11 +254,6 @@ pub(super) fn capture_swarm_state_version(swarm_id: &str) -> SwarmStateFileVersi
 
 fn remove_snapshot_files(swarm_id: &str) -> bool {
     let path = state_path(swarm_id);
-    // First atomically replace the primary with an empty tombstone. The write
-    // may rotate the old primary to `.bak`, but load_runtime_state ignores that
-    // backup while the tombstone exists. Thus every crash point is safe: before
-    // rename the deletion did not happen, and after rename the old state is
-    // already logically invalid even if physical cleanup is interrupted.
     let tombstone = PersistedSwarmState {
         swarm_id: swarm_id.to_string(),
         plan: None,
@@ -462,8 +457,6 @@ fn recover_member_status(
         );
     }
 
-    // Done headless members finished their work before the reload. Nothing
-    // in-flight was lost and their completion report remains available.
     if is_headless
         && !matches!(
             status,
@@ -520,8 +513,6 @@ fn decode_member(
             || (record.status == SwarmLifecycleStatus::Running
                 && crate::session::session_exists(&record.session_id)))
     {
-        // Ready workers are checked against the deduplicated roster below.
-        // A saved running worker is busy until recovery resolves its turn.
         (record.status, record.detail)
     } else {
         recover_member_status(record.status, record.detail, record.is_headless)

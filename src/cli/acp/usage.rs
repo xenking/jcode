@@ -23,8 +23,6 @@ struct Totals {
 
 impl Totals {
     fn add(self, next: Self) -> Option<Self> {
-        // An absent breakdown in one round makes that metric unknown for
-        // the turn. Do not discard the other independently measured totals.
         let sum = |a: Option<u64>, b: Option<u64>| a?.checked_add(b?);
         Some(Self {
             input: self.input.checked_add(next.input)?,

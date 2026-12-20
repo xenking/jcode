@@ -806,8 +806,6 @@ impl App {
                 let routes = if picker_open {
                     self.apply_built_model_picker(pending.signature, result.outcome, true, true)
                 } else {
-                    // User dismissed the picker while it loaded. Keep the work
-                    // as a warm cache, but do not pop the picker back open.
                     match result.outcome {
                         ModelPickerBuildOutcome::Built {
                             entries,

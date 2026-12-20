@@ -247,7 +247,6 @@ fn copy_selection_text_from_raw_lines_base(
     let mut emitted = false;
     for raw_line in start.raw_line..=end.raw_line {
         let gutter = match frame_chrome_at(&chrome, raw_line) {
-            // A border row is only copied when it is all that is selected.
             Some(FrameChrome::Border) if multi_line => continue,
             Some(FrameChrome::Gutter(width)) => width,
             _ => 0,
@@ -438,7 +437,7 @@ pub(super) fn copy_selection_metrics_from_raw_lines(
             _ => 0,
         };
         if lines > 0 {
-            chars += 1; // the joining '\n'
+            chars += 1;
         }
         lines += 1;
         let text = snapshot.raw_plain_line(raw_line)?;
@@ -643,7 +642,6 @@ mod tests {
     fn full_selection_of_unicode_math_frame_copies_latex_source() {
         let snapshot = unicode_math_snapshot();
         let source = "$$\nx^2 + \\alpha\n$$".to_string();
-        // From the first glyph, from the gutter, and from the frame label.
         for start in [point(2, 2), point(2, 0), point(1, 0)] {
             assert_eq!(
                 copy_selection_text_from_raw_lines(&snapshot, start, point(2, 8)),

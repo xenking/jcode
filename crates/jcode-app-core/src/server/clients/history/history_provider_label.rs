@@ -47,9 +47,6 @@ fn provider_label_for_key(key: &str) -> String {
         // reach the header, and `source_key_for_provider_label` maps the
         // prefixed shape away from `openai:api-key` only by accident (#1286).
         other => {
-            // Import-source codes are stored in the same field but are not
-            // profile routes; `opencode` in particular collides with the
-            // `OpenCode Zen` profile id, so it must stay verbatim.
             const IMPORT_SOURCE_CODES: &[&str] = &["opencode", "claude-code", "openai-codex"];
             if IMPORT_SOURCE_CODES.contains(&other) {
                 other.to_string()

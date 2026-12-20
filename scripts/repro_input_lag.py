@@ -61,9 +61,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # perceptible lag, so that is where we call the bug reproduced.
 BUDGET_P50_MS = 40.0
 BUDGET_P95_MS = 120.0
-# An idle TUI must not repaint continuously. Anything above a few repaints per
-# second means every keystroke competes with an already-busy render loop, which
-# is what users perceive as a laggy input line.
 BUDGET_IDLE_CHUNKS_PER_S = 8.0
 
 _TERM_REPLIES = [
@@ -86,7 +83,6 @@ _TERM_REPLIES = [
 ]
 
 
-# ── debug socket helpers ─────────────────────────────────────────────────────
 def wait_for_socket(path: Path, timeout_s: float = 30.0) -> None:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -137,7 +133,6 @@ def dbg(debug_sock: Path, command: str, timeout: float = 30.0) -> str:
     return resp.get("output", "")
 
 
-# ── per-client file debug channel ────────────────────────────────────────────
 def client_cmd(cmd_path: Path, resp_path: Path, command: str,
                timeout_s: float = 8.0) -> str:
     try:
@@ -162,7 +157,6 @@ class LiveClient:
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
-    # monotonic timestamps of every output chunk observed
     output_events: list[float] = field(default_factory=list)
     total_bytes: int = 0
 
@@ -301,15 +295,11 @@ def settle(cmd_path: Path, resp_path: Path, timeout_s: float = 40.0) -> bool:
     return False
 
 
-# ── measurement ─────────────────────────────────────────────────────────────
 @dataclass
 class Scenario:
     name: str
     text: str
     gap_s: float = 0.12
-    # When true, do not wait for the UI to go quiet before each keystroke. This
-    # is the realistic "typing at speed" case, where a slow frame from the
-    # previous character queues up behind the next one.
     burst: bool = False
 
 
@@ -325,8 +315,6 @@ def measure(client: LiveClient, scenario: Scenario,
     settled: list[float] = []
     for ch in scenario.text:
         if not scenario.burst:
-            # Let the UI go quiet so we attribute the next repaint to our
-            # keystroke.
             quiet_until = time.monotonic() + scenario.gap_s
             while time.monotonic() < quiet_until:
                 time.sleep(0.01)
@@ -348,8 +336,6 @@ def measure(client: LiveClient, scenario: Scenario,
             continue
         ms = (seen - t0) * 1000.0
         latencies.append(ms)
-        # Follow the output until it stays quiet for 25ms (or we hit the
-        # timeout): that is when this keystroke's repaint is done.
         last = seen
         while time.monotonic() < deadline:
             time.sleep(0.005)
@@ -474,9 +460,6 @@ def main() -> int:
 
     env = os.environ.copy()
     if args.live:
-        # Talk to whatever server the user already runs, with their real home,
-        # config, sessions, and model catalog. This is the configuration the lag
-        # report came from; the throwaway home is too clean to reproduce it.
         real_runtime = Path(env.get("JCODE_RUNTIME_DIR")
                             or f"/run/user/{os.getuid()}")
         env["JCODE_SOCKET"] = env.get("JCODE_SOCKET") or str(real_runtime / "jcode.sock")
@@ -537,7 +520,6 @@ def main() -> int:
             return 3
         wait_for_socket(debug_sock)
         session_id = dbg(debug_sock, f"create_session:{REPO_ROOT}").strip()
-        # `create_session` may answer with a JSON blob or a bare id.
         if session_id.startswith("{"):
             session_id = json.loads(session_id).get("session_id", "")
         session_id = session_id.split()[-1] if session_id else ""
@@ -604,7 +586,6 @@ def main() -> int:
                     print(f"     p50={m['p50_ms']}ms p95={m['p95_ms']}ms "
                           f"max={m['max_ms']}ms")
                 runs.append(m)
-                # clear the input buffer between scenarios
                 client_cmd(cmd_path, resp_path, "set_input:")
                 time.sleep(0.2)
         result["runs"] = runs

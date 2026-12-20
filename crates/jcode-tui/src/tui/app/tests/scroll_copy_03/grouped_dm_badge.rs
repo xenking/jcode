@@ -137,7 +137,6 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         "collapsed card must hide the body:\n{collapsed}"
     );
 
-    // Locate the badge in the real frame buffer and click its first cell.
     let (badge_col, badge_row) = find_swarm_badge(terminal.backend().buffer(), "⊞");
 
     let click = |app: &mut App, col: u16, row: u16| {
@@ -155,7 +154,6 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         });
     };
 
-    // Neither the token text nor the blank space after the badge is a button.
     for col in [badge_col - 6, badge_col + 1] {
         click(&mut app, col, badge_row);
         assert!(
@@ -189,7 +187,6 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         "expanded card must show the collapse badge:\n{expanded}"
     );
 
-    // Click the collapse badge to fold it back down.
     let (collapse_col, collapse_row) = find_swarm_badge(terminal.backend().buffer(), "⊟");
     click(&mut app, collapse_col + 1, collapse_row);
     assert!(

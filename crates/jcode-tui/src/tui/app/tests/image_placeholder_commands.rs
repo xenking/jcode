@@ -6,8 +6,6 @@
 // sees the placeholder literally.
 
 fn attach_test_image(app: &mut App) {
-    // Mirrors attach_image() in input.rs: push pending image, insert
-    // "[image N]" placeholder at the cursor.
     app.pending_images
         .push(("image/png".to_string(), "aGVsbG8=".to_string()));
     let placeholder = format!("[image {}]", app.pending_images.len());
@@ -117,7 +115,6 @@ fn test_image_attachment_backspace_detaches_payload_and_reports_status() {
     detached.sync_model_picker_preview_from_input();
     let prepared = crate::tui::app::input::take_prepared_input(&mut detached);
     assert!(prepared.images.is_empty());
-    // Undoing the text restores the marker together with its payload.
     app.undo_input_change();
     assert_eq!(app.input(), "[image 1]");
     assert!(crate::tui::TuiState::input_image_attached(&app, 1));
@@ -198,9 +195,6 @@ fn test_slash_command_with_trailing_image_placeholder_routes_as_command() {
 
     app.submit_input();
 
-    // "/help [image 1]" is parsed as `/help <topic>` with the literal
-    // placeholder as topic, so it reports an unknown command and the
-    // pending image stays attached in the app (not sent, not dropped).
     assert!(!app.is_processing, "command routing must not start a turn");
     let last = app.display_messages().last().expect("display message");
     assert_eq!(last.role, "error");

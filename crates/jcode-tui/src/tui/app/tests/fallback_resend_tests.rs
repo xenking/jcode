@@ -473,7 +473,6 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
         .expect("accept should stage the failed payload for resend");
     assert_eq!(staged.content, "hi");
 
-    // Server confirms the switch.
     app.pending_route_selection = None;
     app.remote_model_switch_in_flight = true;
     app.handle_server_event(
@@ -493,7 +492,6 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
     );
     assert!(!app.remote_model_switch_in_flight);
 
-    // The followup dispatcher resends the failed payload on the new route.
     rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
     assert!(app.pending_fallback_resend.is_none());
     assert!(app.is_processing, "resend should start a new turn");

@@ -18,7 +18,6 @@ fn idle_process_is_not_reported_as_stalled() {
 
     jcode_logging::init();
     jcode_logging::watchdog::beat("idle.probe");
-    // No work guard: the process is idle, not working.
     std::thread::sleep(Duration::from_secs(15));
 
     let contents = jcode_logging::log_path()

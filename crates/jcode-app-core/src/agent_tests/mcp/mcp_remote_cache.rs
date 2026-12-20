@@ -110,10 +110,6 @@ async fn serve_request(
     } else if headers.starts_with("DELETE ") || request.get("id").is_none() {
         ("204 No Content", String::new())
     } else if request["method"] == "server/discover" {
-        // A current client probes the stateless 2026-07-28 era first. This peer
-        // only speaks the initialize-based revisions, and an answered error is
-        // what makes the client fall back to `initialize` instead of hanging on
-        // an unanswered probe.
         (
             "200 OK",
             json!({"jsonrpc": "2.0", "id": request["id"],
@@ -631,7 +627,6 @@ async fn remote_connect_disconnect_reconnect_preserves_prompt_and_cache_baseline
                         agent.session.message_count(),
                         original_messages.as_array().unwrap().len() + usize::from(!native)
                     );
-                    // Announcement is append-only and never repeats on reconnect.
                     agent.announce_late_mcp_tools().await;
                 }
             }

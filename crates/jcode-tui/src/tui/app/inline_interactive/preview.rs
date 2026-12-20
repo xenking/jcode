@@ -175,8 +175,6 @@ impl App {
             // Preview must not steal the user's command input.
             self.input = saved_input;
             self.cursor_pos = saved_cursor;
-            // Once the model picker is visible, put the cursor in its filter
-            // argument so typing narrows models instead of extending `/model`.
             if preview_opened && append_model_filter_space {
                 self.input.push(' ');
                 self.cursor_pos = self.input.len();

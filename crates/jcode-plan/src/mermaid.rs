@@ -70,9 +70,6 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
         }
     };
 
-    // When the plan is over the cap, drop completed tasks first: they are the
-    // least interesting nodes, and a long-running plan otherwise fills the
-    // whole graph with stale green boxes while live work gets truncated.
     let shown: Vec<&PlanItem> = if items.len() <= MAX_GRAPH_NODES {
         items.iter().collect()
     } else {
@@ -94,15 +91,10 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
         keep.into_iter().map(|i| &items[i]).collect()
     };
 
-    // Mermaid-safe node ids. Distinct item ids can sanitize to the same node
-    // id (`a-1` and `a_1` both become `t_a_1`), which mermaid silently merges
-    // last-wins; suffix collisions so every drawn task stays visible.
     let mut node_ids: HashMap<&str, String> = HashMap::new();
     let mut taken: HashSet<String> = HashSet::new();
     for item in &shown {
         if node_ids.contains_key(item.id.as_str()) {
-            // Duplicate raw item id (invalid plan, but defend anyway): the
-            // first occurrence wins the id; later duplicates merge.
             continue;
         }
         let mut id = node_id(&item.id);
@@ -143,12 +135,6 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
         }
     }
 
-    // Direction: TD reads best for small plans; larger plans or wide fan-ins
-    // (deep-mode gates commonly collect 10+ deps) become unreadable slivers
-    // in TD at terminal widths, so lay those out LR. Exceptions where LR is
-    // strictly worse: deep chains (LR turns them into one long horizontal
-    // row) and structureless flat lists (LR packs disconnected nodes into a
-    // single row) both stay TD.
     let max_fan_in = fan_in.values().copied().max().unwrap_or(0);
     let depth = longest_path_len(&shown, &node_ids, &edges);
     let wants_lr = shown.len() > LR_NODE_THRESHOLD || max_fan_in > LR_FAN_IN_THRESHOLD;
@@ -167,8 +153,6 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
         };
         let class = class_of(&item.id, &item.status);
         let label = node_label(item, class);
-        // Items with `<parent>::gate` ids (from older plans) render as
-        // hexagons so they stand out from normal tasks.
         if item.id.ends_with("::gate") {
             out.push_str(&format!("    {id}{{{{\"{label}\"}}}}:::{class}\n"));
         } else {
@@ -185,14 +169,11 @@ pub fn swarm_plan_mermaid(items: &[PlanItem]) -> Option<String> {
         out.push_str(&format!(
             "    more[\"…and {hidden} more tasks\"]:::pending\n"
         ));
-        // Tie the summary node to the graph with a dashed edge so it does not
-        // float disconnected in a corner of the layout.
         if let Some(last) = shown.last().and_then(|item| node_ids.get(item.id.as_str())) {
             out.push_str(&format!("    {last} -.-> more\n"));
         }
     }
 
-    // Palette mirrors the swarm gallery status accents.
     out.push_str("    classDef done fill:#1d3a1d,stroke:#64c864,color:#a8e0a8\n");
     out.push_str("    classDef active fill:#3a321d,stroke:#ffc864,color:#ffe0a8\n");
     out.push_str("    classDef failed fill:#3a1d1d,stroke:#ff6464,color:#ffa8a8\n");
@@ -214,7 +195,6 @@ fn longest_path_len(
         return 0;
     }
     let mut depth: HashMap<&str, usize> = node_ids.values().map(|id| (id.as_str(), 1)).collect();
-    // At most N-1 relaxation passes are needed for a DAG of N nodes.
     for _ in 0..shown.len() {
         let mut changed = false;
         for (from, to) in edges {
@@ -241,8 +221,6 @@ fn node_id(raw: &str) -> String {
     if id.is_empty() {
         id.push('x');
     }
-    // Mermaid ids must not start with a digit for some directives; prefix
-    // uniformly so ids stay predictable.
     format!("t_{id}")
 }
 
@@ -365,7 +343,6 @@ mod tests {
             &["missing-dep"],
         )];
         let graph = swarm_plan_mermaid(&items).expect("graph");
-        // Quotes/brackets/newlines neutralized; unresolvable dep -> blocked.
         assert!(
             graph.contains("t_x_y[\"⏸ a ’quoted’ (bracketed( multiline"),
             "got: {graph}"
@@ -461,8 +438,6 @@ mod tests {
             "large plans switch to LR"
         );
 
-        // Large but structureless (no edges at all): LR would pack one long
-        // row, so flat lists stay TD.
         let flat: Vec<PlanItem> = (0..15)
             .map(|i| item(&format!("f{i}"), &format!("task {i}"), "queued", &[]))
             .collect();
@@ -489,7 +464,6 @@ mod tests {
             "deep chains stay TD"
         );
 
-        // 6 nodes but one gate collecting 5 deps: fan-in forces LR.
         let mut wide: Vec<PlanItem> = (0..5)
             .map(|i| item(&format!("w{i}"), &format!("task {i}"), "completed", &[]))
             .collect();
@@ -552,7 +526,6 @@ mod tests {
             !graph.contains("done task 20"),
             "oldest surplus done tasks are dropped: {graph}"
         );
-        // The summary node is tied into the graph rather than floating.
         assert!(graph.contains("-.-> more"), "got: {graph}");
     }
 }

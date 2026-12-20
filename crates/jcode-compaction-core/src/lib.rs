@@ -346,7 +346,6 @@ pub fn mean_embedding(embeddings: &[&Vec<f32>], dim: usize) -> Vec<f32> {
 pub fn safe_compaction_cutoff(messages: &[Message], initial_cutoff: usize) -> usize {
     let mut cutoff = initial_cutoff.min(messages.len());
 
-    // Track tool call/result ids in the kept portion.
     let mut available_tool_ids = HashSet::new();
     let mut missing_tool_ids = HashSet::new();
 
@@ -394,7 +393,6 @@ pub fn safe_compaction_cutoff(messages: &[Message], initial_cutoff: usize) -> us
         }
     }
 
-    // If we couldn't find every matching tool call, don't compact at all.
     0
 }
 
@@ -466,14 +464,9 @@ pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estim
                 // Writing to the estimator cannot fail.
                 let _ = std::fmt::Write::write_fmt(&mut estimator, format_args!("{input}"));
             }
-            // The call's framing cost is charged on the ToolUse side.
             ContentBlock::ToolResult { content, .. } => {
                 estimator.text(content);
             }
-            // Charge a flat token cost for images instead of the raw base64
-            // payload length. See IMAGE_TOKEN_COST: counting base64 length here
-            // overestimates context by ~100x and triggers spurious repeated
-            // compactions.
             ContentBlock::Image { media_type, data } => {
                 estimator.fixed_tokens(image_token_cost(media_type, data));
             }
@@ -500,9 +493,6 @@ pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estim
                     // provider receives a short text summary of the call.
                     estimator.fixed_tokens(WEB_SEARCH_CALL_TOKEN_COST);
                 } else {
-                    // Search results are billed as input tokens on replay; the
-                    // raw JSON (mostly encrypted page content) is a reasonable
-                    // size proxy.
                     estimator.native_json(item.to_string().len());
                 }
             }
@@ -544,9 +534,6 @@ pub fn estimate_compaction_tokens(
     token_budget: usize,
 ) -> usize {
     let summary_tokens = summary.map_or(0, |summary| summary_payload_tokens(family, summary));
-    // Add overhead for system prompt + tool definitions, which are not in the
-    // message list but do count toward the context limit. Scale the overhead to
-    // the budget so tests with tiny budgets aren't affected.
     let overhead = if token_budget >= DEFAULT_TOKEN_BUDGET / 2 {
         family.system_overhead_tokens()
     } else {
@@ -1061,8 +1048,6 @@ pub fn strip_large_images_in_contents<C: AsRef<[ContentBlock]> + AsMut<[ContentB
     contents: &mut [&mut C],
     target_total_chars: usize,
 ) -> usize {
-    // Collect (content_index, block_index, payload_len) for every inline image,
-    // in transcript order (oldest first).
     let mut images: Vec<(usize, usize, usize)> = Vec::new();
     let mut total: usize = 0;
     for (ci, content) in contents.iter().enumerate() {

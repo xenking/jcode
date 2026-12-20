@@ -24,7 +24,6 @@ mod tests {
         assert_eq!(clip("eagle running - keep going", 15), "eagle running -");
         assert_eq!(clip("short", 15), "short");
         assert_eq!(clip("abc", 0), "");
-        // Trailing space at the cut is dropped, not rendered.
         assert_eq!(clip("ab cd", 3), "ab");
     }
 

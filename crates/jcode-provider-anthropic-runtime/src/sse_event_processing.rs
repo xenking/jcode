@@ -10,11 +10,7 @@ pub(super) fn process_sse_event(
 
     match event.event_type.as_str() {
         "message_start" => {
-            // Extract usage from message_start (includes cache info)
             if let Ok(parsed) = serde_json::from_str::<MessageStartEvent>(&event.data) {
-                // The server echoes the model that actually served the request.
-                // Log it so we can confirm there was no silent server-side
-                // substitution (and surface it under JCODE_LOG_SERVED_MODEL).
                 if let Some(served) = parsed
                     .message
                     .model
@@ -62,9 +58,7 @@ pub(super) fn process_sse_event(
         "content_block_start" => {
             if let Ok(parsed) = serde_json::from_str::<ContentBlockStartEvent>(&event.data) {
                 match parsed.content_block {
-                    ApiContentBlockStart::Text { .. } => {
-                        // Text block starting - nothing to emit yet
-                    }
+                    ApiContentBlockStart::Text { .. } => {}
                     ApiContentBlockStart::Thinking { _thinking, .. } => {
                         state.current_thinking_block = true;
                         events.push(StreamEvent::ThinkingStart);
@@ -81,7 +75,6 @@ pub(super) fn process_sse_event(
                         } else {
                             name.clone()
                         };
-                        // Start accumulating tool use
                         state.current_tool_use = Some(ToolUseAccumulator {
                             input_json: String::new(),
                         });
@@ -91,9 +84,6 @@ pub(super) fn process_sse_event(
                         });
                     }
                     ApiContentBlockStart::Unknown => {
-                        // Server tool blocks are kept verbatim for replay; any
-                        // other newer block type is ignored. Parsing succeeded
-                        // either way, so the rest of the stream stays intact.
                         match native_web_search::server_block_start(&event.data) {
                             native_web_search::ServerBlockStart::Streaming(acc) => {
                                 state.current_server_block = Some(acc);
@@ -149,7 +139,6 @@ pub(super) fn process_sse_event(
                 });
                 return events;
             }
-            // If we were accumulating a tool_use, it's complete now
             if state.current_tool_use.take().is_some() {
                 events.push(StreamEvent::ToolUseEnd);
             } else if state.current_thinking_block {
@@ -169,9 +158,7 @@ pub(super) fn process_sse_event(
                 }
             }
         }
-        "message_stop" => {
-            // Final message stop - we may have already sent MessageEnd via message_delta
-        }
+        "message_stop" => {}
         "ping" => {
             // Keepalive. Surface it as a phase event instead of swallowing it:
             // during silent reasoning phases (adaptive thinking with hidden or
@@ -191,9 +178,7 @@ pub(super) fn process_sse_event(
                 retry_after_secs: None,
             });
         }
-        _ => {
-            // Unknown event type, ignore
-        }
+        _ => {}
     }
 
     events

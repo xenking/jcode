@@ -85,7 +85,6 @@ fn max_context_tokens_applies_at_construction_and_reloads_before_requests() {
     manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
     assert_eq!(manager.token_budget(), 128_000);
 
-    // An override replaces the global ceiling, but never exceeds the model.
     cfg.compaction.max_context_tokens = 10_000;
     cfg.save().unwrap();
     manager.set_context_cap_override(Some(200_000));

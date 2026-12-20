@@ -42,7 +42,6 @@ fn last_focus_is_an_event_not_a_scan_or_a_current_focus_flag() {
             [("a".into(), vec![10]), ("a".into(), vec![20])].into_iter(),
             |_| None,
         );
-        // Preserve geometry of the active copy but use the last actual focus.
         assert_eq!(
             serde_json::to_value(result).unwrap(),
             json!([

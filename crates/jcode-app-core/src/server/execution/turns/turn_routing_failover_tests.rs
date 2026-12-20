@@ -158,7 +158,6 @@ fn a_spent_login_moves_the_session_once_and_every_later_request_follows() {
             )));
             let (tx, mut rx) = mpsc::unbounded_channel();
 
-            // The client did not ask for server failover: routing alone retries.
             for turn in ["first", "second"] {
                 process_message_with_server_failover(
                     Arc::clone(&agent),

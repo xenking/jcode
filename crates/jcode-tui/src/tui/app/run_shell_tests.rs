@@ -70,8 +70,6 @@ fn partial_frame_retention_matches_presented_cells_across_buffer_swaps() {
         let backend = ratatui::backend::TestBackend::new(20, 8);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let storage = renderer.last_frame.as_ref().unwrap().content.as_ptr();
-        // Returning to the first glyph catches a stale previous-buffer baseline.
-        // More than two frames also exercises both alternating buffer slots.
         for glyph in ["⠋", "⠙", "⠹", "⠸", "⠋", "⠋", "⠙"] {
             let working = terminal.current_buffer_mut();
             working
@@ -186,7 +184,6 @@ fn benchmark_partial_frame_retention() {
         let mut initial = Buffer::empty(bounds);
         initial.set_string(0, 0, "界 unchanged header", Style::default());
         render_status_spinner_into_buffer_mut(&mut initial, spinner_area, "⠋");
-        // Exclude one-time animation/config initialization from the comparison.
         let mut warmup = initial.clone();
         crate::tui::ui::render_idle_animation_into(&mut warmup, animation_area, 0.0);
         for animation in [false, true] {
@@ -391,8 +388,6 @@ fn the_animation_only_path_refuses_to_run_while_the_command_palette_is_up() {
         "an open palette must force full frames so the overlay survives"
     );
 
-    // A keystroke that both changes the composer and opens the palette
-    // reports the keystroke: it is the more urgent of the two reasons.
     let typing_into_palette = IdleAnimationFastPathInputs {
         composer_changed: true,
         command_palette_visible: true,

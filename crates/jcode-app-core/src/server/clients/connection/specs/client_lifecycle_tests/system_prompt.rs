@@ -142,8 +142,6 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
     use serde_json::json;
 
     for prompt in ["SDK custom system prompt", ""] {
-        // A fresh connection creates a session and persists its explicit prompt
-        // before acknowledging Subscribe, even with no conversation messages.
         let (owner_task, owner_stream) = connect();
         let (owner_reader, mut owner_writer) = owner_stream.into_split();
         let mut owner_reader = BufReader::new(owner_reader);
@@ -267,7 +265,6 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
                 .system_prompt(),
             Some(prompt)
         );
-        // This attachment restores a persisted fork, rather than a live Agent.
         let original_runtime = sessions.snapshot().await[&parent_id].clone();
         send(
             &mut client_writer,

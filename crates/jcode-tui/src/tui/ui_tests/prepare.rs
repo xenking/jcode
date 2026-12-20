@@ -221,8 +221,6 @@ fn test_prepare_messages_uses_exact_spawn_member_outside_gallery_subtree() {
                 thought_signature: None,
             },
         )],
-        // Simulate a stale/missing ownership edge excluding the member from the
-        // persistent gallery while the authoritative spawn result still names it.
         swarm_members: Vec::new(),
         ..Default::default()
     };
@@ -1151,7 +1149,6 @@ fn test_render_tool_message_batch_subcall_lines_alignment_unset() {
         ask: None,
     };
 
-    // In non-centered mode, lines have no alignment set
     crate::tui::markdown::set_center_code_blocks(false);
     let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
     for line in &lines {
@@ -1161,7 +1158,6 @@ fn test_render_tool_message_batch_subcall_lines_alignment_unset() {
         );
     }
 
-    // In centered mode, lines are left-aligned with padding prepended
     crate::tui::markdown::set_center_code_blocks(true);
     let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
     for line in &lines {
@@ -1205,7 +1201,6 @@ fn with_compact_thinking_config(compact: bool, f: impl FnOnce()) {
     }
     let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
-    // Omit the setting in the default case to verify existing configurations.
     std::fs::write(
         home.path().join("config.toml"),
         if compact {

@@ -17,17 +17,14 @@ fn migrate_legacy_dictation_timeout_raises_ninety_once() {
     let migrated = std::fs::read_to_string(&config_path).expect("read config");
     let parsed: Config = toml::from_str(&migrated).expect("migrated config parses");
     assert_eq!(parsed.dictation.timeout_secs, 300);
-    // Only the dictation line changed.
     assert!(migrated.contains("stream_idle_timeout_secs = 90"));
     assert!(migrated.contains("mode = \"insert\""));
 
-    // A later explicit 90 is a choice and survives.
     std::fs::write(&config_path, "[dictation]\ntimeout_secs = 90\n").expect("write config");
     assert!(!Config::migrate_legacy_dictation_timeout_once());
     let content = std::fs::read_to_string(&config_path).expect("read config");
     assert!(content.contains("timeout_secs = 90"));
 
-    // Other values are never touched.
     let dir2 = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir2.path());
     let kept = "[dictation]\ntimeout_secs = 120\n";

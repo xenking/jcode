@@ -41,7 +41,6 @@ class WorkflowGraphTests(unittest.TestCase):
             *(self.ancestors(parent) for parent in self.needs[job]))
 
     def eligible(self, job, results, inputs=None):
-        # Model a tag-push release by default: inputs are empty.
         inputs = {"dry_run": False, "recovery": None, **(inputs or {})}
         expression = self.conditions[job].removeprefix("${{ ").removesuffix(" }}")
         # Without a status function, Actions implicitly requires success(),
@@ -56,7 +55,6 @@ class WorkflowGraphTests(unittest.TestCase):
         expression = re.sub(r"needs\.([\w-]+)\.result",
                             lambda match: repr(results[match.group(1)]), expression)
         expression = expression.replace("&&", "and").replace("||", "or")
-        # Reject unexpected syntax rather than executing arbitrary workflow text.
         residue = re.sub(r"'[^']*'|True|False|and|or|!=|==|[()\s]", "", expression)
         self.assertEqual(residue, "", expression)
         return eval(expression, {"__builtins__": {}})
@@ -91,7 +89,6 @@ class WorkflowGraphTests(unittest.TestCase):
                 elif job == "publish-windows":
                     expected &= results["build-windows"] == "success"
                 elif job == "release":
-                    # Never publish without exact-commit CI on unpatched source.
                     expected &= results["ci-gate"] == "success"
                 # Finalization must run after platform failures to diagnose the
                 # incomplete asset set, not silently skip or publish partial sets.
@@ -180,7 +177,6 @@ class RecoveryTests(unittest.TestCase):
     def test_none_with_external_provenance_stays_clean(self):
         self.git("checkout", "--quiet", "--detach", "v0.97.0")
         output = Path(self.temp.name) / "provenance.json"
-        # A normal tag-triggered release loads helpers from its exact tag commit.
         tag_sha = self.git("rev-parse", "HEAD")
         result = subprocess.run(["python3", str(SCRIPT), "v0.97.0", "none", tag_sha], cwd=self.repo,
                                 env=dict(os.environ, RELEASE_PROVENANCE_PATH=str(output)), capture_output=True, text=True)

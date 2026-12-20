@@ -250,7 +250,6 @@ pub(crate) fn clear_quota_unavailability_after_probe(
 
 fn is_quota_failure(reason: &str) -> bool {
     let lower = reason.to_ascii_lowercase();
-    // Unknown and mixed failure reasons remain unavailable conservatively.
     if [
         "auth",
         "401",

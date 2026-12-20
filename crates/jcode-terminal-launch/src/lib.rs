@@ -114,7 +114,6 @@ pub const RUNTIME_ENV_VARS: &[&str] = &[
 /// server (X11 `DISPLAY`, Wayland `WAYLAND_DISPLAY`) so window placement and
 /// routing all follow the connecting client.
 pub const CLIENT_TERMINAL_ENV_VARS: &[&str] = &[
-    // Terminal multiplexers
     "ZELLIJ",
     "ZELLIJ_SESSION_NAME",
     "ZELLIJ_PANE_ID",
@@ -134,7 +133,6 @@ pub const CLIENT_TERMINAL_ENV_VARS: &[&str] = &[
     "REX_BLOCK",
     "REX_SERVER",
     "REX_BIN_PATH",
-    // Terminal emulators
     "TERM",
     "TERM_PROGRAM",
     "TERM_PROGRAM_VERSION",
@@ -475,8 +473,6 @@ pub fn resume_terminal_candidates() -> Vec<String> {
 
 #[cfg(not(unix))]
 pub fn resume_terminal_candidates() -> Vec<String> {
-    // Read the configured terminal explicitly (rather than `.ok()`) to keep
-    // this file's swallowed-error budget at its recorded level.
     let mut configured_terminal = None;
     if let Ok(term) = jcode_env::var("JCODE_TERMINAL") {
         configured_terminal = Some(term);
@@ -791,7 +787,6 @@ mod tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    // The developer's own terminal (TERM_PROGRAM, REX_BLOCK, ...) must not leak into detection.
     fn clear_client_terminal_env() {
         for key in CLIENT_TERMINAL_ENV_VARS {
             jcode_env::remove_var(key);
@@ -858,7 +853,6 @@ mod tests {
         );
         assert_eq!(lookup("DISPLAY").as_deref(), Some(":1"));
         assert_eq!(lookup("JCODE_CLIENT_DISPLAY").as_deref(), Some(":1"));
-        // The first-class spawn metadata still flows through.
         assert_eq!(lookup("JCODE_SPAWN_KIND").as_deref(), Some("swarm-agent"));
     }
 
@@ -1459,7 +1453,6 @@ mod tests {
             script,
             "cd '/work/dir' && exec '/usr/local/bin/jcode' '--resume' 'abc-123'"
         );
-        // Must actually exec jcode, not the broken `open -a Terminal <file>` form.
         assert!(script.contains("exec '/usr/local/bin/jcode'"));
     }
 

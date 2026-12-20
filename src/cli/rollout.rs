@@ -272,7 +272,6 @@ pub fn run<H: Host, W: Write>(host: &mut H, opts: &RolloutOptions, out: &mut W) 
     let mut run = Run { host, out, opts };
     let layout = run.host.layout().clone();
 
-    // ---- 1. plan ----
     let arch = run.host.arch();
     if arch != "arm64" && arch != "aarch64" {
         run.say(
@@ -360,7 +359,6 @@ pub fn run<H: Host, W: Write>(host: &mut H, opts: &RolloutOptions, out: &mut W) 
         return Ok(outcome);
     }
 
-    // ---- 2. build-cli ----
     let binary = match run.host.built_cli(&pair) {
         Some(binary) => {
             run.say(
@@ -381,7 +379,6 @@ pub fn run<H: Host, W: Write>(host: &mut H, opts: &RolloutOptions, out: &mut W) 
         }
     };
 
-    // ---- 3. package-desktop ----
     let app = if !opts.desktop {
         run.say("package-desktop", "skip", "--no-desktop")?;
         None

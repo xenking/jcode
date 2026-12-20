@@ -109,11 +109,9 @@ fn test_service_tier_duplicate_acknowledgements_do_not_flood_transcript() {
         assert_eq!(app.display_messages().len(), before + 1);
         assert_eq!(app.remote_service_tier.as_deref(), Some("priority"));
         assert!(app.status_notice().is_some());
-        // Actual transitions still get notices, including returning to Fast.
         app.handle_server_event(event(11, None, None), &mut remote);
         app.handle_server_event(event(12, Some("priority"), None), &mut remote);
         assert_eq!(app.display_messages().len(), before + 3);
-        // Failures remain visible and do not change the configured tier.
         app.handle_server_event(event(13, None, Some("rejected")), &mut remote);
         assert_eq!(app.display_messages().len(), before + 4);
         assert_eq!(app.remote_service_tier.as_deref(), Some("priority"));

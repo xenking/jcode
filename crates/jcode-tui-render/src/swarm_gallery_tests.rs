@@ -56,7 +56,6 @@ fn display_order_matches_tile_order_for_mixed_members() {
         member("alpha", "thinking", Some("mystery_role"), &[]),
         member("beta", "failed", None, &[]),
     ];
-    // Full tie with "beta" on both role rank and sort_key.
     let mut dup = member("beta-label-2", "ready", None, &[]);
     dup.sort_key = "beta".to_string();
     members.push(dup);
@@ -97,8 +96,6 @@ fn display_order_puts_active_agents_before_finished_ones() {
     let labels: Vec<&str> = order.iter().map(|&i| members[i].label.as_str()).collect();
     assert_eq!(
         labels,
-        // active (crab, fox) < attention (dove, hen) < idle (elk)
-        // < finished (ant, bat, gnu), each bucket sorted by sort_key.
         ["crab", "fox", "dove", "hen", "elk", "ant", "bat", "gnu"]
     );
 }
@@ -168,7 +165,6 @@ fn panel_lists_all_agents_and_is_width_bounded() {
     let header = plain_line(&lines[0]);
     assert!(header.contains("🐝 3 agents"), "got: {header}");
     assert!(!header.contains("swarm"), "got: {header}");
-    // Every agent label appears as a list row.
     let joined: String = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
     for name in ["researcher", "implementer", "reviewer"] {
         assert!(joined.contains(name), "missing {name} in:\n{joined}");
@@ -181,7 +177,6 @@ fn panel_marks_selected_row() {
         member("a", "running", Some("coordinator"), &[]),
         member("b", "running", None, &[]),
     ];
-    // After sort, coordinator "a" is index 0; selecting 1 marks "b".
     let lines = render_swarm_panel(&members, 1, true, 60, 14);
     let selected_row = lines
         .iter()
@@ -199,9 +194,7 @@ fn panel_detail_shows_selected_agent_body() {
     ];
     let lines = render_swarm_panel(&members, 1, true, 60, 14);
     let joined: String = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
-    // The detail viewport (bordered box) shows the selected agent's tail.
     assert!(joined.contains("beta output here"), "got:\n{joined}");
-    // And a bordered box was drawn.
     assert!(
         joined.contains('╭') && joined.contains('╰'),
         "got:\n{joined}"
@@ -338,12 +331,10 @@ fn vertical_strip_prefers_active_todo_over_spawn_prompt() {
     assert!(row.contains("wire the renderer"), "active todo: {row:?}");
     assert!(!row.contains("spawn prompt"), "prompt hidden: {row:?}");
 
-    // Finished agents fall back to what they were spawned for.
     working.status = "completed".to_string();
     let lines = render_swarm_strip_vertical(&[working.clone()], 0, false, &[], None, 0, 80, 4, 12);
     assert!(plain_line(&lines[0]).contains("the original spawn prompt"));
 
-    // Agents without a todo list keep showing the spawn label.
     working.status = "running".to_string();
     working.todo_items.clear();
     let lines = render_swarm_strip_vertical(&[working], 0, false, &[], None, 0, 80, 4, 12);
@@ -380,9 +371,6 @@ fn vertical_strip_focused_expands_accordion_under_selected_row() {
     let lines = render_swarm_strip_vertical(&[fox, bee], 1, true, &hints(), None, 0, 80, 4, 14);
     let texts: Vec<String> = lines.iter().map(plain_line).collect();
     let all = texts.join("\n");
-    // Selected agent (bee, sorted second: fox is active and sorts first)
-    // shows marker + icon without repeating the animal name; its detail
-    // slides in directly beneath.
     let bee_row = texts
         .iter()
         .position(|l| l.contains("▸") && l.contains("🐝"))
@@ -395,7 +383,6 @@ fn vertical_strip_focused_expands_accordion_under_selected_row() {
         texts[bee_row + 1].contains("waiting for work"),
         "detail expands directly under the selected row: {texts:?}"
     );
-    // Unselected agent stays icon-only.
     assert!(
         !texts.iter().any(|l| l.contains("fox") && !l.contains("▸")),
         "unselected agents stay icon-only: {texts:?}"
@@ -580,8 +567,6 @@ fn vertical_strip_unfocused_keeps_live_card_details_in_chat() {
         !all.contains("reviewer"),
         "compact strip should not repeat the animal name: {all}"
     );
-    // The compact row names the active step in place of the spawn prompt,
-    // but stays a single row: the full todo card is chat/focus-only.
     assert!(
         all.contains("test token refresh flow"),
         "active step: {all}"
@@ -676,8 +661,6 @@ fn strip_one_line_when_unfocused_expands_when_focused() {
         1,
         "unfocused strip should be a single line"
     );
-    // Focused: chips line + expanded detail viewport + hint line, bounded
-    // by the max_height budget.
     let focused = render_swarm_strip(&members, 0, true, &hints(), None, 0, 80, 12);
     assert!(
         focused.len() > 3,
@@ -685,8 +668,6 @@ fn strip_one_line_when_unfocused_expands_when_focused() {
         focused.len()
     );
     assert!(focused.len() <= 12, "focused strip must respect max_height");
-    // With a tiny budget the focused strip degrades to the compact
-    // 3-line form (chips + one detail line + hints).
     let tiny = render_swarm_strip(&members, 0, true, &hints(), None, 0, 80, 3);
     assert_eq!(tiny.len(), 3, "tiny budget should degrade to 3 lines");
 }
@@ -720,12 +701,10 @@ fn strip_focused_detail_prioritizes_todo_names() {
     let lines = render_swarm_strip(&[m], 0, true, &hints(), None, 0, 80, 14);
     let text: Vec<String> = lines.iter().map(plain_line).collect();
     let all = text.join("\n");
-    // Todo names replace the less actionable transcript tail when present.
     assert!(!all.contains("editing ui.rs"), "got: {all}");
     assert!(!all.contains("running tests now"), "got: {all}");
     assert!(all.contains("carve the gallery band"), "got: {all}");
     assert!(all.contains("run the ui tests"), "got: {all}");
-    // Hint line still present.
     assert!(all.contains("pop out"), "got: {all}");
     for line in &lines {
         assert!(line.width() <= 80, "line too wide: {}", plain_line(line));
@@ -747,7 +726,6 @@ fn strip_shows_agents_and_tally_and_is_width_bounded() {
     assert!(chips.contains("researcher"), "got: {chips}");
     assert!(chips.contains("implementer"), "got: {chips}");
     assert!(chips.contains("2/3 active"), "tally missing: {chips}");
-    // Hint line carries the keybindings.
     let hint = plain_line(lines.last().unwrap());
     assert!(hint.contains("pop out"), "got: {hint}");
     assert!(hint.contains("select"), "got: {hint}");
@@ -1033,7 +1011,6 @@ fn compact_shows_agent_tally_node_counts_and_bar() {
     assert!(header.contains("nodes 5/12"), "got: {header}");
     assert!(header.contains("⚠1"), "got: {header}");
 
-    // Bar: green done, yellow running, dim remainder, exactly `width` cells.
     let bar = &lines[1];
     let bar_text = plain_line(bar);
     assert_eq!(disp_w(&bar_text), 32, "bar fills the width: {bar_text:?}");

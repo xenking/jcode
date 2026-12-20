@@ -8,7 +8,6 @@ pub fn estimate_image_height(width: u32, height: u32, max_width: u16) -> u16 {
         let img_width_cells = (width as f32 / font_size.0 as f32).ceil() as u16;
         let img_height_cells = (height as f32 / font_size.1 as f32).ceil() as u16;
 
-        // If image is wider than max_width, scale down proportionally
         if img_width_cells > max_width {
             let scale = max_width as f32 / img_width_cells as f32;
             (img_height_cells as f32 * scale).ceil() as u16
@@ -16,10 +15,9 @@ pub fn estimate_image_height(width: u32, height: u32, max_width: u16) -> u16 {
             img_height_cells
         }
     } else {
-        // Fallback: assume ~8x16 font
         let aspect = width as f32 / height as f32;
         let h = (max_width as f32 / aspect / 2.0).ceil() as u16;
-        h.min(30) // Cap at reasonable height
+        h.min(30)
     }
 }
 
@@ -122,7 +120,6 @@ pub fn inline_transcript_aspect_goal_with_font(
     if chat_width == 0 || chat_height == 0 {
         return None;
     }
-    // Mirror inline_fit_geometry: the border bar + padding take 2 cells.
     let avail_cells = chat_width.saturating_sub(2).max(1);
     let width_px = avail_cells as f32 * cell_w.max(1) as f32;
     let goal_rows = chat_height
@@ -213,8 +210,6 @@ fn inline_fit_geometry_impl(
     let cap_rows_u32 = (cap_rows as u32).max(INLINE_FIT_MIN_ROWS as u32);
     let cap_px = cap_rows_u32 * cell_h;
 
-    // Scale to fit *both* the width and the row cap, preserving aspect ratio,
-    // exactly like the draw-time fit does.
     let scale_num_w = if allow_upscale {
         avail_px
     } else {
@@ -224,7 +219,6 @@ fn inline_fit_geometry_impl(
     let (final_w_px, final_h_px) = if scaled_h_by_w <= cap_px {
         (scale_num_w, scaled_h_by_w)
     } else {
-        // Height-bound: shrink further so the height fits the cap.
         let w = width.saturating_mul(cap_px) / height.max(1);
         (w.min(avail_px).max(1), cap_px)
     };
@@ -304,13 +298,10 @@ const MERMAID_MARKER_SUFFIX: &str = "\x00";
 /// Create placeholder lines for an image widget
 /// These will be recognized and replaced during rendering
 pub(super) fn image_widget_placeholder(hash: u64, height: u16) -> Vec<Line<'static>> {
-    // Use invisible styling - black on black won't show even if render fails
-    // because we only clear on render failure now
     let invisible = Style::default().fg(Color::Black).bg(Color::Black);
 
     let mut lines = Vec::with_capacity(height as usize);
 
-    // First line contains the hash as a marker
     lines.push(Line::from(Span::styled(
         format!(
             "{}{:016x}{}",
@@ -319,7 +310,6 @@ pub(super) fn image_widget_placeholder(hash: u64, height: u16) -> Vec<Line<'stat
         invisible,
     )));
 
-    // Fill remaining height with empty lines (will be overwritten by image)
     for _ in 1..height {
         lines.push(Line::from(""));
     }
@@ -350,7 +340,6 @@ fn first_content_span<'a>(line: &'a Line<'_>) -> Option<&'a str> {
 pub fn parse_image_placeholder(line: &Line<'_>) -> Option<u64> {
     let content = first_content_span(line)?;
     if content.starts_with(MERMAID_MARKER_PREFIX) && content.ends_with(MERMAID_MARKER_SUFFIX) {
-        // Extract hex between prefix and suffix
         let start = MERMAID_MARKER_PREFIX.len();
         let end = content.len() - MERMAID_MARKER_SUFFIX.len();
         if end > start {
@@ -411,9 +400,7 @@ pub fn write_video_export_marker(hash: u64, area: Rect, buf: &mut Buffer) {
         return;
     }
     let invisible = Style::default().fg(Color::Black).bg(Color::Black);
-    // Use printable marker characters that won't break SVG XML
     let marker = format!("JMERMAID:{:016x}:END", hash);
-    // Write marker on the first row
     let y = area.y;
     for (i, ch) in marker.chars().enumerate() {
         let x = area.x + i as u16;
@@ -457,7 +444,6 @@ pub fn error_to_lines(error: &str) -> Vec<Line<'static>> {
     let dim = Style::default().fg(rgb(100, 100, 100));
     let err_style = Style::default().fg(rgb(200, 80, 80));
 
-    // Calculate box width based on content
     let header = "mermaid error";
     let content_width = error.len().max(header.len());
     let top_padding = content_width.saturating_sub(header.len());
@@ -509,8 +495,6 @@ pub fn terminal_theme() -> Theme {
         cluster_background: "#181825d9".to_string(),
         cluster_border: "#6c7086".to_string(),
         text_color: "#cdd6f4".to_string(),
-        // Sequence diagram colors: soft surfaces with pastel borders so actor
-        // boxes, notes, and activations remain distinct without becoming loud.
         sequence_actor_fill: "#313244".to_string(),
         sequence_actor_border: "#89b4fa".to_string(),
         sequence_actor_line: "#7f849c".to_string(),
@@ -520,24 +504,24 @@ pub fn terminal_theme() -> Theme {
         sequence_activation_border: "#cba6f7".to_string(),
         // Git/journey/mindmap accent cycle.
         git_colors: [
-            "#b4befe".to_string(), // lavender
-            "#89b4fa".to_string(), // blue
-            "#94e2d5".to_string(), // teal
-            "#a6e3a1".to_string(), // green
-            "#f9e2af".to_string(), // yellow
-            "#fab387".to_string(), // peach
-            "#eba0ac".to_string(), // maroon
-            "#f5c2e7".to_string(), // pink
+            "#b4befe".to_string(),
+            "#89b4fa".to_string(),
+            "#94e2d5".to_string(),
+            "#a6e3a1".to_string(),
+            "#f9e2af".to_string(),
+            "#fab387".to_string(),
+            "#eba0ac".to_string(),
+            "#f5c2e7".to_string(),
         ],
         git_inv_colors: [
-            "#cba6f7".to_string(), // mauve
-            "#74c7ec".to_string(), // sapphire
-            "#89dceb".to_string(), // sky
-            "#94e2d5".to_string(), // teal
-            "#fab387".to_string(), // peach
-            "#f38ba8".to_string(), // red
-            "#eba0ac".to_string(), // maroon
-            "#f2cdcd".to_string(), // flamingo
+            "#cba6f7".to_string(),
+            "#74c7ec".to_string(),
+            "#89dceb".to_string(),
+            "#94e2d5".to_string(),
+            "#fab387".to_string(),
+            "#f38ba8".to_string(),
+            "#eba0ac".to_string(),
+            "#f2cdcd".to_string(),
         ],
         git_branch_label_colors: [
             "#1e1e2e".to_string(),
@@ -555,18 +539,18 @@ pub fn terminal_theme() -> Theme {
         git_tag_label_background: "#b4befe".to_string(),
         git_tag_label_border: "#cba6f7".to_string(),
         pie_colors: [
-            "#cba6f7".to_string(), // mauve
-            "#b4befe".to_string(), // lavender
-            "#89b4fa".to_string(), // blue
-            "#74c7ec".to_string(), // sapphire
-            "#89dceb".to_string(), // sky
-            "#94e2d5".to_string(), // teal
-            "#a6e3a1".to_string(), // green
-            "#f9e2af".to_string(), // yellow
-            "#fab387".to_string(), // peach
-            "#eba0ac".to_string(), // maroon
-            "#f38ba8".to_string(), // red
-            "#f5c2e7".to_string(), // pink
+            "#cba6f7".to_string(),
+            "#b4befe".to_string(),
+            "#89b4fa".to_string(),
+            "#74c7ec".to_string(),
+            "#89dceb".to_string(),
+            "#94e2d5".to_string(),
+            "#a6e3a1".to_string(),
+            "#f9e2af".to_string(),
+            "#fab387".to_string(),
+            "#eba0ac".to_string(),
+            "#f38ba8".to_string(),
+            "#f5c2e7".to_string(),
         ],
         pie_title_text_size: 24.0,
         pie_title_text_color: "#cdd6f4".to_string(),

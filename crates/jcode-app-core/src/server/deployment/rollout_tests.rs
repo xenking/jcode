@@ -216,7 +216,6 @@ fn sweep_repairs_an_interrupted_cleanup_and_is_repeatable() {
     previous.id = "rollout_99_9".into();
     previous.phase = Phase::Failed;
     save_at(&receipt, &previous).unwrap();
-    // The latest rollout reached terminal state but died before pruning.
     journal.phase = Phase::Completed;
     journal.backup_ready = true;
     store.save(&journal).unwrap();

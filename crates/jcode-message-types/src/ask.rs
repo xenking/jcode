@@ -696,7 +696,6 @@ impl AskRecord {
                     });
                     answers.push(answer.to_owned());
                 }
-                // A continuation of a multi-line answer.
                 None => {
                     let last = answers.last_mut()?;
                     last.push('\n');
@@ -855,7 +854,6 @@ mod tests {
             serde_json::json!({"question_1":["A","B","neither"]}),
         );
         assert!(restored.model_text().ends_with("1. First? -> A (comment: because; really); B; Other: neither\n2. Second? -> Other: (image attached)\n"));
-        // Image bytes live in the message's image blocks, not in the record.
         assert_eq!(
             answers[1].other_images,
             [("image/png".into(), String::new())]

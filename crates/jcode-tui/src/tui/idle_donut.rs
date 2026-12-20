@@ -52,8 +52,6 @@ pub(super) fn idle_donut_active_with_policy(
         return false;
     }
 
-    // The onboarding welcome screen is static (no decorative animation), so it
-    // does not need to keep the animation loop running.
     if state.onboarding_welcome_active() {
         return false;
     }

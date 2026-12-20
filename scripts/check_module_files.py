@@ -30,9 +30,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# `mod foo;` only. A `mod foo { ... }` block is inline and needs no file, and
-# `#[path = "..."]` overrides resolution, so both are handled by the caller
-# below rather than by this pattern.
 MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
 PATH_ATTR = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
 
@@ -55,8 +52,6 @@ def resolves(source: Path, module: str, path_override: str | None) -> bool:
     if path_override is not None:
         return (parent / path_override).exists()
 
-    # `foo.rs` beside the declaring file, or `foo/mod.rs`. For a non-mod.rs
-    # parent, Rust also looks in a directory named after the parent module.
     candidates = [parent / f"{module}.rs", parent / module / "mod.rs"]
     if source.name not in ("mod.rs", "lib.rs", "main.rs"):
         stem = source.stem
@@ -98,8 +93,6 @@ def main() -> int:
 
             decl = MOD_DECL.match(line)
             if not decl:
-                # Any other non-blank, non-attribute line ends the attribute's
-                # scope, so a `#[path]` cannot leak onto an unrelated `mod`.
                 stripped = line.strip()
                 if stripped and not stripped.startswith(("#", "//", "/*", "*")):
                     pending_path = None

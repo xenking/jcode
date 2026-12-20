@@ -4,7 +4,6 @@ use super::*;
 
 impl App {
     pub(super) fn show_debug_dm_fixture(&mut self) -> String {
-        // No model prompt or agent delivery is sent.
         self.display_messages = vec![
             DisplayMessage::user("Compact agent messages"),
             DisplayMessage::background_task(

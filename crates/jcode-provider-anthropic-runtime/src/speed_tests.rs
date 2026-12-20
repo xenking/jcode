@@ -507,7 +507,6 @@ fn opus_55_fast_controls_send_speed_not_capacity_tier() {
         assert_eq!(api.service_tier().as_deref(), Some("priority"));
         complete(&api, None).await;
 
-        // Both TUIs step the same advertised ladder on Alt+Down and Alt+Up.
         let ladder = speed_tier_ladder_with_capabilities(
             Some(api.name()),
             Some(&api.model()),

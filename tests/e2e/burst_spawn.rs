@@ -42,9 +42,6 @@ async fn burst_attach_resumed_client(
     let mut history_message_count = 0usize;
     let mut provider_model = None;
 
-    // Hosted CI runners intermittently stall a single socket read past 1s when
-    // many burst clients contend for the runtime. Tolerate per-read timeouts and
-    // only bound the total attach wait, mirroring the deflake applied elsewhere.
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         let event = match timeout(Duration::from_secs(1), client.read_event()).await {
@@ -124,9 +121,6 @@ async fn burst_attach_resumed_client_with_options(
     let mut history_message_count = 0usize;
     let mut provider_model = None;
 
-    // Hosted CI runners intermittently stall a single socket read past 1s when
-    // many burst clients contend for the runtime. Tolerate per-read timeouts and
-    // only bound the total attach wait, mirroring the deflake applied elsewhere.
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         let event = match timeout(Duration::from_secs(1), client.read_event()).await {
@@ -271,10 +265,6 @@ async fn run_burst_resume_attach_stress(burst_size: usize) -> Result<()> {
     let wall_elapsed = wall_start.elapsed();
     let cpu_elapsed = current_process_cpu_time()?.saturating_sub(cpu_start);
 
-    // A client observes its own attach as done slightly before the server
-    // finishes marking the swarm member "ready" in `clients:map`. Poll until
-    // every mapped client reports ready (with a deadline) before asserting;
-    // a one-shot snapshot intermittently caught 19/20 ready on CI.
     let client_map = {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

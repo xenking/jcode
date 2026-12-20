@@ -128,9 +128,6 @@ pub(in crate::server) async fn create_headless_session(
         new_agent.mark_swarm_worker()?;
     }
     new_agent.set_memory_enabled(memory_enabled);
-    // Inline swarm mode renders a live gallery of worker viewports in the
-    // coordinator TUI; enable the per-agent output tap so this worker streams a
-    // throttled output tail onto the bus.
     if matches!(
         crate::config::config().agents.swarm_spawn_mode,
         crate::config::SwarmSpawnMode::Inline
@@ -143,9 +140,6 @@ pub(in crate::server) async fn create_headless_session(
 
     if let Some(parent_id) = report_back_to_session_id.as_deref() {
         crate::session_env::inherit_session_env(parent_id, &client_session_id);
-        // These are session-scoped routing preferences, not process config.
-        // The coordinator usually holds its agent lock while spawning, so read
-        // the persisted sidecar, including changes made during the turn.
         if let Ok(parent) = crate::session::Session::load_startup_stub(parent_id) {
             if spawn_grant
                 .as_ref()
@@ -237,10 +231,6 @@ async fn publish_headless_session(
     sessions
         .register_new(client_session_id.clone(), Arc::clone(&agent))
         .await?;
-    // A spawned worker runs turns with no attached client, so its `ask` is
-    // shown on its spawner's or the root's client. Registered here (and on
-    // reload revival) rather than per turn so a parked ask survives agent
-    // recreation.
     if report_back_to_session_id.is_some() {
         super::ask_chain::register(&client_session_id, Arc::clone(swarm_members));
     }
@@ -278,8 +268,6 @@ async fn publish_headless_session(
     };
 
     let swarm_id = if swarm_enabled {
-        // A spawned worker belongs to its parent's swarm. A standalone
-        // headless session is an independent root and gets its own swarm.
         let parent_swarm_id = if let Some(parent_id) = report_back_to_session_id.as_deref() {
             let members = swarm_members.read().await;
             members
@@ -297,11 +285,7 @@ async fn publish_headless_session(
         .unwrap_or_else(|| client_session_id[..8.min(client_session_id.len())].to_string());
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<ServerEvent>();
-    tokio::spawn(async move {
-        while event_rx.recv().await.is_some() {
-            // Drain events to keep channel alive
-        }
-    });
+    tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
 
     {
         let now = Instant::now();
@@ -408,7 +392,6 @@ mod tests {
             "gpt-5.6-pro",
             "openai-api:gpt-5.6-pro"
         ));
-        // Unknown/empty resolution should stay quiet rather than cry wolf.
         assert!(models_are_equivalent("", "claude-sonnet-4-6"));
     }
 

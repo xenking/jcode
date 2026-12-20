@@ -20,8 +20,6 @@ def function(source, name):
     if not match:
         raise ValueError(f'missing production function: {name}')
     start = match.start()
-    # Top-level closing braces are column zero in this source. Do not count
-    # braces inside comments, strings, closures or format expressions.
     end = re.search(r'^}', source[match.end():], re.M)
     if not end:
         raise ValueError(f'missing closing brace: {name}')

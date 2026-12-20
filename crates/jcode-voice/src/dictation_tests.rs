@@ -468,7 +468,6 @@ fn voice_delivery_uses_target_sessions_dedicated_daemon() {
     let temp = tempfile::tempdir().unwrap();
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let _socket = EnvVarGuard::set("JCODE_SOCKET", temp.path().join("wrong.sock"));
-    // The registry validates the executable, not a spoofable process name.
     let executable = temp.path().join("jcode-voice-fixture");
     std::fs::copy("/bin/sleep", &executable).unwrap();
     let child = ChildGuard(

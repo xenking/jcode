@@ -113,8 +113,6 @@ where
                             }
                             Next::Handled
                         }
-                        // Pushes were missed: say where every watched space
-                        // stands now rather than leave the client stale.
                         Err(RecvError::Lagged(_)) => {
                             for space in subscribed.clone() {
                                 send(writer, &snapshot(&hub, 0, space).await).await?;
@@ -141,8 +139,6 @@ where
                         message: format!("at most {MAX_SPACES} subscribed spaces per connection"),
                     }
                 } else {
-                    // Subscribe before reading so no change falls in the gap;
-                    // a duplicate is harmless because entries carry revisions.
                     subscribed.insert(space.clone());
                     snapshot(&hub, id, space).await
                 }
@@ -206,7 +202,6 @@ async fn next_from_line<W: AsyncWrite + Unpin>(
             };
             send(writer, &error).await?;
         }
-        // Either too large, or a frame cut short by end of stream.
         return Ok(Next::Closed);
     }
     let decoded = decode_request(line);
@@ -325,7 +320,6 @@ mod tests {
         // The writer already has its answer and is not pushed its own change.
         assert!(a.silent().await);
 
-        // B still believes the space is at revision 0.
         b.send(put(3, "desktop", 0, "draft/p1", draft("mine")))
             .await;
         let conflict = b.next().await;
@@ -334,7 +328,6 @@ mod tests {
         assert_eq!(conflict["entries"][0]["value"], draft("hello"));
         assert!(a.silent().await, "a refused put is not pushed");
 
-        // Based on the head, the same write goes through and A hears of it.
         b.send(put(4, "desktop", 1, "draft/p1", draft("mine")))
             .await;
         assert_eq!(b.next().await["type"], "desktop_state_applied");

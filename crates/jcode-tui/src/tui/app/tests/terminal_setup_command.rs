@@ -124,7 +124,6 @@ fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, 
 fn shift_enter_csi_u_sequence_decodes_to_enter_plus_shift() {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    // Exactly the bytes `terminal_setup` writes into terminal configurations.
     let sequence = crate::tui::terminal_setup::SHIFT_ENTER_CSI_U;
     let Some((code, bits)) = decode_key_event_via_pty(sequence.as_bytes()) else {
         // A sandbox without pty support should skip rather than fail loudly.
@@ -215,8 +214,6 @@ fn terminal_setup_command_is_dispatched_and_reports_something_actionable() {
 
 #[test]
 fn terminal_setup_is_offered_in_the_command_palette() {
-    // Discoverability matters: a user whose Shift+Enter submits needs to find
-    // this without reading the source.
     let (_, help) = crate::tui::command_registry::registered_command_entries()
         .find(|(name, _)| *name == "/terminal-setup")
         .expect("/terminal-setup should be a public command");
@@ -248,8 +245,6 @@ fn unrelated_commands_are_not_swallowed_by_the_terminal_setup_handler() {
 
 #[test]
 fn falling_back_to_a_backslash_newline_points_at_terminal_setup_once() {
-    // Using the fallback means Shift+Enter did not work for this user, which is
-    // fixable. Surface that once, then stay quiet.
     let mut app = create_test_app();
     app.set_input_for_test("first\\");
     app.cursor_pos = app.input.len();
@@ -265,7 +260,6 @@ fn falling_back_to_a_backslash_newline_points_at_terminal_setup_once() {
         "tip should name the command that fixes it, got: {notice}"
     );
 
-    // Second use must not renag.
     app.set_status_notice("something else".to_string());
     app.set_input_for_test("second\\");
     app.cursor_pos = app.input.len();

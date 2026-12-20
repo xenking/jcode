@@ -108,8 +108,6 @@ pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInf
         }
     }
 
-    // Line counts: tracked files from one numstat against HEAD (staged plus
-    // unstaged), untracked files by counting their lines.
     let numstat = collect(numstat_child)
         .map(|text| parse_numstat(&text))
         .unwrap_or_default();
@@ -144,8 +142,6 @@ pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInf
     }
     line_cache.finish_scan();
     drop(line_cache);
-    // Newest first, so the file being worked on stays visible under the cap.
-    // Deleted files have no mtime and sort last.
     all_files.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
     let dirty_total = all_files.len();
     all_files.truncate(10);
@@ -222,7 +218,6 @@ pub(in super::super) fn clipboard_image() -> Option<(String, String)> {
             return Some((mime.to_string(), b64));
         }
 
-        // Fallback: check text/html for <img> tags (Discord copies HTML with image URLs)
         if types.lines().any(|t| t.trim() == "text/html")
             && let Ok(html_output) = jcode_env::command("wl-paste")
                 .args(["--type", "text/html"])

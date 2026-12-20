@@ -35,14 +35,12 @@ target_name() {
 
 echo "target bundle: $TARGET_BUNDLE_ID"
 
-# 1. Park focus on the decoy so a later change to the terminal is unambiguous.
 osascript -e "tell application \"$DECOY_APP\" to activate" >/dev/null 2>&1
 sleep 1
 BEFORE="$(frontmost)"
 echo "frontmost before: $BEFORE"
 [[ "$BEFORE" == "$DECOY_APP" ]] || echo "warn: decoy not frontmost (got $BEFORE)"
 
-# 2. Post via the bundle. It stays resident so the click lands in-process.
 pkill -f "jcode-notifier --post" >/dev/null 2>&1
 open -a "$APP_DIR" --args --post \
   --title "jcode: validation" \
@@ -80,8 +78,6 @@ CLICK_RESULT="$(osascript "$CLICK_SCRIPT" 2>&1)"
 rm -f "$CLICK_SCRIPT"
 echo "click result: $CLICK_RESULT"
 
-# 4. Assert on observed state: did focus land on the terminal, and did Script
-#    Editor ever steal it?
 SAW_SCRIPT_EDITOR=0
 FINAL=""
 for _ in $(seq 1 10); do

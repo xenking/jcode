@@ -24,8 +24,6 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard};
 type AgentHandle = Arc<Mutex<Agent>>;
 type AgentMap = HashMap<String, AgentHandle>;
 
-// The Agent keeps this handle across route changes. Weak references let a busy
-// attachment find its runtime without keeping an idle session alive.
 static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
@@ -81,9 +79,6 @@ pub(super) use last_turn_failure::FailureCategory;
 pub(crate) struct SessionManager {
     agents: RwLock<AgentMap>,
     reservations: StdMutex<HashMap<String, Weak<Mutex<()>>>>,
-    // Removal hides a runtime, but must not grant a second writer while an old
-    // client or task still owns a handle. These weak tombstones do not retain
-    // idle agents and expire as soon as the last old handle is gone.
     owners: StdMutex<HashMap<String, Weak<Mutex<Agent>>>>,
     observers: StdMutex<HashMap<String, crate::agent::TurnObserver>>,
     unloaded: StdMutex<HashSet<String>>,

@@ -24,7 +24,6 @@ fn test_side_panel_dismiss_rendered_click_preserves_pages_and_reopens() {
             .collect();
         assert_eq!(label, " [close]", "label must survive long titles");
 
-        // Neither a different button nor the adjacent content row dismisses.
         for (kind, row) in [
             (MouseEventKind::Down(MouseButton::Right), target.y),
             (MouseEventKind::Down(MouseButton::Left), target.y + 1),

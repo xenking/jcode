@@ -31,7 +31,6 @@ struct Group {
     excluded_session_ids: Vec<String>,
     coordinator: String,
     members: Vec<Member>,
-    // Portable swarm persistence, not live process IDs or sockets.
     swarm: serde_json::Value,
 }
 
@@ -267,9 +266,6 @@ fn restore_preparing(journal: &Journal) -> Result<()> {
     if journal.phase != Phase::Preparing {
         bail!("cannot restore source leases after cloud activation may have begun");
     }
-    // An earlier prepare RPC may still be finishing after losing its reply.
-    // The daemon's admission reservation serializes abort behind it, and checks
-    // that every lease is either our exact fence or the unchanged prior lease.
     daemon_command("abort", &journal.group.swarm)?;
     for member in &journal.group.members {
         let marker = member_marker(&member.manifest.session_id)?;

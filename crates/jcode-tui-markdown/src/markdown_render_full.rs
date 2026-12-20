@@ -70,13 +70,8 @@ fn render_markdown_with_options(
     let latex_mode = configured_latex_mode;
     let mut latex_hint_shown = false;
 
-    // Style stack for nested formatting
     let mut bold = false;
     let mut italic = false;
-    // True while inside an emphasis run that opened with the reasoning sentinel.
-    // Smart-punctuation (e.g. apostrophes) splits a single reasoning line into
-    // multiple text events; only the first carries the sentinel, so we latch the
-    // dim/italic styling for the whole emphasis span.
     let mut reasoning_emphasis = false;
     let mut strike = false;
     let mut in_code_block = false;
@@ -95,17 +90,13 @@ fn render_markdown_with_options(
     let mut in_footnote_definition = false;
     let mut centered_blocks = CenteredStructuredBlockState::default();
 
-    // Table state
     let mut in_table = false;
     let mut table_row: Vec<String> = Vec::new();
     let mut table_rows: Vec<Vec<String>> = Vec::new();
-    // Per-column alignment from the delimiter row. Carried so a numeric column
-    // the author right-aligned is not silently re-read as left-aligned.
     let mut table_alignments: Vec<jcode_render_core::Alignment> = Vec::new();
     let mut current_cell = String::new();
     let mut _is_header_row = false;
 
-    // Enable table parsing
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_MATH);
@@ -117,7 +108,6 @@ fn render_markdown_with_options(
     options.insert(Options::ENABLE_SMART_PUNCTUATION);
     let parser = Parser::new_ext(text, options);
 
-    // Debug counters
     let mut dbg_headings = 0usize;
     let mut dbg_code_blocks = 0usize;
     let mut dbg_mermaid_blocks = 0usize;
@@ -143,7 +133,6 @@ fn render_markdown_with_options(
             }
             Event::End(TagEnd::Heading(_)) => {
                 if !current_spans.is_empty() {
-                    // Choose color based on heading level
                     let color = match heading_level {
                         Some(1) => heading_h1_color(),
                         Some(2) => heading_h2_color(),
@@ -156,8 +145,6 @@ fn render_markdown_with_options(
                         .drain(..)
                         .map(|s| {
                             let mut style = if prose_color.is_some() {
-                                // Text events already carry the prose override. Keep
-                                // semantic code/link/image styles inside headings.
                                 s.style.bold()
                             } else {
                                 Style::default().fg(color).bold()
@@ -470,7 +457,6 @@ fn render_markdown_with_options(
 
             Event::Start(Tag::CodeBlock(kind)) => {
                 dbg_code_blocks += 1;
-                // Flush current line before code block
                 flush_current_line_with_alignment(
                     &mut lines,
                     &mut current_spans,
@@ -487,11 +473,9 @@ fn render_markdown_with_options(
                     CodeBlockKind::Fenced(lang) if !lang.is_empty() => Some(lang.to_string()),
                     _ => None,
                 };
-                // Don't add header here - we'll add it at the end when we know the block width
                 code_block_content.clear();
             }
             Event::End(TagEnd::CodeBlock) => {
-                // Check if this is a mermaid diagram
                 let is_mermaid = should_render_mermaid_block(code_block_lang.as_deref());
 
                 if is_mermaid {
@@ -546,12 +530,10 @@ fn render_markdown_with_options(
                         }
                     }
                 } else {
-                    // Render code block with syntax highlighting (cached)
                     let highlighted =
                         highlight_code_cached(&code_block_content, code_block_lang.as_deref());
 
                     let lang_label = code_block_lang.as_deref().unwrap_or("");
-                    // Add header
                     lines.push(
                         Line::from(Span::styled(
                             format!("┌─ {} ", lang_label),
@@ -560,7 +542,6 @@ fn render_markdown_with_options(
                         .left_aligned(),
                     );
 
-                    // Add code lines
                     for hl_line in highlighted {
                         let mut spans =
                             vec![Span::styled("│ ", Style::default().fg(md_dim_color()))];
@@ -568,7 +549,6 @@ fn render_markdown_with_options(
                         lines.push(Line::from(spans).left_aligned());
                     }
 
-                    // Add footer
                     lines.push(
                         Line::from(Span::styled("└─", Style::default().fg(md_dim_color())))
                             .left_aligned(),
@@ -592,7 +572,6 @@ fn render_markdown_with_options(
                     image_alt.push_str(&code);
                     continue;
                 }
-                // Inline code - handle differently in tables vs regular text
                 if in_table {
                     current_cell.push_str(&code);
                 } else {
@@ -673,11 +652,6 @@ fn render_markdown_with_options(
                                 && !in_definition_list
                                 && !in_footnote_definition =>
                         {
-                            // pulldown-cmark preserves the indentation used to
-                            // nest display math inside a list item. That
-                            // whitespace is Markdown structure, not TeX source,
-                            // and can make native/image renderers reject an
-                            // otherwise valid expression.
                             latex_image_lines(math.trim(), true, max_width).unwrap_or_else(|| {
                                 toolchain_fallback = true;
                                 math_display_lines(&math)
@@ -718,8 +692,6 @@ fn render_markdown_with_options(
                 } else if in_table {
                     current_cell.push_str(&text);
                 } else {
-                    // "Thought for X.Xs" footers and streamed reasoning lines
-                    // (italic, sentinel-wrapped) render dim with no gutter.
                     let is_thinking_duration =
                         text.starts_with("Thought for ") && text.ends_with('s');
                     // The sentinel can appear at the start and/or end of the line
@@ -727,8 +699,6 @@ fn render_markdown_with_options(
                     // on its presence anywhere and strip every occurrence.
                     let has_sentinel = text.contains(crate::REASONING_SENTINEL);
                     if has_sentinel {
-                        // Latch for the rest of this emphasis span so smart-
-                        // punctuation splits keep the dim/italic styling.
                         reasoning_emphasis = true;
                     }
                     let is_reasoning = reasoning_emphasis;
@@ -958,7 +928,6 @@ fn render_markdown_with_options(
                 );
             }
 
-            // Table handling
             Event::Start(Tag::Table(ref aligns)) => {
                 table_alignments = aligns
                     .iter()
@@ -969,7 +938,6 @@ fn render_markdown_with_options(
                     })
                     .collect();
                 dbg_tables += 1;
-                // Flush any pending content
                 flush_current_line_with_alignment(
                     &mut lines,
                     &mut current_spans,
@@ -985,7 +953,6 @@ fn render_markdown_with_options(
                 table_rows.clear();
             }
             Event::End(TagEnd::Table) => {
-                // Render the collected table
                 if !table_rows.is_empty() {
                     let rendered = render_table_aligned(&table_rows, max_width, &table_alignments);
                     lines.extend(rendered);
@@ -1060,16 +1027,12 @@ fn render_markdown_with_options(
         }
     }
 
-    // Handle incomplete code block (streaming case)
-    // If we're still inside a code block, render what we have so far
     if in_code_block && !code_block_content.is_empty() {
         let is_mermaid = should_render_mermaid_block(code_block_lang.as_deref());
 
         if is_mermaid {
-            // For mermaid, show "rendering..." placeholder while streaming
             let dim = Style::default().fg(md_dim_color());
             lines.push(Line::from(Span::styled("┌─ mermaid (streaming...) ", dim)));
-            // Show first few lines of the diagram source
             for source_line in code_block_content.lines().take(5) {
                 lines.push(Line::from(vec![
                     Span::styled("│ ", dim),
@@ -1081,7 +1044,6 @@ fn render_markdown_with_options(
             }
             lines.push(Line::from(Span::styled("└─", dim)));
         } else {
-            // Regular code block - render what we have
             let lang_str = code_block_lang.as_deref().unwrap_or("");
             let header = format!(
                 "┌─ {} (streaming...)",
@@ -1096,14 +1058,12 @@ fn render_markdown_with_options(
                 Style::default().fg(md_dim_color()),
             )));
 
-            // Render code with syntax highlighting
             let highlighted = highlight_code(&code_block_content, code_block_lang.as_deref());
             for line in highlighted {
                 let mut prefixed = vec![Span::styled("│ ", Style::default().fg(md_dim_color()))];
                 prefixed.extend(line.spans);
                 lines.push(Line::from(prefixed));
             }
-            // Show cursor to indicate more content coming
             lines.push(Line::from(Span::styled(
                 "│ ▌",
                 Style::default().fg(md_dim_color()),
@@ -1115,7 +1075,6 @@ fn render_markdown_with_options(
         }
     }
 
-    // Flush remaining spans
     flush_current_line_with_alignment(
         &mut lines,
         &mut current_spans,
@@ -1244,7 +1203,6 @@ mod link_url_tests {
     #[cfg(feature = "mermaid-renderer")]
     #[test]
     fn local_markdown_image_renders_inline_placeholder_when_protocol_available() {
-        // Minimal valid 1x1 PNG
         const PNG_1X1: &[u8] = &[
             0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
             b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,

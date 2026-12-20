@@ -164,8 +164,6 @@ fn citation_suffix_replacements_preserve_messages_across_native_search_and_retry
             .is_empty()
     );
 
-    // Corrections retain the attempt ledger so a failed request retracts every
-    // completed message under its original correlation id, not just the last.
     let rollback = state.legacy_event_to_api(&json!({"type":"retry_rollback","attempt":2,"max":3}));
     assert_eq!(rollback.len(), 3);
     for (frame, id) in rollback
@@ -304,8 +302,6 @@ fn text_framing_tools_and_turn_fallback_close_once_without_phantom_messages() {
             ..
         }]
     ));
-    // A text content block after streamed tool arguments is still the same
-    // assistant message. Only execution forces a fallback boundary.
     state.legacy_event_to_api(&json!({"type":"text_delta","text":" logs"}));
     let exec = state.legacy_event_to_api(&json!({"type":"tool_exec","id":"t","name":"read"}));
     assert!(matches!(

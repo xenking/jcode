@@ -412,8 +412,6 @@ fn preferred_oauth_credentials() -> Result<Option<CodexCredentials>> {
             expired.get_or_insert(creds);
         }
     }
-    // Keep a rejected login visible for /login rather than treating it as
-    // absent and activating an unrelated metered key.
     Ok(expired.or(rejected))
 }
 
@@ -689,7 +687,6 @@ pub(crate) fn decode_jwt_payload(token: &str) -> Option<Value> {
 pub(crate) fn expires_at_from_access_token(access_token: &str) -> Option<i64> {
     let payload = decode_jwt_payload(access_token)?;
     let exp = payload.get("exp")?.as_i64()?;
-    // `exp` is in seconds since epoch; the rest of jcode tracks expiry in millis.
     exp.checked_mul(1000)
 }
 

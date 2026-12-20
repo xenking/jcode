@@ -1,4 +1,3 @@
-// Pure hosted routing policy. Also compiled directly by verification/kani/isolation.rs.
 pub fn valid_remote(id: &[u8]) -> bool {
     id != b"local" && valid_component(id)
 }

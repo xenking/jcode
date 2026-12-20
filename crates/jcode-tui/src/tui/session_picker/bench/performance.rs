@@ -3,8 +3,6 @@ use super::*;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 
-// Additional retained previews, excluding the currently displayed preview. A
-// large preview still renders normally but is not retained when navigating away.
 pub(super) const RETAINED_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const RETAINED_PREVIEW_ENTRIES: usize = 8;
 const FINGERPRINT_ENTRIES: usize = 16;
@@ -144,7 +142,6 @@ impl SessionPicker {
     }
 
     pub(super) fn install_preview(&mut self, cache: PreviewRenderCache) {
-        // Count owned allocations once on build, not on each zero-copy swap.
         let bytes = cache.estimated_bytes();
         self.install_sized_preview(cache, bytes);
     }

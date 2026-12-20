@@ -37,7 +37,6 @@ pub(super) fn finding(tokens: &[Token], words: &[Token], env: &VarEnv) -> Option
             }
             let text = word.text.as_str();
             let bare = text == format!("${name}") || text == format!("${{{name}}}") || text == "~";
-            // Unquoted empty words disappear. `find -delete` can default to `.`.
             (taint == Unchecked::Derived || !bare || (word.unquoted_dollar && find_delete())).then(
                 || RiskFinding {
                     level: RiskLevel::Confirm,

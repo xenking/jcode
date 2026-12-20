@@ -1,7 +1,5 @@
 $ErrorActionPreference = 'Stop'
 $progressPreference = 'SilentlyContinue'
-# Exercise the same script-text invocation as the documented one-liner,
-# but use the checked-out installer so changes are tested before release.
 $installer = [scriptblock]::Create((Get-Content scripts/install.ps1 -Raw))
 & $installer
 $expected = Join-Path $env:LOCALAPPDATA 'jcode\bin\jcode.exe'

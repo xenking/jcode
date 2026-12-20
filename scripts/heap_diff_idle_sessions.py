@@ -48,7 +48,6 @@ def main() -> int:
         "JCODE_HOME": str(home), "JCODE_RUNTIME_DIR": str(run), "JCODE_TEMP_SERVER": "1",
         "JCODE_SERVER_OWNER_PID": str(os.getpid()), "JCODE_NO_TELEMETRY": "1",
         "JCODE_DEBUG_CONTROL": "1", "JCODE_TEST_SESSION": "1",
-        # Sample every ~32KB (2^15) and accumulate nothing: live-heap dumps.
         "MALLOC_CONF": malloc_conf, "_RJEM_MALLOC_CONF": malloc_conf,
     })
     sock = str(run / "t.sock")

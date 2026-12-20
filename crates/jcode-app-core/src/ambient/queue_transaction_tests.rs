@@ -217,7 +217,6 @@ fn legacy_todo_review_entries_are_dropped_without_losing_other_schedules() {
     let mut reloaded = ScheduledQueue::load(path.clone());
     assert_eq!(reloaded.len(), 1);
     assert_eq!(reloaded.items()[0].context, "kept");
-    // The next write persists the cleaned queue.
     reloaded
         .try_push(AmbientManager::scheduled_item(request("later", false)))
         .unwrap();

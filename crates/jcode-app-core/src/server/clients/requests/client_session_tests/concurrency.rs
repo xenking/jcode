@@ -308,7 +308,6 @@ async fn comm_status_releases_member_guard_before_reading_connections() {
     ));
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
-    // Disconnect cleanup holds client_connections.write, then needs swarm_members.write.
     let cleanup_connections = client_connections.write().await;
     let status = tokio::spawn({
         let (swarm_members, client_connections) =

@@ -207,9 +207,6 @@ mod imp {
                 .spawn()
                 .unwrap();
             let mut plain = jcode_env::command("sleep").arg("5").spawn().unwrap();
-            // Some process launchers return before the final image's environ is
-            // visible through procfs. Wait for the observable marker, not a
-            // fixed startup delay, and retain diagnostics on a real failure.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while !super::has_mcp_marker(child.id() as i32) {
                 if std::time::Instant::now() >= deadline {
@@ -311,7 +308,6 @@ mod exec_tests {
             #[allow(clippy::zombie_processes)] // The next image must reap this child.
             let child = Command::new("/usr/bin/true").spawn().unwrap();
             let pid = child.id();
-            // Wait for exit without reaping the child before exec.
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
             // SAFETY: waitid writes a siginfo_t to this valid pointer, and
             // WNOWAIT leaves the child for the next image to reap.

@@ -22,7 +22,6 @@ fn resume_after_a_restart_keeps_the_account() {
     let rig = boot(Setup::mode("auto"), |_| {});
     let mut client = rig.daemon.session();
     let id = client.session_id();
-    // The session is served by `second`, which is not the global key.
     client.intent(
         8,
         json!({"action": "switch", "account": "opencode-go:second"}),
@@ -56,7 +55,6 @@ fn a_forced_move_at_a_small_context_is_plain_and_says_why() {
     let id = client.session_id();
     assert!(finished(&client.turn(2, "hello")));
     drop(client);
-    // The key it ran on is spent when the daemon is back (meters are read afresh).
     rig.fx.used("key-main", 99);
     rig.daemon.restart();
 
@@ -90,7 +88,6 @@ fn a_forced_move_at_a_small_context_is_plain_and_says_why() {
 
 #[test]
 fn a_warm_session_rides_to_the_wall_and_moves_once() {
-    // `second` ranks first, but the session is on `main` and its cache is warm.
     let rig = boot(Setup::mode("auto").second_first(), |_| {});
     let mut client = rig.daemon.session();
     let id = client.session_id();
@@ -112,7 +109,6 @@ fn a_warm_session_rides_to_the_wall_and_moves_once() {
     assert!(moves(&rig.daemon.decisions()).is_empty());
     drop(resumed);
 
-    // At the wall it leaves, once, and stays on the new account afterwards.
     rig.fx.used("key-main", 99);
     rig.daemon.restart();
     let mut resumed = rig.daemon.resume(&id);

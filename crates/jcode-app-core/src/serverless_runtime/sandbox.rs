@@ -15,8 +15,6 @@ use tokio::time::{Instant, sleep, timeout};
 
 mod ssh;
 
-// Release the transport one minute after the last completed call. The guest
-// independently allows another 180s for reconnection, and enforces a 4h cap.
 const IDLE: Duration = Duration::from_secs(60);
 const START_LIMIT: Duration = Duration::from_secs(150);
 const RETAIN_KEY: Duration = Duration::from_secs(360);
@@ -94,13 +92,10 @@ impl Pool {
         let account = Arc::new(Account {
             key: Arc::new(key),
             startup: Default::default(),
-            // Leave headroom under the guest's twelve-connection ceiling.
             slots: Arc::new(tokio::sync::Semaphore::new(8)),
             last_release: Mutex::new(Instant::now()),
         });
         accounts.insert(tenant.clone(), account.clone());
-        // Preserve a key through a cancelled start or a guest's disconnect
-        // grace. Never cache the bearer, vault grant, IP address or host pin.
         let pool = Arc::downgrade(self);
         let tenant = tenant.clone();
         tokio::spawn(async move {

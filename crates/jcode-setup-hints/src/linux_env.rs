@@ -377,7 +377,7 @@ pub(crate) fn gnome_keybindings(binds: &[ScriptBind]) -> Vec<GnomeKeybinding> {
         .filter_map(|bind| {
             let binding = gnome_binding(&bind.chord)?;
             Some(GnomeKeybinding {
-                path: String::new(), // filled below with a stable slot index
+                path: String::new(),
                 name: format!("jcode: {}", bind.label),
                 command: bind.script.clone(),
                 binding,
@@ -398,7 +398,6 @@ pub(crate) fn gnome_keybindings(binds: &[ScriptBind]) -> Vec<GnomeKeybinding> {
 /// surgery on the GVariant text format so it is unit-testable without dconf.
 pub(crate) fn merge_gnome_keybinding_list(current: &str, ours: &[String]) -> String {
     let mut entries: Vec<String> = Vec::new();
-    // Parse the single-quoted entries out of the list text.
     let mut rest = current;
     while let Some(start) = rest.find('\'') {
         let after = &rest[start + 1..];
@@ -554,7 +553,6 @@ pub(crate) fn upsert_kde_shortcut_sections(current: &str, shortcuts: &[KdeShortc
             out.push(line.to_string());
         }
     }
-    // Drop trailing blank lines so appended sections stay tidy.
     while out.last().is_some_and(|l| l.trim().is_empty()) {
         out.pop();
     }
@@ -641,7 +639,6 @@ pub(crate) fn terminal_exec_command(
         "alacritty" | "ghostty" | "konsole" | "xterm" => {
             vec![terminal.to_string(), "-e".to_string()]
         }
-        // kitty, foot, and most others accept the command as direct argv.
         _ => vec![terminal.to_string()],
     };
     argv.push(exe_path.to_string());
@@ -716,7 +713,6 @@ mod tests {
                 vec![("BSPWM_SOCKET", "/tmp/bspwm-socket")],
                 Some(LinuxCompositor::Bspwm),
             ),
-            // Ubuntu GNOME sets "ubuntu:GNOME".
             (
                 vec![("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")],
                 Some(LinuxCompositor::Gnome),
@@ -733,7 +729,6 @@ mod tests {
                 vec![("KDE_FULL_SESSION", "true")],
                 Some(LinuxCompositor::Kde),
             ),
-            // Mint Cinnamon reports X-Cinnamon.
             (
                 vec![("XDG_CURRENT_DESKTOP", "X-Cinnamon")],
                 Some(LinuxCompositor::Cinnamon),
@@ -746,7 +741,6 @@ mod tests {
                 vec![("XDG_CURRENT_DESKTOP", "XFCE")],
                 Some(LinuxCompositor::Xfce),
             ),
-            // Budgie reports "Budgie:GNOME" and uses GNOME's settings daemon.
             (
                 vec![("XDG_CURRENT_DESKTOP", "Budgie:GNOME")],
                 Some(LinuxCompositor::Gnome),
@@ -810,7 +804,6 @@ mod tests {
     #[test]
     fn gnome_list_merge_preserves_foreign_entries_and_replaces_ours() {
         let ours = vec![gnome_keybinding_path(0), gnome_keybinding_path(1)];
-        // Empty list spellings.
         assert_eq!(
             merge_gnome_keybinding_list("@as []", &ours),
             format!("['{}', '{}']", ours[0], ours[1])
@@ -819,7 +812,6 @@ mod tests {
             merge_gnome_keybinding_list("[]", &ours[..1]),
             format!("['{}']", ours[0])
         );
-        // Foreign entries stay; stale jcode slots are dropped before re-adding.
         let current = format!(
             "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', '{}', '{}']",
             gnome_keybinding_path(0),
@@ -830,7 +822,6 @@ mod tests {
         assert!(!merged.contains("jcode-launch-7"));
         assert_eq!(merged.matches("jcode-launch-0").count(), 1);
         assert_eq!(merged.matches("jcode-launch-1").count(), 1);
-        // Idempotent.
         assert_eq!(merge_gnome_keybinding_list(&merged, &ours), merged);
     }
 
@@ -851,7 +842,6 @@ mod tests {
 
     #[test]
     fn gnome_list_merge_also_handles_cinnamon_slot_names() {
-        // Cinnamon's custom-list holds bare slot names, not dconf paths.
         let ours = vec![dconf_slot_name(0), dconf_slot_name(1)];
         let current = "['custom0', 'jcode-launch-0', 'jcode-launch-5']";
         let merged = merge_gnome_keybinding_list(current, &ours);
@@ -896,7 +886,6 @@ mod tests {
         assert!(updated.contains("_launch=Meta+;"));
         assert!(!updated.contains("Meta+X"));
         assert!(!updated.contains("jcode-launch-9"));
-        // Idempotent.
         assert_eq!(upsert_kde_shortcut_sections(&updated, &scs), updated);
     }
 
@@ -992,7 +981,6 @@ mod tests {
         assert!(first.text.contains(HASH_BLOCK_BEGIN));
         assert!(first.text.contains("bind = SUPER, Q, killactive"));
 
-        // Re-splicing the same block is a no-op.
         let again = splice_flat_managed_block(&first.text, &block_v1);
         assert!(!again.changed);
         assert_eq!(again.text, first.text);
@@ -1035,7 +1023,6 @@ mod tests {
             terminal_exec_command("foot", "/bin/jcode", "cmd+;", false),
             "'foot' '/bin/jcode' '--spawn-hotkey' 'cmd+;'"
         );
-        // Full paths keep the path but dispatch on the basename.
         assert_eq!(
             terminal_exec_command("/usr/bin/ghostty", "/bin/jcode", "cmd+;", false),
             "'/usr/bin/ghostty' '-e' '/bin/jcode' '--spawn-hotkey' 'cmd+;'"

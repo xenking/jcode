@@ -21,8 +21,6 @@ pub fn wrap_line(
         }
     });
 
-    // A gutter-only source line is intentional spacing inside a quote/code
-    // block, not an empty continuation produced by wrapping.
     if let Some((_, prefix_width)) = &repeated_prefix
         && line.width() <= *prefix_width
     {
@@ -93,7 +91,6 @@ pub fn wrap_line(
         }
 
         if token.word_width > width {
-            // Word is too wide to ever fit on one line: split by characters.
             let mut part = String::new();
             let mut part_width = 0usize;
             let mut part_style: Option<Style> = None;
@@ -277,7 +274,6 @@ fn tokenize_wrap_words(spans: &[Span<'static>]) -> Vec<WrapToken> {
                 space_width += ch_width;
             } else {
                 if in_spaces {
-                    // A new word begins after whitespace: close the previous token.
                     tokens.push(WrapToken {
                         word: std::mem::take(&mut word),
                         spaces: std::mem::take(&mut spaces),

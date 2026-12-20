@@ -164,8 +164,6 @@ fn linux_process_identity(pid: u32) -> std::io::Result<(String, char)> {
         .first()
         .and_then(|field| field.chars().next())
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing state"))?;
-    // `/proc/<pid>/stat` field 22 is the process start time in clock ticks.
-    // `fields[0]` here is overall field 3 (`state`), hence index 19.
     let start = fields
         .get(19)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing start"))?;

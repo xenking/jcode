@@ -37,11 +37,9 @@ fn test_link_target_from_screen_returns_none_without_url() {
 fn test_prompt_entry_animation_detects_newly_visible_prompt_line() {
     reset_prompt_viewport_state_for_test();
 
-    // First frame initializes viewport history and should not animate.
     update_prompt_entry_animation(&[5, 20], 0, 10, 1000);
     assert!(active_prompt_entry_animation(1000).is_none());
 
-    // Scrolling down brings line 20 into view and should trigger animation.
     update_prompt_entry_animation(&[5, 20], 15, 25, 1100);
     let anim = active_prompt_entry_animation(1100).expect("expected active prompt animation");
     assert_eq!(anim.line_idx, 20);

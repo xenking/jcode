@@ -13,7 +13,6 @@ const FAILED_PROBE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 fn open_probe(name: &str, config: &McpServerConfig) -> Result<File> {
     let dir = crate::storage::jcode_dir()?.join("mcp-discovery");
     crate::storage::ensure_dir(&dir)?;
-    // Never use server names, arguments or environment values as paths.
     let mut key = Sha256::new();
     key.update(name.as_bytes());
     key.update([0]);
@@ -53,7 +52,6 @@ impl McpManager {
         if !config.shared || !config.is_stdio() {
             return self.connect_and_cache(name, config).await;
         }
-        // An unwritable home disables this optimization, not the user's tools.
         let Ok(file) = open_probe(name, config) else {
             return self.connect_and_cache(name, config).await;
         };

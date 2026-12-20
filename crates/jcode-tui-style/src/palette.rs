@@ -311,9 +311,6 @@ impl Palette {
 /// Parse `#rrggbb`, `#rgb`, or a bare `rrggbb` hex string.
 pub fn parse_hex(text: &str) -> Option<(u8, u8, u8)> {
     let hex = text.trim().trim_start_matches('#');
-    // `from_str_radix` failing here just means "not a hex color", which callers
-    // surface to the user as an invalid-color message, so the error value itself
-    // carries nothing extra.
     let byte = |slice: &str| u8::from_str_radix(slice, 16).ok();
     match hex.len() {
         3 => {
@@ -444,10 +441,7 @@ pub fn remap_named_with(palette: &Palette, color: Color) -> Color {
         Color::Cyan | Color::LightCyan => Role::HeaderIcon,
         Color::White => Role::AiText,
         Color::Gray | Color::DarkGray => Role::Dim,
-        // Used as a panel/inverse background rather than as text.
         Color::Black => Role::UserBg,
-        // `Reset` is the terminal's own default and must stay untouched, which
-        // is what lets the user's real background show through.
         _ => return color,
     };
     if !palette.is_overridden(role) {
@@ -496,7 +490,6 @@ mod tests {
         for role in ALL_ROLES.iter().copied() {
             assert!(keys.insert(role.key()), "duplicate key {}", role.key());
             assert_eq!(Role::from_key(role.key()), Some(role));
-            // Accept the friendlier dashed/uppercase spellings too.
             assert_eq!(Role::from_key(&role.key().replace('_', "-")), Some(role));
         }
     }
@@ -548,8 +541,6 @@ mod tests {
             configured_native_color(&palette, Color::Rgb(200, 150, 70)),
             None
         );
-        // An unconfigured palette attributes nothing, so the default frame is
-        // untouched.
         assert_eq!(
             configured_native_color(&Palette::default(), Color::Rgb(r, g, b)),
             None
@@ -576,7 +567,6 @@ mod tests {
             overridden += 1;
         }
         assert_eq!(overridden, ALL_ROLES.len());
-        // Unconfigured palettes still attribute nothing.
         let (r, g, b) = Role::Warning.default_rgb();
         assert_eq!(
             configured_native_color(
@@ -607,8 +597,6 @@ mod buffer_tests {
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
 
-    // The active palette and theme mode are process-global; the crate-level
-    // lock serializes every test that touches them.
     use crate::STYLE_TEST_LOCK as TEST_LOCK;
 
     /// Install `palette` for the duration of `body`, always restoring the
@@ -622,7 +610,6 @@ mod buffer_tests {
         }
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _restore = Restore;
-        // The assertions compare exact truecolor output; never depend on the runner's COLORTERM.
         crate::color::pin_truecolor_for_tests();
         set_palette(palette);
         body();
@@ -677,9 +664,9 @@ mod buffer_tests {
         with_palette(palette, || {
             crate::theme_mode::set_theme_mode(ThemeMode::Dark);
             let mut buf = buffer_with(&[
-                role_color(Role::Error), // the role's own output
-                Color::Red,              // the named stand-in for error
-                Color::Rgb(40, 200, 90), // unrelated green, no role
+                role_color(Role::Error),
+                Color::Red,
+                Color::Rgb(40, 200, 90),
                 Color::Reset,
             ]);
             adapt_buffer_for_display(&mut buf);
@@ -744,8 +731,6 @@ mod light_theme_interaction {
             }
         }
         let _restore = Restore;
-        // The buffer pass reads the global theme mode, so set it to the mode
-        // being exercised.
         crate::theme_mode::set_theme_mode(ThemeMode::Light);
 
         // A dark red: exactly what a user would pick for errors on white.
@@ -755,8 +740,7 @@ mod light_theme_interaction {
         set_palette(palette);
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
-        buf.content[0].fg = Color::Rgb(255, 100, 100); // the error default
-        // The actual display pipeline attributes overrides before contrast repair.
+        buf.content[0].fg = Color::Rgb(255, 100, 100);
         adapt_buffer_for_display(&mut buf);
 
         let rendered = match buf.content[0].fg {
@@ -769,8 +753,6 @@ mod light_theme_interaction {
             "the user's configured color must reach the terminal unmodified"
         );
 
-        // These three native grays all need contrast repair. Matching after
-        // clamping loses their identities and sends all three to Tool's color.
         let roles = [
             (Role::Tool, (171, 60, 58)),
             (Role::Dim, (20, 80, 100)),
@@ -830,8 +812,6 @@ mod named_colors {
             Color::LightCyan,
         ];
 
-        // Override every role so the only reason a color stays put is that it
-        // has no mapping at all.
         let mut palette = Palette::default();
         for role in ALL_ROLES.iter().copied() {
             let (r, g, b) = role.default_rgb();

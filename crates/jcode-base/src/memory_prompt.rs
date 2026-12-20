@@ -177,10 +177,8 @@ pub fn focus_query_text(raw: &str) -> String {
     for line in raw.lines() {
         let trimmed = line.trim();
 
-        // Skip system-reminder blocks (session bootstrap / memory injections).
         if trimmed.starts_with("<system-reminder>") {
             in_reminder = true;
-            // A single-line reminder both opens and closes.
             if trimmed.ends_with("</system-reminder>") {
                 in_reminder = false;
             }
@@ -193,7 +191,6 @@ pub fn focus_query_text(raw: &str) -> String {
             continue;
         }
 
-        // Role markers emitted by format_message_context_with ("User:" / "Assistant:").
         if trimmed == "User:" {
             current_role_is_user = true;
             continue;
@@ -203,7 +200,6 @@ pub fn focus_query_text(raw: &str) -> String {
             continue;
         }
 
-        // Drop tool noise; keep human/assistant prose.
         if trimmed.is_empty()
             || trimmed.starts_with("[Tool:")
             || trimmed.starts_with("[Tool error:")
@@ -221,7 +217,6 @@ pub fn focus_query_text(raw: &str) -> String {
     }
 
     let mut out = String::new();
-    // Lead with the most recent user intent so the query is anchored on it.
     if let Some(user) = last_user {
         out.push_str(&user);
         out.push('\n');

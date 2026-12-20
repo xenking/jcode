@@ -9,8 +9,6 @@ use crate::mobile_runner::{LiveSession, LocalSessionHost};
 mod actions;
 
 struct Fixture<P = StreamingMockProvider> {
-    // Turns persist the session under `JCODE_HOME`. Tests that swap it hold this
-    // lock and delete their home on exit, which fails a turn mid-write (ENOENT).
     _env: std::sync::MutexGuard<'static, ()>,
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,
@@ -147,7 +145,7 @@ async fn busy_context_uses_this_sessions_provider_and_worktree_without_waiting()
         let member = members.get_mut(&f.session_id).unwrap();
         member.status = "running".into();
         member.working_dir = Some(cwd);
-        member.runtime.provider = Some("serverless".into()); // stale
+        member.runtime.provider = Some("serverless".into());
     }
     let busy = f.agent.lock().await;
     let _control = SessionControlHandle::new(

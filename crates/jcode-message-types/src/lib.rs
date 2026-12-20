@@ -507,7 +507,6 @@ pub fn stable_message_hash(message: &Message) -> u64 {
 pub fn cache_relevant_message_value(message: &Message) -> serde_json::Value {
     let mut value = serde_json::to_value(message).unwrap_or(serde_json::Value::Null);
     if let serde_json::Value::Object(map) = &mut value {
-        // Struct-level metadata that is never part of the prompt token stream.
         map.remove("timestamp");
         map.remove("tool_duration_ms");
         if let Some(serde_json::Value::Array(blocks)) = map.get_mut("content") {
@@ -520,9 +519,6 @@ pub fn cache_relevant_message_value(message: &Message) -> serde_json::Value {
                 if let serde_json::Value::Object(block) = block
                     && block.get("type").and_then(|kind| kind.as_str()) == Some("text")
                 {
-                    // The ephemeral cache breakpoint marker hops to the newest
-                    // message each turn; it marks where caching ends, not the
-                    // cached content itself.
                     block.remove("cache_control");
                 }
             }

@@ -41,7 +41,6 @@ pub(super) fn is_retryable_error(error_str: &str) -> bool {
         return false;
     }
     jcode_provider_core::transport::is_transient_provider_error(error_str)
-        // Rate limiting (429)
         || error_str.contains("429 too many requests")
         || error_str.contains("rate limit")
         || error_str.contains("rate_limit")
@@ -178,10 +177,6 @@ fn recommended_model_from_catalog(
     error_str: &str,
     candidates: impl FnOnce() -> Vec<String>,
 ) -> Option<String> {
-    // Look for the phrase after "please use" / "use " and try to match it against
-    // the known catalog by collapsing it to a comparable token form. The server
-    // phrases the recommendation in prose ("Opus 4.8"), so compare on the digits
-    // and family word rather than exact ids.
     let hint = error_str
         .split("please use")
         .nth(1)
@@ -201,7 +196,6 @@ fn recommended_model_from_catalog(
     if hint.is_empty() {
         return None;
     }
-    // Reduce the hint to alphanumeric tokens (e.g. "opus", "4", "8").
     let hint_tokens: Vec<String> = hint
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| !t.is_empty())
@@ -210,7 +204,6 @@ fn recommended_model_from_catalog(
     if hint_tokens.is_empty() {
         return None;
     }
-    // Score each known catalog model by how many hint tokens it contains.
     candidates()
         .into_iter()
         .filter(|candidate| !anthropic_model_is_retired(candidate))
@@ -303,8 +296,6 @@ pub(super) fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Opt
         })
     };
 
-    // 1. Server recommendation wins when it points at an untried, non-retired
-    //    model.
     if let Some(recommended) = anthropic_recommended_model_from_error(error_str)
         && !already_tried(&recommended)
         && !anthropic_model_is_retired(&recommended)
@@ -313,7 +304,6 @@ pub(super) fn anthropic_fallback_model(tried: &[String], error_str: &str) -> Opt
         return Some(recommended);
     }
 
-    // 2. Best available by curated quality order, skipping retired and tried.
     jcode_base::provider::known_anthropic_model_ids()
         .into_iter()
         .filter(|candidate| {
@@ -378,7 +368,6 @@ mod transport_retry_tests {
 
     #[test]
     fn backoff_covers_a_network_blip() {
-        // Lower jitter bound (0.8x) of 1s, 2s, 4s, 8s, 16s.
         let minimum_wait_ms: u64 = (1..TRANSPORT_MAX_RETRIES)
             .map(|attempt| RETRY_BASE_DELAY_MS * (1 << (attempt - 1)) * 8 / 10)
             .sum();

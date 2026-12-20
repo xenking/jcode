@@ -37,8 +37,6 @@ fn test_open_work_rearms_auto_poke_after_completion_gate_breaker() {
         )
         .expect("save todos");
 
-        // The exact state the circuit breaker leaves behind: flag cleared,
-        // configured default still on, nothing else touched.
         app.auto_poke_default_on = true;
         app.auto_poke_incomplete_todos = false;
         app.last_auto_poke_fingerprint = None;

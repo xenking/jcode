@@ -135,17 +135,12 @@ impl Agent {
         let Some(last) = last_turn_message_for_recovery(self.session.iter_messages()) else {
             return ResumePlan::Nothing;
         };
-        // An unanswered ask owns the continuation even when other tools from
-        // the same reply are also pending: answering it must reach the model,
-        // and the turn's missing-output repair covers the rest afterwards.
         if self.has_interrupted_ask() {
             return ResumePlan::AwaitingAsk;
         }
         let pending: Vec<_> = pending_tool_uses(&self.session)
             .into_iter()
             .filter(|pending| {
-                // An unanswered ask must be presented again, never answered by
-                // a synthetic interruption result.
                 !jcode_session_types::is_ask_tool(&pending.name)
                     && !crate::tool::inflight::is_tool_in_flight(self.session.id(), &pending.id)
             })

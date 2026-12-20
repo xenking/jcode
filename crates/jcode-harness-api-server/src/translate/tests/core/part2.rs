@@ -80,7 +80,6 @@ fn a_failed_turn_clears_the_pending_message() {
         "the failure was not forwarded"
     );
 
-    // The same id arriving as `done` afterwards is no longer this turn.
     let frames = state.legacy_event_to_api(&json!({"type": "done", "id": legacy_id}));
     assert!(
         !frames
@@ -645,7 +644,6 @@ fn a_queued_model_change_can_be_cancelled_or_fail() {
             .any(|frame| frame.reply_to == Some(5) && matches!(frame.event, ApiEvent::Ok))
     );
 
-    // A queued switch that the daemon then rejects is an event, not silence.
     let out = state.api_request_to_legacy(&json!({
         "id": 6, "req": "set_model", "model": "nope",
     }));
@@ -836,13 +834,11 @@ fn reasoning_effort_changes_are_broadcast_as_model_info() {
         other => panic!("expected model_info, got {other:?}"),
     }
 
-    // The same effort again is not news: no broadcast.
     let frames = state.legacy_event_to_api(&json!({
         "type": "reasoning_effort_changed", "id": 999, "effort": "high",
     }));
     assert!(frames.is_empty(), "unchanged effort must not re-broadcast");
 
-    // This client's own change: Ok reply first, then the broadcast.
     let out = state.api_request_to_legacy(&json!({
         "id": 7, "req": "set_reasoning_effort", "effort": "low",
     }));
@@ -1258,7 +1254,6 @@ fn unattached_list_sessions_handles_no_session_candidates() {
     let sessions_dir = home.path.join("sessions");
     let mut state = BridgeState::default();
 
-    // Missing directory, empty directory, and entries that are all filtered out.
     for layout in 0..3 {
         if layout == 1 {
             std::fs::create_dir(&sessions_dir).unwrap();
@@ -1388,8 +1383,6 @@ fn list_sessions_recovers_worker_ownership_without_a_swarm_snapshot() {
         r#"{"id":"orphan","parent_id":null,"messages":[{"parent_id":"root"}],"is_debug":true}"#,
     )
     .unwrap();
-    // Use the real Session serializer: parent_id precedes messages while
-    // is_debug follows potentially large session content.
     let session = jcode_base::session::Session::create(Some("root".into()), None);
     let mut value = serde_json::to_value(session).unwrap();
     value["is_debug"] = json!(true);
@@ -1594,7 +1587,6 @@ fn limited_session_list_reads_compact_index_without_transcript_records() {
     assert_eq!(newest.save_label.as_deref(), Some("investor catch up"));
     assert_eq!(newest.updated_at_ms, Some(99));
     assert_eq!(newest.last_active_at_ms, Some(99));
-    // A save label is the name the user chose, so it outranks derived titles.
     assert_eq!(newest.title.as_deref(), Some("investor catch up"));
     assert!(
         sessions

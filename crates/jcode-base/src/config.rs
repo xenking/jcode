@@ -396,8 +396,6 @@ pub fn config() -> &'static Config {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let now = Instant::now();
-        // Take the invalidation request before loading, so one that lands
-        // while the file is read triggers another reload instead of being lost.
         let forced = FORCE_RELOAD.swap(false, std::sync::atomic::Ordering::AcqRel);
         if !forced && now.duration_since(cache.last_checked) < CONFIG_CACHE_CHECK_INTERVAL {
             return cache.config;

@@ -21,7 +21,6 @@ pub fn stored_token_usage(
     let partial = counters.input_tokens.is_none()
         || counters.output_tokens.is_none()
         || pricing == Some(UsagePricingStatus::Partial);
-    // A mirror's elapsed time covers the remote loop, not this response.
     let request_elapsed_ms = if response_only {
         None
     } else {

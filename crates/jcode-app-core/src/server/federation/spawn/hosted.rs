@@ -486,7 +486,6 @@ impl Hosted {
                 })?;
             return Ok(SpawnOutcome::Stopped(report));
         }
-        // Committed or Stopping: tombstone first so no turn or lease survives.
         let mut stopping = seat.clone();
         stopping.state = HostState::Stopping;
         stopping.stop_op = Some(op);

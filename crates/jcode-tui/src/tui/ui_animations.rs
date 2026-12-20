@@ -138,10 +138,6 @@ pub(crate) fn last_idle_animation_area() -> Option<Rect> {
 /// per-cell foreground adaptation is the complete equivalent here.
 pub(crate) fn render_idle_animation_into(buf: &mut Buffer, area: Rect, elapsed: f32) {
     let area = area.intersection(*buf.area());
-    // A full frame clears the whole surface before drawing, so the animation
-    // blits over reset cells and leaves its blank cells styleless. Here the rows
-    // still hold the previous tick's glyphs and colors, so reset them first to
-    // reproduce that starting state exactly.
     for y in area.top()..area.bottom() {
         for x in area.left()..area.right() {
             buf[(x, y)].reset();

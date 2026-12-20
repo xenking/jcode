@@ -69,7 +69,7 @@ pub(crate) fn probe_accessibility() -> Option<i32> {
     })?;
     let code = match Element::application(pid).and_then(|app| app.copy_attr("AXRole")) {
         Ok(Some(_)) => 0,
-        Ok(None) => -25212, // kAXErrorNoValue
+        Ok(None) => -25212,
         Err(err) => err.0,
     };
     Some(code)
@@ -203,7 +203,6 @@ impl Element {
             AXUIElementCopyAttributeValues(self.raw(), key, 0, limit as CFIndex, &mut list)
         };
         if let Err(err) = success(code) {
-            // A range starting at zero is invalid for a supported empty array.
             if err.0 == -25201 {
                 let mut count = -1;
                 // SAFETY: the element and key are live, and count is writable.

@@ -629,14 +629,12 @@ fn developer_api_response_parses_without_code_assist_envelope() {
 
 #[test]
 fn system_instruction_tool_guard_only_applies_with_tools() {
-    // Without tools, the system instruction is passed through unchanged.
     let plain = super::build_system_instruction_with_tool_guard("You are helpful.", false)
         .expect("system instruction present");
     let plain_text = plain.parts[0].text.clone().unwrap();
     assert_eq!(plain_text, "You are helpful.");
     assert!(!plain_text.contains("Function calling"));
 
-    // With tools, the MALFORMED_FUNCTION_CALL prevention guidance is appended.
     let guarded = super::build_system_instruction_with_tool_guard("You are helpful.", true)
         .expect("system instruction present");
     let guarded_text = guarded.parts[0].text.clone().unwrap();
@@ -655,7 +653,6 @@ fn system_instruction_tool_guard_with_empty_system_still_emits_guidance() {
     let text = guarded.parts[0].text.clone().unwrap();
     assert!(text.contains("Function calling"));
 
-    // Empty system and no tools yields no instruction at all.
     assert!(super::build_system_instruction_with_tool_guard("", false).is_none());
 }
 

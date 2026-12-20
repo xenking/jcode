@@ -265,8 +265,6 @@ async fn three_pinned_modes_survive_messages_reconnects_and_a_daemon_restart() {
     // A reconnect reports the primary again and a client may report none.
     assert!(agent.set_remote_active_skill(None));
     assert_eq!(agent.session_for_split().pinned_skill_names(), modes);
-    // Daemon restart: a fresh instance over the same JCODE_HOME restores the
-    // persisted session, then the reattached client reports its primary skill.
     let mut restarted = Agent::new_with_session(
         provider(),
         Registry::empty(),

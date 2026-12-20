@@ -262,8 +262,6 @@ pub fn key_hold(chord: &str, down_state: bool) -> Result<()> {
             post(evt);
         }
         None => {
-            // Modifier-only: emit a FlagsChanged event carrying the modifier
-            // keycode, with the flags set while held and cleared on release.
             let code = modifier_keycode(chord)
                 .with_context(|| format!("unsupported modifier-only hold '{chord}'"))?;
             let evt = CGEvent::new_keyboard_event(src, code, down_state)

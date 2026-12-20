@@ -174,7 +174,6 @@ async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Resu
                 for detail in ["private diagnostic", PREVIEW] {
                     yield StreamEvent::StatusDetail { detail: detail.into() };
                 }
-                // Force a notice-only progress frame, not a piggyback on the answer.
                 release.notified().await;
                 yield StreamEvent::StatusDetail { detail: PREVIEW.into() };
                 yield StreamEvent::TextDelta("purple, yellow, blue".into());

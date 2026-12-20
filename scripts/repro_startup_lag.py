@@ -48,8 +48,6 @@ import tempfile
 import time
 from pathlib import Path
 
-# Reuse the emulated-screen client from the flicker harness: it already solves
-# locating the composer and timing paints off the reader thread.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import repro_input_flicker as flicker  # noqa: E402
 
@@ -117,9 +115,6 @@ def main() -> int:
             print(f"  client  : up after "
                   f"{(time.monotonic() - spawn_t0) * 1000:.0f}ms\n")
 
-        # Type a character, note its paint latency, and note whether startup is
-        # still active. Text accumulates, which is fine: we only need each new
-        # character to show up.
         typed = ""
         alphabet = "abcdefghijklmnopqrstuvwxyz"
         i = 0
@@ -142,8 +137,6 @@ def main() -> int:
                       f"paint={obs.first_seen_ms}ms "
                       f"startup={state.get('startup_active')} "
                       f"tick={state.get('interval_ms')}ms")
-            # Keep the composer from growing without bound (and from opening a
-            # command menu that changes the layout under us).
             if len(typed) > 20:
                 flicker.client_cmd(cmd_path, resp_path, "set_input:", timeout_s=5.0)
                 typed = ""

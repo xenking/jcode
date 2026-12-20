@@ -51,7 +51,6 @@ for path in files:
     flush(current, body, raw)
 
     for path_, name, text in raw:
-        # A function calling a same-file helper that locks is fine.
         if any(re.search(rf"\b{re.escape(h)}\s*\(", text) for h in helpers_with_lock):
             continue
         offenders.append((path_, name))

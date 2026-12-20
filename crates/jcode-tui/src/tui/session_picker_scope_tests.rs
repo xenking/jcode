@@ -155,9 +155,7 @@ fn preview_renders_pinned_todos_global_prompt_numbers_and_hides_todo_tool_cards(
 
     assert!(text.contains("PINNED_PREVIEW_TASK"), "{text}");
     assert!(!text.contains("DUPLICATE_TODO_TOOL_CARD"), "{text}");
-    // 60 visible prompts after 100 hidden ones: the last is numbered 160.
     assert!(text.contains("160›"), "{text}");
-    // Pinned todos sit at the top of the preview content, under the sticky prompt.
     let rows: Vec<String> = text
         .chars()
         .collect::<Vec<_>>()

@@ -300,7 +300,6 @@ fn test_env_override_lifecycle_hooks() {
     );
     assert_eq!(cfg.hooks.pre_tool_timeout_ms, 250);
 
-    // Empty env value disables a config-file hook.
     crate::env::set_var("JCODE_HOOK_TURN_END", " ");
     let mut cfg = Config::default();
     cfg.hooks.turn_end = Some(HookCommands::one("from-config"));
@@ -335,7 +334,6 @@ fn test_env_override_spawn_hook() {
         Some("kitty @ launch --type=tab --")
     );
 
-    // Empty env value disables a config-file hook.
     crate::env::set_var("JCODE_SPAWN_HOOK", "  ");
     let mut cfg = Config::default();
     cfg.terminal.spawn_hook = Some("tmux new-window".to_string());
@@ -355,7 +353,6 @@ fn test_env_override_focus_hook() {
     cfg.apply_env_overrides();
     assert_eq!(cfg.terminal.focus_hook.as_deref(), Some("niri-focus-jcode"));
 
-    // Empty env value disables a config-file hook.
     crate::env::set_var("JCODE_FOCUS_HOOK", "");
     let mut cfg = Config::default();
     cfg.terminal.focus_hook = Some("wmctrl -a".to_string());
@@ -486,8 +483,6 @@ fn global_config_cache_reloads_after_manual_file_edit() {
 
     assert!(!crate::config::config().display.centered);
 
-    // Different length as well as mtime so the metadata fingerprint notices the
-    // manual edit even on filesystems with coarse timestamp resolution.
     std::fs::write(&path, "[display]\ncentered = true\n# edited\n").expect("edit config");
 
     assert!(crate::config::config().display.centered);
@@ -556,7 +551,6 @@ fn config_cache_reloads_after_resume_open_elsewhere_changes() {
     crate::env::set_var("JCODE_RESUME_OPEN_ELSEWHERE", "replace");
     let after = crate::config::config().display.resume_open_elsewhere;
 
-    // Restore process-wide state before checking the result, even on failure.
     restore_env_var("JCODE_HOME", prev_home);
     restore_env_var("JCODE_RESUME_OPEN_ELSEWHERE", prev_resume);
     Config::invalidate_cache();
@@ -933,7 +927,6 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
 
     populate_context_limits_from_config_ref(&cfg);
 
-    // Bare id.
     assert_eq!(
         crate::provider::context_limit_for_model("issue421-qwen-128k"),
         Some(131_072)
@@ -944,7 +937,6 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
         Some(131_072),
         "profile-qualified model spec must resolve the configured context_window"
     );
-    // Slash-path model id: the lookup reduces to the slash base.
     assert_eq!(
         crate::provider::context_limit_for_model("/opt/models/issue421-ornith-35b-q4.gguf"),
         Some(131_072),
@@ -980,13 +972,11 @@ fn migrate_idle_animation_off_flips_true_to_false_once() {
         migrated.contains("idle_animation = false"),
         "idle animation should be flipped off: {migrated}"
     );
-    // The rest of the file is untouched.
     assert!(migrated.contains("centered = true"));
     assert!(migrated.contains("animation_fps = 60"));
     let parsed: Config = toml::from_str(&migrated).expect("migrated config parses");
     assert!(!parsed.display.idle_animation);
 
-    // Marker written: a later explicit re-enable survives future launches.
     std::fs::write(&config_path, "[display]\nidle_animation = true\n").expect("write config");
     assert!(
         !Config::migrate_idle_animation_off_once(),
@@ -1005,7 +995,6 @@ fn migrate_idle_animation_off_noops_without_enabled_value() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
-    // No config file at all: no migration, but the marker is written.
     assert!(!Config::migrate_idle_animation_off_once());
     assert!(
         dir.path()
@@ -1015,7 +1004,6 @@ fn migrate_idle_animation_off_noops_without_enabled_value() {
         "marker should be written even when there is nothing to migrate"
     );
 
-    // Already-false values are never rewritten (fresh home to bypass marker).
     let dir2 = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir2.path());
     let config_path = dir2.path().join("config.toml");
@@ -1110,7 +1098,6 @@ fn cli_config_save_round_trips_desktop_tables() {
         Some("warm-neutral")
     );
 
-    // Configs without Desktop tables stay free of an empty [desktop] header.
     std::fs::write(&path, "[display]\ncentered = false\n").unwrap();
     Config::set_default_model(Some("gpt-test"), None).expect("save");
     assert!(!std::fs::read_to_string(&path).unwrap().contains("[desktop"));
@@ -1247,8 +1234,6 @@ fn invalid_routing_section_does_not_break_config_loading() {
 #[path = "config_tests_additional_tests.rs"]
 mod additional_hibernation_environment_override_accepts_seconds_and_zero_but_not_invalid_values;
 
-// Retired routing and cache keys still load: they are ignored and named in a
-// note, never a parse error.
 #[test]
 fn retired_routing_and_cache_keys_still_load() {
     let config = toml::from_str::<Config>(
@@ -1303,7 +1288,6 @@ fn retired_routing_and_cache_keys_still_load() {
             .iter()
             .any(|note| note.contains("max_pings_per_wait") && note.contains("rebuild"))
     );
-    // Retired keys are never written back.
     let text = toml::to_string(&config).unwrap();
     assert!(!text.contains("drain_before_reset_h") && !text.contains("max_pings_per_wait"));
 }

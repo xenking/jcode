@@ -159,7 +159,6 @@ async fn kagi_local_http_success_errors_and_redirect_safety() {
             );
             stream.write_all(response.as_bytes()).await.unwrap();
             drop(stream);
-            // Neither redirects nor failures should trigger an extra paid request.
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
                     .await

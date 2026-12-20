@@ -49,8 +49,6 @@ pub(super) fn enter(gateway: &str, session: &str) -> anyhow::Result<Option<Guard
             "hosted turn outcome unknown: session already has an active turn in another window"
         ),
         Err(TryLockError::Error(error)) => {
-            // The gateway still enforces exclusivity. A storage failure is
-            // never evidence of a crashed owner.
             crate::logging::warn(&format!("Hosted turn takeover disabled: {error}"));
             Ok(None)
         }
@@ -92,8 +90,6 @@ impl Guard {
     }
 }
 
-// Preflight failure leaves the predecessor intact. From submission through
-// handoffs and result lookup, only process death should leave the ID behind.
 pub(super) struct Recorded(File);
 
 impl Drop for Recorded {
@@ -161,9 +157,8 @@ mod tests {
         ));
         drop(owner);
         assert_eq!(record().1, None);
-        // A process exit closes its descriptor without running Drop.
         std::fs::write(&path, id.to_string()).unwrap();
-        drop(Guard::acquire(&path).unwrap()); // interrupted preflight
+        drop(Guard::acquire(&path).unwrap());
         assert_eq!(record().1, Some(id));
         std::fs::write(&path, b"1").unwrap();
         assert_eq!(record().1, None);

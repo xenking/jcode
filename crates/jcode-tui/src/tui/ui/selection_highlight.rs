@@ -9,9 +9,6 @@ use ratatui::prelude::*;
 
 pub(crate) fn selection_bg_for(base_bg: Option<Color>) -> Color {
     let fallback = rgb(32, 38, 48);
-    // A selection is an active interaction, not passive decoration. Use a
-    // deliberately strong fill so it remains obvious over syntax highlighting,
-    // diff backgrounds, and dim assistant text.
     blend_color(base_bg.unwrap_or(fallback), accent_color(), 0.58)
 }
 

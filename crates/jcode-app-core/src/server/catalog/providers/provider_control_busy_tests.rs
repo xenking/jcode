@@ -514,7 +514,6 @@ async fn effort_applied_to_a_busy_turn_survives_a_restart_before_it_ends() {
     .await;
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
 
-    // The daemon dies while the turn still holds the agent.
     std::mem::forget(busy_agent_lock);
     crate::session_effort::forget_pending_efforts_in_memory();
     let restored_provider = Arc::new(TestEffortProvider::default());
@@ -753,8 +752,6 @@ async fn set_model_does_not_wait_for_busy_agent_lock() {
     .await
     .expect("model changes must not wait for a busy agent mutex");
 
-    // The client hears at once that the switch waits for the turn, and the
-    // session keeps its current model until then.
     assert!(matches!(
         client_event_rx.try_recv(),
         Ok(ServerEvent::ModelChangePending { id: 8, model }) if model == "test-model-b"
@@ -809,13 +806,11 @@ async fn cancelled_pending_model_change_never_applies() {
     assert!(pending_model_switch::target(session_id).is_none());
 
     drop(busy_agent_lock);
-    // Let the queued task run and see it was withdrawn.
     let _ = agent.lock().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(provider.model(), "test-model-a");
     assert!(rx.try_recv().is_err(), "a withdrawn switch stays silent");
 
-    // Nothing waiting: the answer says so.
     pending_model_switch::cancel(session_id, 23, &tx);
     assert!(matches!(
         rx.try_recv(),

@@ -717,9 +717,6 @@ fn render_system_message_renders_markdown_formatting() {
         1,
         "ordinary markdown notices must stay compact"
     );
-    // System messages render markdown: the inline markers are consumed and
-    // the underlying text survives. Bold/code markers should no longer appear
-    // literally, while the text content and a bullet glyph remain.
     assert!(plain.contains("bold"), "keeps bold text: {plain:?}");
     assert!(
         !plain.contains("**bold**"),
@@ -731,14 +728,12 @@ fn render_system_message_renders_markdown_formatting() {
         plain.contains("bullet item"),
         "keeps bullet text: {plain:?}"
     );
-    // The link text renders without the raw markdown link syntax.
     assert!(plain.contains("link"), "keeps link text: {plain:?}");
     assert!(
         !plain.contains("[link](http://example.com)"),
         "strips raw link syntax: {plain:?}"
     );
 
-    // Color is still forced to the system color over every span.
     for line in &lines {
         for span in &line.spans {
             assert_eq!(span.style.fg, Some(system_message_color()));
@@ -773,7 +768,6 @@ fn explicit_system_report_preserves_indentation_and_newlines() {
         "got: {rendered:?}"
     );
 
-    // The detail line keeps exactly two more leading spaces than the header.
     assert_eq!(
         leading_spaces(&rendered[1]),
         leading_spaces(&rendered[0]) + 2,
@@ -783,7 +777,6 @@ fn explicit_system_report_preserves_indentation_and_newlines() {
 
 #[test]
 fn render_plaintext_lines_hang_indents_wrapped_continuations() {
-    // An indented line longer than the wrap width keeps its indent on the wrap.
     let lines = render_plaintext_lines("  alpha beta gamma delta", 12);
     let rendered = lines.iter().map(extract_line_text).collect::<Vec<_>>();
 

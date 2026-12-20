@@ -217,7 +217,6 @@ async fn wait_for_task_completion(task_id: &str) -> background::TaskStatusFile {
 
 #[test]
 fn test_reload_context_serialization() {
-    // Create test context with task info
     let ctx = ReloadContext {
         task_context: Some("Testing the reload feature".to_string()),
         version_before: "v0.1.100".to_string(),
@@ -226,7 +225,6 @@ fn test_reload_context_serialization() {
         timestamp: "2025-01-20T00:00:00Z".to_string(),
     };
 
-    // Serialize and deserialize
     let json = serde_json::to_string(&ctx).unwrap();
     let loaded: ReloadContext = serde_json::from_str(&json).unwrap();
 
@@ -241,7 +239,6 @@ fn test_reload_context_serialization() {
 
 #[test]
 fn test_reload_context_path() {
-    // Just verify the session-scoped path function works
     let path = ReloadContext::path_for_session("test-session-123");
     assert!(path.is_ok());
     let path = path.unwrap();
@@ -366,7 +363,6 @@ mod reload_timeout;
 
 #[test]
 fn selfdev_schema_advertises_fork_actions_without_discord_export() {
-    // Self-dev keeps the fork's local test and recovery tools and separates public notes from private context.
     let schema = SelfDevTool::schema_for(true);
     let props = schema["properties"]
         .as_object()
@@ -429,7 +425,6 @@ fn non_selfdev_schema_only_exposes_onramp_actions() {
         .expect("schema properties");
     assert!(props.contains_key("action"));
     assert!(props.contains_key("prompt"));
-    // Build/test-only fields are hidden outside self-dev mode.
     assert!(!props.contains_key("reason"));
     assert!(!props.contains_key("target"));
     assert!(!props.contains_key("command"));
@@ -741,7 +736,6 @@ async fn setup_reports_dependency_checks() {
     assert!(output.output.contains("repository"));
     let metadata = output.metadata.expect("setup metadata");
     assert!(metadata["checks"].as_array().is_some());
-    // The fixture repo should be detected as the repository.
     assert_eq!(
         metadata["repo_dir"].as_str(),
         Some(repo.path().to_string_lossy().as_ref())
@@ -1135,11 +1129,6 @@ fn status_output_prunes_stale_pending_requests() {
 
 #[test]
 fn freshly_queued_request_survives_reconcile_before_task_metadata_exists() {
-    // Regression: the queue handler saves the request *before* spawning its
-    // background task, so for a moment it has no task id / status file. A
-    // concurrent reconcile (status output, another agent's queue poll, or the
-    // task's own first wait_for_turn iteration) used to prune it as stale,
-    // killing the build instantly with "Queued build request disappeared".
     let _storage_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("temp home");
     let _home_guard = EnvVarGuard::set("JCODE_HOME", temp_home.path());
@@ -1150,7 +1139,6 @@ fn freshly_queued_request_survives_reconcile_before_task_metadata_exists() {
     let source = test_source_state(std::path::Path::new("/tmp/jcode"));
     let request = BuildRequest {
         request_id: "fresh-request".to_string(),
-        // No background task metadata yet: mid-bootstrap.
         background_task_id: None,
         session_id: session.id().to_owned(),
         session_short_name: session.short_name.clone(),

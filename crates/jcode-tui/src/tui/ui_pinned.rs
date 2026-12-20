@@ -609,10 +609,6 @@ fn draw_side_panel_page(
     };
     let has_protocol = mermaid::protocol_type().is_some();
     let image_zoom_percent = app.side_panel_image_zoom_percent();
-    // The first render measures whether a native scrollbar is needed. When one
-    // is enabled, use the eventual one-column-narrower content area for Mermaid's
-    // aspect profile on that measurement pass too. Otherwise each diagram queues
-    // one cold render at full width and another after the scrollbar is reserved.
     let reserve_native_scrollbar =
         app.side_panel_native_scrollbar() && content_shell_area.width > 1;
     let mermaid_profile_area =
@@ -1204,9 +1200,6 @@ fn render_side_panel_markdown_lines_cached(
             .iter()
             .map(|line| {
                 mermaid::parse_image_placeholder(line).or_else(|| {
-                    // Mermaid diagrams now emit inline-fit markers (same as
-                    // raster images); the side panel draws them through its
-                    // own placement machinery, keyed by hash.
                     mermaid::parse_inline_image_placeholder(line).map(|(hash, _, _)| hash)
                 })
             })

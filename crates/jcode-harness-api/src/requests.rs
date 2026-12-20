@@ -1101,7 +1101,6 @@ pub enum PermissionDecision {
 
 impl std::fmt::Debug for ApiRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Drafts are private: log where a put went, never what it carries.
         if let Self::DesktopStatePut {
             space,
             device,
@@ -1120,7 +1119,6 @@ impl std::fmt::Debug for ApiRequest {
                 )
                 .finish();
         }
-        // The recording is private: log how big it was, never its bytes.
         if let Self::TranscribeAudio { wav, language } = self {
             return f
                 .debug_struct("TranscribeAudio")

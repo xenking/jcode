@@ -32,7 +32,6 @@ class Colors:
 
     BG_BLUE = "\033[44m"
 
-    # Clear screen and move cursor
     CLEAR = "\033[2J\033[H"
     CLEAR_LINE = "\033[2K"
 
@@ -46,8 +45,8 @@ class MonitorState:
     input_tokens: int = 0
     output_tokens: int = 0
     current_text: str = ""
-    active_tools: dict = field(default_factory=dict)  # id -> name
-    tool_history: list = field(default_factory=list)  # recent tool completions
+    active_tools: dict = field(default_factory=dict)
+    tool_history: list = field(default_factory=list)
     events_received: int = 0
     last_event_time: float = 0
     errors: list = field(default_factory=list)
@@ -141,13 +140,11 @@ def render_dashboard(state: MonitorState, width: int = 80):
     """Render the monitoring dashboard"""
     lines = []
 
-    # Header
     header = f" JCODE MONITOR "
     padding = (width - len(header)) // 2
     lines.append(f"{Colors.BG_BLUE}{Colors.WHITE}{Colors.BOLD}{' ' * padding}{header}{' ' * padding}{Colors.RESET}")
     lines.append("")
 
-    # Connection status
     if state.connected:
         status = f"{Colors.GREEN}CONNECTED{Colors.RESET}"
         session = f" | Session: {Colors.DIM}{state.session_id[:8]}...{Colors.RESET}" if state.session_id else ""
@@ -156,7 +153,6 @@ def render_dashboard(state: MonitorState, width: int = 80):
         session = ""
     lines.append(f"  Status: {status}{session}")
 
-    # Processing state
     if state.is_processing:
         proc = f"{Colors.YELLOW}{Colors.BOLD}PROCESSING{Colors.RESET}"
     else:
@@ -164,13 +160,11 @@ def render_dashboard(state: MonitorState, width: int = 80):
     lines.append(f"  State:  {proc}")
     lines.append("")
 
-    # Token usage
     lines.append(f"  {Colors.BOLD}Tokens{Colors.RESET}")
     lines.append(f"    Input:  {format_tokens(state.input_tokens)}")
     lines.append(f"    Output: {format_tokens(state.output_tokens)}")
     lines.append("")
 
-    # Active tools
     lines.append(f"  {Colors.BOLD}Active Tools{Colors.RESET}")
     if state.active_tools:
         for tool_id, tool_name in state.active_tools.items():
@@ -179,7 +173,6 @@ def render_dashboard(state: MonitorState, width: int = 80):
         lines.append(f"    {Colors.DIM}(none){Colors.RESET}")
     lines.append("")
 
-    # Recent tool completions
     lines.append(f"  {Colors.BOLD}Recent Tools{Colors.RESET}")
     if state.tool_history:
         for item in state.tool_history[-5:]:
@@ -191,10 +184,8 @@ def render_dashboard(state: MonitorState, width: int = 80):
         lines.append(f"    {Colors.DIM}(none){Colors.RESET}")
     lines.append("")
 
-    # Current streaming text
     lines.append(f"  {Colors.BOLD}Streaming Text{Colors.RESET}")
     if state.current_text:
-        # Show last few lines of streaming text
         text_lines = state.current_text.split("\n")[-4:]
         for tl in text_lines:
             lines.append(f"    {Colors.WHITE}{truncate(tl, width-6)}{Colors.RESET}")
@@ -202,17 +193,14 @@ def render_dashboard(state: MonitorState, width: int = 80):
         lines.append(f"    {Colors.DIM}(waiting...){Colors.RESET}")
     lines.append("")
 
-    # Stats
     lines.append(f"  {Colors.DIM}Events: {state.events_received} | Last: {time.time() - state.last_event_time:.1f}s ago{Colors.RESET}")
 
-    # Errors
     if state.errors:
         lines.append("")
         lines.append(f"  {Colors.RED}{Colors.BOLD}Errors{Colors.RESET}")
         for err in state.errors[-3:]:
             lines.append(f"    {Colors.RED}{truncate(err, width-6)}{Colors.RESET}")
 
-    # Print with clear
     print(Colors.CLEAR, end="")
     print("\n".join(lines))
 
@@ -229,7 +217,6 @@ def process_event(event: dict, state: MonitorState):
 
     elif event_type == "text_delta":
         state.current_text += event.get("text", "")
-        # Keep last 2000 chars
         if len(state.current_text) > 2000:
             state.current_text = state.current_text[-2000:]
 
@@ -239,7 +226,7 @@ def process_event(event: dict, state: MonitorState):
         state.active_tools[tool_id] = tool_name
 
     elif event_type == "tool_exec":
-        pass  # Tool is executing, still active
+        pass
 
     elif event_type == "tool_done":
         tool_id = event.get("id", "")
@@ -247,12 +234,9 @@ def process_event(event: dict, state: MonitorState):
         output = event.get("output", "")
         error = event.get("error")
 
-        # Remove from active
         state.active_tools.pop(tool_id, None)
 
-        # Add to history
         state.tool_history.append((tool_name, error is None, output[:100] if output else "(empty)"))
-        # Keep last 20
         state.tool_history = state.tool_history[-20:]
 
     elif event_type == "tokens":
@@ -261,14 +245,14 @@ def process_event(event: dict, state: MonitorState):
 
     elif event_type == "done":
         state.is_processing = False
-        state.current_text = ""  # Clear for next turn
+        state.current_text = ""
 
     elif event_type == "error":
         state.errors.append(event.get("message", "unknown error"))
         state.errors = state.errors[-10:]
 
     elif event_type == "pong":
-        pass  # Health check response
+        pass
 
     elif event_type == "state":
         state.session_id = event.get("session_id", "")
@@ -291,36 +275,29 @@ def main():
 
     while True:
         try:
-            # Connect if needed
             if sock is None:
                 sock = connect_to_socket(socket_path)
                 if sock:
                     state.connected = True
-                    # Subscribe to events
                     send_request(sock, {"type": "subscribe", "id": request_id})
                     request_id += 1
-                    # Get initial state
                     send_request(sock, {"type": "state", "id": request_id})
                     request_id += 1
                 else:
                     state.connected = False
 
-            # Read events
             if sock:
                 events = read_events(sock)
                 for event in events:
                     process_event(event, state)
 
-                # Periodic ping
                 if time.time() - last_ping > 5:
                     send_request(sock, {"type": "ping", "id": request_id})
                     request_id += 1
                     last_ping = time.time()
 
-            # Render dashboard
             render_dashboard(state)
 
-            # Small delay
             time.sleep(0.1)
 
         except KeyboardInterrupt:

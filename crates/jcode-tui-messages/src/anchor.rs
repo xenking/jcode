@@ -173,12 +173,10 @@ mod tests {
         let wide = frame(&[(1, 2), (2, 3), (3, 1)]);
         let narrow = frame(&[(1, 5), (2, 8), (3, 3)]);
 
-        // Anchor two rows into the second message at the wide width.
         let anchor = anchor_at_row(&wide, 3).expect("row 3 is in message 2");
         assert_eq!(anchor.msg_hash, 2);
         assert_eq!(anchor.row_within_item, 1);
 
-        // At the narrow width the same message starts at row 5.
         assert_eq!(resolve(&anchor, &narrow, 100), Some(6));
     }
 
@@ -316,8 +314,6 @@ pub fn resolve_content_pos(
             if sections.next().is_some() {
                 return None;
             }
-            // Last entry starting at or before the column: the row the offset
-            // was wrapped into. The captured row is exactly one of these.
             let local = section
                 .prepared
                 .wrapped_line_map
@@ -372,8 +368,6 @@ mod section_pos_tests {
 
     #[test]
     fn section_row_keeps_its_content_through_a_rewrap() {
-        // Same 100 columns of text: 4 rows wide, 10 rows narrow. The content at
-        // column 50 is row 2 wide and row 5 narrow.
         let wide = frame(PreparedSectionKind::Streaming, 100, 4);
         let narrow = frame(PreparedSectionKind::Streaming, 100, 10);
 

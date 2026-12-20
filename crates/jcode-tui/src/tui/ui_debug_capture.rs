@@ -157,7 +157,6 @@ mod tests {
             centered: false,
             ..Default::default()
         };
-        // 30-wide widget pinned to the right edge, fully inside the 30-col gap.
         let p = placement(Side::Right, 50, 0, 30, 5);
         assert!(!widget_overlaps_content(&p, area, &margins));
     }

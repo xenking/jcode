@@ -1045,7 +1045,6 @@ fn logout_waits_for_a_lock_that_a_forked_child_releases_within_milliseconds() {
     let resource = "https://mcp.example/mcp";
     let lock = open_store_lock(&sandbox.path()).unwrap();
     lock.try_lock().unwrap();
-    // A pre_exec child holds the descriptor's lock until it execs.
     let child = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(60));
         drop(lock);

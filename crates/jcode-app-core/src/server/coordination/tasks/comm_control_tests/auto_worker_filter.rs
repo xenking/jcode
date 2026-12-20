@@ -18,7 +18,6 @@ fn agent_member(session_id: &str, swarm_id: &str) -> SwarmMember {
 fn headless_worker_is_drivable() {
     let mut m = agent_member("w", "s");
     m.is_headless = true;
-    // No owner, but headless workers are always auto-driven in-process.
     assert!(is_drivable_auto_worker(&m, "coord"));
 }
 
@@ -27,7 +26,6 @@ fn worker_owned_by_requester_is_drivable_even_with_live_client() {
     let mut m = agent_member("w", "s");
     m.is_headless = false;
     m.report_back_to_session_id = Some("coord".to_string());
-    // Simulate a live client attachment; ownership still makes it reusable.
     let (tx, _rx) = mpsc::unbounded_channel();
     m.event_txs.insert("conn-1".to_string(), tx);
     assert!(is_drivable_auto_worker(&m, "coord"));
@@ -37,7 +35,7 @@ fn worker_owned_by_requester_is_drivable_even_with_live_client() {
 fn unowned_session_with_live_client_is_not_drivable() {
     let mut m = agent_member("human", "s");
     m.is_headless = false;
-    m.report_back_to_session_id = None; // independent user session
+    m.report_back_to_session_id = None;
     let (tx, _rx) = mpsc::unbounded_channel();
     m.event_txs.insert("conn-1".to_string(), tx);
     assert!(!is_drivable_auto_worker(&m, "coord"));
@@ -52,7 +50,6 @@ fn unowned_session_is_not_auto_drivable() {
     let mut m = agent_member("zombie", "s");
     m.is_headless = false;
     m.report_back_to_session_id = None;
-    // No client attachment, yet still not auto-drivable because it is unowned.
     assert!(!is_drivable_auto_worker(&m, "coord"));
 }
 
@@ -67,14 +64,14 @@ async fn auto_candidate_filter_excludes_foreign_client_attached_session() {
     let mut owned_member = agent_member(owned, swarm_id);
     owned_member.report_back_to_session_id = Some(coord.to_string());
     let (otx, _orx) = mpsc::unbounded_channel();
-    owned_member.event_txs.insert("c".to_string(), otx); // owned + attached, still ok
+    owned_member.event_txs.insert("c".to_string(), otx);
 
     let mut headless_member = agent_member(headless, swarm_id);
     headless_member.is_headless = true;
 
     let mut foreign_member = agent_member(foreign, swarm_id);
     let (ftx, _frx) = mpsc::unbounded_channel();
-    foreign_member.event_txs.insert("c".to_string(), ftx); // unowned + attached -> excluded
+    foreign_member.event_txs.insert("c".to_string(), ftx);
 
     let members: HashMap<String, SwarmMember> = HashMap::from([
         (coord.to_string(), {
@@ -98,21 +95,16 @@ async fn auto_candidate_filter_excludes_foreign_client_attached_session() {
     );
 }
 
-// ----- turn-end completion -----
-
 use super::turn_end_should_auto_complete;
 
 #[test]
 fn running_turn_auto_completes() {
-    // `running_stale` (revived after a reload) counts too.
     assert!(turn_end_should_auto_complete("running"));
     assert!(turn_end_should_auto_complete("running_stale"));
 }
 
 #[test]
 fn non_running_task_is_left_alone() {
-    // Queued means re-queued mid-turn by someone else; terminal states were set
-    // explicitly and must not be stomped.
     for status in ["queued", "completed", "done", "failed", "stopped"] {
         assert!(!turn_end_should_auto_complete(status), "status {status}");
     }

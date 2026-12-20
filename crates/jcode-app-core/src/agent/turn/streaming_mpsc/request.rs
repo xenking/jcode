@@ -43,8 +43,6 @@ impl Agent {
     pub(in crate::agent) async fn native_agent_messages(&mut self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
             self.preflight_relay_context();
-            // Send the active native history, including any restored summary.
-            // The gateway reconciles this prefix with its own tool rounds.
             let messages = self.gateway_continuation_history().await;
             return if messages
                 .last()
@@ -177,7 +175,6 @@ impl Agent {
                 logging::info(&notice);
                 *divider = Some(notice);
             }
-            // Reset cache tracker and tool lock on compaction since the message history changes
             self.cache_tracker.reset();
             self.kv_cache_monitor.reset();
             self.tool_lock.unlock();
@@ -196,8 +193,6 @@ impl Agent {
             ) {
                 let _ = event_tx.send(usage);
             }
-            // Compaction clears the tool lock, so rebuild the foreground
-            // request metadata rather than relying on the pre-compaction snapshot.
             tools = self.tool_definitions().await;
             split_prompt = self.build_system_prompt_split(None);
         }

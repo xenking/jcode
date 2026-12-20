@@ -35,13 +35,11 @@ fn action_name(id: i64) -> String {
         65 => "Spotlight: Show Finder search window",
         79 => "Move left a space",
         81 => "Move right a space",
-        // Screenshots
         28 => "Screenshot: Save picture of screen",
         29 => "Screenshot: Copy picture of screen",
         30 => "Screenshot: Save picture of selected area",
         31 => "Screenshot: Copy picture of selected area",
         184 => "Screenshot and recording options",
-        // Misc
         162 => "Show Notification Center",
         163 => "Toggle Do Not Disturb",
         175 => "Dictation",
@@ -111,7 +109,6 @@ fn keycode_to_token(keycode: i64) -> Option<&'static str> {
         49 => "space",
         51 => "backspace",
         53 => "esc",
-        // Function keys
         122 => "f1",
         120 => "f2",
         99 => "f3",
@@ -124,7 +121,6 @@ fn keycode_to_token(keycode: i64) -> Option<&'static str> {
         109 => "f10",
         103 => "f11",
         111 => "f12",
-        // Arrows
         123 => "left",
         124 => "right",
         125 => "down",
@@ -151,7 +147,6 @@ pub fn decode_parameters(ascii: i64, keycode: i64, modmask: i64) -> Option<KeyCh
     let key = if let Some(tok) = keycode_to_token(keycode) {
         tok.to_string()
     } else if ascii > 0 && ascii < 0x10_FFFF && ascii != 65535 {
-        // Fall back to the literal character from the ascii parameter.
         char::from_u32(ascii as u32)
             .filter(|c| !c.is_control())
             .map(|c| c.to_ascii_lowercase().to_string())?
@@ -262,7 +257,6 @@ pub fn read_symbolic_hotkeys() -> Vec<DiscoveredBinding> {
         return Vec::new();
     }
 
-    // Pipe the exported plist through plutil to get JSON.
     let mut child = match jcode_env::command("/usr/bin/plutil")
         .args(["-convert", "json", "-o", "-", "-"])
         .stdin(std::process::Stdio::piped())
@@ -277,7 +271,6 @@ pub fn read_symbolic_hotkeys() -> Vec<DiscoveredBinding> {
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
         let _ = stdin.write_all(&export.stdout);
-        // stdin dropped here, closing the pipe.
     }
 
     let Ok(output) = child.wait_with_output() else {
@@ -302,14 +295,12 @@ mod tests {
 
     #[test]
     fn decodes_spotlight_cmd_space() {
-        // [32 (space ascii), 49 (space keycode), 0x100000 (cmd)]
         let chord = decode_parameters(32, 49, 1_048_576).unwrap();
         assert_eq!(chord.canonical(), "cmd+space");
     }
 
     #[test]
     fn decodes_input_source_ctrl_space() {
-        // Select previous input source: [32, 49, 0x40000 (ctrl)]
         let chord = decode_parameters(32, 49, 262_144).unwrap();
         assert_eq!(chord.canonical(), "ctrl+space");
     }
@@ -321,7 +312,6 @@ mod tests {
 
     #[test]
     fn combined_modifiers_decode() {
-        // ctrl+option+cmd = 0x40000 | 0x80000 | 0x100000 = 0x1C0000
         let chord = decode_parameters(0, 40, 0x1C_0000).unwrap();
         assert!(chord.cmd && chord.ctrl && chord.alt && !chord.shift);
         assert_eq!(chord.key, "k");

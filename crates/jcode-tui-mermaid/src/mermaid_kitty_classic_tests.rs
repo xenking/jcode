@@ -297,7 +297,6 @@ fn classic_frame_tail_follows_text_and_survives_identical_buffer_diffs() {
             begin_terminal_image_frame();
             let mut current = Buffer::empty(*previous.area());
             render_cell_viewport(5, Rect::new(1, 1, 3, 2), &mut current, 0, 0, 3, 2);
-            // Last logical cell is a wide glyph, not its continuation cell.
             current.set_string(10, 5, "界", Style::default());
             finish_terminal_image_frame(&mut current);
             let mut bytes = Vec::new();

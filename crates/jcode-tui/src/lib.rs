@@ -22,7 +22,6 @@
 // they did before the split.
 pub use jcode_app_core::*;
 
-// Presentation layer (kept in this crate).
 pub mod swarm_compose;
 #[cfg(test)]
 mod test_tokens;

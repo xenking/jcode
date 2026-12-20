@@ -94,8 +94,6 @@ pub(super) fn install(
             }
             renameat_exchange(tree.base(), &stage, tree.skills(), &name)
                 .map_err(|error| internal("exchange the skill directory", error))?;
-            // The stage now holds the old tree. Verify what actually moved before
-            // discarding it, and try to restore it if a local edit raced the swap.
             cleanup = None;
             if !previous.matches_at(tree.base(), &stage, existing) {
                 renameat_exchange(tree.base(), &stage, tree.skills(), &name)

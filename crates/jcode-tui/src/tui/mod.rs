@@ -197,7 +197,6 @@ pub trait TuiState {
     fn hibernation_notice(&self) -> Option<&str> {
         None
     }
-    // ---- Transcript ----
     fn display_messages(&self) -> &[DisplayMessage];
     fn display_user_message_count(&self) -> usize;
     /// Number of user prompts hidden before the first visible message because of
@@ -295,7 +294,6 @@ pub trait TuiState {
         None
     }
 
-    // ---- Scroll ----
     fn scroll_offset(&self) -> usize;
     /// Whether auto-scroll to bottom is paused (user scrolled up during streaming)
     fn auto_scroll_paused(&self) -> bool;
@@ -377,7 +375,6 @@ pub trait TuiState {
         None
     }
 
-    // ---- Stream / status ----
     fn streaming_tokens(&self) -> (u64, u64);
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>);
     /// Output tokens per second during streaming (for status bar)
@@ -629,7 +626,6 @@ pub trait TuiState {
     /// Update cost calculation based on token usage (for API-key providers)
     fn update_cost(&mut self);
     /// Diagram display mode (none/margin/pinned)
-    // ---- Diagram pane ----
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode;
     /// Whether the diagram pane is focused (pinned mode)
     fn diagram_focus(&self) -> bool;
@@ -650,7 +646,6 @@ pub trait TuiState {
     /// Diagram zoom percentage (100 = normal)
     fn diagram_zoom(&self) -> u8;
     /// Scroll offset for pinned diff pane (line index)
-    // ---- Diff pane ----
     fn diff_pane_scroll(&self) -> usize;
     /// Horizontal pan offset for the shared right pane (side-panel diagrams)
     fn diff_pane_scroll_x(&self) -> i32;
@@ -663,7 +658,6 @@ pub trait TuiState {
     /// Whether the pinned diff pane is focused
     fn diff_pane_focus(&self) -> bool;
     /// Session-scoped side panel state managed by the side_panel tool
-    // ---- Side panel ----
     fn side_panel(&self) -> &crate::side_panel::SidePanelSnapshot;
     /// Whether the side panel replaces the transcript (fullscreen mode).
     fn side_panel_fullscreen(&self) -> bool {
@@ -696,7 +690,6 @@ pub trait TuiState {
     /// Whether to show a native terminal scrollbar for the side panel
     fn side_panel_native_scrollbar(&self) -> bool;
     /// Interactive inline UI state (picker-like flows shown above input)
-    // ---- Inline ----
     fn inline_interactive_state(&self) -> Option<&InlineInteractiveState>;
     /// Passive inline UI state (informational views shown above input)
     fn inline_view_state(&self) -> Option<&InlineViewState> {
@@ -714,7 +707,6 @@ pub trait TuiState {
             .or_else(|| self.inline_view_state().map(InlineUiStateRef::View))
     }
     /// Changelog overlay scroll offset (None = not showing)
-    // ---- Overlay ----
     fn changelog_scroll(&self) -> Option<usize>;
     /// Help overlay scroll offset (None = not showing)
     fn help_scroll(&self) -> Option<usize>;
@@ -740,7 +732,6 @@ pub trait TuiState {
     /// Usage overlay for /usage command
     fn usage_overlay(&self) -> Option<&std::cell::RefCell<usage_overlay::UsageOverlay>>;
     /// Working directory for this session
-    // ---- Misc ----
     fn working_dir(&self) -> Option<String>;
     /// Current git branch of the working directory, if in a repo.
     fn git_branch(&self) -> Option<String> {
@@ -759,7 +750,6 @@ pub trait TuiState {
     /// Monotonic clock for viewport animations
     fn now_millis(&self) -> u64;
     /// UI state for live copy badge highlighting / feedback
-    // ---- Copy selection ----
     fn copy_badge_ui(&self) -> crate::tui::CopyBadgeUiState;
     /// Whether modal in-app copy selection mode is active.
     fn copy_selection_mode(&self) -> bool;
@@ -773,7 +763,6 @@ pub trait TuiState {
         None
     }
     /// Whether the first-run onboarding empty state is being previewed in this session.
-    // ---- Onboarding ----
     fn onboarding_preview_mode(&self) -> bool {
         false
     }
@@ -818,8 +807,6 @@ pub trait TuiState {
             account_label.as_deref(),
         )?;
         let credits = usage.openai_reset_credits.as_ref()?;
-        // Stable across polling and countdown changes. A different account or
-        // number of credits is a new offer worth showing again.
         let key = format!("{:?}:{}", account_label, credits.available_count);
         self.reset_hint_visible(&key).then_some(hint)
     }
@@ -1635,7 +1622,6 @@ pub(crate) fn subscribe_metadata(
     remote_working_dir: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
     if is_ssh_remote() {
-        // Never infer a remote project (or self-dev mode) from the laptop cwd.
         return (
             remote_working_dir.map(str::to_string),
             jcode_selfdev_types::client_selfdev_requested().then_some(true),

@@ -328,11 +328,9 @@ fn non_string_tool_arguments_are_preserved_for_validation() {
 
 #[test]
 fn multibyte_chars_split_across_tcp_chunks_survive_poll_next() {
-    // Drive real bytes through poll_next, splitting mid-character.
     let payload =
         "data: {\"choices\":[{\"delta\":{\"content\":\"读取文件\"}}]}\n\ndata: [DONE]\n\n";
     let bytes = payload.as_bytes();
-    // Split at every offset to sweep the chunk-boundary state space.
     for split in 0..bytes.len() {
         let chunks: Vec<Result<Bytes, reqwest::Error>> = vec![
             Ok(Bytes::copy_from_slice(&bytes[..split])),
@@ -440,7 +438,6 @@ fn reasoning_deltas_keep_adjacent_identical_chunks() {
 
 #[test]
 fn reasoning_deltas_keep_repeated_words() {
-    // The reported "that that" and "had had" corruptions.
     let mut stream = reasoning_stream(
         "qwen3",
         "reasoning_content",
@@ -464,7 +461,6 @@ fn reasoning_alias_deltas_keep_adjacent_identical_chunks() {
 
 #[test]
 fn reasoning_delta_that_extends_the_previous_one_is_appended_verbatim() {
-    // "abc" starts with "ab" but is an incremental delta, not a snapshot.
     let mut stream = reasoning_stream("qwen3", "reasoning_content", &["ab", "abc"]);
     assert_eq!(drain_reasoning(&mut stream), "ababc");
 }
@@ -541,8 +537,6 @@ fn stream_eof_emits_message_end_with_finish_reason_without_done() {
 fn assert_tool_calls_stream_before_end(repeated_stop: bool, done: bool, parallel: bool) {
     use futures::FutureExt;
 
-    // Keep the transport open between chunks so premature tool completion
-    // cannot be hidden by collecting an already-finished stream.
     let (sender, receiver) = futures::channel::mpsc::unbounded();
     let mut stream = OpenRouterStream::new(
         receiver,
@@ -601,7 +595,6 @@ fn assert_tool_calls_stream_before_end(repeated_stop: bool, done: bool, parallel
     }));
     assert!(stream.next().now_or_never().is_none());
 
-    // Ordinary text remains incremental while tools are streaming.
     send(serde_json::json!({"choices": [{"delta": {"content": "ready"}}]}));
     assert!(matches!(
         stream.next().now_or_never(),
@@ -630,7 +623,6 @@ fn assert_tool_calls_stream_before_end(repeated_stop: bool, done: bool, parallel
     ));
     assert!(stream.tool_call_accumulators.is_empty());
     assert!(stream.pending.is_empty());
-    // Closing the transport after [DONE] must not emit the calls or end twice.
     sender.close_channel();
     assert!(matches!(stream.next().now_or_never(), Some(None)));
 }

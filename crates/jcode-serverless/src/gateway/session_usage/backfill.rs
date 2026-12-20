@@ -17,7 +17,6 @@ impl UsageRecords {
             if self.rows.contains_key(key) {
                 continue;
             }
-            // Even a transcript without a readable checkpoint predates this counter.
             self.historical_without_record.insert(key.clone());
             let Some(bytes) = super::super::inventory::checkpoint_bytes(root, &key.0, &key.1)
             else {

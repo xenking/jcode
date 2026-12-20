@@ -236,8 +236,6 @@ fn tls_transient_errors_are_retryable() {
     assert!(is_retryable_error("temporary failure in name resolution"));
     assert!(is_retryable_error("no route to host"));
     assert!(is_retryable_error("network is unreachable"));
-    // A send-level cause that callers now surface via the full anyhow
-    // chain ({:#}) instead of the masked top-level context alone.
     assert!(is_retryable_error(
         "failed to send request to openai api: error sending request: received fatal alert: badrecordmac"
     ));
@@ -361,7 +359,6 @@ fn transient_model_access_check_is_retried_not_recorded_as_unavailable() {
         jcode_base::provider::AccountModelAvailabilityState::Unavailable
     );
 
-    // Definitive denials still count.
     assert!(
         classify_unavailable_model_error(
             StatusCode::FORBIDDEN,

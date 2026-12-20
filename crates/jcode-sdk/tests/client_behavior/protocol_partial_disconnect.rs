@@ -25,7 +25,6 @@ fn partial_frame_transport_eof_is_not_a_fatal_protocol_error() {
             .write_all(b"{\"v\":1,\"type\":\"history\",\"messages\":[")
             .unwrap();
         writer.flush().unwrap();
-        // The network closes in the middle of a large history frame.
     });
     let client = JcodeClient::connect_with(
         Box::new(PairTransport(ours)),

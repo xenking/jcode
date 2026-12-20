@@ -183,7 +183,6 @@ fn context_prefix_for(ctx: &LogContext) -> String {
         parts.push(format!("srv:{}", server));
     }
     if let Some(ref session) = ctx.session {
-        // Truncate session name if too long
         let short = if session.len() > 20 {
             &session[..20]
         } else {
@@ -195,7 +194,6 @@ fn context_prefix_for(ctx: &LogContext) -> String {
         parts.push(format!("prv:{}", provider));
     }
     if let Some(ref model) = ctx.model {
-        // Just use first part of model name
         let short = model.split('-').next().unwrap_or(model);
         parts.push(format!("mod:{}", short));
     }
@@ -247,11 +245,6 @@ pub fn init() {
     }
     drop(guard);
 
-    // Prune stale daily log files once per process, off the startup path so
-    // disk I/O never blocks launch. cleanup_old_logs is scoped to our own
-    // `jcode-*.log` files, so it is safe to run unconditionally.
-    // Detect silent hangs in long sessions: without this a freeze leaves the
-    // log simply stopping, with no phase or thread-state evidence.
     watchdog::start();
 
     if !CLEANUP_STARTED.swap(true, Ordering::SeqCst) {
@@ -777,7 +770,7 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("create temp log dir");
 
-        let old_mtime = SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 30); // 30 days
+        let old_mtime = SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 30);
 
         let write = |name: &str, age_old: bool| {
             let path = dir.join(name);
@@ -789,12 +782,9 @@ mod tests {
             path
         };
 
-        // Old log files that SHOULD be deleted.
         let old_log = write("jcode-2000-01-01.log", true);
         let old_desktop = write("jcode-desktop-2000-01-01.log", true);
-        // Recent log file that SHOULD survive.
         let new_log = write("jcode-2099-01-01.log", false);
-        // Non-log data that SHOULD survive even though it is old.
         let old_memory = write("memory-events-2000-01-01.jsonl", true);
         let old_other = write("notes-2000-01-01.txt", true);
         let oldest_recent = write("jcode-2099-01-01.log.001", false);

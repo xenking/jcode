@@ -726,7 +726,6 @@ fn request_roundtrip() {
 
 #[test]
 fn client_handshake_over_in_memory_pipe() {
-    // Server side scripted: one hello_ok line.
     let reply = serde_json::to_string(&ServerFrame::reply(
         1,
         ApiEvent::HelloOk {
@@ -980,7 +979,6 @@ fn enum_variant_fields(file: &str, enum_name: &str) -> Vec<(String, Vec<String>)
                 flattened = true;
                 continue;
             }
-            // A field line inside the variant currently being collected.
             if let Some((_, fields)) = out.last_mut()
                 && let Some(name) = field_name(rest)
             {
@@ -1001,7 +999,6 @@ fn enum_variant_fields(file: &str, enum_name: &str) -> Vec<(String, Vec<String>)
         if !first.is_ascii_uppercase() || name == "Unknown" {
             continue;
         }
-        // Single-line variants carry their fields inline: `Foo { a: T, b: U },`.
         let inline = rest
             .split_once('{')
             .and_then(|(_, tail)| tail.rsplit_once('}'))

@@ -123,9 +123,6 @@ impl crate::tui::TuiState for App {
         if self.is_remote {
             self.remote_side_pane_images.clone()
         } else {
-            // Native generated images are available before their visual-context
-            // blocks are persisted to the session. Prefer those live, anchored
-            // copies and merge in the remaining persisted images.
             let mut images = self.remote_side_pane_images.clone();
             for image in crate::session::render_images(&self.session) {
                 let already_present = images.iter().any(|existing| {
@@ -606,9 +603,6 @@ impl crate::tui::TuiState for App {
         if !self.is_remote {
             return None;
         }
-        // Prefer the live version reported by the connected server (history
-        // sync); fall back to the registry record so a version is available
-        // even before the first history event arrives.
         self.remote_server_version.clone().or_else(|| {
             crate::registry::find_server_by_socket_sync(&crate::server::socket_path())
                 .map(|info| info.version)
@@ -670,8 +664,6 @@ impl crate::tui::TuiState for App {
 
     fn learn_hint(&self) -> Option<String> {
         self.learn_hint.as_ref().and_then(|(text, at)| {
-            // Learn-hints linger a little longer than status notices so the user
-            // has time to read and register the keybinding.
             if at.elapsed() <= Duration::from_secs(8) {
                 Some(text.clone())
             } else {
@@ -682,8 +674,6 @@ impl crate::tui::TuiState for App {
 
     fn hotkey_feedback(&self) -> Option<String> {
         self.hotkey_feedback.as_ref().and_then(|(text, at)| {
-            // Long enough to read the chord and its action, short enough to
-            // stay out of the way during rapid keying.
             if at.elapsed() <= Duration::from_secs(5) {
                 Some(text.clone())
             } else {
@@ -798,7 +788,6 @@ impl crate::tui::TuiState for App {
         let mut info = self.context_info.clone();
         info.session_context_chars = 0;
 
-        // Compute dynamic stats from conversation
         let mut user_chars = 0usize;
         let mut user_count = 0usize;
         let mut asst_chars = 0usize;
@@ -943,7 +932,6 @@ impl crate::tui::TuiState for App {
         info.tool_defs_chars = tool_defs_chars;
         info.tool_defs_count = tool_defs_count;
 
-        // Update total
         info.total_chars = info.system_prompt_chars
             + info.session_context_chars
             + info.project_agents_md_chars
@@ -1110,7 +1098,6 @@ impl crate::tui::TuiState for App {
             }
         });
 
-        // Gather swarm info
         let swarm_info = if self.swarm_enabled {
             let subagent_status = self.subagent_status.clone();
             let mut members: Vec<crate::protocol::SwarmMemberStatus> = Vec::new();
@@ -1195,7 +1182,6 @@ impl crate::tui::TuiState for App {
             // the activity gate: managing agents is itself "interesting".
             let managed_members = self.inline_swarm_members();
 
-            // Only show if there's something interesting
             if has_activity
                 || session_count > 1
                 || client_count.is_some()
@@ -1411,8 +1397,6 @@ impl crate::tui::TuiState for App {
                                 if super::service_tier_display_label(reported) == label {
                                     requested
                                 } else {
-                                    // Keep the raw report: a generic `default`
-                                    // response tier is not a throughput measurement.
                                     format!("{reported} ← {label}")
                                 }
                             }
@@ -1427,8 +1411,6 @@ impl crate::tui::TuiState for App {
             working_dir: self.session.working_dir().map(str::to_owned),
             original_working_dir: self.session.original_working_dir().map(str::to_owned),
             client_count,
-            // Memory remains available through commands and tools, but no longer
-            // occupies a dedicated info widget.
             memory_info: None,
             swarm_info,
             background_info,
@@ -1859,10 +1841,6 @@ impl crate::tui::TuiState for App {
             return None;
         }
 
-        // Compute selection metrics without building the full selected string,
-        // which previously re-allocated the entire selection on every render
-        // frame and drag move (O(selection) per frame; a "select all" rebuilt
-        // the whole transcript text repeatedly).
         let (selected_chars, selected_lines) = self
             .normalized_copy_selection()
             .and_then(crate::tui::ui::copy_selection_metrics)

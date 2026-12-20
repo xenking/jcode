@@ -568,7 +568,6 @@ fn test_model_picker_orders_catalog_deterministically() {
             .unwrap_or_else(|| panic!("{name} missing from {model_names:?}"))
     };
 
-    // The running model is offered first; the catalog below it is fixed order.
     assert!(
         picker.entries[0].is_current,
         "the running model leads: {model_names:?}"
@@ -591,8 +590,6 @@ fn test_model_picker_orders_catalog_deterministically() {
         "a family stays together, base before its variant: {model_names:?}"
     );
 
-    // Usage is not part of the order, so the defaults keep their flag without
-    // moving.
     let recommended: Vec<&str> = picker
         .entries
         .iter()

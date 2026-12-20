@@ -104,7 +104,6 @@ pub(super) async fn fetch_anthropic_usage_for_token(
                     && let Some(reason) =
                         super::anthropic_banked::not_evaluated_reason(&access_token, label)
                 {
-                    // Unknown, not zero: say why instead of showing nothing.
                     report.extra_info.push((
                         "Saved resets".into(),
                         format!("not evaluated for this client ({reason})"),
@@ -295,8 +294,6 @@ pub(super) async fn fetch_openai_usage_at(
         builder
     };
 
-    // Flaky networks (captive portals, wifi roaming) drop single requests.
-    // Retry transport failures briefly before reporting usage as unavailable.
     let mut sent = request().send().await;
     for delay_ms in TRANSIENT_RETRY_DELAYS_MS {
         match &sent {
@@ -311,8 +308,6 @@ pub(super) async fn fetch_openai_usage_at(
     let response = match sent {
         Ok(response) => response,
         Err(e) => {
-            // Keep showing recent real limits through a network blip. The
-            // stale entry is left in place so the next poll retries promptly.
             if let Some(last_good) = recent_good_openai_usage(&cache_key) {
                 crate::logging::info(&format!(
                     "OpenAI usage fetch transport error, keeping last-good snapshot: {e}"
@@ -412,8 +407,6 @@ pub(super) async fn fetch_openai_usage_at(
         Vec::new()
     };
 
-    // A workspace seat's monthly credits come from its own endpoint, which
-    // states them for seats whose `/wham/usage` cap is null.
     let credits = super::openai_seat::with_seat_monthly(
         parsed.credits,
         super::openai_seat::read_monthly(&client, api_base, &creds).await,
@@ -473,8 +466,6 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
 
     let mut limits = Vec::new();
     let mut extra_info = Vec::new();
-    // A configured but rejected key must not vanish from /usage: the account
-    // row needs to say why it has no balance instead of looking untested.
     let auth_error = openrouter_rejected_key(
         [&key_resp, &credits_resp]
             .into_iter()
@@ -646,8 +637,6 @@ pub(super) async fn fetch_antigravity_usage_report() -> Option<ProviderUsage> {
             .display_name
             .clone()
             .unwrap_or_else(|| model.id.clone());
-        // The backend lists alias ids with identical display names; report
-        // each visible model once.
         if !seen_names.insert(name.clone()) {
             continue;
         }
@@ -763,8 +752,6 @@ pub(super) async fn fetch_cursor_usage_report() -> Option<ProviderUsage> {
         Ok(response) if response.status().is_success() => {
             let mut json: serde_json::Value = response.json().await.unwrap_or_default();
             let mut report = cursor_plan_usage_report(&json);
-            // Some logins get only the billing cycle here; the web summary
-            // for the same login carries their meters.
             if report.limits.is_empty()
                 && report.credits.is_none()
                 && let Ok(summary) = cursor_summary_request(&client, &tokens.access_token)
@@ -779,9 +766,6 @@ pub(super) async fn fetch_cursor_usage_report() -> Option<ProviderUsage> {
             }
             report.account = auth::account_identity::cursor_identity(cursor_plan_id(&json));
             super::routing_readings::publish_cursor_limits(&report.limits);
-            // A 200 with neither usage fields nor membership info carries
-            // nothing usable; fall back to the key-status probe. Membership
-            // without usage still shows the plan label.
             let has_membership =
                 json.get("membershipType").is_some() || json.get("spendLimitUsage").is_some();
             if report.limits.is_empty() && report.credits.is_none() && !has_membership {
@@ -964,7 +948,6 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
     let mut limits = Vec::new();
     let mut extra_info = Vec::new();
 
-    // Fetch plan/quota info from the token endpoint
     let client = jcode_provider_core::shared_http_client();
     let api_result = client
         .get(auth::copilot::COPILOT_TOKEN_URL)
@@ -1019,7 +1002,6 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
         }
     }
 
-    // Local usage tracking
     let usage = crate::copilot_usage::get_usage();
 
     extra_info.push((

@@ -63,8 +63,6 @@ pub(super) async fn process_turn_with_input(
         return;
     }
 
-    // Commands queued with Ctrl+Enter run before queued prompts, matching the
-    // remote dispatcher. If one starts its own turn, the prompts wait for it.
     if !app.queued_commands.is_empty() {
         app.is_processing = false;
         app.status = ProcessingStatus::Idle;
@@ -85,8 +83,6 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();
     app.sync_terminal_agent_state();
-    // Liveness breadcrumb: if the UI loop wedges, the watchdog reports this as
-    // the last phase that made progress.
     crate::logging::watchdog::beat("tui.idle_tick");
     // The decorative animation must still request redraws here: the run loops
     // decide *how* to paint (cheap animation-only repaint vs full frame) at the
@@ -102,13 +98,10 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
-    // Surface the cold-cache transcript warning the moment the TTL expires
-    // while idle, not only when the next request starts.
     needs_redraw |= app.maybe_push_idle_cold_cache_warning();
     needs_redraw |= app.progress_copy_selection_edge_autoscroll();
     app.progress_mouse_scroll_animation();
     needs_redraw |= app.update_pinned_images_auto_hide();
-    // Dissolve stale (off-screen) reasoning traces with zero visible motion.
     needs_redraw |= app.gc_offscreen_reasoning_traces();
     needs_redraw |= app.maybe_backfill_expanded_prompt_history();
     // Adopt the resolved scroll position once a frame containing newly loaded
@@ -393,8 +386,6 @@ pub(super) fn handle_ui_activity(app: &mut App, activity: UiActivity) -> bool {
         }
         UiActivityKind::Auth | UiActivityKind::Catalog => {
             if activity.message.trim().is_empty() {
-                // Status-only lifecycle updates should not leave blank transcript
-                // entries.
             } else if activity.kind == UiActivityKind::Catalog
                 && crate::message::parse_background_task_progress_notification_markdown(
                     &activity.message,
@@ -485,7 +476,6 @@ fn apply_terminal_event(
             app.update_copy_badge_key_event(key);
             app.observe_voice_key_release(&key);
             if app.handle_voice_key_event(&key) {
-                // Voice keys work from every screen and never type.
             } else if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                 app.handle_key_press_event(key)?;
             }

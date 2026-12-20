@@ -91,7 +91,6 @@ pub fn account_icon(account: &str, configured: Option<&str>) -> String {
     {
         return (*icon).to_owned();
     }
-    // FNV-1a: fixed constants, so the pick is the same on every machine.
     let hash = label.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });

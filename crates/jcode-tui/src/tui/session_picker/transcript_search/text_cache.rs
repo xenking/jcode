@@ -11,9 +11,6 @@ use std::sync::{
 };
 use std::time::SystemTime;
 
-// Long sessions are exactly the ones a streaming rescan hurts most: a 10 MB
-// transcript scanned per keystroke and cancelled by the next one never
-// finishes. Decode it once, off the query path, and keep it resident.
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_TEXT: usize = 48 * 1024 * 1024;
 const MAX_TOTAL: usize = 256 * 1024 * 1024;
@@ -112,8 +109,6 @@ impl Cache {
     fn get(&mut self, path: &Path, fingerprint: Option<&Fingerprint>) -> Option<Arc<Segments>> {
         self.clock = self.clock.wrapping_add(1);
         let entry = self.entries.get_mut(path)?;
-        // Keep a stale entry: a grown journal reuses it as a decoded prefix.
-        // insert() replaces it and LRU eviction bounds it otherwise.
         if Some(&entry.fingerprint) != fingerprint {
             return None;
         }
@@ -205,7 +200,6 @@ pub(super) fn segments(path: &Path, cancel: &AtomicBool) -> Option<Arc<Segments>
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        // Another worker is decoding this file. Its result lands in the cache.
         let fingerprint = Fingerprint::read(path);
         if let Some(text) =
             preview_result(cache().lock(), "text cache lock")?.get(path, fingerprint.as_ref())
@@ -302,7 +296,6 @@ fn decode_and_publish(
         )?;
     }
     let mut input = Vec::new();
-    // Bounded even when a live journal grows after stat.
     let mut reader = super::CancellableReader {
         reader: file,
         cancel,
@@ -344,7 +337,6 @@ fn decode_and_publish(
     };
     let (text, bytes) = match prior {
         Some((prefix, _)) => {
-            // Only whole records were cached, so the tail starts at a record.
             let (tail, _) = decode(input, true, cancel)?;
             let mut text = Segments {
                 text: Vec::with_capacity(prefix.text.len() + tail.text.len()),
@@ -439,8 +431,6 @@ fn decode(input: &[u8], jsonl: bool, cancel: &AtomicBool) -> Option<(Segments, u
         overflow: false,
     };
     if jsonl {
-        // Use std's optimized newline scanner, not an unoptimized per-byte
-        // split predicate in selfdev/debug builds. Reuse the record buffer.
         let mut remaining = input;
         let mut line = Vec::new();
         while !remaining.is_empty() {
@@ -530,7 +520,6 @@ mod tests {
             .append(true)
             .open(&path)
             .unwrap();
-        // A torn record is left for the next decode.
         file.write_all(b"{\"t\":\"TWO\"}\n{\"t\":\"TH").unwrap();
         file.flush().unwrap();
         assert_eq!(&segments(&path, &cancel).unwrap().text, &["one", "two"]);
@@ -538,9 +527,7 @@ mod tests {
         file.flush().unwrap();
         let last = segments(&path, &cancel).unwrap();
         assert_eq!(&last.text, &["one", "two", "three"]);
-        // Unchanged file reuses the published entry.
         assert!(Arc::ptr_eq(&last, &segments(&path, &cancel).unwrap()));
-        // A rewrite (not an append) decodes from scratch.
         std::fs::remove_file(&path).unwrap();
         std::fs::write(
             &path,

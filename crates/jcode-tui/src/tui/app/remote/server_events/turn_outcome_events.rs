@@ -109,7 +109,6 @@ pub(super) fn handle_error_event(
     let cancelled = message.contains(
         "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
     );
-    // The serverless client already attempted a vault refresh once.
     let missing_login = message.contains("selected account is missing from the cloud vault")
         || message.contains("No AI provider account is signed in on this machine");
     let rejected = (!is_failover_prompt && !uncertain && hosted_stop.is_none())
@@ -394,8 +393,6 @@ pub(super) fn handle_error_event(
             ));
         app.set_status_notice("Stopped: model/endpoint mismatch");
         app.restore_failed_input_to_box();
-        // Switching models is exactly the right fix for a
-        // model/endpoint mismatch: offer the next best route.
         app.offer_fallback_after_error_with_payload(&message, failed_fallback_payload.clone());
         return false;
     }
@@ -482,9 +479,6 @@ pub(super) fn handle_done_event(
         super::super::session_persistence::flush_pending_improve_mode(app);
         app.cost.settle_remote_call();
         app.deferred_stream_done_id = None;
-        // A delivery acknowledgement is not proof that an AI turn ran.
-        // This catches hidden continuation dedup/no-op completions at
-        // the boundary that originally looked like a successful stop.
         if app.remote_turn_fence.scoped()
             && !app.remote_turn_fence.has_active_turn()
             && app

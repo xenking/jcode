@@ -151,7 +151,6 @@ keepalive_test!(blocking_await_members_pings, |fx| {
 keepalive_test!(background_await_with_wake_pings_once_the_turn_ended, |fx| {
     let mut turn = fx.turn();
     let _wait = Wait::begin(fx.id(), WaitKind::Background, in_two_hours()).unwrap();
-    // The coordinator is still working: this is not a wait.
     assert!(fx.never_pings().await);
     turn.park_on_drop();
     drop(turn);
@@ -212,21 +211,19 @@ keepalive_test!(restoring_a_model_drops_the_parked_fallback_cache, |fx| {
 });
 
 keepalive_test!(a_human_wait_never_pings, |fx| {
-    // Same as the case above, but nobody is working for the session.
     Fixture::end_turn(fx.turn());
     assert!(fx.never_pings().await);
 });
 
 keepalive_test!(a_closed_session_never_pings_even_with_workers, |fx| {
     fx.set_worker("worker-a", "running").await;
-    drop(fx.turn()); // The turn did not end by finishing its answer.
+    drop(fx.turn());
     assert!(fx.never_pings().await);
 });
 
 keepalive_test!(ask_and_other_tool_waits_never_ping, |fx| {
     fx.set_worker("worker-a", "running").await;
     let turn = fx.turn();
-    // A tool is running or a question is pending inside the turn.
     assert!(fx.never_pings().await);
     drop(turn);
 });
@@ -252,7 +249,6 @@ keepalive_test!(finished_workers_do_not_keep_the_cache_warm, |fx| {
 )]
 async fn pinging_stops_when_the_last_worker_finishes() {
     let _guard = crate::storage::lock_test_env();
-    // The next ping is minutes away, so the runner sleeps until the worker ends.
     let fx = Fixture::touched(Duration::from_secs(3000));
     fx.set_worker("worker-a", "running").await;
     Fixture::end_turn(fx.turn());

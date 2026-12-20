@@ -19,7 +19,6 @@ pub(super) fn publish_then_hydrate(
 ) {
     let Some(mut preview) = preview else {
         if transcript.send(None).is_err() {
-            // Navigation already dropped this receiver. Nothing remains to publish.
             return;
         }
         return;

@@ -9,8 +9,6 @@ impl Serialize for IdentityInput<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
             Value::Object(object) => {
-                // Preserve the Value map's iteration order and only filter the
-                // top level. Nested nulls and metadata remain identity-bearing.
                 let mut map = serializer.serialize_map(None)?;
                 for (key, value) in object {
                     if key != "intent"

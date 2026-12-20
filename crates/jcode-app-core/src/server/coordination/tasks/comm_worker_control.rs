@@ -72,7 +72,6 @@ impl WorkerTarget {
                     .is_some_and(|live| Arc::ptr_eq(live, OwnedMutexGuard::mutex(&agent))),
             "Worker runtime changed before the request could apply"
         );
-        // Re-check after waiting: the worker could have left or been stopped.
         let name = self.name().await?;
         match control {
             SwarmWorkerControl::SetModel { model, effort } => {

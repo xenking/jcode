@@ -81,7 +81,6 @@ impl Agent {
             .collect();
         let session_id = self.session_id().to_string();
         let plan = advisor::plan_lines(&session_id);
-        // Include the user message that started the turn.
         let since = start_message_index.saturating_sub(1);
         let digest = advisor::build_digest(
             &messages,
@@ -90,8 +89,6 @@ impl Agent {
             settings.digest_tokens,
             jcode_message_types::TokenFamily::from_model(&settings.model),
         );
-        // Like pi: a turn without tool calls is not worth a review. A turn that
-        // already consulted the advisor got its review.
         let consulted = messages.iter().skip(since).any(|message| {
             message.content.iter().any(|block| {
                 matches!(block, crate::message::ContentBlock::ToolUse { name, .. } if name == "advisor")

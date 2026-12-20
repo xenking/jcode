@@ -121,7 +121,6 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
         0.0
     };
 
-    // Tool-derived activity buckets.
     let tool = |name: &str| tools.get(name).copied().unwrap_or(0);
     r.code_edits = tool("edit")
         + tool("write")
@@ -138,7 +137,6 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
     r.top_models = top_n(models, 6);
     r.top_providers = top_n(providers, 6);
 
-    // Time analysis -------------------------------------------------------
     r.active_days = all_dates.len() as u64;
     r.first_day = all_dates.iter().next().cloned();
     r.last_day = all_dates.iter().next_back().cloned();
@@ -171,7 +169,6 @@ pub fn build_report(scan: ScanResult) -> ProductivityReport {
         .unwrap_or(0);
     r.chronotype = chronotype(r.peak_hour).to_string();
 
-    // Flavor --------------------------------------------------------------
     r.power_score = power_score(&r);
     let (archetype, blurb) = archetype(&r);
     r.archetype = archetype;
@@ -193,7 +190,6 @@ fn streaks(dates: &BTreeSet<String>) -> (u64, u64) {
         return (0, 0);
     }
 
-    // Longest run of consecutive days.
     let mut longest = 1u64;
     let mut run = 1u64;
     for w in parsed.windows(2) {
@@ -208,7 +204,6 @@ fn streaks(dates: &BTreeSet<String>) -> (u64, u64) {
     // Current streak: walk backwards from the last active day, but only counts
     // as "current" if it reaches today or yesterday.
     let today = Local::now().date_naive();
-    // `parsed` is guaranteed non-empty by the early return above.
     let Some(&last) = parsed.last() else {
         return (0, longest);
     };

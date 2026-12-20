@@ -57,7 +57,6 @@ fn hash_row(buffer: &Buffer, area: Rect, y: u16) -> u64 {
                 hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
             }
         }
-        // Cell separator so "ab","c" differs from "a","bc".
         hash = (hash ^ 0xff).wrapping_mul(PRIME);
     }
     if blank { BLANK_ROW_HASH } else { hash }

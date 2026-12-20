@@ -70,7 +70,6 @@ pub fn remote_model_routes_fallback(
 
         if model.contains('/') {
             let cached = openrouter_cached;
-            // No cached endpoint means there is no routing annotation yet.
             let auto_detail = match cached.as_ref().and_then(|(eps, _)| eps.first()) {
                 Some(endpoint) => format!("→ {}", endpoint.provider_name),
                 None => String::new(),

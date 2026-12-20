@@ -57,7 +57,6 @@ pub(super) fn acp_mcp_servers(
     for (index, entry) in entries.iter().enumerate() {
         let invalid = || format!("Invalid ACP mcpServers[{index}] definition");
         let mut entry = entry.as_object().cloned().ok_or_else(invalid)?;
-        // ACP v1 stdio is untagged. Also accept an explicit stdio tag.
         entry.entry("type").or_insert_with(|| json!("stdio"));
         let server: SessionMcpServer =
             serde_json::from_value(Value::Object(entry)).map_err(|_| invalid())?;

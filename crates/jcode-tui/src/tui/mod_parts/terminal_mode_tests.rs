@@ -93,8 +93,6 @@ fn cleanup_waits_for_in_flight_kitty_push_to_finish() {
     kitty_keyboard_push_active().store(true, std::sync::atomic::Ordering::Release);
 
     let cleanup = std::thread::spawn(|| {
-        // Buffer-backed so the blocked cleanup writes no bytes to the
-        // developer's terminal; the flag swap is the observable effect.
         let mut sink = Vec::new();
         super::disable_keyboard_enhancement_if_owned_to(&mut sink, false)
     });

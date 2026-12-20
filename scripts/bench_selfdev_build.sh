@@ -42,15 +42,12 @@ run_build() {
 }
 
 touch_file() {
-    # Append and immediately strip a trailing comment marker so the file
-    # content changes (mtime + hash) without altering semantics.
     local file="$1"
     printf '\n// bench_selfdev_build touch\n' >> "$file"
 }
 
 revert_file() {
     local file="$1"
-    # Remove the exact marker we appended (plus its preceding blank line).
     python3 - "$file" << 'EOF'
 import sys
 path = sys.argv[1]

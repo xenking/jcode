@@ -250,7 +250,6 @@ async fn legacy_runtime_limits_move_to_the_native_meter_on_resume() {
         if runtime_secs == 0 {
             assert!(tools.unwrap_err().to_string().contains("runtime_secs"));
         } else {
-            // Not governed for tool calls: the tool-budget hook keeps those.
             let tools = tools.unwrap();
             assert!(!tools.owns_tool_calls());
             assert!(tools.protects_store());
@@ -275,7 +274,6 @@ async fn spawn_cost_budget_fails_closed_for_a_request_a_crash_left_unbooked() {
         },
     )
     .await;
-    // The request was reserved and sent, then the daemon died before booking it.
     fx.agent.session.reserve_spawn_request().unwrap();
     fx.agent.session = crate::session::Session::load(fx.agent.session_id()).unwrap();
     let error = fx
@@ -395,7 +393,6 @@ async fn task_worker_and_restored_session_get_applet_without_a_mode() {
 
 #[tokio::test]
 async fn a_fresh_install_lists_the_reference_without_pinning_it() {
-    // Empty JCODE_HOME (no skills dir) and a cwd without `.jcode`.
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let fx = Fixture::new(false).await;
     let snapshot = fx.agent.runtime_skills_snapshot();

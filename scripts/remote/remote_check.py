@@ -83,7 +83,6 @@ def main():
             break
     check("subscribe acknowledged", subscribed)
 
-    # History is not pushed on subscribe; it must be requested explicitly.
     hist_id = g.send(type="get_history")
     history = None
     for ev in g.events(time.time() + 20):

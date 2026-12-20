@@ -55,7 +55,6 @@ fn effective_prompt_tokens_handles_split_and_subset_accounting() {
     );
     // OpenAI-style subset accounting: cached tokens are inside `input`.
     assert_eq!(effective_prompt_tokens("openai", 10000, 6000, 0), 10000);
-    // No cache telemetry at all behaves like a plain input count.
     assert_eq!(effective_prompt_tokens("openai", 5000, 0, 0), 5000);
 }
 
@@ -70,7 +69,6 @@ fn cache_hit_ratio_uses_effective_prompt_for_split_providers() {
         creation_tokens: 684,
         ..Default::default()
     };
-    // 19499 / (2449 + 19499 + 684) = 0.8616...
     let ratio = cache.hit_ratio().expect("ratio");
     assert!((ratio - 0.8616).abs() < 0.01, "ratio was {ratio}");
 }
@@ -120,7 +118,6 @@ fn kv_cache_widget_shows_session_hit_ratio() {
     let framed = render_kv_cache_widget(&data, Rect::new(0, 0, 40, 5));
     let text = lines_text(&framed.all_lines());
 
-    // Body: the rates line plus one miss row. Headline and totals ride the border.
     assert_eq!(framed.lines.len(), 2);
     assert!(text.contains("KV cache"));
     assert!(text.contains("yield"));
@@ -722,7 +719,6 @@ fn contextual_subgraph_prefers_memory_hub() {
 
 #[test]
 fn overview_requires_multiple_sections() {
-    // Status-line facts (model identity) are never an overview section.
     let identity_only = InfoWidgetData {
         model: Some("gpt-test".to_string()),
         session_name: Some("sauropod".to_string()),
@@ -871,7 +867,6 @@ fn swarm_widget_dock_mode_lists_managed_agents() {
         ..Default::default()
     };
     assert!(!data.has_data_for(WidgetKind::SwarmStatus));
-    // Managing agents bumps the dock's effective priority near the top.
     assert!(data.effective_priority(WidgetKind::SwarmStatus) < WidgetKind::SwarmStatus.priority());
 
     let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 34, 10));
@@ -880,7 +875,6 @@ fn swarm_widget_dock_mode_lists_managed_agents() {
     let footer = lines_text_concat(framed.footer_right.as_slice());
     assert!(footer.is_empty(), "plan meter must not render: {footer}");
     assert!(!lines_text_concat(&framed.lines).contains("2/5"));
-    // One row per agent: working agents before finished ones.
     assert_eq!(framed.lines.len(), 2, "one row per agent");
     let rows: Vec<String> = framed
         .lines
@@ -991,7 +985,6 @@ fn swarm_dock_shows_health_without_repeating_todo_activity() {
         !row.contains("...") && !row.contains('…'),
         "no ellipsis: {row}"
     );
-    // The compact health row still respects the available display cells.
     assert!(
         unicode_width::UnicodeWidthStr::width(row.as_str()) <= usize::from(width),
         "{row}"
@@ -1130,18 +1123,15 @@ fn swarm_widget_renders_member_roles_and_details() {
 
 #[test]
 fn swarm_widget_handles_empty_swarm_and_zero_area_without_panic() {
-    // No swarm info at all: renders nothing.
     let data = InfoWidgetData::default();
     assert!(super::render_swarm_widget(&data, Rect::new(0, 0, 40, 4)).is_empty());
 
-    // Empty swarm (no members, no names, no subagent status): only the stats line.
     let data = InfoWidgetData {
         swarm_info: Some(SwarmInfo::default()),
         ..Default::default()
     };
     let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 40, 4)).settle();
     assert_eq!(framed.lines.len(), 1, "expected only the stats line");
-    // session_count == 0 and client_count == None: stats line is just the bee icon.
     let text = lines_text(&framed.all_lines());
     assert!(
         !text.contains("0s"),
@@ -1203,7 +1193,6 @@ fn swarm_widget_caps_member_rows_for_large_swarms() {
     };
 
     let framed = super::render_swarm_widget(&data, Rect::new(0, 0, 30, 10));
-    // Stats on the border, at most 3 member rows regardless of swarm size.
     assert_eq!(framed.lines.len(), 3, "expected capped member rows");
     let text = lines_text(&framed.all_lines());
     assert!(text.contains("500s"), "got: {text}");
@@ -1212,11 +1201,9 @@ fn swarm_widget_caps_member_rows_for_large_swarms() {
 
 #[test]
 fn background_widget_handles_empty_and_large_task_lists() {
-    // No background info: renders nothing.
     let data = InfoWidgetData::default();
     assert!(super::render_background_widget(&data, Rect::new(0, 0, 40, 4)).is_empty());
 
-    // running_count == 0: summary is suppressed even if stale task names linger.
     let info = BackgroundInfo {
         running_count: 0,
         running_tasks: vec!["stale".to_string()],
@@ -1224,7 +1211,6 @@ fn background_widget_handles_empty_and_large_task_lists() {
     };
     assert!(super::render_background_compact(&info, 40).is_empty());
 
-    // Large task list: summary + 3 rows + overflow line, no panic at tiny width.
     let info = BackgroundInfo {
         running_count: 200,
         running_tasks: (0..200).map(|i| format!("task-{i}")).collect(),
@@ -1304,12 +1290,10 @@ fn background_widget_renders_session_task_rows_with_progress() {
     let title = lines_text(framed.title.as_slice());
     assert!(title.contains("Background · 1 running"), "got: {title}");
 
-    // Height-limited: newest rows first, the rest collapse into the footer.
     let framed = super::render_background_widget(&data, Rect::new(0, 0, 40, 1));
     assert_eq!(framed.lines.len(), 1);
     assert!(lines_text(&framed.all_lines()).contains("+2 more"));
 
-    // Only finished tasks: still renders, without a running count.
     let finished = InfoWidgetData {
         background_info: Some(BackgroundInfo {
             rows: vec![row(
@@ -1325,7 +1309,6 @@ fn background_widget_renders_session_task_rows_with_progress() {
     let framed = super::render_background_widget(&finished, Rect::new(0, 0, 40, 4));
     assert_eq!(lines_text(framed.title.as_slice()), "⏳ \nBackground");
 
-    // Compact (overview) form mirrors its computed height.
     let compact = super::render_background_compact(&info, 40);
     assert_eq!(compact.len(), 4);
 }
@@ -1389,8 +1372,6 @@ fn background_widget_and_compact_share_summary_format() {
     let widget_text = lines_text(&framed.all_lines());
     let compact = super::render_background_compact(&info, 40);
 
-    // The framed widget carries the summary on its top border and the compact
-    // (Overview) form carries it inline on its first row: same summary text.
     let title = lines_text(framed.title.as_slice());
     let compact_head = lines_text(&compact[..1]);
     assert_eq!(title, compact_head);
@@ -1425,7 +1406,6 @@ fn sticky_placement_clamps_width_to_current_margin() {
     };
     let area = Rect::new(0, 0, 100, 10);
 
-    // First frame places a wide widget.
     let first = calculate_placements(
         area,
         &Margins {
@@ -1439,7 +1419,6 @@ fn sticky_placement_clamps_width_to_current_margin() {
     assert!(!first.is_empty(), "expected initial placement");
     assert_eq!(first[0].rect.width, 30);
 
-    // Second frame shrinks margin by 4 columns (within sticky tolerance).
     let second_margins = vec![26; 10];
     let second = calculate_placements(
         area,
@@ -1897,7 +1876,6 @@ fn widget_gallery() {
             let cap = if kind == WidgetKind::Overview { 40 } else { 12 };
             let mut h = calculate_widget_height(kind, &data, width, cap);
             if h <= 2 {
-                // Ambient/Tips are gated off in layout; draw them anyway.
                 h = 8;
             }
             let backend = ratatui::backend::TestBackend::new(width, h);

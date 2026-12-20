@@ -81,10 +81,6 @@ pub(super) async fn run_or_defer_wake(
         if !fenced() && !worker_report::is_report(&input) && !is_requested(&input) {
             return Ok(false);
         }
-        // A loaded session that could not be reserved is busy: it takes its
-        // await result at the next safe point through the caller's
-        // soft-interrupt queue. Only an unloaded session needs the deferred
-        // wake, which restores it and opens the turn.
         if !fenced() && is_requested(&input) && sessions.get(session_id).await.is_some() {
             return Ok(false);
         }
@@ -248,9 +244,6 @@ async fn deliver(
         == Some(crate::session::StoredDisplayRole::AutomaticWake(
             jcode_session_types::WakeKind::DecisionAnswered.into(),
         ));
-    // A busy owner takes these at the next safe point of its running turn.
-    // Leaving them for a wake after that turn is what turned reports finished
-    // during a long turn into a line of turns after its final answer.
     let kind = if decision {
         Some(jcode_session_types::WakeKind::DecisionAnswered)
     } else if worker_report::is_report(&wake.input) {

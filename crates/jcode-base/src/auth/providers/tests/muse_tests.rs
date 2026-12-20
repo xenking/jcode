@@ -368,7 +368,6 @@ async fn poll_rejects_unexpected_mint_base_url() {
         "is_subs_active": true,
     })
     .to_string();
-    // silence unused-mut warning path clarity
     mint.push_str("");
     let server = start_stub(vec![
         (200, r#"{"access_token":"dca-token-2"}"#.to_string()),
@@ -417,7 +416,6 @@ async fn poll_fails_closed_without_active_subscription() {
 #[tokio::test]
 async fn poll_fails_closed_when_payment_unverified() {
     let (_sandbox, previous) = sandbox_with_opt_in();
-    // require_payment absent: must fail closed, not silently pass.
     let mint = serde_json::json!({
         "api_key": "LLM_TEST_KEY_4",
         "base_url": EXPECTED_API_BASE_URL,
@@ -493,7 +491,6 @@ fn credentials_debug_redacts_secrets() {
 #[test]
 fn load_rejects_tampered_stored_credentials() {
     let (_sandbox, previous) = sandbox_with_opt_in();
-    // Well-formed active record loads fine.
     let mut credentials = MuseCredentials {
         api_key: "LLM_GOOD_KEY".to_string(),
         access_token: "dca-good".to_string(),
@@ -507,7 +504,6 @@ fn load_rejects_tampered_stored_credentials() {
     save_credentials(&credentials).expect("save");
     load_credentials().expect("load good record");
 
-    // Wrong base URL must not load (never route to an arbitrary host).
     credentials.base_url = "https://evil.example/v1".to_string();
     assert!(
         validate_stored_credentials(&credentials).is_err(),
@@ -599,8 +595,6 @@ fn save_load_clear_roundtrip_with_owner_only_file() {
 #[test]
 fn usage_summary_rejects_invalid_snapshot_values() {
     let (_sandbox, previous) = sandbox_with_opt_in();
-    // Hostile snapshot: NaN/infinite/out-of-range percents, absurd duration,
-    // control-char tier injection. None of it may render.
     let credentials = MuseCredentials {
         api_key: "LLM_SNAPSHOT_KEY".to_string(),
         access_token: "dca-snapshot".to_string(),
@@ -626,7 +620,6 @@ fn usage_summary_rejects_invalid_snapshot_values() {
     assert!(!summary.contains("\x1b"), "{summary}");
     assert!(!summary.contains("tier"), "{summary}");
 
-    // Infinite percent is also rejected.
     let mut credentials = credentials;
     credentials.subs_usage = Some(SubsUsage {
         window_used_percent: Some(f64::INFINITY),
@@ -640,7 +633,6 @@ fn usage_summary_rejects_invalid_snapshot_values() {
     let summary = usage_summary().expect("summary");
     assert!(summary.contains("quota unknown"), "{summary}");
 
-    // Tier alone (no valid percent) still reports quota unknown.
     credentials.subs_usage = Some(SubsUsage {
         window_used_percent: None,
         window_duration_mins: None,
@@ -670,7 +662,6 @@ async fn refresh_if_needed_skips_network_when_fresh() {
         subs_usage: None,
     };
     save_credentials(&credentials).expect("save");
-    // Closed port: any network use would fail loudly.
     let _endpoints = set_test_endpoints("http://127.0.0.1:1", "http://127.0.0.1:1");
     let client = http_client().unwrap();
 
@@ -804,7 +795,6 @@ async fn refresh_credentials_refuses_to_overwrite_different_account_saved_concur
     };
     save_credentials(&credentials).expect("save original credentials");
 
-    // The server hook saves a different account between the mint request and the response/write.
     let different_account = MuseCredentials {
         api_key: "LLM_NEW_ACCOUNT_KEY".to_string(),
         access_token: "dca-account-different".to_string(),
@@ -880,7 +870,6 @@ async fn credentials_lock_provides_mutual_exclusion() {
         "try_lock must fail while the credential lock guard is held"
     );
 
-    // Dropping the guard releases it for another thread or process.
     drop(guard);
     file.try_lock()
         .expect("try_lock must succeed once the guard is dropped");

@@ -12,7 +12,6 @@ pub(super) fn parse_release_semver(version: &str) -> Option<(u32, u32, u32)> {
     if lower.contains("-dev") || lower.contains("dirty") {
         return None;
     }
-    // Take the leading token, e.g. "v0.17.0 (d741696f)" -> "0.17.0".
     let token = lower
         .split([' ', '(', ')', ','])
         .next()

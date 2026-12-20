@@ -21,7 +21,6 @@ cd "$(git rev-parse --show-toplevel)"
 VERSION_NUM="${TAG#v}"
 CHANGELOG_FILE="changelog/v${VERSION_NUM}.json"
 
-# Determine the owner/repo slug for the compare link.
 repo_slug() {
     if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
         echo "$GITHUB_REPOSITORY"
@@ -166,7 +165,6 @@ PY
     fi
 fi
 
-# Render changelog/v<version>.json into markdown sections.
 render_changelog_json() {
     python3 - "$CHANGELOG_FILE" << 'PY'
 import json
@@ -199,12 +197,9 @@ print("\n".join(out).rstrip())
 PY
 }
 
-# Fallback: group commit subjects since the previous tag by
-# conventional-commit prefix.
 render_commit_fallback() {
     local range
     local end_ref="$TAG"
-    # Support pre-tag dry runs where the tag does not exist yet.
     if ! git rev-parse -q --verify "$TAG^{commit}" >/dev/null; then
         end_ref="HEAD"
     fi

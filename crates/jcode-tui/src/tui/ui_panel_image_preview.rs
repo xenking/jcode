@@ -99,7 +99,6 @@ mod tests {
             preview_image_area(area, 200, 1200, Some((8, 16))),
             Rect::new(46, 1, 10, 30)
         );
-        // Small images are enlarged too, rather than stuck at native size.
         assert_eq!(
             preview_image_area(area, 16, 4, Some((8, 16))),
             Rect::new(1, 10, 100, 12)

@@ -66,7 +66,6 @@ fn omitted_response_history_survives_journal_reload_and_rewind() -> anyhow::Resu
         session.add_message_ext(Role::Assistant, content, None, Some(receipt));
         Ok(())
     };
-    // Large snapshots journal metadata-only changes.
     session.add_message(
         Role::User,
         Message::user(&"x".repeat(2 * 1024 * 1024)).content,
@@ -88,7 +87,7 @@ fn omitted_response_history_survives_journal_reload_and_rewind() -> anyhow::Resu
     assert!(!session.has_omitted_response_since(5));
     answer(&mut session, 7)?;
     let history = session.messages.clone();
-    session.replace_messages(history.clone()); // force a full snapshot
+    session.replace_messages(history.clone());
     session.save()?;
     let mut restored = Session::load_for_remote_startup(id)?;
     let costs: Vec<_> = render_messages(&restored)

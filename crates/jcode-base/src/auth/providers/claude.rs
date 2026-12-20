@@ -313,8 +313,6 @@ pub(super) fn auth_file_is_borrowed(path: &std::path::Path) -> Result<bool> {
     Ok(false)
 }
 
-// ---- Multi-account helpers ----
-
 /// Read the jcode auth file, auto-migrating from legacy format if needed.
 pub fn load_auth_file() -> Result<JcodeAuthFile> {
     let _store_lock =
@@ -365,7 +363,6 @@ pub fn save_auth_file(auth: &JcodeAuthFile) -> Result<()> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
     let auth_path = jcode_path()?;
-    // Never replace an inherited link with an independent copy of the grant.
     anyhow::ensure!(
         !auth_file_is_borrowed(&auth_path)?,
         "This Claude login is inherited. Modify it in the daemon that owns it."
@@ -975,9 +972,6 @@ pub fn import_native_credentials_into_account() -> Result<String> {
         .context("Could not read Claude Code native credentials to import")?;
 
     if creds.refresh_token.trim().is_empty() {
-        // Without a refresh token we cannot keep the account alive past the
-        // current access token, so we do not persist a dead-end account.
-        // The env-token path still works live via `load_claude_code_env_credentials`.
         anyhow::bail!(
             "Claude Code native credentials have no refresh token; nothing durable to import"
         );

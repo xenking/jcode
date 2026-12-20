@@ -172,8 +172,6 @@ pub(in super::super) fn handle_pre_control_shortcuts(
         return true;
     }
 
-    // Alt+N toggles the dedicated swarm page. Passive worker status lives in
-    // pinned todos rather than a separate inline controls strip.
     if app.toggle_keys.swarm_panel_focus.matches(code, modifiers) {
         match app.cycle_swarm_panel_view() {
             super::super::tui_state::SwarmPanelView::Chat => {
@@ -266,19 +264,11 @@ pub(in super::super) fn handle_visible_copy_shortcut(
         return false;
     };
 
-    // Many terminals encode Alt+Shift+<letter> as just Alt + uppercase letter
-    // instead of reporting an explicit Shift modifier. Accept either form so the
-    // on-screen [Alt] [⇧] copy badges behave consistently.
     let explicit_shift = modifiers.contains(KeyModifiers::SHIFT);
     let implicit_shift = c.is_ascii_uppercase();
     let macos_option_shift =
         crate::tui::keybind::shortcut_char_for_macos_option_shift_key(code, modifiers).is_some();
     if !explicit_shift && !implicit_shift && !macos_option_shift {
-        // Some terminals report Alt+Shift+E as Alt+lowercase `e` with no
-        // explicit SHIFT modifier. Keep the relaxed fallback scoped to the
-        // expand badge so plain Alt+letter copy shortcuts do not become active.
-        // Plain Alt+E toggles the expanded prompt history, so only treat it as
-        // the expand badge when that badge is actually on screen.
         if c.eq_ignore_ascii_case(&'e')
             && crate::tui::ui::visible_expand_edit_badge()
             && handle_expand_edit_badge_shortcut(app, c)
@@ -501,7 +491,6 @@ pub(in super::super) fn handle_global_control_shortcuts(
                     app.set_status_notice("Interrupting...");
                 }
             } else if !app.input.is_empty() {
-                // First Ctrl+C: clear the input box
                 app.input.clear();
                 let detached = attachment::summary(
                     app.pending_images
@@ -521,7 +510,6 @@ pub(in super::super) fn handle_global_control_shortcuts(
                     app.set_status_notice("Input cleared. Press Ctrl+C again to quit");
                 }
             } else {
-                // Second Ctrl+C (input already empty): proceed with quit
                 app.handle_quit_request();
             }
             true
@@ -534,12 +522,6 @@ pub(in super::super) fn handle_global_control_shortcuts(
             app.copy_chat_viewport_context_to_clipboard();
             true
         }
-        // Ctrl+L: terminal-style clear - a viewport-height blank spacer
-        // pushes the transcript up into scrollback, leaving a clean prompt.
-        // Nothing is deleted; scroll up to see history, /cls actually wipes
-        // the view. Only reachable when no side pane claimed 'l' for focus
-        // (handle_diagram_ctrl_key runs first and wins while a diagram or
-        // diff pane is available).
         KeyCode::Char('l') => {
             app.clear_view_terminal_style();
             true
@@ -600,8 +582,6 @@ pub(in super::super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
             if app.cursor_pos > 0 {
                 app.cursor_pos = crate::tui::core::prev_char_boundary(&app.input, app.cursor_pos);
             } else {
-                // Opt-in: Left on an empty input opens the active sessions
-                // manager (no-op unless display.active_sessions_manager).
                 app.maybe_open_active_sessions_on_left();
             }
             true

@@ -179,7 +179,6 @@ fn latest_task(messages: &[Message]) -> Result<Vec<Value>> {
 #[async_trait]
 impl Provider for AntigravityProvider {
     fn supports_image_input(&self) -> bool {
-        // The runtime's negotiated capability is checked again before sending.
         true
     }
     fn owns_agent_loop(&self) -> bool {

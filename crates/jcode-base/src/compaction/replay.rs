@@ -56,7 +56,6 @@ pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
     let closed_line =
         (!closed.is_empty()).then(|| format!("- {} (not listed)\n", closed.join(", ")));
     let closed_len = closed_line.as_ref().map_or(0, String::len);
-    // Preserve open work first if the plan exceeds the checkpoint budget.
     for todo in todos
         .iter()
         .filter(|item| crate::todo::is_incomplete_todo(item))

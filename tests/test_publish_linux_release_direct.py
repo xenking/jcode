@@ -20,7 +20,6 @@ class PublishLinuxReleaseDirectTest(unittest.TestCase):
         shutil.copy2(HIGHLIGHTS_SCRIPT, repo / 'scripts/selfdev_release_highlights.py')
         (repo / 'Cargo.toml').write_text('[package]\nname = "jcode"\nversion = "1.1.0"\n', encoding='utf-8')
 
-        # Stub hosted build script that writes a fake executable binary reporting the expected version.
         hosted_build = repo / 'scripts/build_preview_linux_hosted.sh'
         hosted_build.write_text('''#!/usr/bin/env bash
 set -euo pipefail

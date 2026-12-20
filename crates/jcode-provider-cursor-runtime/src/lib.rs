@@ -662,7 +662,6 @@ impl CursorCliProvider {
             .fetched_models
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // A fetched list already in memory is newer than the file.
         if models.is_empty()
             && let Some(catalog) = Self::load_persisted_catalog()
         {
@@ -896,8 +895,6 @@ impl Provider for CursorCliProvider {
         if trimmed.is_empty() {
             anyhow::bail!("Cursor model cannot be empty");
         }
-        // A concrete id of a grouped model (`m-low`) is that model's stem plus
-        // a level, so old sessions and picker rows reach the same state.
         let ids = self.catalog_ids();
         let (stem, level) =
             match jcode_provider_core::effort_variants::split_effort_variant(trimmed) {

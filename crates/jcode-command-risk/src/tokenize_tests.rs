@@ -44,7 +44,6 @@ fn heredoc_declared_inside_command_substitution_is_found() {
     );
     // Single quotes suppress `$(`, so this `<<` is literal text.
     assert!(heredoc_delimiters("echo '$(cat <<EOF'").is_empty());
-    // A closed substitution restores the outer double-quote context.
     assert!(heredoc_delimiters("echo \"$(date) <<EOF\"").is_empty());
 }
 

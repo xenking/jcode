@@ -65,9 +65,6 @@ pub fn wrap_line<M: WidthMeasure>(
     };
 
     for span in &line.spans {
-        // Split the span text into word / whitespace runs, keeping whitespace
-        // so we can drop a trailing space at a wrap point but keep interior
-        // spacing.
         for token in tokenize(&span.text) {
             let tok_width = measure.measure(token);
             let is_ws = token.chars().all(char::is_whitespace);
@@ -80,7 +77,6 @@ pub fn wrap_line<M: WidthMeasure>(
 
             // Token doesn't fit on the current line.
             if is_ws {
-                // Whitespace at a wrap boundary is dropped; start a fresh line.
                 if !cur.is_empty() {
                     push_line(&mut out, std::mem::take(&mut cur));
                     cur_width = 0;
@@ -88,8 +84,6 @@ pub fn wrap_line<M: WidthMeasure>(
                 continue;
             }
 
-            // Flush what we have, then place the word (hard-splitting if the
-            // word itself is wider than max_width).
             if !cur.is_empty() {
                 push_line(&mut out, std::mem::take(&mut cur));
                 cur_width = 0;
@@ -99,7 +93,6 @@ pub fn wrap_line<M: WidthMeasure>(
                 push_token(&mut cur, span, token);
                 cur_width += tok_width;
             } else {
-                // Hard-split an over-long word by char width.
                 let mut chunk = String::new();
                 let mut chunk_w = 0usize;
                 for ch in token.chars() {

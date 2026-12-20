@@ -178,7 +178,7 @@ class EvidenceSizeTests(unittest.TestCase):
     def write_sparse(self, path, size):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as stream:
-            stream.truncate(size)  # sparse: counts its apparent size without using disk
+            stream.truncate(size)
 
     def test_small_evidence_passes_and_build_output_fails(self):
         self.write_sparse(self.directory / "send/screenshot.png", 4 * 1024 * 1024)

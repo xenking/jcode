@@ -273,8 +273,6 @@ fn run_recorder(
         .stdout
         .take()
         .ok_or(NoAudio(VoiceError::CaptureFailed))?;
-    // Reads block, so a reader thread forwards bytes and the loop below stays
-    // responsive to stop and cancel.
     let (bytes_tx, bytes_rx) = mpsc::sync_channel::<Vec<u8>>(64);
     thread::Builder::new()
         .name("voice-recorder-read".into())
@@ -316,7 +314,6 @@ fn run_recorder(
                         .map_err(|_| Fatal(VoiceError::Cancelled))?;
                 }
                 for chunk in pcm.push(&bytes, level) {
-                    // Never block. Fail closed rather than silently lose audio.
                     if tx.try_send(chunk).is_err() {
                         return Err(Fatal(VoiceError::CaptureFailed));
                     }
@@ -330,13 +327,11 @@ fn run_recorder(
                 if !signalled {
                     return Err(NoAudio(VoiceError::MicrophoneUnavailable));
                 }
-                // The recorder exited on its own after capturing audio.
                 break;
             }
         }
     }
     drop(child);
-    // Bytes already read before the stop are part of the utterance.
     while let Ok(bytes) = bytes_rx.try_recv() {
         for chunk in pcm.push(&bytes, level) {
             if tx.try_send(chunk).is_err() {
@@ -483,7 +478,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn recorder_streams_until_stop_then_is_terminated() {
-        // Endless 0x01 0x00 bytes = sample value 1.
         let (recording, mut rx) = start_pcm(
             Arc::new(AtomicBool::new(false)),
             vec![shell("while :; do printf '\\001\\000\\001\\000'; done")],

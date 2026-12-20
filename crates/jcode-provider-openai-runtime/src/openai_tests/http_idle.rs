@@ -35,7 +35,6 @@ async fn http_transport_idle_case(heartbeats: bool, complete: bool) {
         }
         tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         if heartbeats {
-            // Longer than the idle budget, without any parsed StreamEvent.
             for _ in 0..5 {
                 let frame = ": keepalive\n\ndata: {\"type\":\"response.in_progress\"}\n\n";
                 tcp.write_all(format!("{:x}\r\n{}\r\n", frame.len(), frame).as_bytes())

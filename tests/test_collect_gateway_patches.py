@@ -119,9 +119,9 @@ class GatewayCollectionTests(unittest.TestCase):
         self.invoke()
         self.assertEqual(self.starts[1], self.starts[2])
         self.assertEqual(len(self.events()), 250)
-        self.rows = [row(250), row(251)]  # Previous cursor aged out.
+        self.rows = [row(250), row(251)]
         self.invoke()
-        self.invoke()  # Inclusive last entry is not a new event.
+        self.invoke()
         self.assertEqual(len(self.events()), 252)
 
     def test_first_guarded_roll_from_legacy_generation(self):

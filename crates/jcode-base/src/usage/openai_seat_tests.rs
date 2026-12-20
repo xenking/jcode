@@ -301,8 +301,6 @@ async fn a_monthly_read_that_fails_is_unknown_and_sends_nothing_without_an_accou
 
 #[tokio::test]
 async fn a_redirected_monthly_read_is_unknown() {
-    // The target answers with a valid seat body, so only the redirect guard
-    // can turn this into `None`.
     let target = Upstream::start(SEAT_BODY).await;
     let hop = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hop_url = format!("http://{}", hop.local_addr().unwrap());
@@ -401,7 +399,6 @@ async fn account_fetch_reports_the_monthly_cap_remaining_for_a_business_seat_wit
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let expected = "48031.65 credits left \u{b7} 1968.35 of 50000 credits used";
 
-    // /wham/usage states the monthly cap beside a zero prepaid balance.
     let wham_cap = r#"{"plan_type":"business",
         "credits":{"has_credits":true,"unlimited":false,"balance":"0.0000000000"},
         "spend_control":{"reached":false,"individual_limit":{"limit":"50000","used":"1968.35"}}}"#;
@@ -420,8 +417,6 @@ async fn account_fetch_reports_the_monthly_cap_remaining_for_a_business_seat_wit
     assert_eq!(credits.balance, Some(48031.65));
     assert_eq!(crate::usage::credits_line(&credits), expected);
 
-    // Only the monthly endpoint states the cap; /wham/usage still reports a
-    // zero prepaid balance.
     let wham_no_cap = r#"{"plan_type":"business",
         "credits":{"has_credits":true,"unlimited":false,"balance":"0"},
         "spend_control":{"reached":false,"individual_limit":null}}"#;
@@ -505,7 +500,6 @@ async fn account_fetch_leaves_through_the_accounts_egress_for_both_meters() {
         proxy.seen()
     );
 
-    // An account without an assignment goes direct.
     let before = proxy.seen().len();
     let (_direct, report) = fetch(
         &[("/wham/usage", 200, WHAM_BODY), (MONTHLY, 200, SEAT_BODY)],

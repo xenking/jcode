@@ -13,8 +13,6 @@ const FIXTURE_ENV: &str = "JCODE_NOTIFICATION_REAP_TEST_DIR";
 fn notification_probe() {
     let dir = PathBuf::from(jcode_env::var_os(FIXTURE_ENV).expect("subprocess fixture"));
     for _ in 0..5 {
-        // In app-core this public wrapper calls the rich helper. In setup-hints
-        // this is the private helper used by the shortcut notification workflow.
         super::send_desktop_notification("reaping title", "reaping body");
     }
     std::fs::write(dir.join("returned"), "").unwrap();

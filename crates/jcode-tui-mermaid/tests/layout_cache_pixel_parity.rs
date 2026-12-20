@@ -80,9 +80,6 @@ fn layout_cache_hit_renders_pixel_identical_png_across_diagram_kinds_and_widths(
                 .to_string(),
         ),
     ];
-    // 90 matches the width used across the crate's unit tests; 147 is a
-    // deliberately non-default width (different PNG width bucket / target
-    // size math).
     let widths: [u16; 2] = [90, 147];
 
     let mut report: Vec<String> = Vec::new();
@@ -94,8 +91,6 @@ fn layout_cache_hit_renders_pixel_identical_png_across_diagram_kinds_and_widths(
             let content = template.replace("{cell}", &cell);
             let label = format!("{kind}@w{width}");
 
-            // (1) Fresh render: unique content per cell, so the layout tier
-            // must MISS and compute the layout.
             let stats0 = debug_stats();
             let (hash, path_a, bytes_a) = render_png(&label, &content, width);
             let stats1 = debug_stats();
@@ -134,7 +129,6 @@ fn layout_cache_hit_renders_pixel_identical_png_across_diagram_kinds_and_widths(
                 "{label}: second render must re-materialize the PNG on disk"
             );
 
-            // (3) Byte-for-byte parity (byte equality implies pixel equality).
             let byte_equal = bytes_a == bytes_b;
             let mut pixel_equal = byte_equal;
             if !byte_equal {

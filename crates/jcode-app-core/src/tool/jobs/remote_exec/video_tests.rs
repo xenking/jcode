@@ -129,8 +129,6 @@ async fn only_the_submitting_session_and_client_receive_the_clip() {
 
 #[tokio::test]
 async fn bound_worker_returns_local_native_receipts_and_rejects_wrong_bindings() {
-    // An invalid interval produces a model-facing receipt before FFmpeg is
-    // invoked. This exercises both real transport halves even on FFmpeg-free CI.
     let call = json!({"type":"video_read_call", "id":"r1", "call_id":"c1", "video_id":"v1",
         "execution":"client", "status":"completed", "start_seconds":2, "end_seconds":1, "modalities":["audio"]});
     let expected = Local.sample(MIME, CLIP, Some(&call)).await.unwrap();

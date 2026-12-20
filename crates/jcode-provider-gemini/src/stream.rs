@@ -727,7 +727,6 @@ mod tests {
         let mut acc = GeminiStreamAccumulator::new("Antigravity", false, true);
         let mut next_id = || "unused".to_string();
 
-        // Split `[previous tool call] read(` across 3 chunks: must NOT emit TextDelta.
         for chunk in ["[prev", "ious tool call] ", "read({\"path\":\"a\"})"] {
             let resp = VertexGenerateContentResponse {
                 model_version: None,
@@ -754,7 +753,6 @@ mod tests {
             }
         }
 
-        // Normal text starting with `[1]` flushes immediately on chunk #1.
         let mut normal = GeminiStreamAccumulator::new("Antigravity", false, true);
         let resp = VertexGenerateContentResponse {
             model_version: None,

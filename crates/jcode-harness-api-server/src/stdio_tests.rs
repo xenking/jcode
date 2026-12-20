@@ -115,7 +115,6 @@ async fn named_and_legacy_usage_match_published_wire_fixtures() {
         let (read, mut write) = tokio::io::split(client);
         let mut read = BufReader::new(read);
         write_json_line(&mut write, &json!({"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,"client":"tool-test","named_token_usage":supported,"supports_tool_output_delta":supported})).await.unwrap();
-        // Session transport is untouched by the disposable capability probe.
         let (daemon, _) = listener.accept().await.unwrap();
         let (probe, _) = listener.accept().await.unwrap();
         let mut probe = BufReader::new(probe);
@@ -251,7 +250,6 @@ async fn named_and_legacy_usage_match_published_wire_fixtures() {
                 ..
             }
         ));
-        // Preserve the breakdown and exact daemon receipt in both naming modes.
         let snapshot = jcode_base::protocol::ServerEvent::TokenUsage {
             response_only: false,
             output_tps_milli: None,
@@ -291,7 +289,6 @@ async fn named_and_legacy_usage_match_published_wire_fixtures() {
                 ..
             }
         ));
-        // Start with an odd byte so the 8 KiB ceiling lands inside a scalar.
         let output = format!("a{}", "🧪\\\n".repeat(4096));
         write_json_line(
             &mut daemon_write,

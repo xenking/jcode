@@ -105,8 +105,6 @@ const QUEUED_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 pub(crate) fn dispatchable_lanes(todos: &[TodoItem]) -> Vec<String> {
     use crate::todo::stages::{lane_id, lane_requests_worker};
 
-    // Query ownership once per open task rather than rescanning the whole
-    // snapshot per candidate. Plan order, not hash iteration, awards slots.
     let open = todos
         .iter()
         .filter(|t| !matches!(t.status.as_str(), "completed" | "cancelled"));
@@ -152,8 +150,6 @@ async fn dispatch(session_id: String, lanes: Vec<String>) {
     let Some(context) = CONTEXT.get() else {
         return;
     };
-    // Only a root session (no spawner) coordinates worker lanes. Workers get
-    // their lane with owners cleared, so this is defense in depth.
     let is_root = context
         .swarm_state
         .members
@@ -242,8 +238,6 @@ fn schedule_queued_retry(session_id: &str) {
         if lanes.is_empty() {
             return;
         }
-        // Dispatch re-inserts the session when the cap still holds. That
-        // insert schedules a fresh delayed retry, so this task ends here.
         dispatch(session_id, lanes).await;
     });
 }

@@ -199,7 +199,6 @@ impl Agent {
             generated_image_contexts,
             consecutive_malformed_tool_rounds,
         } = round;
-        // Execute tools and add results
         let tool_count = tool_calls.len();
         let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
         let mut executed_valid_call = false;
@@ -219,10 +218,8 @@ impl Agent {
             )
             .await;
         for tool_index in 0..tool_count {
-            // === INJECTION POINT C (before): Check for urgent abort before each tool (except first) ===
             if tool_index > 0 && self.has_urgent_interrupt() {
                 crate::telemetry::record_user_cancelled();
-                // Add tool_results for all remaining skipped tools to maintain valid history
                 for skipped_tc in &tool_calls[tool_index..] {
                     self.add_message(
                         Role::User,
@@ -254,7 +251,7 @@ impl Agent {
                     );
                 }
                 self.persist_session_best_effort("streamed tool output");
-                break; // Skip remaining tools
+                break;
             }
             if parallel_reads.is_empty()
                 && sdk_tool_results.is_empty()
@@ -333,9 +330,6 @@ impl Agent {
                 continue;
             }
 
-            // A call that passed validation is genuinely valid even if
-            // the tool itself later fails: it resets the malformed-round
-            // bound in handle_malformed_tool_round below.
             executed_valid_call = true;
             self.validate_tool_allowed(&tc.name)?;
 
@@ -350,8 +344,6 @@ impl Agent {
                     }],
                 );
                 tool_results_dirty = true;
-
-                // NOTE: No injection here - wait for Point D after all tools
 
                 continue;
             }
@@ -373,15 +365,11 @@ impl Agent {
             logging::debug_lazy(|| format!("Tool starting: {}", tc.name));
             crate::session_metrics::record_activity(self.session.id());
             if inline_output_tap {
-                // Surface the tool execution on the coordinator's inline
-                // viewport immediately: workers spend most wall-clock time
-                // here, where no assistant text streams.
                 self.inline_output.start_tool(&tc.name, &tc.input);
                 self.publish_inline_tail();
             }
             let tool_start = Instant::now();
 
-            // Spawn independently so automatic and Alt+B handoffs keep it running.
             let registry_clone = self.registry.clone();
             let prepared = approvals.remove(&tc.id);
             let tool_name_for_spawn = tc.name.clone();
@@ -513,7 +501,6 @@ impl Agent {
             crate::session_metrics::record_activity(self.session.id());
 
             if let Some(result) = tool_result {
-                // Normal tool completion
                 logging::debug_lazy(|| {
                     format!(
                         "Tool finished: {} in {:.2}s",
@@ -522,7 +509,6 @@ impl Agent {
                     )
                 });
                 if inline_output_tap {
-                    // Update the tool marker in place with duration/error.
                     self.inline_output
                         .finish_tool(tool_elapsed.as_secs_f64(), result.is_err());
                     self.publish_inline_tail();
@@ -706,9 +692,6 @@ impl Agent {
                     )
                 };
 
-                // An owner wait interrupted by reload is still pending, not a
-                // completed decision. Keep its durable marker for recovery
-                // but do not publish a false ToolDone to live clients.
                 if !(is_reload && awaits_owner) {
                     let _ = event_tx.send(ServerEvent::ToolDone {
                         memory: None,
@@ -752,7 +735,6 @@ impl Agent {
                     );
                 }
 
-                // Add results for any remaining tools too
                 for remaining_tc in &tool_calls[(tool_index + 1)..] {
                     if is_reload
                         && self
@@ -783,7 +765,6 @@ impl Agent {
                 self.session.save()?;
                 return Ok(ToolRoundEnd::TurnOver);
             } else {
-                // Foreground budget expired or user pressed Alt+B.
                 logging::info(&format!(
                     "Tool '{}' moved to background after {:.1}s",
                     tc.name,
@@ -863,8 +844,6 @@ impl Agent {
         )?;
 
         if answered {
-            // Like a turn that ends without tool calls: only input the user
-            // queued meanwhile earns another request (point B semantics).
             let injected = self.inject_soft_interrupts();
             if injected.is_empty() {
                 return Ok(ToolRoundEnd::Answered);

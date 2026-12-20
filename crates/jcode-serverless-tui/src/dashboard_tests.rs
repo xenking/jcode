@@ -445,7 +445,6 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     assert!(wide.contains("AGE") && wide.contains("84d"));
     assert_eq!(wide.lines().count(), 34);
 
-    // Narrow terminal: must still render exact line count with zero wrapping panics.
     let narrow = dump(&view, &state, 60, 24).unwrap();
     assert_eq!(narrow.lines().count(), 24);
     for value in [

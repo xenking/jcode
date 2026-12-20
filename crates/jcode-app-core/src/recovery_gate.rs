@@ -49,8 +49,6 @@ impl RecoveryGate for NoJournal {
         input_ids: Option<&[String]>,
         persist_input: &mut dyn FnMut() -> Result<()>,
     ) -> Result<bool> {
-        // Recovered input is always tagged `reload:`; without a journal there is
-        // no record that could admit it.
         if input_ids.is_some_and(|ids| ids.iter().any(|id| id.starts_with("reload:"))) {
             return Ok(false);
         }

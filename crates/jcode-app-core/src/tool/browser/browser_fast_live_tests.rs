@@ -255,8 +255,6 @@ async fn live_browser_handoff_requests_script_and_resumes() {
         "Requesting a script must not execute guessed browser actions"
     );
 
-    // The parent now supplies the entire executable payload. Recheck ownership
-    // constraints before the second call, without opening or switching tabs.
     let ctx = fixture_context();
     assert_eq!(
         local_fixture_tab("JCODE_BROWSER_HANDOFF_TEST_TAB_ID", &ctx).await,

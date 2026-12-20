@@ -97,8 +97,6 @@ fn header(frame: &mut Frame, area: Rect, state: &Dashboard, refreshing: bool) {
     );
 }
 
-// Columns drop from the right as the terminal narrows. The full task ID and
-// timestamps remain available in details, including on a short screen via Enter.
 const COLUMNS: [(&str, usize); 12] = [
     ("STATE", 10),
     ("TASK", 10),
@@ -300,7 +298,6 @@ pub(super) fn draw(frame: &mut Frame, state: &Dashboard, view: &View, refreshing
     ])
     .areas(frame.area());
     header(frame, top, state, refreshing);
-    // Don't advance timers on sample data or a stale snapshot.
     let now = if state.demo || state.error.is_some() {
         state.updated.unwrap_or(0)
     } else {

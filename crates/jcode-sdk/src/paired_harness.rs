@@ -547,7 +547,6 @@ mod tests {
                 let hello: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
                 ws.send(Message::Text(serde_json::json!({"v":1,"reply_to":hello["id"],"ev":"hello_ok","version":1,"server":"test","capabilities":[]}).to_string())).await.unwrap();
                 let ping: serde_json::Value = serde_json::from_str(&ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
-                // 20 MiB in one frame: what a long session's history looks like.
                 let pad = "x".repeat(20 * 1024 * 1024);
                 ws.send(Message::Text(format!(r#"{{"v":1,"reply_to":{},"ev":"pong","pad":"{pad}"}}"#, ping["id"]))).await.unwrap();
                 let _ = ws.next().await;
@@ -824,8 +823,6 @@ mod tests {
 
     #[test]
     fn a_full_gateway_says_it_is_at_capacity_and_keeps_the_reason() {
-        // Exactly what a 48f78dc88 gateway answers once its paired sockets are
-        // all in use; newer gateways append the limit and the setting.
         let address = serve(
             |_| {
                 http(
@@ -849,7 +846,6 @@ mod tests {
                 .contains("Harness connection limit reached"),
             "{error}"
         );
-        // A proxy's own 503 is not the gateway's limit.
         let address = serve(|_| http("503 Service Unavailable", "upstream down"), 1);
         let (kind, _) = failed_kind(&format!("http://{address}"), Duration::from_secs(5));
         assert_eq!(kind, ErrorKind::Paired(PairedFailure::UpgradeRejected));

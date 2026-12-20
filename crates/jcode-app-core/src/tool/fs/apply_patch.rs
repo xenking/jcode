@@ -114,8 +114,6 @@ impl Tool for ApplyPatchTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let params: ApplyPatchInput = serde_json::from_value(input)?;
-        // `patch` merged into this tool. Plain unified diffs (---/+++) are
-        // routed to the unified-diff applier so either format works here.
         if is_unified_diff(&params.patch_text) {
             return super::patch::PatchTool::new()
                 .execute(json!({ "patch_text": params.patch_text }), ctx)

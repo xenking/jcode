@@ -218,7 +218,6 @@ fn test_persistent_ws_idle_policy_thresholds() {
         Duration::from_secs(600)
     ));
 
-    // Disabled (None / env=0): never force a reconnect on idle alone.
     assert!(!idle_requires_reconnect_with(
         None,
         Duration::from_secs(u32::MAX as u64)
@@ -313,8 +312,6 @@ async fn selecting_models_without_sending_preserves_persistent_ws_state() {
 }
 
 #[tokio::test]
-// The test-env lock is intentionally held across awaits to serialize
-// process-global env access with other tests (see comment below).
 #[allow(clippy::await_holding_lock)]
 async fn test_switching_to_https_clears_persistent_ws_state() {
     // Serialize with the tests that set JCODE_OPENAI_MODEL via EnvVarGuard:
@@ -459,24 +456,20 @@ fn responses_url_honors_api_base_override_in_api_key_mode() {
         expires_at: None,
     };
 
-    // Default base when unset.
     assert_eq!(
         OpenAIProvider::responses_url(&api_key_creds),
         format!("{}/responses", OPENAI_API_BASE),
     );
 
-    // Override is applied (and a trailing slash is tolerated).
     let _override = EnvVarGuard::set("JCODE_OPENAI_API_BASE", "http://127.0.0.1:8317/v1/");
     assert_eq!(
         OpenAIProvider::responses_url(&api_key_creds),
         "http://127.0.0.1:8317/v1/responses",
     );
-    // WS URL derives from the same base.
     assert_eq!(
         OpenAIProvider::responses_ws_url(&api_key_creds),
         "ws://127.0.0.1:8317/v1/responses",
     );
-    // Compact endpoint too.
     assert_eq!(
         OpenAIProvider::responses_compact_url(&api_key_creds),
         "http://127.0.0.1:8317/v1/responses/compact",
@@ -541,16 +534,13 @@ fn resolve_api_base_precedence_and_validation() {
     let _b = EnvVarGuard::remove("OPENAI_BASE_URL");
     let _c = EnvVarGuard::remove("OPENAI_API_BASE");
 
-    // Default.
     assert_eq!(OpenAIProvider::resolve_api_base(), OPENAI_API_BASE);
 
-    // JCODE_OPENAI_API_BASE wins over OPENAI_BASE_URL / OPENAI_API_BASE.
     let _p1 = EnvVarGuard::set("OPENAI_API_BASE", "https://c.example/v1");
     let _p2 = EnvVarGuard::set("OPENAI_BASE_URL", "https://b.example/v1");
     let _p3 = EnvVarGuard::set("JCODE_OPENAI_API_BASE", "https://a.example/v1");
     assert_eq!(OpenAIProvider::resolve_api_base(), "https://a.example/v1");
 
-    // A trailing /responses is trimmed so callers don't double it.
     let _p4 = EnvVarGuard::set("JCODE_OPENAI_API_BASE", "https://a.example/v1/responses");
     assert_eq!(OpenAIProvider::resolve_api_base(), "https://a.example/v1");
 

@@ -190,7 +190,6 @@ fn shadow_warning_is_new(name: &str, winner: &Path) -> bool {
     (name, winner).hash(&mut hasher);
     let dir = std::env::temp_dir().join("jcode-skill-shadow-warned");
     let marker = dir.join(format!("{:016x}", hasher.finish()));
-    // A marker we cannot create (read-only tmp) must not hide the warning.
     std::fs::create_dir_all(&dir).is_err()
         || std::fs::OpenOptions::new()
             .write(true)
@@ -255,7 +254,7 @@ impl SkillRegistry {
         };
 
         if jcode_skills.exists() {
-            return; // Not first run
+            return;
         }
 
         let mut sources = Vec::new();
@@ -284,7 +283,6 @@ impl SkillRegistry {
         }
 
         if !sources.is_empty() {
-            // Deduplicate names
             copied.sort();
             copied.dedup();
             crate::logging::info(&format!(
@@ -319,7 +317,6 @@ impl SkillRegistry {
                 continue;
             }
 
-            // Only copy if SKILL.md exists
             if !path.join("SKILL.md").exists() {
                 continue;
             }
@@ -418,7 +415,6 @@ impl SkillRegistry {
             registry.load_from_dir(&agents_skills, SkillSource::User)?;
         }
 
-        // Load from ~/.jcode/skills/ (jcode's own global skills)
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_skills = jcode_dir.join("skills");
             if jcode_skills.exists() {
@@ -819,7 +815,6 @@ impl SkillRegistry {
         let scalar = |key: &str| -> Option<String> {
             let (_, lines) = entries.iter().find(|(entry, _)| *entry == key)?;
             let first = lines[0].trim();
-            // Block scalar indicators (`>-`, `|`) carry no text of their own.
             let head = if first.starts_with(['>', '|']) {
                 ""
             } else {
@@ -850,7 +845,6 @@ impl SkillRegistry {
                 }
             });
         let mode = scalar("mode").and_then(|value| value.parse().ok());
-        // An inline `[a, b]`/`a, b` list or one `- item` per following line.
         let list = |key: &str| {
             entries
                 .iter()
@@ -932,19 +926,16 @@ impl SkillRegistry {
 
     /// Reload a specific skill by name
     pub fn reload(&mut self, name: &str) -> Result<bool> {
-        // Find the skill's path first
         let definition = self.skills.get(name).map(|s| (&s.path, s.source));
 
         if let Some((path, source)) = definition {
             if source == SkillSource::Bundled {
-                // Embedded in the binary: nothing on disk to re-read or lose.
                 Ok(true)
             } else if path.exists() {
                 let skill = Self::parse_skill(path, source)?;
                 self.skills.insert(skill.name.clone(), Arc::new(skill));
                 Ok(true)
             } else {
-                // Skill file was deleted
                 self.skills.remove(name);
                 Ok(false)
             }
@@ -967,9 +958,6 @@ impl SkillRegistry {
     /// can never leak its project skills into the shared registry that other
     /// sessions see (issue #457).
     pub fn reload_global(&mut self) -> Result<usize> {
-        // The available-skills list is embedded in the static system prompt,
-        // so a reload that changes it legitimately invalidates warm KV cache
-        // prefixes. Document it so the miss is attributed instead of alarmed.
         crate::cache_invalidation::record(
             "skill reload",
             "reloaded all skills; the skills list in the system prompt may have changed",
@@ -986,14 +974,12 @@ impl SkillRegistry {
             count += self.load_plugin_skills_from_root(&plugins_root);
         }
 
-        // Keep the same precedence as load_global: plugins < agents < jcode.
         if let Ok(agents_skills) = crate::storage::user_home_path(".agents/skills")
             && agents_skills.exists()
         {
             count += self.load_from_dir(&agents_skills, SkillSource::User)?;
         }
 
-        // Load from ~/.jcode/skills/ (jcode's own global skills)
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_skills = jcode_dir.join("skills");
             if jcode_skills.exists() {
@@ -1320,7 +1306,6 @@ impl Skill {
         .with_source("skill_registry")
         .with_trust(jcode_memory_types::TrustLevel::Medium)
         .with_timestamps(now, now);
-        // Use the precomputed skill search text rather than the tag-derived one.
         entry.search_text = self
             .search_text
             .get_or_init(|| build_skill_search_text(&self.name, &self.description, &self.content))
@@ -1334,8 +1319,6 @@ fn build_skill_search_text(name: &str, description: &str, content: &str) -> Stri
 }
 
 fn normalize_skill_search_text(text: &str) -> String {
-    // Single pass: lowercase, map non-alphanumerics to separators, and
-    // collapse whitespace runs. Equivalent to lowercase -> map -> split -> join.
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
     for c in text.chars().flat_map(char::to_lowercase) {

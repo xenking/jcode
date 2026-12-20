@@ -190,7 +190,6 @@ async fn ambient_runner_observes_external_state_and_queue_replacements_after_nud
 #[test]
 fn ambient_gate_tracks_config_toggles_and_preserves_disabled_override() {
     let _guard = crate::storage::lock_test_env();
-    // Restore the process cache after JCODE_HOME is restored, including on panic.
     let _cache = ResetConfigCache;
     let temp = tempfile::tempdir().expect("tempdir");
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
@@ -201,9 +200,6 @@ fn ambient_gate_tracks_config_toggles_and_preserves_disabled_override() {
     for enabled in [false, true, false] {
         std::fs::write(&path, format!("[ambient]\nenabled = {enabled}\n"))
             .expect("write ambient config");
-        // Exercise the iteration gate against reloaded on-disk config without
-        // relying on wall-clock sleeps. Config's fingerprint throttle is tested
-        // separately in jcode-base.
         Config::invalidate_cache();
 
         assert_eq!(ambient_allowed(&AmbientStatus::Idle), enabled);
@@ -240,8 +236,6 @@ async fn running_loop_observes_enable_edit_without_cache_invalidation() {
     // Pausing is an observable loop action that cannot invoke a model or tool.
     *runner.inner.active_user_sessions.write().await = 1;
     let task = tokio::spawn(runner.clone().run_loop(Arc::new(TestProvider)));
-    // On the current-thread test runtime, let run_loop reach its first sleep
-    // with the disabled startup configuration before editing the file.
     tokio::task::yield_now().await;
     let started_disabled =
         runner.is_running().await && matches!(runner.state().await.status, AmbientStatus::Idle);
@@ -250,8 +244,6 @@ async fn running_loop_observes_enable_edit_without_cache_invalidation() {
         &path,
         "[ambient]\nenabled = true\npause_on_active_session = true\n# edited\n",
     );
-    // Deliberately do not invalidate Config's cache: exercise fingerprint
-    // detection and the real loop's next-wake behavior, not just its helper.
     let observed = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             runner.nudge();

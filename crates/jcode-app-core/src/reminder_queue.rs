@@ -143,7 +143,6 @@ impl Queue {
         backstop: Option<u64>,
         task_still_stalled: impl Fn(&str) -> bool,
     ) -> PendingReminders {
-        // A stall warning about a task that recovered is stale.
         let expired = self
             .items
             .iter()

@@ -92,9 +92,7 @@ fn a_scratch_tmpdir_does_not_hide_a_user_runtime_process() {
 fn a_process_that_exited_mid_census_owns_nothing() {
     let home = Path::new("/Users/u");
     let runtime = Path::new("/run/u");
-    // Listed by ps, gone before its environment could be read.
     assert!(!process_has_user_environment_with(77, home, runtime, |_| None, |_| false).unwrap());
-    // Alive but unreadable still fails closed.
     assert!(process_has_user_environment_with(77, home, runtime, |_| None, |_| true).is_err());
     let env = |_| {
         Some(vec![
@@ -167,7 +165,6 @@ impl BridgeRetirement for FakeBridge {
             self.alive = false;
             return Err(std::io::Error::from_raw_os_error(libc::ENOENT).into());
         }
-        // The last snapshot persists: a re-read observes the same state.
         let listing = if self.snapshots.len() > 1 {
             self.snapshots.pop_front()
         } else {
@@ -344,7 +341,6 @@ fn stale_ps_row_for_unreaped_bridge_is_skipped_before_identity_construction() {
     let pid = child.id();
     let listing = format!("{uid} {pid} {} fixture api-bridge", std::process::id());
     drop(child.stdin.take());
-    // Observe the exited child without wait()/try_wait(), which reaps it.
     let mut zombie = false;
     for _ in 0..100 {
         let status = output(Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]));
@@ -515,8 +511,6 @@ fn vanished_listener_only_allows_rollout_after_bridge_exits() {
     process.executable = "/Applications/Jcode.app/Contents/MacOS/jcode".into();
     process.sockets = vec![socket.clone()];
 
-    // Bridge discovery saw the listener. Shutdown withdraws the socket
-    // before draining clients, so the PID can still be live at connect.
     drop(listener);
     std::fs::remove_file(&socket).unwrap();
     let error = jcode_sdk::bundle_bridge::retire_bridge_if_pid(
@@ -761,8 +755,6 @@ fn development_desktop_sharing_a_rollout_bridge_is_refused_by_name() {
     )];
     let installed = "/fixture/Applications/Jcode.app/Contents/MacOS/jcode-desktop";
     let development = "/work/jcode-desktop/target/debug/jcode-desktop";
-    // The installed Desktop is quit by the rollout, and a Desktop on an
-    // unrelated socket is not cut by bridge retirement.
     refuse_foreign_desktop_clients(
         &[
             desktop_client(10, installed, "0x777"),
@@ -794,7 +786,6 @@ fn development_desktop_sharing_a_rollout_bridge_is_refused_by_name() {
 #[test]
 fn inconclusive_bridge_inspection_is_reread_before_blocking() {
     let (process, mut fake) = fake_bridge(&[None, Some(IDLE), Some(IDLE)], true);
-    // The bridge acknowledged retirement but is still draining.
     fake.request = None;
     retire_with_fallback(&process, &mut fake).unwrap();
     assert!(!fake.alive);
@@ -836,9 +827,7 @@ fn withdrawn_listener_is_judged_by_the_bridge_pid_not_the_socket_path() {
         }
         .no_clients()
     };
-    // Retirement unlinked the listener while the PID drains.
     let vanished = (idle(&drained_bridge), idle(&serving_bridge));
-    // A client then respawned a bridge on the same path.
     let successor = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let replaced = (idle(&drained_bridge), idle(&serving_bridge));
     drop(successor);
@@ -887,7 +876,6 @@ fn bridge_respawned_during_retirement_is_retired_on_the_next_census() {
 fn successor_on_the_listener_path_waits_for_the_discovered_bridge_to_drain() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("jcode-api.sock");
-    // The discovered bridge withdrew and a client bound a successor.
     let successor = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let (process, _) = fake_bridge(&[], false);
     let changed = jcode_sdk::bundle_bridge::retire_bridge_if_pid(
@@ -930,8 +918,6 @@ enum BridgeFixture {
 }
 
 fn exercise_live_desktop_connection(role: BridgeFixture) {
-    // The fixture hands a private JCODE_HOME to its child, so it serializes
-    // with every test that reads or swaps the process home.
     let _env = crate::storage::lock_test_env();
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("Jcode.app");

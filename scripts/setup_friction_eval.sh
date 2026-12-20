@@ -121,7 +121,6 @@ chmod +x "$dest/$artifact"
 EOF
 chmod +x "$work/bin/uname" "$work/bin/curl" "$work/bin/tar"
 
-# Run the real installer into an isolated HOME. $1 = home dir, $2 = version.
 run_install() {
   local home="$1" version="$2"
   mkdir -p "$home"
@@ -149,9 +148,6 @@ probe_shell() { # probe_shell <home> <shell-cmd...>
 
 echo "================ SETUP FRICTION SCORECARD ================"
 
-# ---------------------------------------------------------------------------
-# Section A: fresh install, then PATH resolution in real new shells.
-# ---------------------------------------------------------------------------
 echo ""
 echo "-- Section A: fresh-install PATH resolution (real shells) --"
 home_a="$work/home-a"
@@ -203,24 +199,17 @@ run_install "$home_a" "1.2.3" >/dev/null 2>&1
 for rc in .bashrc .profile .zshenv .config/fish/config.fish; do
   file="$home_a/$rc"
   [ -f "$file" ] || continue
-  # Each install appends one "# Added by jcode installer" stanza when missing;
-  # a correct idempotency guard leaves exactly one after any number of runs.
   count=$(grep -cF "# Added by jcode installer" "$file" || true)
   [ "$count" -le 1 ]
   check "~/$rc has at most one jcode PATH stanza after 3 installs" \
     "<= 1 installer stanza" "$count installer stanzas" "$?"
 done
 
-# ---------------------------------------------------------------------------
-# Section C: retention - upgrade preserves user state and rollback stays
-# possible.
-# ---------------------------------------------------------------------------
 echo ""
 echo "-- Section C: retention across upgrade --"
 home_c="$work/home-c"
 run_install "$home_c" "1.2.3" >/dev/null 2>&1
 
-# Simulate accumulated user state between installs.
 mkdir -p "$home_c/.jcode"
 printf 'model = "kept"\n' > "$home_c/.jcode/config.toml"
 printf '{"kept":true}\n' > "$home_c/.jcode/auth.json"
@@ -330,7 +319,6 @@ home_w="$work/home-w"
 mkdir -p "$home_w" "$work/localappdata"
 win_state="$work/win-env"
 mkdir -p "$win_state"
-# Seed a user PATH that already contains a stale (case/slash variant) entry.
 printf 'C:\\Tools;%s\\' "$(printf '%s' "$work/localappdata/jcode/bin" | tr '[:lower:]' '[:upper:]')" > "$win_state/user-path"
 cat > "$work/bin/powershell.exe" <<'EOF'
 #!/usr/bin/env bash
@@ -394,9 +382,6 @@ check "install.ps1 broadcasts WM_SETTINGCHANGE to HWND_BROADCAST" \
 check "both installers maintain the stable/versions build channels" \
   "stable-version channel marker written by both" "channel marker missing from one installer" "$?"
 
-# ---------------------------------------------------------------------------
-# Scorecard.
-# ---------------------------------------------------------------------------
 echo ""
 echo "-- SCORE --"
 total=$((passed + failed))

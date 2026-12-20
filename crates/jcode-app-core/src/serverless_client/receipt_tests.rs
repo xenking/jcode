@@ -165,7 +165,6 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
                 .get_mut()
                 .write_all(format!("data: {frame}\n\n").as_bytes())
                 .await?;
-            // Wait for the actual daemon event before permitting the next frame.
             loop {
                 let event = rx
                     .recv()

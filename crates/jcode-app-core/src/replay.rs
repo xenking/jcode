@@ -161,10 +161,8 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
     let mut t: u64 = 0;
     let session_start = session.created_at();
 
-    // Track tool IDs for pairing ToolUse → ToolResult
-    let mut pending_tools: Vec<(String, String, serde_json::Value)> = Vec::new(); // (id, name, input)
+    let mut pending_tools: Vec<(String, String, serde_json::Value)> = Vec::new();
 
-    // Track memory injections by message index
     let mut memory_by_msg: std::collections::HashMap<usize, Vec<_>> =
         std::collections::HashMap::new();
     for inj in session.memory_injections() {
@@ -174,7 +172,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
     }
 
     for (msg_idx, msg) in session.iter_messages().enumerate() {
-        // Insert memory injections before this message
         if let Some(injs) = memory_by_msg.get(&msg_idx) {
             for inj in injs {
                 events.push(TimelineEvent {
@@ -185,11 +182,10 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                         count: inj.count,
                     },
                 });
-                t += 500; // Brief pause after memory injection
+                t += 500;
             }
         }
 
-        // Advance time based on stored timestamp
         if let Some(ts) = msg.timestamp {
             let offset = ts
                 .signed_duration_since(session_start)
@@ -202,7 +198,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
 
         match msg.role {
             Role::User => {
-                // Check if this is a tool result
                 let mut has_tool_result = false;
                 for block in &msg.content {
                     if let ContentBlock::ToolResult {
@@ -212,14 +207,12 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                     } = block
                     {
                         has_tool_result = true;
-                        // Find matching tool start
                         let tool_name = pending_tools
                             .iter()
                             .find(|(id, _, _)| id == tool_use_id)
                             .map(|(_, name, _)| name.clone())
                             .unwrap_or_else(|| "tool".to_string());
 
-                        // Use stored duration or estimate
                         let duration_ms = msg.tool_duration_ms.unwrap_or(500);
                         let output = truncate_for_timeline(content);
                         let mut codemode = msg.codemode.clone();
@@ -239,20 +232,19 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                                 ask: msg.ask.clone(),
                             },
                         });
-                        t += duration_ms.min(100); // Small gap after tool result
+                        t += duration_ms.min(100);
                         pending_tools.retain(|(id, _, _)| id != tool_use_id);
                     }
                 }
 
                 if !has_tool_result {
-                    // Regular user message
                     let text = extract_text(&msg.content);
                     if !text.is_empty() {
                         events.push(TimelineEvent {
                             t,
                             kind: TimelineEventKind::UserMessage { text },
                         });
-                        t += 300; // Brief pause after user message
+                        t += 300;
                     }
                 }
             }
@@ -273,8 +265,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                     })
                     .collect();
 
-                // Even a hidden/reasoning-only response is a request boundary.
-                // Preserve its accounting without adding a pause to the replay.
                 let duration = if text.is_empty() && tool_uses.is_empty() {
                     0
                 } else {
@@ -289,10 +279,9 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                 });
                 t += duration;
 
-                // Stream text
                 if !text.is_empty() {
                     let speed = 80;
-                    let stream_duration_ms = (text.len() as u64 * 1000) / (speed * 4); // ~4 chars/token
+                    let stream_duration_ms = (text.len() as u64 * 1000) / (speed * 4);
                     events.push(TimelineEvent {
                         t,
                         kind: TimelineEventKind::StreamText {
@@ -303,7 +292,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                     t += stream_duration_ms;
                 }
 
-                // Token usage
                 if let Some(ref usage) = msg.token_usage {
                     events.push(TimelineEvent {
                         t,
@@ -321,7 +309,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                     });
                 }
 
-                // Tool calls
                 for (id, name, input) in &tool_uses {
                     events.push(TimelineEvent {
                         t,
@@ -331,10 +318,9 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                         },
                     });
                     pending_tools.push((id.clone(), name.clone(), input.clone()));
-                    t += 200; // Small gap between tool starts
+                    t += 200;
                 }
 
-                // Done if no pending tools
                 if tool_uses.is_empty() {
                     events.push(TimelineEvent {
                         t,
@@ -358,7 +344,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
         }
     }
 
-    // Final done if we haven't emitted one
     if !events.is_empty() {
         let last_is_done = events
             .last()
@@ -404,8 +389,6 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                 participants: participants.clone(),
                 reason: reason.clone(),
             },
-            // A compaction divider replays as the display row it is: the demo
-            // timeline shows the same label the transcript shows.
             StoredReplayEventKind::Compaction {
                 method,
                 trigger,
@@ -513,7 +496,7 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
                 ));
             }
             TimelineEventKind::StreamText { text, speed } => {
-                let chars_per_chunk = 4; // ~1 token
+                let chars_per_chunk = 4;
                 let ms_per_chunk = if *speed > 0 { 1000 / speed } else { 12 };
                 let chunks: Vec<String> = text
                     .chars()
@@ -694,21 +677,17 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
 pub fn load_session(id_or_path: &str) -> Result<Session> {
     use std::path::Path;
 
-    // Try as file path first
     let path = Path::new(id_or_path);
     if path.exists() {
         return Session::load_from_path(path);
     }
 
-    // Try as session ID in the sessions directory
     let sessions_dir = crate::storage::jcode_dir()?.join("sessions");
-    // Try exact match
     let exact = sessions_dir.join(format!("{}.json", id_or_path));
     if exact.exists() {
         return Session::load_from_path(&exact);
     }
 
-    // Try prefix match (session_<id>.json or session_<name>_<ts>.json)
     for entry in std::fs::read_dir(&sessions_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -848,27 +827,19 @@ pub fn auto_edit_timeline(timeline: &[TimelineEvent], opts: &AutoEditOpts) -> Ve
     }
 
     let mut out: Vec<TimelineEvent> = Vec::with_capacity(timeline.len());
-    let mut time_shift: i64 = 0; // accumulated shift (negative = earlier)
+    let mut time_shift: i64 = 0;
 
-    // Track tool nesting for compressing tool_start→tool_done spans
     let mut tool_depth: u32 = 0;
     let mut tool_span_start_t: Option<u64> = None;
-    // Track the end of the most recent top-level tool span so we can
-    // compress any long idle wait before the assistant resumes.
     let mut last_tool_done_t: Option<u64> = None;
 
-    // Track done→user_message gaps
     let mut last_done_t: Option<u64> = None;
-    // Track user_message→thinking gaps
     let mut last_user_msg_t: Option<u64> = None;
 
     for event in timeline {
         let orig_t = event.t;
         let mut new_t = (orig_t as i64 + time_shift).max(0) as u64;
 
-        // If the assistant sat idle for a long time after a tool completed
-        // (for example during a selfdev reload), compress that post-tool gap
-        // before the next later event.
         if let Some(tool_done_t) = last_tool_done_t
             && orig_t > tool_done_t
         {
@@ -885,7 +856,6 @@ pub fn auto_edit_timeline(timeline: &[TimelineEvent], opts: &AutoEditOpts) -> Ve
                 duration,
                 usage_unavailable,
             } => {
-                // Clamp gap from done→thinking
                 if let Some(done_t) = last_done_t.take() {
                     let gap = orig_t.saturating_sub(done_t);
                     if gap > opts.gap_max_ms {
@@ -893,7 +863,6 @@ pub fn auto_edit_timeline(timeline: &[TimelineEvent], opts: &AutoEditOpts) -> Ve
                         new_t = (orig_t as i64 + time_shift).max(0) as u64;
                     }
                 }
-                // Clamp gap from user_message→thinking (model response delay)
                 if let Some(user_t) = last_user_msg_t.take() {
                     let gap = orig_t.saturating_sub(user_t);
                     if gap > opts.response_delay_max_ms {
@@ -913,7 +882,6 @@ pub fn auto_edit_timeline(timeline: &[TimelineEvent], opts: &AutoEditOpts) -> Ve
                 continue;
             }
             TimelineEventKind::UserMessage { .. } => {
-                // Compress gap after last done
                 if let Some(done_t) = last_done_t.take() {
                     let gap = orig_t.saturating_sub(done_t);
                     if gap > opts.gap_max_ms {

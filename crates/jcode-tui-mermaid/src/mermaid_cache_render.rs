@@ -245,7 +245,6 @@ impl MermaidCache {
         target_width: u32,
         profile: RenderProfile,
     ) -> PathBuf {
-        // Include target width in filename for size-specific caching
         let suffix = profile.cache_suffix().unwrap_or_default();
         self.cache_dir
             .join(format!("{:016x}_w{}{}.png", hash, target_width, suffix))
@@ -438,7 +437,6 @@ pub(super) fn build_layout_config(
     complexity: usize,
     render_profile: RenderProfile,
 ) -> LayoutConfig {
-    // Adaptive spacing based on complexity
     let spacing_factor = if complexity > 30 { 1.2 } else { 1.0 };
     LayoutConfig {
         node_spacing: 80.0 * spacing_factor,
@@ -656,8 +654,6 @@ fn evict_render_cache_by_hash(hash: u64) {
             cache.order.remove(pos);
         }
     }
-    // Also delete on-disk files not resident in memory: `discover_on_disk`
-    // would otherwise resurrect them on the next lookup.
     if let Ok(entries) = fs::read_dir(&cache.cache_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -696,9 +692,6 @@ pub(super) fn get_cached_diagram_in_memory(hash: u64) -> Option<CachedDiagram> {
     cache
         .get_in_memory(hash, profile)
         .or_else(|| cache.get_in_memory(hash, RenderProfile::default()))
-        // Transcript mermaid diagrams are rendered under an aspect-tagged
-        // profile, but the draw path calls this outside that aspect scope.
-        // Any cached PNG for the hash beats a permanently blank placeholder.
         .or_else(|| cache.get_in_memory_any_profile(hash))
 }
 
@@ -942,10 +935,6 @@ fn deferred_render_worker_with<T>(
             return;
         };
         let mut rendered_any = render(task);
-        // Drain tasks queued while this one rendered before bumping the epoch:
-        // each bump invalidates prepared-body caches, so a burst of diagrams
-        // must not force one full transcript rebuild per diagram.
-        // Keep a replenished queue from postponing UI wakeups indefinitely.
         for next in rx.try_iter().take(31) {
             rendered_any |= render(next);
         }
@@ -1190,7 +1179,6 @@ fn render_mermaid_sized_internal(
     crate::remember_mermaid_source(hash, content);
     let render_profile = current_render_profile();
 
-    // Estimate complexity for sizing
     let (node_count, edge_count) = estimate_diagram_size(content);
     #[cfg(feature = "renderer")]
     let complexity = node_count + edge_count;
@@ -1200,7 +1188,6 @@ fn render_mermaid_sized_internal(
         state.stats.last_edges = Some(edge_count);
     }
 
-    // Check complexity limits
     if node_count > MAX_NODES || edge_count > MAX_EDGES {
         let msg = format!(
             "Diagram too complex ({} nodes, {} edges). Max: {} nodes, {} edges.",
@@ -1213,7 +1200,6 @@ fn render_mermaid_sized_internal(
         return RenderResult::Error(msg);
     }
 
-    // Calculate target size
     let (target_width, target_height) =
         calculate_render_size(node_count, edge_count, terminal_width);
     let target_width_u32 = target_width as u32;
@@ -1224,7 +1210,6 @@ fn render_mermaid_sized_internal(
         state.stats.last_target_height = Some(target_height_u32);
     }
 
-    // Check cache (memory + on-disk fallback, width-aware).
     if let Some(cached) =
         get_cached_diagram_for_profile(hash, Some(target_width_u32), render_profile)
     {
@@ -1233,7 +1218,6 @@ fn render_mermaid_sized_internal(
             state.stats.last_hash = Some(format!("{:016x}", hash));
         }
         if register_active {
-            // Register as active diagram (for pinned widget display)
             register_active_diagram(hash, cached.width, cached.height, None);
         }
         return RenderResult::Image {
@@ -1264,7 +1248,6 @@ fn render_mermaid_sized_internal(
 
     #[cfg(feature = "renderer")]
     {
-        // Get cache path
         let png_path = {
             let cache = RENDER_CACHE
                 .lock()
@@ -1300,7 +1283,6 @@ fn render_mermaid_sized_internal(
             };
         }
 
-        // Wrap mermaid library calls in catch_unwind for defense-in-depth
         let content_owned = content.to_string();
 
         let prev_hook = panic::take_hook();
@@ -1310,7 +1292,6 @@ fn render_mermaid_sized_internal(
 
         let render_start = Instant::now();
         let render_result = panic::catch_unwind(move || -> Result<RenderStageBreakdown, String> {
-            // Configure theme for terminal (dark background friendly)
             let theme = terminal_theme();
             let layout_config = build_layout_config(complexity, render_profile);
 
@@ -1323,13 +1304,11 @@ fn render_mermaid_sized_internal(
                 (layout, 0.0, 0.0)
             } else {
                 let parse_start = Instant::now();
-                // Parse mermaid
                 let parsed =
                     parse_mermaid(&content_owned).map_err(|e| format!("Parse error: {}", e))?;
                 let parse_ms = parse_start.elapsed().as_secs_f32() * 1000.0;
 
                 let layout_start = Instant::now();
-                // Compute layout
                 let layout = Arc::new(compute_layout(&parsed.graph, &theme, &layout_config));
                 let layout_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
                 #[cfg(test)]
@@ -1347,14 +1326,12 @@ fn render_mermaid_sized_internal(
                 render_svg_for_png(&layout, &theme, &layout_config, output_dimensions);
             let svg_ms = svg_start.elapsed().as_secs_f32() * 1000.0;
 
-            // Convert SVG to PNG with adaptive dimensions
             let render_config = RenderConfig {
                 width: dimensions.width,
                 height: dimensions.height,
                 background: theme.background.clone(),
             };
 
-            // Ensure parent directory exists
             if let Some(parent) = png_path_clone.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create cache directory: {}", e))?;
@@ -1377,10 +1354,8 @@ fn render_mermaid_sized_internal(
             })
         });
 
-        // Restore the original panic hook
         panic::set_hook(prev_hook);
 
-        // Handle the result
         let render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
         let stage_breakdown = match render_result {
             Ok(Ok(stage_breakdown)) => {
@@ -1436,7 +1411,6 @@ fn render_mermaid_sized_internal(
             }
         };
 
-        // Get actual dimensions from rendered PNG
         let (width, height) = get_png_dimensions(&png_path).unwrap_or((
             stage_breakdown.measured_width,
             stage_breakdown.measured_height,
@@ -1447,7 +1421,6 @@ fn render_mermaid_sized_internal(
             state.stats.last_png_height = Some(height);
         }
 
-        // Cache the result
         {
             let mut cache = RENDER_CACHE
                 .lock()
@@ -1462,11 +1435,9 @@ fn render_mermaid_sized_internal(
                 },
             );
         }
-        // If we re-rendered at a new size/path, force widget state to reload.
         invalidate_cached_image(hash);
 
         if register_active {
-            // Register this diagram as active for info widget display
             register_active_diagram(hash, width, height, None);
         }
 

@@ -33,8 +33,6 @@ pub fn should_refresh_anthropic_model_catalog() -> bool {
 }
 
 pub fn should_refresh_anthropic_model_catalog_for_scope(scope: &str) -> bool {
-    // Hydration is the purpose of this read. A missing snapshot leaves the
-    // service empty, so the freshness/admission checks below request a fetch.
     let _cached_models = cached_anthropic_model_ids_for_scope(scope);
     if anthropic_model_cache_is_fresh(scope) {
         return false;
@@ -59,10 +57,6 @@ pub fn begin_anthropic_model_catalog_refresh() -> Option<String> {
 }
 
 pub fn begin_anthropic_model_catalog_refresh_for_scope(scope: &str) -> bool {
-    // Hydrate before checking TTL so a fresh disk snapshot avoids a request,
-    // while a stale snapshot remains visible during background revalidation.
-    // Hydration is the purpose of this read. A missing snapshot leaves the
-    // service empty, so the freshness/admission checks below request a fetch.
     let _cached_models = cached_anthropic_model_ids_for_scope(scope);
     ANTHROPIC_MODEL_CATALOG_SERVICE.begin_refresh(scope)
 }

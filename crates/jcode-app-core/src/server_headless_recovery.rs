@@ -36,7 +36,6 @@ impl Server {
             if crate::turn_activity::session_is_stopped(session_id) {
                 continue;
             }
-            // A remote seat comes back restarted, waiting for a live lease.
             if crate::server::harness_listener::federation::spawn::is_hosted_seat_session(
                 session_id,
             ) {
@@ -127,8 +126,6 @@ impl Server {
                     .await;
             }
         }
-        // Both attached and headless sessions, including records whose session
-        // is absent from the swarm snapshot, enter this one admission path.
         recovery.reconcile_once().await
     }
 
@@ -172,7 +169,6 @@ impl Server {
             }
         }
         for session_id in &self.running_before_restart {
-            // A turn the terminated daemon recorded is admitted below.
             if reload_recovery::has_pending_for_session(session_id) {
                 continue;
             }

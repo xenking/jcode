@@ -24,8 +24,6 @@ struct Grant {
     deadline: tokio::time::Instant,
     live: Arc<AtomicBool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
-    // The timer revokes locally without sending a control request mid-turn.
-    // Keep one idle cleanup due independently of the local live flag.
     clear_after_idle: bool,
 }
 impl Grant {
@@ -233,8 +231,6 @@ impl Drop for FulfillProcessGroup {
 }
 
 impl App {
-    // A Jarvis mode change replaces the whole session overlay. Preserve a live
-    // resource grant without refreshing or extending it.
     pub(super) fn active_cloud_tools(&self) -> SessionToolConfig {
         let session = self.remote_session_id.as_deref();
         if self
@@ -299,7 +295,6 @@ impl App {
                     grant.clear_after_idle = false;
                 }
             }
-            // Never renew even if another operation rewrites the lease timestamp.
             return Ok(());
         }
         // On reconnect, SessionId can arrive before History tells us that a
@@ -371,7 +366,6 @@ impl App {
             let result = match tokio::time::timeout_at(limit, fulfill(&session, &input)).await {
                 Ok(Ok(output)) => Some(output),
                 Ok(Err(_)) => {
-                    // Never log resource bytes or subprocess diagnostics.
                     crate::logging::warn("Cloud resource callback failed");
                     None
                 }

@@ -216,9 +216,6 @@ impl Tool for MemoryTool {
                 } else {
                     manager.remember_project(entry)?
                 };
-                // The agent just wrote this memory itself; the content is in
-                // the transcript (tool call + result), so auto-recall should
-                // not inject it back into this session.
                 memory::mark_memories_known(
                     &session_id,
                     std::slice::from_ref(&id),
@@ -834,7 +831,6 @@ mod tests {
             .execute(json!({"action":"recall"}), ctx())
             .await
             .unwrap();
-        // The model text numbers entries and the first entry's own list alike.
         assert!(recalled.output.contains("1. build"), "{}", recalled.output);
         let recalled = display(&recalled);
         assert_eq!(recalled.items.len(), 3, "{recalled:?}");
@@ -944,7 +940,6 @@ mod tests {
         let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
 
-        // The session that spawns a worker records something project-scoped.
         let spawner = MemoryTool::new();
         spawner
             .execute(
@@ -958,7 +953,6 @@ mod tests {
             .await
             .expect("spawner remember should succeed");
 
-        // A worker that kept real memory (the fixed path) must see it.
         let worker = MemoryTool::new();
         let seen = worker
             .execute(
@@ -973,8 +967,6 @@ mod tests {
             seen.output
         );
 
-        // A worker forced into test mode (the pre-fix path) cannot, no matter
-        // that it has the identical working directory. This is the defect.
         let isolated = MemoryTool::new_test();
         let blind = isolated
             .execute(

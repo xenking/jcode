@@ -289,7 +289,6 @@ mod tests {
             effective_serving_context(None, None),
             OLLAMA_DEFAULT_SERVING_CONTEXT
         );
-        // A model trained smaller than the default still reports its own limit.
         assert_eq!(effective_serving_context(Some(2048), None), 2048);
     }
 

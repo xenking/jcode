@@ -66,7 +66,6 @@ fn starved_queued_followup_is_rearmed_after_timeout() {
     assert!(app.queued_followup_starved_since.is_some());
     assert!(!app.pending_queued_dispatch);
 
-    // Backdate past the timeout to simulate a stranded follow-up.
     app.queued_followup_starved_since =
         Some(Instant::now() - QUEUED_FOLLOWUP_STARVATION_TIMEOUT - Duration::from_secs(1));
     assert!(detect_starved_queued_followup(&mut app));
@@ -87,11 +86,9 @@ fn starved_queued_followup_is_rearmed_after_timeout() {
 fn starvation_watchdog_ignores_healthy_states() {
     let mut app = App::new_for_remote(None);
 
-    // Empty queue: nothing to starve.
     assert!(!detect_starved_queued_followup(&mut app));
     assert!(app.queued_followup_starved_since.is_none());
 
-    // Queued but a turn is in flight: the queue drains at turn end.
     app.queued_messages.push("poke".to_string());
     app.is_processing = true;
     app.queued_followup_starved_since =

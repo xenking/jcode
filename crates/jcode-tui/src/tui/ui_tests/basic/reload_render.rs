@@ -15,7 +15,6 @@ fn reload_overflow_preflight_is_conservative() {
         std::slice::from_ref(&prompt),
         0
     ));
-    // Even an empty assistant contributes a separator after a rendered prompt.
     assert!(transcript_definitely_overflows(&[prompt.clone(), empty], 1));
     let tools: Vec<_> = (0..100)
         .map(|_| DisplayMessage {

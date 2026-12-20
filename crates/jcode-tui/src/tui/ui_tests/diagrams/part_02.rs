@@ -1,6 +1,5 @@
 #[test]
 fn test_side_panel_various_terminal_sizes() {
-    // Test the pipeline at various realistic terminal sizes
     let terminals: Vec<(u16, u16, &str)> = vec![
         (80, 24, "80x24 standard"),
         (120, 40, "120x40 typical"),
@@ -21,7 +20,7 @@ fn test_side_panel_various_terminal_sizes() {
         let max_diagram = tw.saturating_sub(min_chat_width);
 
         if max_diagram < min_diagram_width {
-            continue; // too narrow for side panel
+            continue;
         }
 
         let ratio_cap = ((tw as u32 * 50) / 100) as u16;

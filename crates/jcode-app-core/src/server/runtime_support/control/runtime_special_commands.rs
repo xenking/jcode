@@ -388,7 +388,6 @@ async fn overnight(agent: &mut Agent, args: &[String]) -> Result<(Value, String)
             ))
         }
         OvernightCommand::Review => {
-            // Return the actual review document, not an opener on the remote host.
             overnight::render_review_html(&manifest)?;
             let html = std::fs::read_to_string(&manifest.review_path)?;
             let cards = overnight::read_task_cards(&manifest)?;

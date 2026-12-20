@@ -75,7 +75,6 @@ pub(crate) fn apply_deferral(
         deferred.join(", ")
     );
     tools.push(loader);
-    // Deterministic order keeps the cached prefix stable.
     tools.sort_by(|a, b| a.name.cmp(&b.name));
 }
 
@@ -105,12 +104,10 @@ impl Tool for LoadToolsTool {
     }
 
     fn model_visible(&self) -> bool {
-        // Only `apply_deferral` advertises it, and only when something is deferred.
         false
     }
 
     fn description(&self) -> &str {
-        // Replaced by `apply_deferral`, which names the tools actually deferred.
         "Load rarely used tools before first use."
     }
 

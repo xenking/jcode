@@ -166,8 +166,6 @@ pub(super) fn wrapper_detail(line: &str, mut rest: std::str::Lines<'_>) -> Optio
     {
         return Some(detail.to_string());
     }
-    // Patch failures often print the same long path both before and after
-    // the reason, leaving no room for the reason itself at terminal widths.
     if let Some((file, _)) = line.split_once(": Failed to find expected lines in ") {
         return Some(format!("Failed to find expected lines in {file}"));
     }
@@ -251,7 +249,6 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
         {
             return Some(line.to_string());
         }
-        // Compiler/checker output: file:line[:column]: error[...]: ... .
         if let Some((location, detail)) = line.split_once(": ")
             && location
                 .rsplit_once(':')

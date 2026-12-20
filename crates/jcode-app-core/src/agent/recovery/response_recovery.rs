@@ -181,7 +181,6 @@ impl Agent {
         if !visible_text_empty || !prompt_has_recent_tool_result {
             return Ok(false);
         }
-        // A model-side refusal is deliberate; retrying it just burns tokens.
         if Self::is_guardrail_stop_reason(stop_reason) {
             return Ok(false);
         }
@@ -431,9 +430,6 @@ impl Agent {
         self.add_message(
             Role::User,
             vec![ContentBlock::Text {
-                // User-role system reminder so transcript renderers hide the
-                // synthetic recovery instruction, matching the empty-response
-                // recovery message style.
                 text: Self::malformed_tool_call_correction(invalid, tools),
                 cache_control: None,
             }],
@@ -965,7 +961,6 @@ mod malformed_tool_call_recovery_tests {
         ];
         for streaming in [false, true] {
             for text in examples {
-                // Single-character deltas exercise markers split across chunks.
                 let mut round: Vec<_> = text
                     .chars()
                     .map(|ch| StreamEvent::TextDelta(ch.to_string()))
@@ -1135,8 +1130,6 @@ mod malformed_tool_call_recovery_tests {
                 malformed_round("m1", Some("sess-1")),
                 malformed_round("m2", Some("sess-1")),
                 malformed_round("m3", Some("sess-1")),
-                // A fourth round exists in the script; requesting it would
-                // prove the loop is unbounded.
                 malformed_round("m4", None),
             ])
             .await;
@@ -1157,8 +1150,6 @@ mod malformed_tool_call_recovery_tests {
             );
             assert!(message.contains("/model"), "got: {message}");
 
-            // Bounded spend: exactly one request per malformed round, and the
-            // fourth scripted round is never requested.
             assert_eq!(
                 session_ids.lock().unwrap().len(),
                 Agent::MAX_MALFORMED_TOOL_CALL_ROUNDS as usize,
@@ -1174,8 +1165,6 @@ mod malformed_tool_call_recovery_tests {
 
             // Null arguments were never executed and never fabricated.
             assert!(exec_log.lock().unwrap().is_empty(), "streaming={streaming}");
-            // The invalid tool_use blocks and their error tool results stay
-            // in history so the transcript and any resume stay consistent.
             assert_eq!(null_tool_use_count(&agent), 3, "streaming={streaming}");
             assert_eq!(error_tool_result_count(&agent), 3, "streaming={streaming}");
             // Two schema-guided correction attempts were injected before the
@@ -1213,14 +1202,11 @@ mod malformed_tool_call_recovery_tests {
                 .await
                 .expect("turn completes: malformed streaks never reach the cap");
 
-            // Only the valid calls executed, with the exact arguments the
-            // model sent: nothing null was executed, nothing fabricated.
             assert_eq!(
                 *exec_log.lock().unwrap(),
                 vec![json!({"value": true}), json!({"value": false})],
                 "streaming={streaming}"
             );
-            // One correction per validation-only round (two streaks of two).
             assert_eq!(
                 correction_reminders(&agent).len(),
                 4,
@@ -1252,15 +1238,10 @@ mod malformed_tool_call_recovery_tests {
             .await
             .expect("mixed rounds must not exhaust the malformed bound");
 
-        // Only the valid call in the mixed round executed.
         assert_eq!(*exec_log.lock().unwrap(), vec![json!({"value": true})]);
-        // Corrections were injected after rounds 1, 3, and 4 - none after the
-        // mixed round.
         let reminders = correction_reminders(&agent);
         assert_eq!(reminders.len(), 3);
         assert!(reminders[0].contains("capture"));
-        // Four malformed calls total (rounds 1, 2, 3, 4) all have their error
-        // tool results preserved in history.
         assert_eq!(null_tool_use_count(&agent), 4);
         assert_eq!(error_tool_result_count(&agent), 4);
     }

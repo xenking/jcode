@@ -15,7 +15,6 @@ fn query_counts_reported_usage_across_reopens_and_keeps_old_rows() {
 
     {
         let db = open(&path).unwrap();
-        // Insert using the unmodified old writer's columns and timestamps.
         db.execute_batch(
             "INSERT INTO requests VALUES
             ('old','s','1970-01-01T00:00:01+00:00','Claude','old','',3,2,1,NULL,0),

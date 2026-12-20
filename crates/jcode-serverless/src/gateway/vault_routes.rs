@@ -30,7 +30,6 @@ pub fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
     }
 }
 
-// Slot numbers, priorities, token bytes and health are deliberately absent.
 fn identity(route: &VaultAccountRoute) -> String {
     let mut hash = Sha256::new();
     hash.update((route.provider.len() as u64).to_be_bytes());
@@ -107,8 +106,6 @@ fn is_digest(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-// A tiny durable reservation, not a second copy of the turn. The old gateway
-// can exit before the new one admits the receipt. Never persist token bytes.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Bridge {
     expires: u64,

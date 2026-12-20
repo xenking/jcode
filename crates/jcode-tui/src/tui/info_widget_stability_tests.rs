@@ -65,9 +65,6 @@ fn flat_content_is_perfectly_stable() {
 
 #[test]
 fn ragged_content_makes_widgets_move() {
-    // Chat-like content: mostly narrow lines with a long line every few rows. This
-    // leaves fitting regions in the right margin, but their top/height shift under
-    // the fixed screen rows as you scroll, which is exactly the reported distraction.
     let content: Vec<u16> = (0..200).map(|i| if i % 7 == 0 { 95 } else { 28 }).collect();
     let report = measure_scroll(&content, 100, 24, &sample_data());
     assert!(
@@ -84,7 +81,6 @@ fn ragged_content_makes_widgets_move() {
 
 #[test]
 fn analyze_frames_counts_travel_and_flicker() {
-    // Hand-built frames to lock the metric math independent of the layout engine.
     let a = PlacedRect {
         kind: "overview",
         x: 60,
@@ -105,7 +101,6 @@ fn analyze_frames_counts_travel_and_flicker() {
     assert_eq!(w.move_events, 1);
     assert_eq!(w.disappearances, 1);
     assert_eq!(report.total_flicker, 1);
-    // unstable in both steps (move then disappear)
     assert!((report.unstable_step_fraction - 1.0).abs() < f64::EPSILON);
 }
 
@@ -231,7 +226,6 @@ fn content_anchoring_reduces_content_relative_travel() {
             stuck.content_travel_per_100_lines,
             screen.content_travel_per_100_lines,
         );
-        // A perfectly stuck widget rides the scroll with zero residual travel.
         assert_eq!(
             stuck.total_content_travel, 0,
             "period {period}: content-anchored widget should not drift relative to the transcript, \

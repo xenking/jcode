@@ -176,7 +176,6 @@ struct CellOutcome {
 /// itself is returned so every cell in the matrix gets evaluated and reported
 /// before the final verdict.
 fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> CellOutcome {
-    // (1) Cold render at the wide width: the parity baseline.
     let stats0 = debug_stats();
     let baseline = render_png(label, content, WIDE_CELLS);
     let stats1 = debug_stats();
@@ -197,14 +196,12 @@ fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> C
         );
     }
 
-    // (2) Full reset: render cache, layout tier, and disk artifacts all cold.
     clear_cache().unwrap_or_else(|e| panic!("{label}: clear_cache failed: {e}"));
     assert!(
         !baseline.path.exists(),
         "{label}: clear_cache must remove the wide PNG from disk"
     );
 
-    // (3) Narrow render: computes the layout that step 5 will reuse.
     let narrow = render_png(label, content, NARROW_CELLS);
     assert_eq!(
         narrow.hash, baseline.hash,
@@ -241,8 +238,6 @@ fn run_cell(label: &str, content: &str, expected_path_marker: Option<&str>) -> C
         "{label}: PNG-tier eviction must remove at least the narrow PNG (removed {removed})"
     );
 
-    // (5) Wide render again: must reuse the narrow render's layout and
-    // rasterize output identical to the cold wide baseline.
     let cached = render_png(label, content, WIDE_CELLS);
     let stats3 = debug_stats();
     assert_eq!(
@@ -308,7 +303,6 @@ fn layout_cache_cross_width_parity() {
         .unwrap()
         .as_nanos();
 
-    // (kind, template, aspect profile, expected cache-path marker).
     let cells: [(&str, &str, Option<f32>, Option<&str>); 3] = [
         ("flowchart", FLOWCHART_TEMPLATE, None, None),
         ("sequence", SEQUENCE_TEMPLATE, None, None),

@@ -149,8 +149,6 @@ impl<'de> Visitor<'de> for SessionMessageSummaryDataVisitor {
         let mut counts = SessionMessageSummaryData::default();
         loop {
             let Some(message) = seq.next_element_seed(SessionMessageSummarySeed {
-                // Keep sampling each turn even after the session-wide index is
-                // full. `add_message` retains a bounded head + moving tail.
                 content_excerpt_budget: MESSAGE_SEARCH_EXCERPT_BYTES,
             })?
             else {
@@ -251,8 +249,6 @@ impl<'de> Visitor<'de> for SessionMessageSummaryVisitor {
         }
 
         let role = role.ok_or_else(|| serde::de::Error::missing_field("role"))?;
-        // Inspect explicit fork reminders even when display_role hides them.
-        // Decode the text so escaped newlines and block-form content work alike.
         let is_fork_marker = matches!(role, Role::User)
             && content.is_some_and(raw_content_starts_with_system_reminder)
             && content

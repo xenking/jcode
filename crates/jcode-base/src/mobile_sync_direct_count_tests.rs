@@ -1,6 +1,5 @@
 use super::*;
 
-// Frozen before-round counting sink, including default partial-write loop.
 fn legacy_count(value: &impl Serialize) -> serde_json::Result<usize> {
     struct Counter(usize);
     impl std::io::Write for Counter {

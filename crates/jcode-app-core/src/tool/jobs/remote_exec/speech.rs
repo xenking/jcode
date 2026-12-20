@@ -61,8 +61,6 @@ impl Tool for Speech {
             read_only_checkout: false,
             supervised_bash: false,
         })?;
-        // This is a queue receipt, not a wait for audio playback. Do not
-        // replay speech or return arbitrary attachments after a lost reply.
         match request.recv(Duration::from_secs(15)).await {
             Ok(Frame::Result {
                 error: None,

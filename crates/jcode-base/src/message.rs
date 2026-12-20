@@ -57,8 +57,6 @@ pub fn is_background_task_notification_content(content: &str) -> bool {
     {
         return true;
     }
-    // Both parsers anchor on a `**Background task` header. Bail out before
-    // they normalize (allocate a full copy of) every message on every frame.
     if !trimmed.starts_with("**Background task") {
         return false;
     }

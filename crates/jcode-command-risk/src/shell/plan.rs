@@ -143,8 +143,6 @@ impl Plan {
                 }
                 _ => {}
             }
-            // `case` patterns end in `)`, so parens inside a case are not
-            // subshells; everything there is nested anyway.
             let in_case_body = stack
                 .iter()
                 .any(|frame| matches!(frame, Frame::Construct(start) if segments[*start].0.iter().any(|word| word.text == "case")));
@@ -223,7 +221,6 @@ impl Plan {
             }
         }
         if let Some(action) = effect.trap {
-            // The action runs later and can assign or move like nested code.
             let inner = Plan::new(&tokenize::segments_with_terminators(&action), &self.facts);
             self.tainted
                 .extend(inner.sites.into_keys().chain(inner.tainted));

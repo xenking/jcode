@@ -130,7 +130,6 @@ impl BackgroundTaskManager {
         session_id: &str,
         _notify: bool,
     ) {
-        // Lifecycle visibility is independent of transcript delivery and agent wake.
         let label = crate::message::background_task_display_label(tool_name, display_name);
         let safe_label = label.replace('`', "'");
         Bus::global().publish(BusEvent::UiActivity(crate::bus::UiActivity::background(
@@ -370,7 +369,6 @@ impl BackgroundTaskManager {
         if !Self::status_is_reconcilable_orphan(&status) {
             return status;
         }
-        // Belt and braces: never rewrite a task this process is executing.
         if self.is_live_task(&status.task_id) {
             return status;
         }
@@ -573,7 +571,6 @@ impl BackgroundTaskManager {
         let status_path = self.output_dir.join(format!("{}.status.json", task_id));
         let started_at_rfc3339 = chrono::Utc::now().to_rfc3339();
 
-        // Write initial status file
         let initial_status = TaskStatusFile {
             task_id: task_id.clone(),
             tool_name: tool_name.to_string(),
@@ -612,8 +609,6 @@ impl BackgroundTaskManager {
         let claim_for_task = Arc::clone(&terminal_claimed);
         let (published_tx, published_rx) = tokio::sync::oneshot::channel::<()>();
 
-        // Register before awaiting publication. The worker owns publication
-        // and execution even if the caller is dropped.
         let mut tasks = self.tasks.write().await;
         let handle = tokio::spawn(runtime_activity.scope(async move {
             manager
@@ -650,7 +645,6 @@ impl BackgroundTaskManager {
                 .map(|status| status.event_history)
                 .unwrap_or_default();
 
-            // Update status file
             let mut final_status = TaskStatusFile {
                 task_id: task_id_clone.clone(),
                 tool_name: tool_name_owned.clone(),
@@ -692,13 +686,11 @@ impl BackgroundTaskManager {
             drop(status_guard);
             tasks_for_prune.write().await.remove(&task_id_clone);
 
-            // Read output preview for notification
             let output = tokio::fs::read_to_string(&output_path_clone)
                 .await
                 .unwrap_or_default();
             let output_preview = final_status.completion_preview(output);
 
-            // Publish completion event to the bus
             Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
                 task_id: task_id_clone,
                 tool_name: tool_name_owned,
@@ -716,7 +708,6 @@ impl BackgroundTaskManager {
             result
         }));
 
-        // Track the running task
         let running_task = RunningTask {
             task_id: task_id.clone(),
             tool_name: tool_name.to_string(),
@@ -844,7 +835,6 @@ impl BackgroundTaskManager {
                     output.output,
                 ),
                 Err(error) => {
-                    // Keep the marker at the front, even through outer contexts.
                     let reason = match error.downcast_ref::<jcode_tool_types::UnknownToolOutcome>()
                     {
                         Some(unknown) => unknown.to_string(),
@@ -908,8 +898,6 @@ impl BackgroundTaskManager {
                 stall_wake_seconds: None,
                 execution_timeout_ms: None,
             };
-            // The task ID acknowledges admission, not the eventual workspace
-            // effect. Notify the user but never start another autonomous turn.
             if final_status.outcome_unknown() {
                 final_status.wake = false;
             }
@@ -1151,7 +1139,6 @@ impl BackgroundTaskManager {
             let _ = (&mut task.handle).await;
             let _status_guard = self.progress_updates.lock().await;
 
-            // Update status file
             let mut final_status = TaskStatusFile {
                 task_id: task.task_id,
                 tool_name: task.tool_name,

@@ -9,21 +9,17 @@ impl Config {
     )]
     pub(crate) fn apply_env_overrides(&mut self) {
         if let Ok(endpoint) = jcode_env::var("JCODE_JARVIS_SPEECH_ENDPOINT") {
-            // Preserve an explicitly empty value so endpoint validation fails
-            // rather than silently changing the selected voice to eSpeak.
             self.jarvis.speech.endpoint = Some(endpoint);
         }
         if let Ok(value) = jcode_env::var("JCODE_BROWSER_HANDOFF") {
             self.tools.browser_handoff = value == "1" || value.eq_ignore_ascii_case("true");
         }
-        // Server/operator behavior
         if let Ok(v) = jcode_env::var("JCODE_WAKE_MODE")
             && let Some(parsed) = WakeMode::parse(&v)
         {
             self.server.wake_mode = parsed;
         }
 
-        // Keybindings
         if let Ok(v) = jcode_env::var("JCODE_SCROLL_UP_KEY") {
             self.keybindings.scroll_up = v;
         }
@@ -118,7 +114,6 @@ impl Config {
             self.dictation.recorder = v;
         }
 
-        // Dictation
         if let Ok(v) = jcode_env::var("JCODE_DICTATION_COMMAND") {
             self.dictation.command = v;
         }
@@ -139,7 +134,6 @@ impl Config {
             self.dictation.timeout_secs = parsed;
         }
 
-        // Tools
         if let Ok(v) = jcode_env::var("JCODE_TOOL_PROFILE") {
             self.tools.profile = v;
         }
@@ -176,7 +170,6 @@ impl Config {
             self.tools.user_response = parsed;
         }
 
-        // ACP adapter
         if let Ok(v) = jcode_env::var("JCODE_ACP_PROFILE") {
             let trimmed = v.trim().to_ascii_lowercase();
             if matches!(trimmed.as_str(), "standard" | "extended" | "full") {
@@ -190,10 +183,8 @@ impl Config {
             }
         }
 
-        // Display
         self.display.apply_env_overrides();
 
-        // Features
         if let Ok(v) = jcode_env::var("JCODE_MEMORY_ENABLED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.features.memory = parsed;
@@ -250,13 +241,10 @@ impl Config {
             self.features.update_branch = v.trim().to_string();
         }
 
-        // Agents (spawned helper sessions)
         self.agents.apply_env_overrides();
 
-        // Terminal spawning
         if let Ok(v) = jcode_env::var("JCODE_SPAWN_HOOK") {
             let trimmed = v.trim();
-            // An explicitly empty env value disables a config-file hook.
             self.terminal.spawn_hook = if trimmed.is_empty() {
                 None
             } else {
@@ -265,7 +253,6 @@ impl Config {
         }
         if let Ok(v) = jcode_env::var("JCODE_FOCUS_HOOK") {
             let trimmed = v.trim();
-            // An explicitly empty env value disables a config-file hook.
             self.terminal.focus_hook = if trimmed.is_empty() {
                 None
             } else {
@@ -273,7 +260,6 @@ impl Config {
             };
         }
 
-        // Lifecycle hooks. Empty env values disable config-file hooks.
         fn hook_env_override(slot: &mut Option<HookCommands>, key: &str) {
             if let Ok(v) = jcode_env::var(key) {
                 let trimmed = v.trim();
@@ -324,7 +310,6 @@ impl Config {
             }
         }
 
-        // Web search
         if let Ok(v) = jcode_env::var("JCODE_WEBSEARCH_ENGINE")
             && let Some(engine) = WebSearchEngine::parse(&v)
         {
@@ -394,7 +379,6 @@ impl Config {
             self.auth.trusted_external_source_paths = source_paths;
         }
 
-        // Autoreview
         if let Ok(v) = jcode_env::var("JCODE_AUTOREVIEW_ENABLED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.autoreview.enabled = parsed;
@@ -409,7 +393,6 @@ impl Config {
             };
         }
 
-        // Autojudge
         if let Ok(v) = jcode_env::var("JCODE_AUTOJUDGE_ENABLED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.autojudge.enabled = parsed;
@@ -424,7 +407,6 @@ impl Config {
             };
         }
 
-        // Ambient
         if let Ok(v) = jcode_env::var("JCODE_AMBIENT_ENABLED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.ambient.enabled = parsed;
@@ -501,7 +483,6 @@ impl Config {
                 self.safety.discord_reply_enabled = parsed;
             }
         }
-        // Jade cloud relay channel
         if let Ok(v) = jcode_env::var("JCODE_JADE_RELAY_API_BASE") {
             self.safety.jade_relay_api_base = Some(v);
         }
@@ -574,7 +555,6 @@ impl Config {
             }
         }
 
-        // Power management
         if let Ok(v) = jcode_env::var("JCODE_PREVENT_SLEEP_WHILE_STREAMING") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.power.prevent_sleep_while_streaming = parsed;
@@ -688,8 +668,6 @@ impl Config {
             }
         }
 
-        // Explicit environment overrides win, but never export config values:
-        // self-written env would mask subsequent config edits/removals.
         if let Ok(v) = jcode_env::var("JCODE_GEMINI_FORCE_OAUTH") {
             self.provider.gemini_force_oauth = parse_env_bool(&v).unwrap_or(false);
         }

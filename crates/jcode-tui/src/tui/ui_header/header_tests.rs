@@ -365,13 +365,10 @@ fn persistent_header_client_line_shows_name_icon_with_connection_hint() {
         .find(|line| line.contains("client:"))
         .expect("client line");
 
-    // The session name's own icon (ram -> 🐏) must be present rather than
-    // being replaced by the connection icon.
     assert!(
         client_line.contains("client: Ram 🐏"),
         "client line should show the name icon: {client_line}"
     );
-    // The connection icon is kept as a trailing hint, not a replacement.
     assert!(
         client_line.contains('🌐'),
         "client line should keep the connection hint icon: {client_line}"
@@ -420,32 +417,25 @@ fn prettify_model_id_title_cases_unknown_models() {
         "Mistral Large 2411"
     );
     assert_eq!(prettify_model_id("o3-mini"), "O3 Mini");
-    // Vowel-less short segments read as acronyms.
     assert_eq!(prettify_model_id("glm-4.6"), "GLM 4.6");
     assert_eq!(prettify_model_id("qwq-32b"), "QWQ 32B");
-    // Parameter sizes are uppercased.
     assert_eq!(prettify_model_id("llama-3.3-70b"), "Llama 3.3 70B");
     assert_eq!(prettify_model_id("mixtral-8x7b"), "Mixtral 8X7B");
-    // Long digit runs (snapshot dates) are dropped.
     assert_eq!(
         prettify_model_id("claude-fable-5-20260101"),
         "Claude Fable 5"
     );
-    // Placeholders and slashed ids pass through untouched.
     assert_eq!(prettify_model_id("loading session…"), "loading session…");
     assert_eq!(
         prettify_model_id("deepseek/deepseek-chat"),
         "deepseek/deepseek-chat"
     );
-    // Degenerate inputs survive.
     assert_eq!(prettify_model_id(""), "");
     assert_eq!(prettify_model_id("-"), "-");
 }
 
 #[test]
 fn header_model_display_name_sweeps_real_model_catalog() {
-    // End-to-end through shorten_model_name + format_model_name +
-    // prettify_model_id, over the model ids jcode actually routes.
     let cases = [
         // Anthropic
         ("claude-opus-4-5-20251101", "Claude 4.5 Opus"),
@@ -498,7 +488,6 @@ fn header_model_display_name_sweeps_real_model_catalog() {
         header_model_display_name("deepseek/deepseek-chat", "OpenRouter"),
         "OpenRouter: deepseek/deepseek-chat"
     );
-    // Placeholders pass through untouched.
     assert_eq!(
         header_model_display_name("loading session…", ""),
         "loading session…"
@@ -733,8 +722,6 @@ fn build_header_lines_omits_placeholder_provider_label_when_unknown() {
 
 #[test]
 fn build_header_lines_hides_secondary_placeholder_during_brief_connecting_phase() {
-    // Same env sensitivity as the placeholder test above: JCODE_MODEL /
-    // JCODE_PROVIDER mutations from sibling tests change what renders.
     let _guard = crate::storage::lock_test_env();
     let app = crate::tui::app::App::new_for_remote(None);
 

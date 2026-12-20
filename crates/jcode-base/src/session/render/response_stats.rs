@@ -65,8 +65,6 @@ fn attach_turn(
     let Some(&last) = assistants.last() else {
         return;
     };
-    // A pending tool call is not a completed response. Do not attach its usage
-    // to an earlier visible assistant row, even when the pending call is hidden.
     if messages[last]
         .content
         .iter()
@@ -127,7 +125,6 @@ fn attach_turn(
         output_tokens,
         turn_prompt_tokens,
         metered_cost_nanos,
-        // Cache fields have their own independent presence information.
         cache_read_tokens: sum(|usage| usage.cache_read_input_tokens),
         cache_creation_tokens: sum(|usage| usage.cache_creation_input_tokens),
     };
@@ -247,7 +244,6 @@ mod tests {
         assert_eq!(next.input_tokens, Some(40));
         assert_eq!(next.turn_prompt_tokens, None);
         assert_eq!(next.metered_cost_nanos, None);
-        // A compacted rendering still includes all calls in the visible turn.
         let mut tail = vec![row(3)];
         attach(&messages, &mut tail);
         assert_eq!(tail[0].response_stats, rows[0].response_stats);

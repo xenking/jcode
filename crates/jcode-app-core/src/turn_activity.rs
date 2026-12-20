@@ -291,8 +291,6 @@ impl State {
                 break;
             }
         }
-        // Revisions are change stamps, not ordered sequence numbers. Wrapping
-        // must not stop guard cleanup, and live ownership tokens are never reused.
         self.revision = self.revision.wrapping_add(1);
         self.next_token
     }
@@ -525,7 +523,6 @@ impl ActivityRegistry {
             return;
         };
         self.changed.notify_waiters();
-        // Connections dispatch queued prompts when their session's turn is released.
         for session_id in deferred.into_keys() {
             crate::bus::Bus::global()
                 .publish(crate::bus::BusEvent::RolloutAdmissionReleased(session_id));
@@ -644,7 +641,6 @@ impl ActivityRegistry {
             return Ok(false);
         }
         state.resume_after_exit.insert(session_id.to_owned());
-        // An exited turn is lifted now; the caller dispatches the queue itself.
         state.lift_exited_resumes();
         Ok(true)
     }
@@ -996,8 +992,6 @@ impl ActivityRegistry {
             {
                 return unfinished;
             }
-            // Re-snapshot even at timeout so an acknowledgement racing the
-            // deadline is not reported using a stale unfinished list.
             let _deadline_reached = tokio::time::timeout_at(deadline, notified).await;
         }
     }
@@ -1007,7 +1001,6 @@ const ROLLOUT_HOLD_LIMIT: Duration = Duration::from_secs(30);
 
 pub(crate) struct RolloutWindow {
     pub deadline: tokio::time::Instant,
-    // Drop the fence before notifying the held queues.
     _fence: AdmissionFence,
     _hold: Option<NewTurnHold>,
 }

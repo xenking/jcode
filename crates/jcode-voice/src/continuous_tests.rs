@@ -38,7 +38,6 @@ async fn rejected_warm_session_never_opens_a_second_connection() {
         let failed = tokio::spawn(async move { Err(error) });
         let (_, rx) = tokio::sync::mpsc::unbounded_channel();
         let (partial, _) = tokio::sync::watch::channel(String::new());
-        // Empty key makes an unintended fallback fail differently, without network I/O.
         let result = stream_job(
             Some(failed),
             String::new(),
@@ -132,7 +131,6 @@ fn live_semantic_gate_accepts_direct_request_and_rejects_ambient() {
 #[test]
 #[ignore = "Bounded synthetic Jev evaluation; uses a configured account, never opens the microphone"]
 fn live_semantic_gate_contextual_cases() {
-    // A null expectation denotes a diagnostic probe, not a required dispatch.
     type Case = (Vec<String>, String, bool, Option<bool>);
     let cases: std::collections::BTreeMap<String, Case> =
         serde_json::from_str(include_str!("continuous_gate_cases.json")).unwrap();
@@ -453,11 +451,9 @@ fn maximum_utterance_is_bounded() {
 #[test]
 fn speech_over_steady_background_noise_still_endpoints() {
     let mut s = Segmenter::default();
-    // Steady ambient noise (~0.024 RMS, above the 0.018 base floor).
     let bg = vec![800i16; 16000 * 3];
     let _ = s.push(&bg);
     assert!(!s.active, "steady background noise should settle as idle");
-    // User speaks louder (~0.12 RMS) for 500ms, then stops back to ambient noise.
     assert!(s.push(&vec![4000i16; 8000]).is_empty());
     assert!(s.active);
     let out = s.push(&vec![800i16; (PAUSE_MS + COMMIT_GRACE_MS + 200) * 16]);
@@ -473,7 +469,6 @@ fn brief_noise_spike_during_trailing_silence_does_not_prevent_endpoint() {
     let mut s = Segmenter::default();
     assert!(s.push(&vec![3000i16; 6400]).is_empty());
     assert!(s.active);
-    // 600ms quiet, then a 40ms click (below 60ms resume threshold), then 800ms quiet.
     let mut tail = vec![0i16; 600 * 16];
     tail.extend(vec![3000i16; 40 * 16]);
     tail.extend(vec![0i16; 800 * 16]);
@@ -643,7 +638,6 @@ fn manual_trigger_sends_only_recent_speech() {
     ctx.last_acceptance = Some(now - MANUAL_TRIGGER_WINDOW - Duration::from_secs(1));
     assert_eq!(probe(&ctx)["recent_acceptance"], false);
     assert_eq!(probe(&GateContext::default())["recent_acceptance"], false);
-    // Speech still at the gate is claimed, and its later score dropped.
     let mut events = Events {
         history: history::History::default(),
         context: GateContext::default(),
@@ -784,8 +778,6 @@ fn live_e2e_latency() {
     let warm = jcode_env::var("JCODE_TEST_WARM").map_or(true, |v| v != "0");
     let marker = std::env::temp_dir().join(format!("jcode-e2e-{}", std::process::id()));
     let key = crate::nari_api_key().unwrap();
-    // Pace 100 ms chunks in real time, stamp the speech end, then feed silence.
-    // Each round waits idle first so the warm spare (if enabled) is connected.
     let script = format!(
         "rounds={rounds}; f=\"{fixture}\"; n=$(( $(stat -c%s \"$f\") / 3200 )); \
          idle() {{ i=0; while [ $i -lt $1 ]; do dd if=/dev/zero bs=3200 count=1 2>/dev/null; sleep 0.1; i=$((i+1)); done; }}; \
@@ -817,8 +809,6 @@ fn live_e2e_latency() {
     while Instant::now() < deadline && seen.len() < rounds {
         let ends = std::fs::read_to_string(&marker).unwrap_or_default();
         let ends: Vec<i128> = ends.lines().filter_map(|l| l.trim().parse().ok()).collect();
-        // Pair the trigger with this round's speech end; negative means it
-        // fired on a partial before the user stopped talking.
         if let (Some(at), Some(end)) = (fired, ends.get(seen.len())) {
             let ms = (at - end) / 1_000_000;
             eprintln!(

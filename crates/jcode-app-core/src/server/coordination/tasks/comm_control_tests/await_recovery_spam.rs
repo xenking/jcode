@@ -1,5 +1,3 @@
-// Reproduce the screenshot: many historical, overlapping waits recovered
-// after their workers have disappeared from the daemon's runtime registry.
 #[tokio::test]
 async fn resume_background_awaits_coalesces_missing_workers_without_false_success_or_wake() {
     use crate::server::await_members_state::*;
@@ -139,7 +137,6 @@ async fn resume_background_awaits_missing_peer_waits_for_real_status_after_reloa
     let (events, _) = broadcast::channel(16);
     let runtime = AwaitMembersRuntime::default();
     crate::server::comm_await::resume_background_awaits(&members, &swarms, &events, &runtime).await;
-    // Yield to the detached watcher while the registry is still unhydrated.
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(load_state(&state.key).unwrap().is_pending());
     let mut bus = crate::bus::Bus::global().subscribe();

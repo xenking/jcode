@@ -51,7 +51,6 @@ impl MultiProvider {
                     .filter(|kind| crate::usage::request_account_exhausted(*kind, &label))
                     .map(|_| "OAuth usage exhausted".to_string())
             }) {
-                // With routing in auto the session keeps the account routing chose.
                 Some(reason)
                     if same_provider_account_failover_enabled()
                         && !account_failover::routing_decides(target, &self.model()) =>

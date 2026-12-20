@@ -107,7 +107,6 @@ impl App {
             );
             return true;
         }
-        // An explicit login takes precedence over the startup suggestion.
         self.remote_login_onboarding.dismiss();
         let words: Vec<_> = input.split_whitespace().collect();
         let importing = words.get(1) == Some(&"--import-local");

@@ -234,7 +234,6 @@ fn muse_subscription_pending_holds_attempt_cancel_slot() {
         cancelled: std::sync::Arc::clone(&cancelled),
         approved: std::sync::Arc::clone(&approved),
     };
-    // Telemetry still attributes the device-code method.
     assert_eq!(
         pending.telemetry_context(),
         Some(("muse-subscription".to_string(), "device_code".to_string()))
@@ -291,7 +290,6 @@ fn muse_subscription_stale_events_after_cancel_are_ignored() {
     let _env_guard = crate::storage::lock_test_env();
     let mut app = App::new_for_remote(None);
 
-    // A stale progress event for a superseded attempt renders nothing.
     app.handle_login_completed(crate::bus::LoginCompleted {
         provider: "muse_subscription_code#old999".to_string(),
         success: true,
@@ -310,7 +308,6 @@ fn muse_subscription_stale_events_after_cancel_are_ignored() {
     assert!(app.recent_authenticated_provider.is_none());
     assert!(!app.auth_catalog_refresh_pending);
 
-    // A cancelled pending attempt rejects even its own approval event.
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     app.pending_login = Some(super::auth_types::PendingLogin::MuseSubscription {
         attempt: "muse-subscription#cancelled1".to_string(),
@@ -344,8 +341,6 @@ fn muse_subscription_canonical_success_publishes_untagged_event_and_updates_loca
         }
         let _restore = RestoreOptIn(prev_opt_in);
 
-        // This test exercises returning-user login state. A fresh install
-        // intentionally replaces the ready notice with onboarding guidance.
         let mut hints = crate::setup_hints::SetupHintsState::load();
         hints.onboarding_start_choice_shown = true;
         hints.save()?;
@@ -354,7 +349,6 @@ fn muse_subscription_canonical_success_publishes_untagged_event_and_updates_loca
         let approved = std::sync::Arc::new(std::sync::Mutex::new(None));
         let attempt = "attempt_succ_123";
 
-        // Subscribe to Bus before the approval is processed
         let mut bus_rx = crate::bus::Bus::global().subscribe();
 
         app.pending_login = Some(super::auth_types::PendingLogin::MuseSubscription {
@@ -375,7 +369,6 @@ fn muse_subscription_canonical_success_publishes_untagged_event_and_updates_loca
             subs_usage: None,
         });
 
-        // Handle the attempt-scoped approval event
         app.handle_login_completed(crate::bus::LoginCompleted {
             provider: format!("muse-subscription#{attempt}"),
             success: true,
@@ -399,8 +392,6 @@ fn muse_subscription_canonical_success_publishes_untagged_event_and_updates_loca
         assert!(canonical.success);
         assert_eq!(canonical.provider, "muse-subscription");
 
-        // Verify remote classification helper:
-        // is_completed_login is true for canonical event, false for attempt-scoped event
         assert!(super::auth_muse_helpers::is_completed_login(&canonical));
         assert!(!super::auth_muse_helpers::is_completed_login(
             &crate::bus::LoginCompleted {
@@ -410,7 +401,6 @@ fn muse_subscription_canonical_success_publishes_untagged_event_and_updates_loca
             }
         ));
 
-        // Now dispatch the canonical event into handle_login_completed
         app.handle_login_completed(canonical);
 
         // Local state must now be fully updated
@@ -444,7 +434,6 @@ fn muse_subscription_failed_attempt_surfaces_message_and_clears_pending() {
         approved,
     });
 
-    // Handle a failed attempt event (denial, expiry, or network failure)
     app.handle_login_completed(crate::bus::LoginCompleted {
         provider: format!("muse-subscription#{attempt}"),
         success: false,
@@ -484,7 +473,6 @@ fn muse_subscription_stale_and_cancelled_progress_and_failure_are_ignored() {
     });
     app.set_status_notice("Login: active waiting");
 
-    // 1. Stale progress from an old attempt is ignored
     app.handle_login_completed(crate::bus::LoginCompleted {
         provider: "muse_subscription_code#old_stale_attempt".to_string(),
         success: true,
@@ -500,7 +488,6 @@ fn muse_subscription_stale_and_cancelled_progress_and_failure_are_ignored() {
             .any(|m| m.content.contains("OLD-CODE"))
     );
 
-    // 2. Stale failure from an old attempt is ignored
     app.handle_login_completed(crate::bus::LoginCompleted {
         provider: "muse-subscription#old_stale_attempt".to_string(),
         success: false,
@@ -547,7 +534,6 @@ fn muse_subscription_stale_and_cancelled_progress_and_failure_are_ignored() {
 fn muse_subscription_accumulating_backoff_increases_interval() {
     use super::auth_muse_helpers::{next_slow_down_interval, pending_attempt_matches};
 
-    // Test attempt matching helper with and without prefix
     assert!(pending_attempt_matches("muse-subscription#abc", "abc"));
     assert!(pending_attempt_matches("abc", "muse-subscription#abc"));
     assert!(pending_attempt_matches(
@@ -563,11 +549,9 @@ fn muse_subscription_accumulating_backoff_increases_interval() {
 
     let initial_interval = 5u64;
 
-    // First slow_down response with retry_after = 10
     let interval_1 = next_slow_down_interval(initial_interval, 10);
     assert_eq!(interval_1, 10);
 
-    // Second consecutive slow_down: carrying forward interval_1 (10), next retry_after = 15
     let interval_2 = next_slow_down_interval(interval_1, 15);
     assert_eq!(interval_2, 15);
 
@@ -660,8 +644,6 @@ fn muse_subscription_old_success_arriving_after_new_attempt_leaves_new_pending_i
             approved: std::sync::Arc::clone(&approved_2),
         });
 
-        // Stale attempt-scoped approval from an old attempt arriving while attempt 2 is pending
-        // must also be ignored and leave attempt 2 intact
         app.handle_login_completed(crate::bus::LoginCompleted {
             provider: "muse-subscription#attempt_stale_999".to_string(),
             success: true,
@@ -674,7 +656,6 @@ fn muse_subscription_old_success_arriving_after_new_attempt_leaves_new_pending_i
             _ => panic!("attempt 2 pending login must remain intact"),
         }
 
-        // Canonical event from attempt 1 arrives and is handled
         app.handle_login_completed(canonical);
 
         // Attempt 2's pending login must remain intact
@@ -704,7 +685,6 @@ fn muse_subscription_old_failure_does_not_clear_newer_pending_attempt() {
     });
     app.set_status_notice("Login: active waiting");
 
-    // 1. Old attempt's attempt-scoped failure event arrives
     app.handle_login_completed(crate::bus::LoginCompleted {
         provider: "muse-subscription#attempt_old_000".to_string(),
         success: false,
@@ -822,7 +802,6 @@ fn muse_subscription_old_attempt_event_does_not_clear_newer_login_input() {
     app.cursor_pos = app.input.len();
     app.pasted_contents = vec!["new attempt paste".to_string()];
 
-    // Canonical (untagged) success from the previous attempt.
     app.handle_login_completed(crate::bus::LoginCompleted {
         provider: "muse-subscription".to_string(),
         success: true,

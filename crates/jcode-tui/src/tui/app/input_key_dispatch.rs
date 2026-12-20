@@ -18,8 +18,6 @@ impl App {
             return Ok(());
         }
 
-        // Alt+5 always starts the onboarding rehearsal from a pristine first
-        // screen, even when another modal or a previous sim screen is active.
         if self.handle_onboarding_sim_reset_shortcut(code, modifiers) {
             return Ok(());
         }
@@ -30,8 +28,6 @@ impl App {
             return Ok(());
         }
 
-        // Cmd+5 toggles the onboarding rehearsal. Every other key goes to the
-        // real onboarding handlers, exactly as on a first run.
         if self.handle_onboarding_sim_toggle_shortcut(code, modifiers) {
             return Ok(());
         }
@@ -57,10 +53,6 @@ impl App {
             return Ok(());
         }
 
-        // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
-        // show "you just pressed X → does Y". Placed after the modal/overlay
-        // handlers so overlay-local keys stay silent. Unknown chords are
-        // reported at the fall-through points below.
         self.observe_known_hotkey(code, modifiers, false);
 
         if code == KeyCode::BackTab {
@@ -114,19 +106,10 @@ impl App {
         self.normalize_diagram_state();
         let diagram_available = self.diagram_available();
 
-        // Ctrl / Alt(Option) / Cmd(Super) + Up all recall queued/pending messages
-        // for editing and then walk prompt history. We accept any of the three
-        // single modifiers so the gesture works regardless of which one a given
-        // terminal forwards (some send Option as Alt, some forward Command as
-        // Super), without the user having to rebind anything. Alt+Up/Down are
-        // claimed earlier by the speed-tier keys by default; unbinding
-        // speed_increase/speed_decrease restores the Alt alias here.
         if code == KeyCode::Up && is_prompt_recall_modifier(modifiers) {
             if retrieve_pending_message_for_edit(self) {
                 return Ok(());
             }
-            // Normalize to CONTROL so handle_prompt_history_navigation takes its
-            // explicit-history path (jump straight into history even mid-draft).
             handle_prompt_history_navigation(self, KeyCode::Up, KeyModifiers::CONTROL);
             return Ok(());
         }
@@ -136,7 +119,6 @@ impl App {
             return Ok(());
         }
 
-        // Handle ctrl combos regardless of processing state
         if modifiers.contains(KeyModifiers::CONTROL)
             && handle_global_control_shortcuts(self, code, diagram_available)
         {
@@ -150,13 +132,10 @@ impl App {
             return Ok(());
         }
 
-        // Shift+Enter, Alt/Option+Enter, and the trailing-backslash fallback all
-        // insert a newline in the input box.
         if newline::enter_inserts_newline(self, code, modifiers) {
             return Ok(());
         }
 
-        // When the model picker preview is visible, arrow keys navigate the picker list
         if self
             .inline_interactive_state
             .as_ref()
@@ -182,8 +161,6 @@ impl App {
             return Ok(());
         }
 
-        // Never fall through and insert literal text for unhandled Ctrl+key chords. This stays
-        // after text_input so Ctrl+Alt/AltGr symbols delivered as final printable text still work.
         if modifiers.contains(KeyModifiers::CONTROL) {
             self.note_unrecognized_hotkey(code, modifiers, false);
             return Ok(());
@@ -194,8 +171,6 @@ impl App {
             if paste_guard::consume_paste_trailing_enter() {
                 return Ok(());
             }
-            // During the onboarding model-selection phase, Enter on an empty
-            // prompt opens the model picker instead of submitting nothing.
             if self.input.trim().is_empty()
                 && matches!(
                     self.onboarding_phase(),
@@ -209,9 +184,6 @@ impl App {
             return Ok(());
         }
 
-        // A modified chord (or function key) that reached this point is not
-        // bound to anything; tell the user instead of silently swallowing it or
-        // inserting a surprise character.
         self.note_unrecognized_hotkey(code, modifiers, false);
 
         if handle_basic_key(self, code) {

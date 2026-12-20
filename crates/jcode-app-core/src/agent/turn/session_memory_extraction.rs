@@ -10,7 +10,6 @@ impl Agent {
             return 0;
         }
 
-        // Need at least 4 messages for meaningful extraction
         if self.session.message_count() < 4 {
             return 0;
         }
@@ -30,7 +29,6 @@ impl Agent {
             return 0;
         }
 
-        // Extract using sidecar
         let sidecar = crate::sidecar::Sidecar::for_session(&self.session);
         match sidecar.extract_memories(&transcript).await {
             Ok(extracted) if !extracted.is_empty() => {

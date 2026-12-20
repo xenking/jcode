@@ -208,7 +208,6 @@ impl MemoryAgent {
                         continue;
                     }
                     let ss = self.sessions.entry(session_id.clone()).or_default();
-                    // None is meaningful: never retain another project's scope.
                     if ss.working_dir != working_dir {
                         *ss = SessionState {
                             working_dir,
@@ -244,7 +243,6 @@ impl MemoryAgent {
             return Ok(());
         }
         let ss = self.sessions.entry(session_id.to_string()).or_default();
-        // Optional writing is fire-and-forget and never delays a recall request.
         if ss.turns > 0
             && ss.turns.is_multiple_of(PERIODIC_EXTRACTION_INTERVAL)
             && memory::memory_llm_judge_available()
@@ -308,7 +306,6 @@ pub async fn init() -> Result<MemoryAgentHandle> {
         .get_or_init(|| async {
             let (tx, rx) = mpsc::channel(CONTEXT_CHANNEL_CAPACITY);
 
-            // Spawn the memory agent task
             let agent = MemoryAgent::new(rx);
             tokio::spawn(agent.run());
 

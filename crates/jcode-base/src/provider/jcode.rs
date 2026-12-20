@@ -305,7 +305,6 @@ mod tests {
 
         runtime.block_on(async {
             let provider = JcodeProvider::new();
-            // No configured base means no account runtime and no model routes.
             assert!(!crate::subscription_catalog::is_runtime_mode_enabled());
             assert!(provider.available_models_display().is_empty());
             assert!(provider.model_routes().is_empty());

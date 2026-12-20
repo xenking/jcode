@@ -174,7 +174,6 @@ fn native_display_frozen_legacy_exact_outputs() {
         ]);
         assert_same(&sequence);
     }
-    // Downgrade also receives arbitrary raw items, not just formatter-produced ones.
     let mut old = vec![
         ApiMessage {
             role: "assistant".into(),
@@ -198,7 +197,6 @@ fn native_display_frozen_legacy_exact_outputs() {
         serde_json::to_value(old).unwrap(),
         serde_json::to_value(new).unwrap()
     );
-    // Missing fields and non-object raw payloads are replayed just as before.
     for item in [
         Value::Null,
         json!([]),
@@ -291,7 +289,6 @@ fn borrowed_replay_actual_cpu_allocation_probe() {
             let mut totals = [(0u64, 0u64, 0u64); 3];
             let mut samples = [[0u64; 18]; 3];
             let mut sample_counts = [0usize; 3];
-            // Balanced six permutations avoid favoring any implementation by order.
             for order in [
                 [0, 1, 2],
                 [2, 1, 0],

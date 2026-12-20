@@ -217,7 +217,6 @@ mod tests {
                 approximate: false
             }
         );
-        // A filesystem error during preflight leaves every file untouched.
         std::fs::write(home.path().join("blocker"), "external file").unwrap();
         assert!(crate::tool::apply_patch::ApplyPatchTool.execute(json!({"patch_text":"*** Begin Patch\n*** Add File: before_failure\n+saved\n*** Add File: blocker/child\n+never\n*** End Patch"}), ctx.clone()).await.is_err());
         assert!(!home.path().join("before_failure").exists());

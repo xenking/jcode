@@ -62,7 +62,6 @@ impl SimpleCompletionUsage {
         let mut previous = std::mem::take(self);
         self.request_provider = previous.request_provider.clone();
         self.requested_model = previous.requested_model.clone();
-        // Keep a flat list, not a chain of snapshots with nested histories.
         self.rolled_back_attempts = std::mem::take(&mut previous.rolled_back_attempts);
         if !previous.is_empty() {
             self.rolled_back_attempts.push(previous);

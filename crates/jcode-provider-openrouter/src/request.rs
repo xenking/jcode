@@ -57,7 +57,6 @@ pub fn build_chat_messages(
     // Build messages in OpenAI format
     let mut api_messages = Vec::new();
 
-    // Add system message if provided
     if !system.is_empty() {
         api_messages.push(serde_json::json!({
             "role": "system",
@@ -98,7 +97,6 @@ pub fn build_chat_messages(
     let mut pending_tool_results: HashMap<String, String> = HashMap::new();
     let mut used_tool_results: HashSet<String> = HashSet::new();
 
-    // Convert messages
     for (idx, msg) in messages.iter().enumerate() {
         match msg.role {
             Role::User => {
@@ -501,7 +499,6 @@ pub fn build_chat_messages(
         ));
     }
 
-    // Final pass: ensure tool outputs immediately follow assistant tool calls.
     let mut tool_output_map: HashMap<String, VecDeque<Value>> = HashMap::new();
     let mut missing_tool_outputs: HashMap<String, Value> = HashMap::new();
     for msg in &api_messages {
@@ -756,13 +753,10 @@ mod sanitize_schema_tests {
                 "top-level {keyword} must be flattened away: {sanitized}"
             );
         }
-        // Branch-only properties merge in as optional fields.
         assert!(sanitized["properties"]["label"].is_object());
         // Pre-existing top-level shape is preserved.
         assert_eq!(sanitized["type"], "object");
         assert_eq!(sanitized["required"], json!(["action"]));
-        // anyOf branch `required` must NOT be promoted (branches are
-        // alternatives, not conjunctions).
         assert!(
             !sanitized["required"]
                 .as_array()

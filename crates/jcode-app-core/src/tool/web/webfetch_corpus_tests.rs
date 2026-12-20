@@ -125,7 +125,6 @@ fn corpus_extraction_invariants() {
             }
         }
 
-        // 4. Empty links convey nothing and must be dropped.
         if md.contains("[](") {
             failures.push(format!("{}: empty-text link retained", page.name));
         }
@@ -160,9 +159,6 @@ fn corpus_extraction_invariants() {
 /// (specs, tutorials, MDN) legitimately render these strings, so they form the
 /// allowance against which output occurrences are compared.
 fn count_escaped_occurrences(html: &str, needle: &str) -> usize {
-    // Strip source tags first. Syntax highlighters interleave `<span>`s inside
-    // escaped samples (`&lt;</span><span>a</span>`), so the escaped needle is
-    // only contiguous once markup is removed.
     let source_text = strip_tags(html);
     let escaped = needle
         .replace('&', "&amp;")
@@ -174,8 +170,6 @@ fn count_escaped_occurrences(html: &str, needle: &str) -> usize {
     if escaped != needle {
         return count;
     }
-    // For needles without escapable characters (e.g. `addEventListener`), treat
-    // occurrences inside <pre>/<code> sample blocks as legitimate content.
     count = count.max(count_in_code_blocks(html, needle));
     count
 }
@@ -242,7 +236,6 @@ fn find_residual_tag(html: &str, out: &str) -> Option<(usize, &'static str)> {
         let allowed = source_text.matches(&escaped).count();
         if in_output > allowed {
             let idx = lower_out.find(tag)?;
-            // Require the tag to terminate, so prose like "a < b" is not counted.
             if out.as_bytes()[idx..].iter().take(200).any(|&b| b == b'>') {
                 return Some((idx, tag));
             }
@@ -306,7 +299,6 @@ fn corpus_report() {
 
 #[test]
 fn corpus_script_matches_test_expectations() {
-    // Guard against the harness and fetch script drifting apart.
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/webfetch_corpus.sh")
         .canonicalize();

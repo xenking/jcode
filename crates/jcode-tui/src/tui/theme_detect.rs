@@ -16,7 +16,6 @@ use jcode_tui_style::ThemeMode;
 use std::sync::Once;
 
 fn install_initial_theme(resolve: impl FnOnce() -> ThemeMode) -> ThemeMode {
-    // Re-entering the TUI must not undo a subsequent live theme change.
     static INITIALIZED: Once = Once::new();
     INITIALIZED.call_once(|| jcode_tui_style::set_theme_mode(resolve()));
     init_palette();
@@ -393,7 +392,6 @@ mod tests {
     #[test]
     fn missing_cache_path_never_skips_the_query() {
         assert!(!silent_terminal_is_cached_at(None, "xterm||"));
-        // Must not panic when there is nowhere to write.
         cache_silent_terminal_at(None, "xterm||");
     }
 }

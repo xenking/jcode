@@ -45,7 +45,6 @@ pub(super) async fn run_scriptable_login_provider(
     account_label: Option<&str>,
     options: &LoginOptions,
 ) -> Result<LoginFlowOutcome> {
-    // `--device-code` on its own: show the code, then wait for approval here.
     if options.device_code && !options.print_auth_url && !options.complete {
         anyhow::ensure!(
             provider.target == LoginProviderTarget::OpenAi,
@@ -1140,7 +1139,6 @@ pub(super) fn resolve_auth_input(value: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-// Single caller; the fields map 1:1 onto the emitted prompt payload.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_scriptable_auth_prompt(
     provider: &str,

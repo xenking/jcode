@@ -63,9 +63,6 @@ impl App {
                 provider.on_auth_changed();
                 if select_local_model && activation.provider_id.is_some() {
                     let model_before_catalog_wait = provider.model();
-                    // Select from hot/local routes once. Live catalogs publish
-                    // ModelsUpdated and are handled by the UI without holding the
-                    // login flow in a polling loop.
                     'select_local: {
                         let routes = provider.model_routes();
                         let selection = if prefer_strongest {

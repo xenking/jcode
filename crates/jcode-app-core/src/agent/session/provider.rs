@@ -456,8 +456,6 @@ impl Agent {
         if let Some(id) = self.session.model_usage_turn_id() {
             return id.to_owned();
         }
-        // Old sessions and direct loop callers have no durable anchor yet.
-        // Internal reminders and tool-result rows do not start a logical turn.
         let message_id = self
             .session
             .visible_conversation_messages()
@@ -1243,8 +1241,6 @@ impl Agent {
     }
 
     pub fn restore_reasoning_effort_from_session(&mut self) {
-        // A choice made while the previous daemon's turn held the agent was
-        // never applied there. It is newer than the saved effort.
         if let Some(pending) = crate::session_effort::take_pending_effort(self.session.id()) {
             crate::logging::info(&format!(
                 "Adopting reasoning effort '{pending}' chosen before the restart for {}",
@@ -1351,7 +1347,6 @@ impl Agent {
         crate::cache_keepalive::invalidate(self.session.id());
         self.provider.set_reasoning_effort(&effort)?;
         self.reasoning_effort_user_override = true;
-        // This choice supersedes any older one still waiting for a busy turn.
         crate::session_effort::clear_pending_effort(self.session.id());
         let current = self.provider.reasoning_effort();
         self.session.apply_limits(crate::session::Limits {
@@ -1371,7 +1366,6 @@ impl Agent {
             self.provider_runtime_state.apply(event);
             self.refresh_compaction_budget();
         }
-        // Keep the side-table in sync (see `restore_reasoning_effort_from_session`).
         crate::session_effort::record_session_effort(self.session.id(), current.as_deref());
         self.log_setting_changes(SettingCause::User);
         self.log_env_snapshot("set_reasoning_effort");

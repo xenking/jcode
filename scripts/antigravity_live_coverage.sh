@@ -10,7 +10,6 @@ TOOL_PROMPT="Run 'echo aa11' with bash, then in a SECOND separate bash call run 
 CHAT_TIMEOUT=90
 TOOL_TIMEOUT=160
 
-# Models to test (chat-capable). Skip tab_*/chat_* (autocomplete/internal) and 'default' alias dup.
 MODELS=(
   claude-opus-4-6-thinking
   claude-sonnet-4-6
@@ -39,7 +38,6 @@ for m in "${MODELS[@]}"; do
   i=$((i+1))
   echo "JCODE_PROGRESS {\"current\":$i,\"total\":$total,\"unit\":\"models\",\"message\":\"$m\"}" >&2
 
-  # --- chat smoke ---
   chat_out=$(timeout "$CHAT_TIMEOUT" "$JC" run --provider antigravity -m "$m" --no-update --no-selfdev "$CHAT_PROMPT" 2>&1)
   chat_rc=$?
   if [[ $chat_rc -ne 0 ]]; then
@@ -50,7 +48,6 @@ for m in "${MODELS[@]}"; do
     chat="NO_TOKEN"
   fi
 
-  # --- tool smoke (multi-turn) ---
   note=""
   tool_out=$(timeout "$TOOL_TIMEOUT" "$JC" run --provider antigravity -m "$m" --no-update --no-selfdev "$TOOL_PROMPT" 2>&1)
   tool_rc=$?

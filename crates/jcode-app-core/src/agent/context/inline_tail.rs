@@ -216,7 +216,6 @@ mod tests {
         tail.set_live("thinking about the fix\nsecond line");
         assert_eq!(tail.render(), "thinking about the fix\nsecond line");
         tail.commit_live();
-        // Next stream starts blank but the previous output is retained.
         tail.set_live("");
         assert_eq!(tail.render(), "thinking about the fix\nsecond line");
     }

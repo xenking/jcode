@@ -26,8 +26,6 @@ echo "📸 Capturing window $WINDOW_ID as $OUTPUT_NAME"
 niri msg action focus-window --id "$WINDOW_ID"
 sleep 0.3  # Let the window focus settle
 
-# If there's a setup command, we'd need to inject it somehow
-# For now, this is a placeholder - see below for the full solution
 if [ -n "$SETUP_CMD" ]; then
     echo "⚠️  Setup command '$SETUP_CMD' - manual injection needed for now"
     echo "   Press Enter after setting up the UI state..."

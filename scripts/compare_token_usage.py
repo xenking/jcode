@@ -69,13 +69,11 @@ class RunResult:
 
 def find_jcode_binary() -> str:
     """Find the jcode binary."""
-    # Check target/release first
     repo_root = Path(__file__).parent.parent
     release_binary = repo_root / "target" / "release" / "jcode"
     if release_binary.exists():
         return str(release_binary)
 
-    # Check PATH
     result = subprocess.run(["which", "jcode"], capture_output=True, text=True)
     if result.returncode == 0:
         return result.stdout.strip()
@@ -111,7 +109,6 @@ def run_claude_cli(prompt: str, workdir: str, model: str = "opus") -> RunResult:
                 error=result.stderr or f"Exit code {result.returncode}",
             )
 
-        # Parse JSON output
         data = json.loads(result.stdout)
         usage = data.get("usage", {})
 
@@ -164,7 +161,6 @@ def run_claude_cli(prompt: str, workdir: str, model: str = "opus") -> RunResult:
 def run_jcode(prompt: str, workdir: str, jcode_binary: str, model: str = "claude-opus-4-5-20251101") -> RunResult:
     """Run jcode and capture token usage from trace output."""
     try:
-        # Create a temporary JCODE_HOME to avoid polluting user's sessions
         with tempfile.TemporaryDirectory() as tmpdir:
             env = os.environ.copy()
             env["JCODE_HOME"] = tmpdir
@@ -185,8 +181,6 @@ def run_jcode(prompt: str, workdir: str, jcode_binary: str, model: str = "claude
                 env=env,
             )
 
-            # Parse token usage from trace output in stderr
-            # Format: [trace] token_usage input=X output=Y cache_read=Z cache_write=W
             input_tokens = 0
             output_tokens = 0
             cache_read = 0
@@ -246,14 +240,12 @@ def compare_usage(claude_result: RunResult, jcode_result: RunResult, verbose: bo
     c = claude_result.usage
     j = jcode_result.usage
 
-    # Calculate differences
     input_diff = j.input_tokens - c.input_tokens
     output_diff = j.output_tokens - c.output_tokens
     cache_read_diff = j.cache_read_tokens - c.cache_read_tokens
     cache_write_diff = j.cache_creation_tokens - c.cache_creation_tokens
     total_diff = j.total - c.total
 
-    # Calculate percentages (avoid division by zero)
     def pct_diff(a: int, b: int) -> float:
         if b == 0:
             return 0.0 if a == 0 else float('inf')
@@ -323,7 +315,6 @@ def print_comparison(comparison: dict, prompt: str, verbose: bool = False):
 
 def run_test_suite(verbose: bool = False, runs: int = 1) -> list:
     """Run the full test suite."""
-    # Test prompts - simple ones that don't require tools
     prompts = [
         "Reply with a single word: test",
         "What is 2 + 2? Reply with just the number.",
@@ -341,7 +332,6 @@ def run_test_suite(verbose: bool = False, runs: int = 1) -> list:
             for run_num in range(runs):
                 print(f"\n[Run {run_num + 1}/{runs}] Testing: {prompt[:40]}...")
 
-                # Run both tools
                 print("  Running Claude CLI...", end=" ", flush=True)
                 claude_result = run_claude_cli(prompt, workdir)
                 if claude_result.success:
@@ -351,7 +341,6 @@ def run_test_suite(verbose: bool = False, runs: int = 1) -> list:
                     if verbose:
                         print(f"    Output: {claude_result.output[:200]}")
 
-                # Small delay to avoid rate limiting
                 time.sleep(1)
 
                 print("  Running jcode...", end=" ", flush=True)
@@ -374,7 +363,6 @@ def run_test_suite(verbose: bool = False, runs: int = 1) -> list:
                     if verbose:
                         print_comparison(comparison, prompt, verbose)
 
-                # Delay between prompts
                 time.sleep(2)
 
     return results
@@ -394,7 +382,6 @@ def summarize_results(results: list) -> bool:
     total_jcode = sum(r["comparison"]["jcode"]["total"] for r in results)
     total_diff = total_jcode - total_claude
 
-    # Also compare just input+output (excluding cache)
     total_claude_io = sum(
         r["comparison"]["claude"]["input"] + r["comparison"]["claude"]["output"]
         for r in results
@@ -422,10 +409,7 @@ def summarize_results(results: list) -> bool:
         io_pct_diff = ((total_jcode_io - total_claude_io) / total_claude_io) * 100
         print(f"Difference: {total_jcode_io - total_claude_io:+} ({io_pct_diff:+.1f}%)")
 
-    # Check if within acceptable bounds
-    # jcode using fewer tokens is always good (negative diff)
-    # jcode using more tokens is acceptable up to MAX_OVERHEAD_PCT
-    MAX_OVERHEAD_PCT = 50  # Allow up to 50% more tokens (for different system prompts)
+    MAX_OVERHEAD_PCT = 50
 
     passed = True
     if pct_diff <= 0:
@@ -436,7 +420,6 @@ def summarize_results(results: list) -> bool:
         print(f"\n❌ FAIL: jcode uses {pct_diff:.1f}% more tokens (exceeds {MAX_OVERHEAD_PCT}% threshold)")
         passed = False
 
-    # Per-prompt breakdown
     print("\nPer-prompt breakdown:")
     print(f"{'Prompt':<40} {'Claude':<10} {'jcode':<10} {'Diff':<10}")
     print("-" * 70)
@@ -482,7 +465,6 @@ def main():
 
         if args.json:
             print(json.dumps(results, indent=2))
-            # For JSON mode, check if all runs succeeded
             sys.exit(0 if results else 1)
         else:
             passed = summarize_results(results)

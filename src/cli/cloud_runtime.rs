@@ -386,7 +386,6 @@ mod tests {
         assert!(script.contains(&format!("grep -qa {LIVE_RELOAD_MARKER} ")));
         assert!(script.contains("activate-live"));
         assert!(script.contains("rollback-live"));
-        // Live reload keeps in-flight turns, so only the restart fallback waits.
         assert!(script.contains(r#"if [ "$live_capable" = 0 ]; then wait_idle; fi"#));
         let fallback = script.split("live reload did not land").nth(1).unwrap();
         let restart = fallback.split("restarting cloud daemon").next().unwrap();

@@ -52,7 +52,6 @@ struct ProxyRouting {
     routing_revision: u64,
     #[serde(default)]
     oauth_reorder_v1: bool,
-    // An older proxy omits this field. Absence is not an empty set.
     oauth_slots_v1: Option<Vec<String>>,
 }
 
@@ -102,8 +101,6 @@ async fn check_active_logins(
         if matches.next().is_some() {
             return Err(CheckFailed);
         }
-        // Same-slot imports also replace the entire renewal map. Consult the
-        // *previous* slot, not the destination or a client capability claim.
         if !req.oauth_credentials.contains_key(&new.slot)
             && old
                 .oauth_slots_v1
@@ -175,7 +172,6 @@ pub(super) async fn publish(
         // an upstream status line, a grant or the response body to the user.
         return Err(Rejected);
     }
-    // Both generations of AuthProxy frame their receipts with Content-Length.
     if !matches!(response.content_length(), Some(1..=1_048_576)) {
         return Err(Unconfirmed);
     }

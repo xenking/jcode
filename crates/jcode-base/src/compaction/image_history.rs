@@ -15,8 +15,6 @@ pub(crate) struct ImageWindow {
     sizes: VecDeque<usize>,
     bytes: usize,
     omitted: usize,
-    // A new user attachment set (or a single oversized tool screenshot) is
-    // still needed on first dispatch, even if it cannot fit in replay history.
     protected: usize,
 }
 
@@ -31,8 +29,6 @@ impl ImageWindow {
             self.bytes += data.len();
             let over_count = self.sizes.len() > MANY_IMAGE_THRESHOLD;
             let over_bytes = self.bytes > PAYLOAD_IMAGE_CHAR_BUDGET;
-            // Trim in batches but don't evict the newest image merely to
-            // reach the lower target if it fits the full budget on its own.
             while (self.sizes.len() > 1 || self.bytes > PAYLOAD_IMAGE_CHAR_BUDGET)
                 && ((over_count && self.sizes.len() > MANY_IMAGE_THRESHOLD / 2)
                     || (over_bytes && self.bytes > PAYLOAD_IMAGE_CHAR_BUDGET / 2))
@@ -43,9 +39,6 @@ impl ImageWindow {
             }
         }
 
-        // Do not silently drop part of a user's new comparison/attachment set.
-        // Once answered, those images become ordinary history. A transient
-        // system reminder after the prompt is not an answer.
         if self.protected != 0
             && matches!(blocks, [ContentBlock::Text { text, .. }]
             if text.trim_start().starts_with("<system-reminder>"))

@@ -1153,7 +1153,6 @@ fn input_copy_snapshot_parts(
     let segments = wrap_input_segments(input, line_width);
     let raw_lines: Vec<String> = input.split('\n').map(str::to_owned).collect();
 
-    // (raw_line, display_col) at each char boundary of the input.
     let mut boundaries = Vec::with_capacity(input.chars().count() + 1);
     let mut raw_line = 0usize;
     let mut col = 0usize;
@@ -1223,8 +1222,6 @@ fn wrap_input_segments(input: &str, line_width: usize) -> Vec<WrappedInputSegmen
 }
 
 fn wrapped_cursor_row(segments: &[WrappedInputSegment], cursor: usize) -> usize {
-    // A soft-wrap boundary belongs to the next visual row. A newline still
-    // owns a character offset at the end of the preceding row.
     segments
         .partition_point(|row| row.start_char <= cursor)
         .saturating_sub(1)
@@ -1442,8 +1439,6 @@ fn wrap_input_text_with_ghost<'a>(
         } else {
             vec![Span::raw(" ".repeat(prompt_len))]
         };
-        // Apply styling after wrapping, preserving cursor and click geometry
-        // even when an attachment tag crosses a terminal row boundary.
         let mut text = String::new();
         let mut previous_style = Style::default();
         for (offset, ch) in segment.text.chars().enumerate() {

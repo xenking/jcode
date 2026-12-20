@@ -17,7 +17,6 @@ impl Totals {
 #[derive(Default)]
 pub(super) struct PokeTiming {
     pub(super) guard: crate::todo::AutoPokeGuard,
-    // `elapsed` excludes the currently ticking segment.
     active: Totals,
     // A peer or queued poke can be identified only *after* Done. Freeze the
     // previous total rather than counting time spent idle between requests.
@@ -63,7 +62,7 @@ impl App {
     /// new turn even if an automatic reminder was queued alongside it.
     pub(super) fn start_queued_turn_timing(&mut self, messages: &[String]) {
         if messages.is_empty() {
-            return; // Hidden recovery reminders keep the original timer.
+            return;
         }
         if messages.iter().all(|m| {
             commands::is_poke_message(m) || commands_overnight::is_overnight_auto_poke_message(m)

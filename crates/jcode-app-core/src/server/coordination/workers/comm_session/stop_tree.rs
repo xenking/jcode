@@ -70,8 +70,6 @@ async fn stop_tree(
             if tree.contains_key(&session) {
                 continue;
             }
-            // A concurrent spawn either registered its child before this read,
-            // or observes the stop marker at its own admission boundary.
             let parent_lock = spawn_admission_lock(&format!("stop-tree:{session}"));
             let guard = {
                 let _parent_guard = parent_lock.lock().await;

@@ -193,8 +193,6 @@ impl Renderer {
                 redact(row)?;
             }
             let y = PAD + i as u32 * LINE;
-            // Live captures include a blank continuation cell after wide glyphs.
-            // Release fixtures already omit those blanks.
             let mut surplus = row
                 .iter()
                 .map(|r| r.0.width())

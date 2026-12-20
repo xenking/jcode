@@ -184,7 +184,6 @@ impl Turn {
         hub.update(|state| {
             state.phase = Phase::InTurn;
             state.replay = None;
-            // A background wait outlives turns; a blocking one ended with its turn.
             state
                 .holds
                 .retain(|_, hold| hold.kind == WaitKind::Background);
@@ -321,7 +320,6 @@ async fn run_pause(hub: Arc<Hub>) {
             let config = &crate::config::config().cache;
             let cache = state.replay.as_ref().map(|armed| armed.replay.cache);
             let Some(deadline) = state.wake_deadline(workers_live, cache) else {
-                // Not waiting for workers: stop, and free the replay with the hub.
                 state.runner = false;
                 exit.0 = None;
                 return;

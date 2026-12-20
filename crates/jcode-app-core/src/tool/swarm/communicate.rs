@@ -1121,8 +1121,6 @@ impl Tool for CommunicateTool {
                     request_nonce: Some(ctx.tool_call_id.clone()),
                     spawn_mode: spawn.spawn_mode,
                     model: spawn.model,
-                    // Worker effort is not agent-controlled: the server applies
-                    // `agents.swarm_effort` (default "low").
                     effort: None,
                     speed: spawn.speed,
                     label: Some(label),
@@ -1465,8 +1463,6 @@ impl Tool for CommunicateTool {
                     spawn_if_needed: next.spawn_if_needed,
                     message: next.message,
                     model: next.model,
-                    // Worker effort is not agent-controlled: the server applies
-                    // `agents.swarm_effort` (default "low").
                     effort: None,
                 };
 
@@ -1593,8 +1589,6 @@ impl Tool for CommunicateTool {
                     wake: wait.wake,
                 };
 
-                // Member waits return promptly with a snapshot, so the short
-                // socket timeout suffices.
                 let socket_timeout = std::time::Duration::from_secs(30);
 
                 match send_request_with_timeout(request, Some(socket_timeout)).await {

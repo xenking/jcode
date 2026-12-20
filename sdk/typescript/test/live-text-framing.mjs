@@ -17,7 +17,7 @@ const client = await JcodeClient.launch({
   binary,
   workingDir,
   startupTimeoutMs: 60_000,
-  inheritLogins: true, // needs a real model
+  inheritLogins: true,
   inheritStderr: true,
   wakeMode: "external",
   env: {
@@ -56,7 +56,6 @@ try {
       console.log(`history ${phase}: ${row.durationMs}ms, ${row.messages} messages`);
       return row;
     });
-    // Attach a handler immediately while still surfacing the error via all().
     promise.catch(() => {});
     probes.push(promise);
   };

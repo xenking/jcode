@@ -171,7 +171,6 @@ fn recorded_max_response_reads_the_weekly_windows_and_no_credits() {
     assert_eq!(data.model_scoped[0].model_name, "Fable");
     assert!((data.model_scoped[0].utilization - 0.01).abs() < 1e-6);
     assert!(!data.extra_usage_enabled);
-    // Spend is off on this plan, so there is no credit line to invent.
     assert!(data.credits.is_none());
 }
 
@@ -189,7 +188,6 @@ fn a_stated_prepaid_balance_is_the_balance_even_without_a_cap() {
     assert_eq!(credits.state, CreditsState::Known);
     assert!((credits.balance.unwrap() - 19_500.0).abs() < 1e-9);
     assert_eq!(credits.limit, None);
-    // Spend that is off, as on a personal plan, states nothing to show.
     let off = serde_json::json!({"spend": {"enabled": false, "balance": null, "used": money(0)}});
     assert!(data_credits(&off).is_none());
 }

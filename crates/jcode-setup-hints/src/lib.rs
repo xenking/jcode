@@ -134,8 +134,6 @@ impl Default for SetupHintsState {
             alacritty_configured: false,
             alacritty_dismissed: false,
             desktop_shortcut_created: false,
-            // Dismissed by default: the system-wide launch-hotkey spawn notice is
-            // opt-in noise, so new state starts with it suppressed.
             startup_spawn_hint_dismissed: true,
             mac_ghostty_guided: false,
             mac_ghostty_dismissed: false,
@@ -545,9 +543,6 @@ fn install_macos_hotkey_listener_inner(
     let last_dir_file = mac_hotkey_last_dir_file()?;
     let last_repo_file = mac_hotkey_last_repo_file()?;
 
-    // Resolve the chord -> directory layout from config (empty config -> the
-    // three built-in hotkeys), write one launch script per entry, and persist a
-    // plan.json the listener registers from.
     let config = load_launch_hotkeys_config();
     let resolved = launch_hotkeys::resolve_launch_hotkeys(
         &config,
@@ -1137,10 +1132,7 @@ pub fn maybe_show_setup_hints() -> Option<StartupHints> {
             && state.nudge_budget_remaining()
         {
             state.record_nudge_shown();
-            // Prefer any earlier-launch hint (alignment/welcome) if present so we
-            // do not clobber it; otherwise surface the Terminal.app notice.
             if startup_hints.is_some() {
-                // Still mark the nudge as handled so it is only ever shown once.
                 let _ = nudge_macos_ghostty(&mut state);
                 return startup_hints;
             }
@@ -1627,8 +1619,6 @@ fn install_gnome_launch_hotkeys() -> Result<bool> {
         anyhow::bail!("no installable launch hotkeys for GNOME");
     }
 
-    // Point the custom-keybindings list at our slots (plus everything the
-    // user already had).
     let list_path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings";
     let current = gnome_keybinding_list();
     let ours: Vec<String> = keybindings.iter().map(|kb| kb.path.clone()).collect();
@@ -1678,7 +1668,6 @@ fn install_cinnamon_launch_hotkeys() -> Result<bool> {
         );
         changed |= dconf_write_checked(&format!("{base}name"), &gvariant_string(&kb.name))?;
         changed |= dconf_write_checked(&format!("{base}command"), &gvariant_string(&kb.command))?;
-        // Cinnamon bindings are arrays of accelerator strings.
         changed |= dconf_write_checked(
             &format!("{base}binding"),
             &format!("[{}]", gvariant_string(&kb.binding)),
@@ -1707,7 +1696,6 @@ fn install_mate_launch_hotkeys() -> Result<bool> {
     for kb in &keybindings {
         let base = format!("/org/mate/desktop/keybindings/{}/", kb.slot);
         changed |= dconf_write_checked(&format!("{base}name"), &gvariant_string(&kb.name))?;
-        // MATE calls the command key `action`.
         changed |= dconf_write_checked(&format!("{base}action"), &gvariant_string(&kb.command))?;
         changed |= dconf_write_checked(&format!("{base}binding"), &gvariant_string(&kb.binding))?;
     }
@@ -1752,7 +1740,6 @@ fn install_xfce_launch_hotkeys() -> Result<bool> {
     let existing = xfce_shortcut_commands_text();
     let mut changed = false;
 
-    // Remove stale jcode entries bound to accelerators we no longer use.
     for line in existing.lines() {
         let Some((prop, value)) = line.split_once(char::is_whitespace) else {
             continue;
@@ -1832,8 +1819,6 @@ fn install_kde_launch_hotkeys() -> Result<bool> {
             .with_context(|| format!("writing {}", rc_path.display()))?;
     }
 
-    // Nudge kglobalaccel to re-read its config. Best-effort: the shortcuts
-    // still land after the next login if the daemon isn't reachable.
     let _ = jcode_env::command("kquitapp6")
         .arg("kglobalaccel")
         .stdout(std::process::Stdio::null())
@@ -1973,7 +1958,6 @@ fn linux_launch_hotkeys_notice(state: &SetupHintsState) -> Option<StartupHints> 
 
     let lines = launch_hotkey_notice_lines(&rows, &state.launch_hotkey_usage, state.launch_count)?;
 
-    // Only advertise bindings that are actually installed (setup is explicit).
     if !linux_hotkeys_installed(comp) {
         return None;
     }

@@ -405,19 +405,15 @@ fn is_wsl2_windows_path_rejects_non_drives() {
     assert!(!is_wsl2_windows_path(std::path::Path::new("/mnt/wsl")));
     // /usr/bin is a plain Linux directory
     assert!(!is_wsl2_windows_path(std::path::Path::new("/usr/bin")));
-    // /mnt alone is not a drive
     assert!(!is_wsl2_windows_path(std::path::Path::new("/mnt")));
-    // empty
     assert!(!is_wsl2_windows_path(std::path::Path::new("")));
 }
 
 #[test]
 fn command_exists_cached_on_second_call() {
-    // Clear cache first to isolate this test
     if let Ok(mut cache) = COMMAND_EXISTS_CACHE.lock() {
         cache.remove("surely_this_binary_does_not_exist_xyz_cache_test");
     }
-    // First call populates the cache
     let result1 = command_exists("surely_this_binary_does_not_exist_xyz_cache_test");
     assert!(!result1);
     // Second call must return same result (from cache)
@@ -428,7 +424,6 @@ fn command_exists_cached_on_second_call() {
 #[test]
 fn auth_status_check_returns_valid_struct() {
     let status = AuthStatus::check_fast();
-    // Just verify it runs without panicking and has coherent state
     match status.anthropic.state {
         AuthState::Available | AuthState::Expired | AuthState::NotConfigured => {}
     }
@@ -957,7 +952,6 @@ fn refreshable_token_state_covers_the_full_expiry_state_space() {
     let never_rejected = |_: &str| false;
     let always_rejected = |_: &str| true;
 
-    // (case, expired access token, refresh token, refresh token rejected) -> state
     let cases: [(&str, bool, &str, bool, AuthState); 6] = [
         (
             "hourly access token expired but refresh works",
@@ -1202,7 +1196,6 @@ fn empty_or_borrowed_openrouter_key_is_not_configured() {
     assert_eq!(openrouter_state(), AuthState::NotConfigured, "borrowed key");
     assert!(!crate::auth::openrouter::has_openrouter_credentials());
 
-    // A real key of its own still counts.
     crate::env::set_var("OPENROUTER_API_KEY", "sk-or-test-own-key");
     assert_eq!(openrouter_state(), AuthState::Available, "own key");
     assert!(crate::auth::openrouter::has_openrouter_credentials());

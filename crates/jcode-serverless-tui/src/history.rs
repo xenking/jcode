@@ -284,7 +284,6 @@ pub(super) fn render(
             out.push(Line::from(vec![s("  ", INK), s(l, INK)]));
         }
     }
-    // Keep the header and the newest turn visible, like a chat view.
     let h = preview_area.height as usize;
     let shown: Vec<Line> = if out.len() <= h {
         out

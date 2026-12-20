@@ -92,7 +92,6 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
             },
             &mut remote,
         );
-        // Drain with multiple paced frames per burst, drawing each.
         for _ in 0..4 {
             let ops = app.stream_buffer.flush_smooth_frame();
             app.apply_stream_ops(ops);
@@ -125,7 +124,6 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
             observe_smoothness_frame(&app, &mut terminal, &mut recorder);
         }
     }
-    // Force-drain anything left so the commit is deterministic.
     let ops = app.stream_buffer.flush();
     app.apply_stream_ops(ops);
     observe_smoothness_frame(&app, &mut terminal, &mut recorder);
@@ -134,7 +132,6 @@ fn smoothness_benchmark_simulated_streaming_turn_stays_within_budget() {
     app.commit_pending_streaming_assistant_message();
     observe_smoothness_frame(&app, &mut terminal, &mut recorder);
 
-    // Second round: more reasoning then a short answer.
     app.handle_server_event(
         crate::protocol::ServerEvent::ReasoningDelta {
             text: "Re-checking the output before finishing.\n".to_string(),
@@ -225,9 +222,6 @@ fn smoothness_plain_text_commit_preserves_the_live_viewport() {
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
     let mut recorder = jcode_tui_core::anchor_stability::AnchorStabilityRecorder::new();
 
-    // Settle the fully revealed live view before isolating the completion
-    // transition. The committed assistant message should render identically;
-    // only the compact turn footer is new.
     for _ in 0..3 {
         observe_smoothness_frame(&app, &mut terminal, &mut recorder);
     }
@@ -261,7 +255,6 @@ fn smoothness_benchmark_mid_transcript_growth_settles_quickly() {
     let mut app = create_test_app();
     app.session.short_name = Some("test".to_string());
 
-    // A transcript tall enough to scroll, with a todo-like block in the middle.
     for i in 0..6 {
         app.display_messages.push(DisplayMessage::assistant(format!(
             "Message {i} line one.\nMessage {i} line two.\nMessage {i} line three."
@@ -284,12 +277,10 @@ fn smoothness_benchmark_mid_transcript_growth_settles_quickly() {
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
     let mut recorder = jcode_tui_core::anchor_stability::AnchorStabilityRecorder::new();
 
-    // Settle the initial view.
     for _ in 0..3 {
         observe_smoothness_frame(&app, &mut terminal, &mut recorder);
     }
 
-    // Grow the mid-transcript block by many rows at once (todo update).
     let grown = (1..=10)
         .map(|i| format!("todo: item {i}"))
         .collect::<Vec<_>>()
@@ -297,7 +288,6 @@ fn smoothness_benchmark_mid_transcript_growth_settles_quickly() {
     app.display_messages[todo_idx].content = grown;
     app.bump_display_messages_version();
 
-    // Render until motion settles (tail catch-up slide runs at frame cadence).
     for _ in 0..20 {
         observe_smoothness_frame(&app, &mut terminal, &mut recorder);
     }

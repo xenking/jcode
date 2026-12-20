@@ -87,7 +87,6 @@ fn parse(bytes: &[u8]) -> Result<Vec<Worktree>> {
     Ok(entries)
 }
 
-// Encode rather than replace separators, so feature/a and feature-a cannot collide.
 fn safe_name(branch: &str) -> String {
     let mut name = String::new();
     for byte in branch.bytes() {
@@ -164,7 +163,6 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let path = path.to_str().unwrap().to_owned();
         git(&path, &["init", "-b", "main"]).unwrap();
-        // Fixture-only identity, never used for repository development commits.
         git(&path, &["config", "user.name", "SDK Test"]).unwrap();
         git(&path, &["config", "user.email", "sdk-test@example.invalid"]).unwrap();
         std::fs::write(Path::new(&path).join("tracked"), "original").unwrap();

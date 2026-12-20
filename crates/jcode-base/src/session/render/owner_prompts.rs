@@ -181,7 +181,6 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
                 self.user_message(msg, &mut text, &mut reasoning);
                 continue;
             }
-            // Rows of other roles are never prompts, but their ask results are.
             for block in &msg.content {
                 match block {
                     ContentBlock::ToolUse {
@@ -230,7 +229,6 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
             .settled_opens
             .classify(name, input, content, settled_open);
         let has_record = msg.ask.is_some() || settled_open;
-        // `ask` results are displayed verbatim (only todo receipts expand).
         if !receipt && is_owner_prompt_row("tool", Some(name), has_record, content) {
             let stored = self
                 .open_asks

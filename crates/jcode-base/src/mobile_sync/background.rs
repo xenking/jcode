@@ -61,7 +61,6 @@ pub(super) async fn background_sync() {
         let result = if reconcile {
             periodic.tick(&client).await
         } else {
-            // Save hints are process-local. Never gate them on periodic ownership.
             sync_pass(&client, false).await
         };
         if result.is_err() {

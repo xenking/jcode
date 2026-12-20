@@ -36,8 +36,6 @@ pub(crate) fn filter_inline_swarm_subtree(
             continue;
         };
         for &child in children {
-            // This both excludes cycles and ensures each subtree node is
-            // expanded at most once.
             if child != self_id && descendants.insert(child) {
                 pending.push(child);
             }

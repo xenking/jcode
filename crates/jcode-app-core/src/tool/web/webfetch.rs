@@ -76,7 +76,6 @@ impl Tool for WebFetchTool {
             super::session_http::client(&ctx.session_id, super::session_http::Profile::Shared)?;
         let params: WebFetchInput = serde_json::from_value(input)?;
 
-        // Validate URL
         if !params.url.starts_with("http://") && !params.url.starts_with("https://") {
             return Err(anyhow::anyhow!("URL must start with http:// or https://"));
         }
@@ -100,7 +99,6 @@ impl Tool for WebFetchTool {
             return Err(anyhow::anyhow!("HTTP error: {}", status));
         }
 
-        // Check content length
         if let Some(len) = response.content_length()
             && len as usize > MAX_SIZE
         {
@@ -140,7 +138,6 @@ impl Tool for WebFetchTool {
             ));
         }
 
-        // Format output
         let output = match format {
             "html" => body,
             "text" => html_to_text(&body),
@@ -234,7 +231,6 @@ mod html_regex {
         r#"(?s)</?[A-Za-z!/][^\s/>]*(?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?)*\s*/?>"#
     );
     static_regex!(whitespace, r"\n\s*\n\s*\n");
-    // Runs of empty markdown list items left behind after tag stripping.
     static_regex!(empty_bullets, r"(?m)^[ \t]*-[ \t]*$\n?");
 
     /// HTML elements whose content is non-prose by specification: navigation,
@@ -269,8 +265,6 @@ mod html_regex {
     static_regex!(code, r"(?i)<code>([^<]*)</code>");
     static_regex!(pre_code, r"(?is)<pre[^>]*><code[^>]*>(.+?)</code></pre>");
     static_regex!(li, r"(?i)<li[^>]*>");
-    // HTML comments frequently contain build metadata, conditional markup, and
-    // commented-out blocks, none of which are rendered content.
     static_regex!(comment, r"(?s)<!--.*?-->");
 
     static H_OPEN: OnceLock<Option<[Regex; 6]>> = OnceLock::new();
@@ -532,7 +526,6 @@ mod tests {
 
     #[test]
     fn truncation_respects_char_boundaries() {
-        // Multi-byte chars straddling the cut must not panic or corrupt output.
         let long = "é".repeat(MAX_OUTPUT_CHARS);
         let (out, truncated) = truncate_output(long);
         assert!(truncated);

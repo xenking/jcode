@@ -264,7 +264,6 @@ fn record_api_request(source_key: &str, usd: Option<f64>) {
     with_fresh_store(|store| {
         let now = Local::now();
         let entry = store.entries.entry(source_key.to_owned()).or_default();
-        // Spend implies use; keep recency in the same write.
         entry.last_used_unix_secs = Some(now.timestamp().max(0) as u64);
         let spend = entry.spend.get_or_insert_with(ProviderSpend::default);
         roll_spend(spend, now.date_naive());
@@ -277,7 +276,6 @@ fn record_api_request(source_key: &str, usd: Option<f64>) {
             spend.month_unpriced_requests = spend.month_unpriced_requests.saturating_add(1);
             spend.all_time_unpriced_requests = spend.all_time_unpriced_requests.saturating_add(1);
         }
-        // Never serialize an overflow as JSON null and ruin the entire ledger.
         spend.valid_amounts()
     });
 }
@@ -555,7 +553,6 @@ mod tests {
         assert_eq!(spend.day_unpriced_requests, 1);
         assert_eq!(spend.month_unpriced_requests, 1);
         assert_eq!(spend.all_time_unpriced_requests, 1);
-        // Spend also bumps recency.
         assert!(last_used_unix_secs("claude:api-key").is_some());
 
         // Even an immediate switch to another home cannot reuse the snapshot.
@@ -833,7 +830,6 @@ mod tests {
             source_key_for_provider_label("OpenAI-Compatible:NVIDIA-NIM", None),
             "openai-compatible:nvidia-nim"
         );
-        // An empty profile id is not a profile key; it keeps the old fallback.
         assert_eq!(
             source_key_for_provider_label("openai-compatible:", None),
             "openai:api-key"

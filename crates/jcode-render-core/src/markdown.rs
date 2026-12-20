@@ -71,7 +71,6 @@ struct ListFrame {
 fn align_ordered_markers(doc: &mut Document, start_block: usize, depth: usize) {
     let indent = "  ".repeat(depth);
 
-    // First pass: find the widest digit run among this level's markers.
     let mut max_digits = 0usize;
     for block in doc.blocks.iter().skip(start_block) {
         if let Some(d) = ordered_marker_digits(block, &indent) {
@@ -82,7 +81,6 @@ fn align_ordered_markers(doc: &mut Document, start_block: usize, depth: usize) {
         return;
     }
 
-    // Second pass: pad shorter markers.
     for block in doc.blocks.iter_mut().skip(start_block) {
         let Some(d) = ordered_marker_digits(block, &indent) else {
             continue;
@@ -96,7 +94,6 @@ fn align_ordered_markers(doc: &mut Document, start_block: usize, depth: usize) {
             .first_mut()
             .and_then(|line| line.spans.first_mut())
         {
-            // Insert padding right after the indent, before the digits.
             let rest = &first_span.text[indent.len()..];
             first_span.text = format!("{indent}{}{rest}", " ".repeat(extra));
         }
@@ -108,7 +105,6 @@ fn align_ordered_markers(doc: &mut Document, start_block: usize, depth: usize) {
 fn ordered_marker_digits(block: &Block, indent: &str) -> Option<usize> {
     let text = &block.lines.first()?.spans.first()?.text;
     let rest = text.strip_prefix(indent)?;
-    // Reject deeper-nested markers (extra leading spaces) and non-markers.
     if rest.starts_with(' ') {
         return None;
     }
@@ -215,22 +211,17 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
 
     let mut doc = Document::default();
 
-    // Inline accumulation for the block currently being built.
     let mut spans: Vec<StyledSpan> = Vec::new();
     let mut style = InlineStyle::default();
 
-    // Block context.
     let mut heading_level: Option<u8> = None;
     let mut blockquote_depth = 0usize;
     let mut list_stack: Vec<ListFrame> = Vec::new();
 
-    // Code block accumulation.
     let mut in_code_block = false;
     let mut code_lang: Option<String> = None;
     let mut code_buf = String::new();
 
-    // Pending list-item marker prefix to emit when the item's first inline
-    // text arrives.
     let mut pending_item_marker: Option<String> = None;
 
     // Table accumulation. While `in_table`, inline text is collected into the
@@ -250,7 +241,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
     // Link destinations (stack for nesting); appended as a dim ` (url)` suffix
     // after the link text, mirroring the legacy renderer.
     let mut link_targets: Vec<String> = Vec::new();
-    // Image alt-text accumulation.
     let mut in_image = false;
     let mut image_url: Option<String> = None;
     let mut image_alt = String::new();
@@ -271,8 +261,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
             return;
         }
         if blockquote_depth > 0 {
-            // Inside a quote: accumulate as a gutter-prefixed line. The block is
-            // emitted when the outermost quote closes.
             let mut line = std::mem::take(spans);
             line.insert(
                 0,
@@ -293,7 +281,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
         let depth_before = list_stack.len();
         let first_new_block = doc.blocks.len();
         match event {
-            // ---- block starts ----
             Event::Start(Tag::Heading { level, .. }) => {
                 flush_paragraph(
                     &mut doc,
@@ -305,9 +292,7 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 );
                 heading_level = Some(level as u8);
             }
-            Event::Start(Tag::Paragraph) => {
-                // marker (if any) is emitted lazily on first text
-            }
+            Event::Start(Tag::Paragraph) => {}
             Event::Start(Tag::BlockQuote(_)) => {
                 flush_paragraph(
                     &mut doc,
@@ -381,7 +366,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 image_alt.clear();
             }
 
-            // ---- footnote definitions ----
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 flush_paragraph(
                     &mut doc,
@@ -404,7 +388,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 );
             }
 
-            // ---- definition lists ----
             Event::Start(Tag::DefinitionListTitle) => {
                 flush_paragraph(
                     &mut doc,
@@ -448,7 +431,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 );
             }
 
-            // ---- tables ----
             Event::Start(Tag::Table(ref aligns)) => {
                 flush_paragraph(
                     &mut doc,
@@ -494,7 +476,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 }
             }
 
-            // ---- inline content ----
             Event::Text(t) => {
                 if in_image {
                     image_alt.push_str(&t);
@@ -600,7 +581,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 if in_table {
                     current_cell.push(' ');
                 } else if blockquote_depth > 0 {
-                    // Inside a quote, a soft/hard break starts a new quoted line.
                     flush_paragraph(
                         &mut doc,
                         &mut spans,
@@ -648,10 +628,8 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 );
             }
 
-            // ---- block ends ----
             Event::End(TagEnd::Heading(_)) => {
                 let level = heading_level.take().unwrap_or(1);
-                // Headings render with strong role + bold across the line.
                 for s in spans.iter_mut() {
                     s.role = StyleRole::Strong;
                     s.attrs.bold = true;
@@ -677,7 +655,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
                 );
             }
             Event::End(TagEnd::Item) => {
-                // Item with no paragraph child (tight list): flush inline buffer.
                 if !spans.is_empty() {
                     let kind = current_kind(blockquote_depth, &list_stack);
                     flush_paragraph(
@@ -773,7 +750,6 @@ pub fn parse_markdown_with_options(text: &str, config: MarkdownParseOptions) -> 
         }
     }
 
-    // Trailing inline buffer.
     flush_paragraph(
         &mut doc,
         &mut spans,

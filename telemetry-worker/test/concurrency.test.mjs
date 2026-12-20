@@ -271,7 +271,7 @@ test("real dashboard excludes legacy, invalid, missing, future versions and CI w
   insertFixture(db, body({ concurrency_session_id: "paired", phase: "start", max_concurrent_sessions: 1,
     max_concurrent_root_sessions: 1, max_concurrent_child_sessions: 0, multi_sessioned: false }));
   insertFixture(db, body({ concurrency_session_id: "paired" }));
-  insertFixture(db, body({ concurrency_session_id: "paired" })); // duplicate phase, distinct event_id
+  insertFixture(db, body({ concurrency_session_id: "paired" }));
   insertFixture(db, body({ max_concurrent_sessions: 7, max_concurrent_root_sessions: 6 }));
   insertFixture(db, body({ id: "install-b", max_concurrent_sessions: 1, multi_sessioned: false,
     max_concurrent_root_sessions: 1, max_concurrent_child_sessions: 0 }));

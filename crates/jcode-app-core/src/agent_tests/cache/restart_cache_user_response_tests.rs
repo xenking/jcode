@@ -228,7 +228,6 @@ async fn lone_user_response_ends_the_turn_without_restating_it() {
                 )),
             "streaming={streaming}"
         );
-        // `jcode run` prints the answer, and every final-text consumer reads it.
         if let Some(captured) = &run.captured {
             assert_eq!(captured, MARKDOWN);
         }

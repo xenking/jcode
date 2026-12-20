@@ -82,8 +82,6 @@ fn choose_gmail_tier(
     existing: Option<&auth::google::GoogleTokens>,
 ) -> Result<GmailAccessTier> {
     if !services.contains(&GoogleService::Gmail) {
-        // Gmail scopes are not requested, so the tier is unused. Keep any
-        // previous choice so re-adding Gmail later starts from it.
         return Ok(access_tier
             .or(existing.map(|t| t.tier))
             .unwrap_or(GmailAccessTier::Full));
@@ -344,7 +342,6 @@ fn import_client(parsed: &setup::ClientJson, services: &[GoogleService]) -> Resu
     let path = setup::save_client_json(parsed)?;
     eprintln!("  ✓ OAuth client saved to {}", path.display());
     if let Some(project) = &parsed.project_id {
-        // The client JSON names its project: make sure the APIs are on there.
         eprintln!(
             "  Project: {project}. If an API is not enabled yet: {}\n",
             setup::enable_apis_url(services, Some(project))

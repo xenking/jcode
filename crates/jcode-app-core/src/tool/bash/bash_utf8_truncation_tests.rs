@@ -63,8 +63,6 @@ async fn build_shell_command_uses_cmd_and_executes_command() {
 #[cfg(unix)]
 #[test]
 fn build_shell_command_uses_disk_backed_scratch_directory() {
-    // Keep JCODE_HOME stable until the final directory assertion. Running
-    // synchronously avoids holding the environment MutexGuard across await.
     let _env_lock = crate::storage::lock_test_env();
     let expected = super::tool_scratch_dir().expect("jcode scratch directory");
     let output = build_shell_command("printf '%s\\n%s\\n' \"$TMPDIR\" \"$JCODE_SCRATCH_DIR\"")

@@ -109,8 +109,6 @@ async fn explicit_provider_pin_is_persisted_and_reapplied_on_restore() {
     let provider_dyn: Arc<dyn Provider> = provider.clone();
     let registry = Registry::new(provider_dyn.clone()).await;
     let mut agent = Agent::new(provider_dyn, registry);
-    // Untouched sessions are not persisted (783c979a0); materialize the
-    // snapshot so the pin written by set_model lands on disk.
     agent
         .session
         .save_prepared()
@@ -375,8 +373,6 @@ async fn mark_closed_persists_soft_interrupts_for_restore_after_reload() {
 
     assert_eq!(restored.soft_interrupt_count(), 1);
     assert!(restored.has_urgent_interrupt());
-    // Restore copies the queue into memory but must not erase its durable
-    // copy before delivery and history persistence, or a second crash loses it.
     let persisted = crate::soft_interrupt_store::load(&session_id)
         .expect("store should be readable after restore");
     assert_eq!(persisted.len(), 1);

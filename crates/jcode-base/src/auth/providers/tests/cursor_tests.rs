@@ -403,8 +403,6 @@ fn vscdb_paths_not_empty() {
 #[test]
 fn find_vscdb_missing_returns_error() {
     let result = find_cursor_vscdb();
-    // On this machine Cursor isn't installed, so it should fail
-    // (if Cursor IS installed, this test still passes - it finds the file)
     if let Err(err) = result {
         assert!(err.to_string().contains("not found"));
     }

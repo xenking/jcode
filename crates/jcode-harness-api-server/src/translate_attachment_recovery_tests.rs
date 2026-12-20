@@ -69,7 +69,6 @@ fn attachment_recovery_preserves_directive_in_both_history_state_orders() {
                     .iter()
                     .any(|f| matches!(f.event, ApiEvent::SessionRecovery { .. }))
             );
-            // Each new attachment gets its own single opportunity.
             let (history, _) = recovery_attach(&mut state, target);
             assert_eq!(state.legacy_event_to_api(&history).len(), 3);
         }

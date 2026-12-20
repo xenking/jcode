@@ -235,9 +235,6 @@ pub(super) async fn handle_comm_list(
                 .unwrap_or_default()
         };
 
-        // Snapshot the static member fields first, releasing the members lock
-        // before gathering per-session runtime extras (which briefly lock
-        // individual agents and read the connection map).
         struct MemberStatic {
             session_id: String,
             isolation: Option<jcode_session_types::WorkerIsolation>,

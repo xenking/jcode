@@ -240,9 +240,6 @@ pub(super) fn persist_scoped_model_catalog(
         .lock()
         .unwrap_or_else(|err| err.into_inner());
     let mut store = load_persisted_model_catalog_store(file_name).unwrap_or_default();
-    // Most refreshes return the catalog already on disk. A new observed_at
-    // alone is not worth a write: every fork's refresh landing here kept the
-    // tmp/.bak/rename cycle running for an unchanged file.
     if store.scopes.get(scope).is_some_and(|stored| {
         stored.models == models
             && stored.context_limits == *context_limits
@@ -486,8 +483,6 @@ pub fn persist_anthropic_model_catalog(catalog: &AnthropicModelCatalog) {
 }
 
 pub fn persist_anthropic_model_catalog_for_scope(scope: &str, catalog: &AnthropicModelCatalog) {
-    // Use the same model-specific ladder as the picker, excluding swarm:
-    // swarm is a local orchestration mode, not a model capability.
     let reasoning_efforts = catalog
         .available_models
         .iter()

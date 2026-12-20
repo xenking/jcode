@@ -38,9 +38,6 @@ pub(super) fn classify_unavailable_model_error(status: StatusCode, body: &str) -
         || lower.contains("invalid model")
         || crate::tenant::is_chatgpt_plan_model_rejection(body);
 
-    // A transient access check ("unable to verify model access right now,
-    // please retry") is not a denial. Recording it would make the next turn
-    // silently swap the user's selected model for a fallback.
     if !mentions_model
         || !unavailable
         || is_transient_model_access_message(&lower)
@@ -121,7 +118,6 @@ pub(crate) fn is_retryable_error_with_hint(
     }
     is_openai_transport_error(error_str)
         || error_str.contains("overloaded")
-        // Transient model-access verification failures: retry the same model.
         || is_transient_model_access_message(&error_str.to_ascii_lowercase())
         || error_str.contains("an error occurred while processing your request")
         || error_str.contains("please include the request id")

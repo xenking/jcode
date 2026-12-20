@@ -110,7 +110,6 @@ impl SpinnerTicker {
         if self.has_thread {
             self.shared.awaited.store(true, Ordering::Release);
             if self.shared.parked.load(Ordering::Acquire) {
-                // Ticks left over from before the thread parked are stale.
                 while self.ticks.try_recv().is_ok() {}
                 self.schedule(Instant::now() + self.restart_delay);
                 self.restart_delay = self.period;
@@ -118,7 +117,6 @@ impl SpinnerTicker {
             if self.ticks.recv().await.is_some() {
                 return;
             }
-            // The thread is gone. Do not spin: use the runtime timer from now on.
             self.has_thread = false;
             self.fallback_next = Instant::now() + self.period;
         }
@@ -133,17 +131,11 @@ impl SpinnerTicker {
         if !self.has_thread {
             return;
         }
-        // A tick already queued belongs to the old cadence.
         while self.ticks.try_recv().is_ok() {}
         if self.shared.parked.load(Ordering::Acquire) {
-            // Nobody is waiting for ticks. Remember the phase without waking
-            // the thread: an idle client repaints full frames too.
             self.restart_delay = delay;
             return;
         }
-        // Full frames arrive several times a second while a turn streams, and
-        // nearly all of them ask for the frame boundary the thread is already
-        // sleeping towards. Waking it to hear that costs a wakeup per frame.
         let current = lock(&self.shared.state).next;
         if current.is_some_and(|next| same_phase(next, self.fallback_next, self.period)) {
             return;
@@ -273,7 +265,6 @@ mod tests {
         );
         assert!(lock(&ticker.shared.state).next.is_none());
 
-        // The stale tick is dropped and the cadence restarts from now.
         let start = Instant::now();
         ticker.tick().await;
         assert!(
@@ -290,9 +281,6 @@ mod tests {
         ticker.tick().await;
         assert!(!ticker.shared.parked.load(Ordering::Acquire));
 
-        // A focused client streaming text: full frames reset the cadence and
-        // drain the channel, but nothing waits for a spinner tick. Each tick
-        // lands between two frames, so the channel is never found full.
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(25)).await;
             ticker.reset_after(Duration::from_millis(3));
@@ -302,7 +290,6 @@ mod tests {
             "the thread must park when ticks are drained but never awaited"
         );
 
-        // Waiting again restarts it.
         ticker.tick().await;
         assert!(!ticker.shared.parked.load(Ordering::Acquire));
     }
@@ -339,7 +326,6 @@ mod tests {
             start.elapsed()
         );
 
-        // While running, a reset to a different phase reschedules the thread.
         ticker.reset_after(Duration::from_millis(100));
         let start = Instant::now();
         ticker.tick().await;
@@ -357,15 +343,12 @@ mod tests {
         ticker.tick().await;
         let scheduled = lock(&ticker.shared.state).next.expect("running");
 
-        // A full frame asking for the boundary already scheduled, a little off.
         let delay = scheduled.saturating_duration_since(Instant::now()) + Duration::from_millis(3);
         ticker.reset_after(delay);
         assert_eq!(lock(&ticker.shared.state).next, Some(scheduled));
-        // One whole frame later is still the same grid.
         ticker.reset_after(delay + period);
         assert_eq!(lock(&ticker.shared.state).next, Some(scheduled));
 
-        // Half a frame off is a real phase change.
         ticker.reset_after(delay + period / 2);
         assert_ne!(lock(&ticker.shared.state).next, Some(scheduled));
     }
@@ -389,12 +372,10 @@ mod tests {
         let period = Duration::from_millis(80);
         let base = Instant::now();
         assert_eq!(next_on_grid(base, period, base), base + period);
-        // 250ms late: the next point is 320ms, not three queued frames.
         assert_eq!(
             next_on_grid(base, period, base + Duration::from_millis(250)),
             base + Duration::from_millis(320)
         );
-        // Exactly on a grid point counts as due, so step past it.
         assert_eq!(
             next_on_grid(base, period, base + Duration::from_millis(160)),
             base + Duration::from_millis(240)

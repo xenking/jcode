@@ -30,8 +30,6 @@ shared_server="$HOME/.jcode/builds/shared-server/jcode"
 
 resolve_binary() {
   if [ -n "${JCODE_DAEMON_BIN:-}" ]; then printf '%s\n' "$JCODE_DAEMON_BIN"; return; fi
-  # The channel link is repointed by `jcode rollout`, so a restart picks up the
-  # rolled-out build without reinstalling the agent.
   if [ -x "$shared_server" ]; then printf '%s\n' "$shared_server"; return; fi
   if [ -x "$HOME/.local/bin/jcode" ]; then printf '%s\n' "$HOME/.local/bin/jcode"; return; fi
   echo "jcode-daemon-launchd: no jcode binary found; set JCODE_DAEMON_BIN" >&2

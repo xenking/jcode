@@ -441,7 +441,6 @@ async fn a_restarted_owner_can_supersede_only_its_recorded_turn() {
 async fn legacy_handoff_keeps_original_policy_and_tool_state() {
     let f = Fixture::new(600).await;
     let request = native_request();
-    // Older executors ignored the client's two opt-ins when decoding /turn.
     let mut saved = request.clone();
     let context = saved["context"].as_object_mut().unwrap();
     context.remove("feedback_enabled");

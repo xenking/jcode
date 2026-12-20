@@ -52,8 +52,6 @@ impl Task {
         end.checked_sub(self.started?)
     }
 
-    // The guest's PID 1 owns this timer. ECS startedAt is only an estimate of
-    // when it began. ECS doesn't observe relay or turn heartbeats at all.
     pub fn hard_left(&self, now: u64) -> Option<u64> {
         if self.phase != Phase::Warm {
             return None;

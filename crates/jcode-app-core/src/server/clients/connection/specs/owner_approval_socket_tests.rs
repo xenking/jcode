@@ -120,11 +120,9 @@ async fn a_local_desktop_panel_answers_an_owner_approval_and_a_remote_one_cannot
     let runtime = server.runtime();
     let daemon = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
 
-    // Both arrive through a same-user Jcode bridge; only the transport differs.
     let mut remote = Client::attach(&socket, "jcode-desktop-remote/test", session_id, home).await;
     let mut desktop = Client::attach(&socket, "jcode-desktop-panel/test", session_id, home).await;
 
-    // The depth approval card as the spawn path raises it.
     let approval = tokio::spawn(crate::tool::interactive::ask(
         crate::tool::interactive::AskRequest {
             requester: session_id.into(),
@@ -145,7 +143,6 @@ async fn a_local_desktop_panel_answers_an_owner_approval_and_a_remote_one_cannot
             kind: crate::protocol::AskKind::PremiumSpawn,
             chain: Some(Vec::new()),
             direct: None,
-            // Done is sent before the connection attaches its client.
             attach_wait: Some(Duration::from_secs(5)),
             parks_turn: false,
         },
@@ -163,7 +160,6 @@ async fn a_local_desktop_panel_answers_an_owner_approval_and_a_remote_one_cannot
     remote
         .answer(7, &request_id, "Allow for this session")
         .await;
-    // The card was never shown on the remote client, so its answer is refused.
     let refusal = remote
         .until(|event| matches!(event, ServerEvent::AskAnswerRejected { id: 7, .. }))
         .await;

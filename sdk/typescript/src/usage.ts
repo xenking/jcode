@@ -39,7 +39,6 @@ export function normalizeHistoryUsage(frame: ServerFrame): void {
 export function normalizeTokenUsage(frame: ServerFrame): void {
   let partial = false;
   for (const key of ["input", "output"]) {
-    // The v1 bridge also supports named_token_usage, as does the Rust decoder.
     if (!(key in frame)) frame[key] = frame[`${key}_tokens`];
     if (isCounter(frame[key])) continue;
     // Protocol v1 requires numeric input and output even for partial snapshots.

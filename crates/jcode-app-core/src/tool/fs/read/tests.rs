@@ -541,7 +541,6 @@ async fn read_tool_prefers_end_line_over_limit() {
 }
 
 fn tiny_bmp_bytes() -> Vec<u8> {
-    // 2x2 24-bit BMP, rows padded to 4 bytes.
     let row: [u8; 8] = [0, 0, 255, 0, 255, 0, 0, 0];
     let pixels: Vec<u8> = row.iter().chain(row.iter()).copied().collect();
     let mut out = Vec::new();

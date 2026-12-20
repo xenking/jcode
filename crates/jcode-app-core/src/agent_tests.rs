@@ -924,7 +924,6 @@ async fn completed_requests_add_cached_and_uncached_tokens_to_the_durable_route_
     );
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     agent.run_turn_streaming_mpsc(tx).await.unwrap();
-    // The write is off the turn's path; wait for it to land.
     let routes = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let routes = jcode_base::request_usage::summarize().unwrap();
@@ -1135,7 +1134,7 @@ async fn interrupt_signal_fire_before_notified_does_not_hang() {
     // nobody is waiting yet. The flag is still set so the fast path catches it,
     // but only if the future is created before the flag check.
     let sig = InterruptSignal::new();
-    sig.fire(); // fire before anyone is waiting
+    sig.fire();
     tokio::time::timeout(std::time::Duration::from_millis(100), sig.notified())
         .await
         .expect("notified() hung when signal was already set before call");
@@ -1149,8 +1148,6 @@ async fn interrupt_signal_fire_concurrent_with_notified() {
     let sig = Arc::new(InterruptSignal::new());
     let sig2 = Arc::clone(&sig);
 
-    // Spawn a task that fires after a tiny delay, giving the main task time to
-    // enter notified() but before it reaches notified().await.
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         sig2.fire();
@@ -1812,7 +1809,6 @@ async fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced
     assert!(announcements[0].contains("- `/late-skill ` - Installed after the prompt was cached"));
     assert!(!announcements[0].contains("early-skill"));
 
-    // Nothing new: no second announcement, prompt still stable.
     agent.announce_late_skills();
     let count = transcript_texts(&agent)
         .into_iter()
@@ -1821,7 +1817,6 @@ async fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced
     assert_eq!(count, 1);
     assert_eq!(agent.build_system_prompt_split(None).static_part, before);
 
-    // A restored agent (fresh in-memory state) must not re-announce.
     agent.prompt.reset_announced_skills_to_frozen_prompt();
     agent.announce_late_skills();
     let count = transcript_texts(&agent)

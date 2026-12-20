@@ -132,11 +132,9 @@ mod tests {
         record_session_effort(sid, Some("swarm"));
         assert_eq!(session_effort(sid).as_deref(), Some("swarm"));
 
-        // Overwrite with a new value.
         record_session_effort(sid, Some("high"));
         assert_eq!(session_effort(sid).as_deref(), Some("high"));
 
-        // Clearing forgets it.
         record_session_effort(sid, None);
         assert_eq!(session_effort(sid), None);
     }

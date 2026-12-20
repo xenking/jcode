@@ -228,7 +228,6 @@ def replay(binary, session, messages, args):
     for index in range(len(messages) + 1):
         row = messages[index] if index < len(messages) else None
         if row is None or row.get("role") == "assistant":
-            # A stored assistant response is our evidence that there was a request.
             at = stamp(row.get("timestamp")) if row else 0
             expired = previous_time is None or at - previous_time >= args.ttl
             previous_time = at

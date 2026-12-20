@@ -710,9 +710,6 @@ async fn comm_broadcast_reaches_only_senders_spawned_subtree() {
     }
 
     let swarm_id = "swarm-subtree";
-    // Tree: coord (coordinator, root)
-    //       sender (root peer) -> child -> grandchild
-    //       outsider (root peer, unrelated)
     let (coord, mut coord_rx) = member("coord", "coordinator", None, swarm_id);
     let (sender, _sender_rx) = member("sender", "agent", None, swarm_id);
     let (child, mut child_rx) = member("child", "agent", Some("sender"), swarm_id);
@@ -778,7 +775,6 @@ async fn comm_broadcast_reaches_only_senders_spawned_subtree() {
         other => panic!("unexpected client event: {:?}", other),
     }
 
-    // Direct child and transitive grandchild both receive the broadcast.
     assert!(matches!(
         child_rx.try_recv(),
         Ok(ServerEvent::Notification { .. })
@@ -787,11 +783,9 @@ async fn comm_broadcast_reaches_only_senders_spawned_subtree() {
         grandchild_rx.try_recv(),
         Ok(ServerEvent::Notification { .. })
     ));
-    // Unrelated root peers and the coordinator do not.
     assert!(outsider_rx.try_recv().is_err());
     assert!(coord_rx.try_recv().is_err());
 
-    // Coordinator broadcast still reaches the whole swarm.
     handle_comm_message(
         2,
         "coord".to_string(),
@@ -877,7 +871,6 @@ async fn comm_message_cross_swarm_dm_by_label() {
     let (alpha, _alpha_rx) = member("alpha", "coordinator", "swarm-a");
     let (beta_coord, mut beta_coord_rx) = member("beta-coord", "coordinator", "swarm-b");
     let (mut beta_worker, mut beta_worker_rx) = member("beta-worker", "agent", "swarm-b");
-    // A spawned worker is never reachable from outside its swarm without `to_swarm`.
     beta_worker.report_back_to_session_id = Some("beta-coord".to_string());
     let swarm_members = Arc::new(RwLock::new(HashMap::from([
         ("alpha".to_string(), alpha),
@@ -941,7 +934,6 @@ async fn comm_message_cross_swarm_dm_by_label() {
         };
     }
 
-    // Workers in another swarm require an explicit swarm scope, even with an exact ID.
     send!(1, Some("beta-worker".to_string()), None);
     assert!(matches!(
         client_event_rx.recv().await,
@@ -982,7 +974,6 @@ async fn comm_message_cross_swarm_dm_by_label() {
     }
     assert!(beta_worker_rx.try_recv().is_err());
 
-    // Label + friendly name: delivered to that agent.
     send!(
         3,
         Some("beta-worker".to_string()),
@@ -998,7 +989,6 @@ async fn comm_message_cross_swarm_dm_by_label() {
         Ok(ServerEvent::Notification { .. })
     ));
 
-    // Unknown swarm label is rejected.
     send!(4, None, Some("nope".to_string()));
     assert!(matches!(
         client_event_rx.recv().await,
@@ -1264,7 +1254,6 @@ async fn comm_message_root_session_reaches_unrelated_session_by_name_or_id() {
         };
     }
 
-    // Unique friendly name in another swarm.
     send!(1, "session_alpha_1", "beta");
     assert_external_dm_receipt(&mut client_event_rx, 1, "beta").await;
     assert!(matches!(
@@ -1282,7 +1271,6 @@ async fn comm_message_root_session_reaches_unrelated_session_by_name_or_id() {
         other => panic!("expected DM to unrelated session, got {other:?}"),
     }
 
-    // Exact session id in another swarm.
     send!(2, "session_alpha_1", "session_beta_1");
     assert_external_dm_receipt(&mut client_event_rx, 2, "beta").await;
     assert!(matches!(
@@ -1303,7 +1291,6 @@ async fn comm_message_root_session_reaches_unrelated_session_by_name_or_id() {
         other => panic!("expected ambiguity error, got {other:?}"),
     }
 
-    // A spawned worker stays confined to its own swarm.
     send!(4, "session_worker_1", "session_beta_1");
     assert!(matches!(
         client_event_rx.recv().await,
@@ -1311,7 +1298,6 @@ async fn comm_message_root_session_reaches_unrelated_session_by_name_or_id() {
     ));
     assert!(beta_rx.try_recv().is_err());
 
-    // Unknown targets still fail.
     send!(5, "session_alpha_1", "nobody");
     assert!(matches!(
         client_event_rx.recv().await,
@@ -1384,7 +1370,6 @@ async fn comm_list_and_focus_sessions_across_swarms() {
         rx.recv().await,
         Some(ServerEvent::Error { id: 3, .. })
     ));
-    // Workers are not raisable by name from outside.
     handle_comm_focus_session(
         4,
         "session_alpha_1".to_string(),

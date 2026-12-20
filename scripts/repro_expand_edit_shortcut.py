@@ -84,7 +84,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 KEY_ENCODINGS: list[tuple[str, bytes]] = [
     # kitty keyboard protocol (what this machine's kitty actually sends)
     ("kitty-csi-u (e;SHIFT|ALT)", b"\x1b[101;4u\x1b[101;4:3u"),
-    # kitty form some terminals send with the uppercase codepoint
     ("kitty-csi-u (E;SHIFT|ALT)", b"\x1b[69;4u\x1b[69;4:3u"),
     # legacy: ESC then Shift+E (Alt=ESC prefix, Shift folded into uppercase)
     ("legacy esc+E", b"\x1bE"),
@@ -256,9 +255,6 @@ def launch_client(binary: str, env: dict, session_id: str, name: str,
                   debug_cmd: Path, debug_resp: Path) -> LiveClient:
     master_fd, slave_fd = pty.openpty()
     cenv = dict(env)
-    # Route this client's file-based debug channel to per-client paths so we can
-    # talk to *this* live TUI directly (fixture setup + state readback + the
-    # synthetic-key positive control).
     cenv["JCODE_DEBUG_CMD_PATH"] = str(debug_cmd)
     cenv["JCODE_DEBUG_RESPONSE_PATH"] = str(debug_resp)
     proc = subprocess.Popen(
@@ -279,9 +275,6 @@ def launch_client(binary: str, env: dict, session_id: str, name: str,
     return client
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# per-client file-based debug channel (talks to the live TUI, not the server)
-# ──────────────────────────────────────────────────────────────────────────────
 def client_cmd(debug_cmd: Path, debug_resp: Path, command: str,
                timeout_s: float = 6.0) -> str:
     """Send a command to a live TUI client via its file debug channel."""
@@ -293,7 +286,6 @@ def client_cmd(debug_cmd: Path, debug_resp: Path, command: str,
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         if debug_resp.exists():
-            # small settle so the write completes
             time.sleep(0.02)
             return debug_resp.read_text()
         time.sleep(0.02)
@@ -340,7 +332,6 @@ def seed_session(home: Path, working_dir: str) -> str:
     return session_id
 
 
-# ──────────────────────────────────────────────────────────────────────────────
 def settle_client(debug_cmd: Path, debug_resp: Path, timeout_s: float = 20.0,
                   verbose: bool = False) -> bool:
     deadline = time.time() + timeout_s
@@ -364,14 +355,12 @@ def try_raw_encoding(client: LiveClient, debug_cmd: Path, debug_resp: Path,
     time.sleep(0.15)
     before = client_diff_mode(debug_cmd, debug_resp)
     if before.get("diff_mode") != "Inline":
-        # Force a clean collapsed baseline; never report a false positive.
         if verbose:
             print(f"    [{label}] baseline not Inline ({before.get('diff_mode')}), retrying reset")
         reset_fixture(debug_cmd, debug_resp)
         time.sleep(0.2)
         before = client_diff_mode(debug_cmd, debug_resp)
     client.send_bytes(raw)
-    # Give the event loop time to read + dispatch the bytes.
     deadline = time.time() + 2.0
     after = before
     while time.time() < deadline:
@@ -397,7 +386,7 @@ def negative_discriminator(client: LiveClient, debug_cmd: Path, debug_resp: Path
     reset_fixture(debug_cmd, debug_resp)
     time.sleep(0.15)
     before = client_diff_mode(debug_cmd, debug_resp)
-    client.send_bytes(b"e")          # plain ASCII e
+    client.send_bytes(b"e")
     client.send_bytes(b"\x1b[101u")  # kitty CSI-u plain 'e', no modifiers
     time.sleep(0.6)
     after = client_diff_mode(debug_cmd, debug_resp)
@@ -508,7 +497,6 @@ def main() -> int:
             print("\n  ❌ detector has no discriminating power; results meaningless.")
             return 3
 
-        # ── 3. RAW-BYTES end-to-end (the real test) ──────────────────────────
         print("\n── 3. raw terminal bytes -> live decode -> handler ─────────")
         raw_results = {}
         for label, raw in KEY_ENCODINGS:
@@ -516,12 +504,10 @@ def main() -> int:
                 client, client_cmd_path, client_resp_path, label, raw, args.verbose)
         raw_any = any(raw_results.values())
 
-        # ── 4. synthetic positive control ────────────────────────────────────
         print("\n── 4. positive control (synthetic key, bypasses decode) ────")
         synth_ok = synthetic_positive_control(
             client, client_cmd_path, client_resp_path, args.verbose)
 
-        # ── verdict ──────────────────────────────────────────────────────────
         print("\n╭──────────────────────── verdict ─────────────────────────╮")
         if raw_any:
             working = [k for k, v in raw_results.items() if v]

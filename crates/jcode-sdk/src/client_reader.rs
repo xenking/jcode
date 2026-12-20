@@ -61,15 +61,11 @@ pub(super) fn event_session(event: &ApiEvent) -> Option<&str> {
 /// The reader thread: correlates replies, fans stream events out.
 pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send>) {
     std::thread::spawn(move || {
-        // One reader orders both channels. This is a local receipt order,
-        // not a daemon message ID or a persisted session revision.
         let mut order = 0u64;
         loop {
             let frame = match read_frame::<_, ServerFrame>(&mut reader) {
                 Ok(frame) => frame,
                 Err(error) => {
-                    // Publish before closing pending requests/subscriptions, so
-                    // awakened callers observe the actual cause, not generic EOF.
                     if let Ok(mut reason) = inner.disconnect_reason.lock() {
                         *reason = Some(error.into());
                     }
@@ -92,7 +88,6 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                     let _ = waiter.send((frame, order));
                     continue;
                 }
-                // A timed-out command reply is not an unsolicited session update.
                 if matches!(frame.event, ApiEvent::RuntimeCommandResult { .. }) {
                     continue;
                 }

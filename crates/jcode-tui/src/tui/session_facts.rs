@@ -83,8 +83,6 @@ mod tests {
 
     #[test]
     fn dir_label_is_home_relative() {
-        // Avoid depending on the real HOME by checking the non-home branch and
-        // the trailing-slash normalization.
         assert_eq!(dir_label("/var/log/"), "/var/log");
         assert_eq!(dir_label("/"), "/");
         assert_eq!(dir_label("   "), "/");

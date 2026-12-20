@@ -693,8 +693,6 @@ fn test_model_picker_includes_copilot_models_in_remote_mode() {
 
         let model_names: Vec<&str> = picker.entries.iter().map(|m| m.name.as_str()).collect();
 
-        // Effort metadata (a process-global catalog) may expand a model into
-        // "name (effort)" rows, so match the bare name or an effort-suffixed row.
         let has_model = |model: &str| {
             model_names
                 .iter()

@@ -131,7 +131,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         return;
     }
 
-    // Initialize visual debug capture if enabled
     let mut debug_capture = if visual_debug::is_enabled() {
         Some(FrameCaptureBuilder::new(area.width, area.height))
     } else {
@@ -139,8 +138,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     };
     let swarm_page_active = app.swarm_panel_full_page();
 
-    // Check diagram display mode and get active diagrams early so we can
-    // determine the horizontal split before computing input width etc.
     let diagram_mode = app.diagram_mode();
     let diagrams = super::super::mermaid::get_active_diagrams();
     let diagram_count = diagrams.len();
@@ -156,7 +153,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let has_file_diff_edits =
         !swarm_page_active && diff_mode.is_file() && app.has_display_edit_tool_messages();
     let has_right_side_pane_content = has_side_panel_content || has_file_diff_edits;
-    // Fullscreen side panel replaces the transcript area; status line and input stay.
     let side_panel_fullscreen = has_side_panel_content && app.side_panel_fullscreen();
     // Regular side-panel pages and full-file diffs share the right-hand surface.
     // Suppress a separate diagram pane to avoid a triple-split layout.
@@ -173,7 +169,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let diagram_focus = app.diagram_focus();
     let (diagram_scroll_x, diagram_scroll_y) = app.diagram_scroll();
 
-    // Compute layout depending on pane position (Side = right column, Top = above chat).
     let (chat_area, diagram_area) = if let Some(diagram) = pinned_diagram.as_ref() {
         match pane_position {
             crate::config::DiagramPanePosition::Side => {
@@ -185,12 +180,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                     let ratio_target = ((area.width as u32 * ratio) / 100) as u16;
                     let needed =
                         estimate_pinned_diagram_pane_width(diagram, area.height, MIN_DIAGRAM_WIDTH);
-                    // The configured ratio is the upper bound for the pane so the
-                    // transcript (which still renders the diagram inline) is never
-                    // crushed. Shrink below the ratio when a diagram is narrow
-                    // enough to need less, but do not grow past it: a large/tall
-                    // diagram just scales down to fit the pane instead of eating
-                    // the chat column.
                     let diagram_width = ratio_target
                         .min(needed.max(MIN_DIAGRAM_WIDTH))
                         .max(MIN_DIAGRAM_WIDTH)
@@ -229,9 +218,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                         area.width,
                         MIN_DIAGRAM_HEIGHT,
                     );
-                    // Cap the pane at the configured ratio so the transcript keeps
-                    // its rows; shrink below it when the diagram is short. A tall
-                    // diagram scales down to fit rather than swallowing the chat.
                     let diagram_height = ratio_target
                         .min(needed.max(MIN_DIAGRAM_HEIGHT))
                         .max(MIN_DIAGRAM_HEIGHT)
@@ -298,7 +284,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // Worker activity belongs in pinned todo lanes. The retired bottom swarm
     // strip must not return when todos are absent or the swarm is focused.
 
-    // Calculate pending messages (queued + interleave) for numbering and layout
     let pending_count = input_ui::pending_prompt_count(app);
     let queue_hint = if pending_count > 0 && !app.centered_mode() {
         input_ui::composer_text_hint(app)
@@ -308,7 +293,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         None
     };
 
-    // Count user messages to show next prompt number
     let next_prompt = input_ui::next_input_prompt_number(app);
     let user_count = next_prompt.saturating_sub(pending_count).saturating_sub(1);
 
@@ -405,7 +389,7 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         + inline_ui_gap_height
         + input_height
         + overscroll_height
-        + donut_height; // status + queued + swarm strip + notification + inline UI + gap + input + overscroll + donut
+        + donut_height;
     let available_height = chat_area.height;
     let stable_fixed_height = fixed_height;
     let overflows = |prepared: &PreparedChatFrame| {
@@ -436,20 +420,14 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             available_height.saturating_sub(stable_fixed_height) as usize,
         )
     {
-        // Prior visibility or the source-row lower bound suggests starting
-        // narrow. Still check the actual layout before keeping the scrollbar.
         let prepared_narrow = prepare_at(narrow_prepare_width);
         initial_content_height = prepared_narrow.total_wrapped_lines().max(1) as u16;
         if overflows(&prepared_narrow) {
             (prepared_narrow, true)
         } else {
-            // Content shrank enough to fit even at the narrower width, so the wide
-            // layout (which wraps no more) also fits: drop the scrollbar.
             (prepare_at(wide_prepare_width), false)
         }
     } else {
-        // No scrollbar last frame: prepare the wide layout first. Only when it
-        // overflows do we evaluate the narrow layout to decide on the scrollbar.
         let prepared_wide = prepare_at(wide_prepare_width);
         initial_content_height = prepared_wide.total_wrapped_lines().max(1) as u16;
         if !overflows(&prepared_wide) {
@@ -459,10 +437,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             if overflows(&prepared_narrow) {
                 (prepared_narrow, true)
             } else {
-                // Reserving a scrollbar column changed the wrapped content enough to
-                // make it fit. Prefer the wide layout without the native scrollbar so
-                // the UI does not oscillate between two self-contradictory states
-                // across consecutive frames.
                 (prepared_wide, false)
             }
         }
@@ -483,9 +457,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     }
     let prep_elapsed = prep_start.elapsed();
     let clear_start = terminal_clear_start(app, &prepared);
-    // The pinned todo band consumes transcript rows too, including in a fresh
-    // session. Reserve it before packing the view so the first todo update
-    // cannot squeeze the user prompt out of the messages area.
     let pinned_band_height = {
         let width = chat_area
             .width
@@ -495,9 +466,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             .0
             .len()
     };
-    // A fresh cloud transcript is short even on a tall terminal. Keep enough
-    // packed rows for the cloud card stack instead of hiding directory counts
-    // above an otherwise unused lower half of the screen.
     let widget_data_start = Instant::now();
     let widget_data = app.info_widget_data();
     let widget_data_elapsed = widget_data_start.elapsed();
@@ -516,7 +484,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         .into_iter()
         .map(|kind| info_widget::calculate_widget_height(kind, &widget_data, 40, available_height))
         .fold(0u16, u16::saturating_add)
-        // Placement reserves breathing room around the card stack.
         .saturating_add(8)
         .min(available_height.saturating_sub(fixed_height))
     } else {
@@ -544,7 +511,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         content_height
     };
 
-    // Use packed layout when content fits, scrolling layout otherwise
     let use_packed = terminal_clear_collapsed
         || (!swarm_page_active
             && !side_panel_fullscreen
@@ -706,7 +672,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     };
 
     crate::tui::reset_pinned_diagram_debug_snapshot();
-    // Render pinned diagram if we have one
     if let (Some(diagram_info), Some(area)) = (&pinned_diagram, diagram_area) {
         if let Some(ref mut capture) = debug_capture {
             capture.step("draw_pinned_diagram");
@@ -779,7 +744,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     if let Some(ref mut capture) = debug_capture {
         capture.step("draw_input");
     }
-    // Draw inline UI if active
     if inline_block_height > 0 {
         draw_inline_ui(frame, app, inline_area);
     }
@@ -820,7 +784,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     }
     let chrome_elapsed = chrome_start.elapsed();
 
-    // Draw info widget overlays (skip during idle animation - they look out of place)
     let mut widget_render_ms: Option<f32> = None;
     let mut placements: Vec<info_widget::WidgetPlacement> = Vec::new();
     let widget_bounds = messages_area;
@@ -842,10 +805,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                 placements: placement_captures,
             });
 
-            // Detect overlaps with used content. Info widgets live inside the
-            // messages rectangle by design, so a whole-area overlap check is
-            // always true and useless; instead verify each placement still fits
-            // within the free margin the layout reported for the rows it covers.
             for placement in &placements {
                 if widget_overlaps_content(placement, widget_bounds, &margins) {
                     capture.anomaly(format!(
@@ -892,14 +851,7 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             scrollbar.render_thumb_overlay(frame);
         }
         widget_render_ms = Some(widget_start.elapsed().as_secs_f32() * 1000.0);
-
-        // Optional visual overlay for placements
     } else {
-        // The widget pass did not run (idle donut takeover or no widget data),
-        // so nothing from the previous frame is on screen anymore. Clear the
-        // remembered placements/anchors so consumers of last-frame state (the
-        // swarm strip stand-down, idle fallback facts) do not keep reacting to
-        // widgets that are no longer drawn.
         info_widget::note_widget_pass_skipped();
         if let Some(ref mut capture) = debug_capture {
             capture.set_info_widgets(InfoWidgetCapture {
@@ -924,17 +876,10 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         );
     }
 
-    // Command-suggestion popover: a late overlay pass so the palette floats
-    // over existing rows (blank space, pinned footer, or the transcript tail)
-    // instead of reserving layout height and shoving everything around.
     input_ui::draw_command_suggestions_overlay(frame, app, input_area);
 
-    // Ctrl+R reverse prompt-history search overlay (drawn after the command
-    // palette so it wins when both could be visible).
     input_ui::draw_prompt_history_search_overlay(frame, app, input_area);
 
-    // Observe the rendered messages area for the anchor-stability (smoothness)
-    // report. Runs on the final buffer so it sees exactly what the user sees.
     smoothness::observe_frame(
         frame.buffer_mut(),
         messages_area,
@@ -964,7 +909,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         ));
     }
 
-    // Record the frame capture if enabled
     if let Some(capture) = debug_capture {
         let total_draw = draw_start.elapsed();
         let render_timing = RenderTimingCapture {

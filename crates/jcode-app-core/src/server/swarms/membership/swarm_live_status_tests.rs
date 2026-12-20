@@ -66,8 +66,6 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     assert_eq!(live.tool_intent.as_deref(), Some("Check telemetry"));
     let heartbeat_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let monitor = tokio::spawn(super::monitor_wait_status(members.clone(), swarms.clone()));
-    // Consume the initial timer snapshot, then require a usage transition
-    // to publish before the next five-second heartbeat refresh.
     tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
         .unwrap()

@@ -682,7 +682,6 @@ Be conservative - only say "yes" if the memory would actually be useful for the 
 
         let response = self.complete(system, &prompt).await?;
 
-        // Parse response
         let mut is_relevant = false;
         for line in response.lines() {
             let line = line.trim();

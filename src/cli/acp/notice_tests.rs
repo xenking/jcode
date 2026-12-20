@@ -136,7 +136,6 @@ fn markdown_to_plain_text_keeps_words_and_drops_markup() {
         ),
         "Background task stalled build_7 · see the log"
     );
-    // Intraword underscores, globs, and lone asterisks are text, not emphasis.
     assert_eq!(
         markdown_to_plain_text("edit my_file_name.rs and src/**/*.rs * 2*3"),
         "edit my_file_name.rs and src/**/*.rs * 2*3"

@@ -69,7 +69,6 @@ pub fn unregister_active_pid(session_id: &str) {
     if let Some(dir) = active_pids_dir() {
         let _ = std::fs::remove_file(dir.join(session_id));
     }
-    // A closed session is never streaming, and its internal flag is moot.
     unmark_streaming(session_id);
     set_session_internal(session_id, false);
 }
@@ -109,9 +108,6 @@ pub fn prune_active_pids_owned_by(pid: u32) -> (usize, usize) {
     let mut failed = 0;
     for session_id in &owned {
         unregister_active_pid(session_id);
-        // `unregister_active_pid` discards filesystem errors, so confirm the
-        // marker is actually gone. A failed unlink leaves it live; count it as
-        // failed rather than reporting a prune that did not happen.
         if dir.join(session_id).exists() {
             failed += 1;
         } else {
@@ -365,17 +361,12 @@ mod tests {
         jcode_core::env::set_var("JCODE_HOME", temp.path());
 
         let live = std::process::id();
-        // Pick a PID that is almost certainly dead.
         let dead = 999_999u32;
 
-        // live + streaming
         register_active_pid("session_alpha", live);
         mark_streaming("session_alpha");
-        // live + not streaming
         register_active_pid("session_beta", live);
-        // dead session (should be ignored entirely)
         register_active_pid("session_gamma", dead);
-        // live session whose streaming marker points at a dead pid (ignored for streaming)
         register_active_pid("session_delta", live);
         if let Some(dir) = streaming_pids_dir() {
             let _ = std::fs::write(dir.join("session_delta"), dead.to_string());
@@ -392,7 +383,6 @@ mod tests {
             "only one live streaming session expected"
         );
 
-        // Per-session presence reports the same view, keyed by session.
         let sessions = session_presence();
         assert_eq!(sessions.len(), 3);
         let by_id = |id: &str| {
@@ -407,11 +397,9 @@ mod tests {
         assert_eq!(by_id("session_alpha").pid, live);
         assert!(!sessions.iter().any(|s| s.session_id == "session_gamma"));
 
-        // Clearing the streaming marker drops the streaming count.
         unmark_streaming("session_alpha");
         assert_eq!(session_counts().streaming, 0);
 
-        // Unregistering also clears any leftover streaming marker.
         register_active_pid("session_epsilon", live);
         mark_streaming("session_epsilon");
         assert_eq!(session_counts().streaming, 1);
@@ -455,11 +443,9 @@ mod tests {
         assert!(session_is_internal("session_worker"));
         assert!(!session_is_internal("session_user"));
 
-        // Raw view keeps everything (lifecycle/crash detection needs it).
         assert_eq!(session_counts().total, 2);
         assert_eq!(session_counts().streaming, 1);
 
-        // User-facing view hides the internal worker.
         let user_counts = user_session_counts();
         assert_eq!(user_counts.total, 1);
         assert_eq!(user_counts.streaming, 0);
@@ -467,7 +453,6 @@ mod tests {
         assert_eq!(user_sessions.len(), 1);
         assert_eq!(user_sessions[0].session_id, "session_user");
 
-        // Unflagging restores visibility; unregistering clears the flag file.
         set_session_internal("session_worker", false);
         assert_eq!(user_session_counts().total, 2);
         set_session_internal("session_worker", true);
@@ -502,13 +487,11 @@ mod tests {
         assert!(!ids.contains(&"session_mine".to_string()));
         assert!(ids.contains(&"session_theirs".to_string()));
 
-        // Pruning a session clears its companion markers too.
         assert!(!session_is_internal("session_mine"));
         if let Some(dir) = streaming_pids_dir() {
             assert!(!dir.join("session_mine").exists());
         }
 
-        // Idempotent: nothing left to prune on a second pass.
         assert_eq!(prune_active_pids_owned_by(me), (0, 0));
 
         jcode_core::env::remove_var("JCODE_HOME");
@@ -536,7 +519,6 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
             .expect("make markers undeletable");
 
-        // A failed unlink is reported as failed, not as a prune.
         assert_eq!(prune_active_pids_owned_by(me), (0, 1));
         assert!(active_session_ids().contains(&"session_mine".to_string()));
 

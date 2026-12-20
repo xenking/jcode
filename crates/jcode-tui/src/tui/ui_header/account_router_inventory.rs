@@ -47,7 +47,6 @@ impl Quota {
             22,
             display_used,
         );
-        // Inline quotas do not need the info widget's fixed-width label column.
         bar.spans[0].content = format!("{label} ").into();
         let reset = resets_at.and_then(reset_countdown).map(|wait| {
             if used_pct == 100 {
@@ -99,8 +98,6 @@ pub(super) fn priority_row(mut row: Line<'static>, priority: u32, tiers: &[u32])
     } else {
         rank * 40 / (tiers.len() - 1)
     };
-    // Only decorate the identity span. Arrows, status dots and the info widget's
-    // usage-limit bars retain their established glyphs and colors.
     if let Some(identity) = row.spans.get_mut(2)
         && dimming > 0
         && let Some(base) = identity.style.fg
@@ -179,7 +176,6 @@ pub(super) fn inventory_lines(
             Some(usage) => {
                 remaining_bars(usage, crate::config::config().display.usage_display_used())
             }
-            // Accounts without cached usage have no quota rows yet.
             None => Vec::new(),
         };
         let mut row = oauth_row(
@@ -368,7 +364,6 @@ pub(super) fn inventory_lines(
                 })
         })
         .collect();
-    // The successful inference outranks a missing or stale vault inventory.
     if let Some(key) = serving_key.filter(|key| !entries.iter().any(|(local, _, _)| local == key)) {
         lines.push(hosted_only_row(key));
     }
@@ -439,7 +434,6 @@ pub(super) fn inline_account_row(
         .filter_map(|q| q.reset.as_ref())
         .map(Span::width)
         .sum();
-    // Shorten the bars before dropping the first useful time or banked count.
     let preferred = if exhausted_width > 0 {
         exhausted_width + suffix.first().map_or(0, Span::width)
     } else {
@@ -462,7 +456,6 @@ pub(super) fn inline_account_row(
             let spans = &mut quota.bar.spans;
             spans[1].content = "".into();
             spans[2].content = "".into();
-            // One explicit convention applies to the whole compact row.
             if index > 0 {
                 let percent = spans[3].content.split_whitespace().next().unwrap_or("");
                 spans[3].content = percent.to_owned().into();
@@ -590,8 +583,6 @@ pub(super) fn load_inventory() -> Inventory {
         .chain(pool.excluded.iter().cloned())
         .chain(["openai-compatible".to_string()])
         .collect();
-    // This is an in-memory render snapshot, not saved overrides. Resolve local
-    // subscription metadata on this background worker, never on each frame.
     for key in keys {
         let priority = pool.priority(&key);
         pool.priorities.insert(key, priority);
@@ -894,8 +885,6 @@ fn vault_key_label(key: &str) -> String {
 /// Replace the status dot with the location glyph, keeping the dot's color so
 /// the glyph carries health (color) and location (shape).
 pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location) {
-    // Fold the glyph into the dot span (same color) so the identity stays at
-    // span index 2, which priority dimming, quota inlining and fitting rely on.
     if let Some(dot) = line.spans.get_mut(1) {
         dot.content = location.glyph().into();
     }

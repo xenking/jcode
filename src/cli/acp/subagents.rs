@@ -180,7 +180,6 @@ impl SessionActivity {
                 parent.to_string()
             }
             Some(known) => {
-                // Patch semantics: omitted fields are unchanged, `null` clears.
                 if known.title != title {
                     update.insert("title".into(), json!(title));
                     known.title = title;

@@ -193,7 +193,6 @@ fn await_dependency_suppresses_pokes_and_survives_reload_until_terminal_or_timeo
 fn dependency_todo(id: &str, task_id: &str) -> crate::todo::TodoItem {
     crate::todo::TodoItem {
         id: id.into(),
-        // Public names are stored in content and intentionally differ from internal IDs.
         content: format!("Finish {id}"),
         status: "pending".into(),
         priority: "high".into(),
@@ -428,7 +427,6 @@ fn background_dependency_reload_reads_session_scoped_task_state() {
         status["session_id"] = app.session.id().to_owned().into();
         status["status"] = "failed".into();
         std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
-        // Persisted completion overrides a stale running row.
         app.upsert_running_background_task(task, "Build".into(), None);
         assert!(app.schedule_auto_poke_followup_if_needed());
         std::fs::remove_file(path).unwrap();
@@ -496,7 +494,6 @@ fn running_spawned_swarm_members_suppress_poke_until_they_finish() {
             assert!(!app.schedule_turn_end_followups());
             assert!(app.queued_messages.is_empty());
         }
-        // Only the spawner's members count, and only while working.
         app.remote_swarm_members = vec![
             swarm_member("worker", "completed", Some(&me)),
             swarm_member("stranger", "running", Some("someone-else")),
@@ -513,14 +510,12 @@ fn poke_turn_without_tool_calls_blocks_repeat_until_todos_change() {
         own.waiting_on.clear();
         crate::todo::save_todos(app.session.id(), std::slice::from_ref(&own)).unwrap();
         assert!(app.schedule_turn_end_followups());
-        // The poke turn replied "nothing to do" and called no tool.
         app.queued_messages.clear();
         app.pending_queued_dispatch = false;
         for _ in 0..4 {
             assert!(!app.schedule_turn_end_followups());
             assert!(app.queued_messages.is_empty());
         }
-        // A changed todo set is a new situation.
         own.content.push_str(" (rescoped)");
         crate::todo::save_todos(app.session.id(), std::slice::from_ref(&own)).unwrap();
         assert!(app.schedule_turn_end_followups());

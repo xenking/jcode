@@ -395,8 +395,6 @@ fn parses_bing_api_results() {
 
 #[test]
 fn parses_ddg_html_results() {
-    // Mirrors the markup html.duckduckgo.com returns for the POST form,
-    // where titles and snippets contain inline <b> highlight tags.
     let html = r#"
             <div class="result results_links results_links_deep web-result">
               <a class="result__a" href="https://rust-lang.org/"><b>Rust</b> Language</a>
@@ -436,7 +434,6 @@ fn detects_ddg_anomaly_challenge_page() {
             <body><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div>
             </body></html>"#;
     assert_eq!(detect_anti_bot_page(html), Some("anomaly challenge"));
-    // And it should parse to zero real results.
     assert!(parse_ddg_results(html, 10).is_empty());
 }
 
@@ -470,8 +467,6 @@ fn real_captured_ddg_anomaly_fixture_is_detected() {
         parse_ddg_results(html, 10).is_empty(),
         "anomaly page should yield no results"
     );
-    // ...but the fix now recognizes it as a challenge instead of a silent
-    // "no results found".
     assert_eq!(detect_anti_bot_page(html), Some("anomaly challenge"));
 }
 
@@ -501,7 +496,6 @@ fn parses_searxng_json_results() {
                 "title": "The Rust Book",
                 "content": "Learn Rust."
             },
-            // Entry with empty url is dropped; missing content tolerated.
             { "url": "", "title": "junk" },
             { "url": "https://crates.io", "title": "" }
         ]
@@ -512,7 +506,6 @@ fn parses_searxng_json_results() {
     assert_eq!(results[0].url, "https://www.rust-lang.org/");
     assert_eq!(results[0].title, "Rust Programming Language");
     assert_eq!(results[0].snippet, "A language empowering everyone.");
-    // Missing title falls back to the URL.
     assert_eq!(results[2].title, "https://crates.io");
     assert_eq!(results[2].snippet, "");
 }

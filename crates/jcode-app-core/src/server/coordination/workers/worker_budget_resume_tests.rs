@@ -137,7 +137,6 @@ async fn fixture(provider: Arc<StreamingMockProvider>) -> Fixture {
         let guard = agent.lock().await;
         (guard.session_id().to_string(), guard.soft_interrupt_queue())
     };
-    // The worker spent its whole runtime allowance, as a worker at its cap has.
     jcode_base::worker_budget::register_spawn(
         &worker,
         Some(&SpawnGrant {
@@ -391,7 +390,6 @@ async fn grant_that_lands_on_a_closing_turn_still_resumes_the_worker() -> Result
 
     let reply = request_and_grant(&fixture).await;
     assert_eq!(reply["wake_delivered"], true);
-    // The turn ends. Nothing reads the queue again.
     drop(closing_turn);
 
     assert_turn_starts(&fixture, "continued after the closing turn").await;
@@ -429,7 +427,6 @@ async fn driven_budget_decision_queues_for_a_busy_worker_once() -> Result<()> {
         assert_eq!(matching.len(), 1, "decision is queued before the turn ends");
         assert!(matching[0].content.contains("BUDGET_DECISION_TEXT"));
     }
-    // A reconciliation retry with the same delivery id must not queue twice.
     assert!(
         fixture
             .delivery

@@ -100,8 +100,6 @@ fn issue_922_heredoc_payload_does_not_trip_the_gate() {
 
 #[test]
 fn heredoc_inside_double_quoted_command_substitution_is_data() {
-    // The common "pass a multiline body to a flag" idiom. The body is quoted
-    // heredoc data, so backticks, quotes and `>` inside it are prose.
     for command in [
         "echo \"$(cat <<'EOF'\n`\"p>\"` y\nEOF\n)\"",
         "gh api repos/o/r/pulls -f body=\"$(cat <<'EOF'\nRan `tool resume X \"<pointer>\"` ok.\nEOF\n)\"",
@@ -110,12 +108,10 @@ fn heredoc_inside_double_quoted_command_substitution_is_data() {
         assert!(level(command).runs_immediately(), "{command:?}");
     }
 
-    // A real command after the substitution is still assessed.
     assert_eq!(
         level("echo \"$(cat <<'EOF'\ninert\nEOF\n)\"; rm -rf ~"),
         RiskLevel::Catastrophic
     );
-    // `<<` inside single quotes is still not a heredoc.
     assert_eq!(
         level("echo '$(cat <<EOF'\nrm -rf ~\nEOF"),
         RiskLevel::Catastrophic
@@ -124,7 +120,6 @@ fn heredoc_inside_double_quoted_command_substitution_is_data() {
 
 #[test]
 fn the_issue_604_command_is_blocked_outright() {
-    // The reported incident: "jcode just deleted everything in my ~".
     for command in [
         "rm -rf ~",
         "rm -rf $HOME",
@@ -164,7 +159,6 @@ fn credential_theft_or_destruction_is_blocked() {
 
 #[test]
 fn chaining_does_not_bypass_the_gate() {
-    // The dangerous half is second; the first half is innocuous.
     assert_eq!(level("echo starting && rm -rf ~"), RiskLevel::Catastrophic);
     assert_eq!(level("cd /tmp; rm -rf $HOME"), RiskLevel::Catastrophic);
     assert_eq!(level("true || rm -rf /"), RiskLevel::Catastrophic);
@@ -172,7 +166,6 @@ fn chaining_does_not_bypass_the_gate() {
 
 #[test]
 fn routine_cleanup_inside_the_project_is_not_blocked() {
-    // If these prompt, the gate is useless because everyone learns to dismiss it.
     for command in [
         "rm -rf target",
         "rm -rf ./node_modules",
@@ -222,14 +215,12 @@ fn appending_is_not_treated_as_destructive() {
 
 #[test]
 fn runtime_computed_targets_require_justification() {
-    // We cannot see what $TARGET holds, so we must not assume it is safe.
     assert!(level("rm -rf $TARGET") >= RiskLevel::Confirm);
     assert!(level("rm -rf $(cat list.txt)") >= RiskLevel::Confirm);
 }
 
 #[test]
 fn destructive_command_without_a_visible_target_escalates() {
-    // Unknown blast radius is a reason to ask, not to proceed.
     assert!(level("rm -rf") >= RiskLevel::Confirm);
 }
 
@@ -445,8 +436,6 @@ fn inline_shell_scripts_are_assessed_not_skipped() {
 
 #[test]
 fn piped_deletes_cannot_launder_their_targets() {
-    // `find ~ -type f | xargs rm -rf` deletes home contents, but neither
-    // segment shows it: xargs takes its operands from stdin.
     let ctx = ctx();
     for command in [
         "find ~ -type f | xargs rm -rf",
@@ -825,7 +814,6 @@ fn find_exec_still_refuses_payloads_that_write_or_execute() {
 
 #[test]
 fn find_exec_refuses_read_only_programs_with_executing_flags() {
-    // `rg --pre` runs a program per file and `file -C` writes magic.mgc.
     for command in [
         r#"find / -type f -exec rg --pre 'sh -c "rm -rf ~"' TODO {} \;"#,
         r"find / -type f -exec rg --pre=./hook TODO {} +",
@@ -867,7 +855,6 @@ fn issue_1753_inert_text_stays_safe() {
         "cat <<\"EOF\"\n`rm -rf ~`\nEOF",
         "echo '$(rm -rf ~)'",
         "echo '`rm -rf ~`'",
-        // Ordinary substitutions keep running immediately.
         "echo \"$(git rev-parse HEAD)\"",
         "echo `date`",
         "git commit -m \"$(cat <<'EOF'\nfix: thing\n\nrm -rf ~ is mentioned here\nEOF\n)\"",
@@ -903,7 +890,6 @@ fn redirect_into_scratch_through_a_same_command_variable_runs_immediately() {
 
 #[test]
 fn worktree_cleanup_loops_over_literal_names_run_immediately() {
-    // A loop variable over literal words is known in its own body.
     let ctx = ctx_with_scratch();
     for command in [
         "for w in gro sar wcm; do rm -rf ~/.jcode/wt/$w/target; done",
@@ -1049,7 +1035,6 @@ fn deleting_a_repository_or_the_session_store_is_refused() {
 
 #[test]
 fn assignment_prefixed_commands_are_still_assessed() {
-    // `X=1` in the program position used to hide the destructive verb entirely.
     for command in [
         "X=1 rm -rf ~",
         "HOME=/tmp rm -rf ~/.ssh",
@@ -1060,7 +1045,6 @@ fn assignment_prefixed_commands_are_still_assessed() {
     ] {
         assert_eq!(level(command), RiskLevel::Catastrophic, "{command}");
     }
-    // ...while an environment prefix on ordinary work stays quiet.
     for command in [
         "X=1 cargo build",
         "RUST_LOG=debug cargo test",

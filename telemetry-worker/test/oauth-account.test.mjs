@@ -192,7 +192,6 @@ test("nightly scheduled retention removes only expired private account records",
   const { db, env, queries } = setup();
   db.prepare("INSERT INTO oauth_accounts (telemetry_id,provider,email,email_hash,created_at) VALUES (?, ?, ?, ?, datetime('now', '-91 days'))").run(id, "openai", email, email_hash);
   db.prepare("INSERT INTO oauth_accounts (telemetry_id,provider,email,email_hash) VALUES (?, ?, ?, ?)").run(id, "anthropic", email, email_hash);
-  // Other cron facilities have their own tests. Make them no-ops in this adapter.
   const prepare = env.DB.prepare;
   env.DB.prepare = sql => sql.includes("DELETE FROM oauth_accounts") ? prepare(sql) : {
     bind() { return this; }, async run() { return { meta: { changes: 0 } }; }, async all() { return { results: [] }; },

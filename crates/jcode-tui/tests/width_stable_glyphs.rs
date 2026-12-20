@@ -82,7 +82,6 @@ fn no_width_unstable_glyphs_in_tui_sources() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let crates_root = manifest.parent().expect("crates dir");
     let mut violations = Vec::new();
-    // All crates that produce user-visible terminal lines.
     for krate in [
         "jcode-tui",
         "jcode-tui-messages",

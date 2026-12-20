@@ -139,8 +139,6 @@ impl DaemonSessions {
             )
             .await;
 
-        // Recheck the exact live owner after asynchronous setup. Never revive
-        // a closed source from disk or take ownership from another daemon.
         let same_owner = self
             .sessions
             .get(id)

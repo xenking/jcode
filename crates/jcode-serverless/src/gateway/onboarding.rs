@@ -117,7 +117,6 @@ fn session_files(tenant_dir: &Path) -> SessionFiles {
         let Some(name) = name.to_str() else { continue };
         out.observe(name);
     }
-    // Directory order differs across filesystems (APFS is not creation order).
     out.transcripts.sort();
     out.checkpoints.sort();
     out
@@ -232,7 +231,6 @@ fn update(store: &TenantStore, op: impl FnOnce(&mut Ledger, &SessionFiles)) -> R
     });
     op(&mut ledger, &files);
     if ledger.events.len() > MAX_EVENTS {
-        // Keep the first contact and the most recent history.
         let excess = ledger.events.len() - MAX_EVENTS;
         ledger.events.drain(1..1 + excess);
     }
@@ -335,7 +333,6 @@ pub(super) fn record_submission(store: &TenantStore, session: &str, provider: &s
     log_err(update(store, |ledger, files| {
         let onboarding = files.transcripts.is_empty();
         if first_submission {
-            // Never treat an existing tenant's next session as their first after an upgrade.
             if ledger.survey_sessions.len() < 2
                 && !ledger.sessions.contains_key(session)
                 && (!ledger.survey_sessions.is_empty()
@@ -717,7 +714,6 @@ mod tests {
         assert!(snap.events.iter().all(|e| !e.detail.contains("abcdefghij")));
         assert_eq!(snap.events.last().unwrap().kind, "no_reply");
 
-        // Two sessions and a completion before tracking: unknown, not guessed.
         write(t, "sessions/a.json", "{}");
         let snap = snapshot_tenant("t", t);
         assert_eq!(snap.state, "completed");
@@ -730,7 +726,6 @@ mod tests {
         let store = TenantStore::for_tenant(dir.path(), TenantId::remote("t").unwrap()).unwrap();
         let t = store.root();
         record_submission(&store, "s1", "anthropic", "hi");
-        // Another generation completed two sessions without this ledger.
         write(t, "sessions/s0.json", "{}");
         write(t, "sessions/s1.json", "{}");
         record_outcome(&store, "s1", "200 OK", "", 10, Some(1));

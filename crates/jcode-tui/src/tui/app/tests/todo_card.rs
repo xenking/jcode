@@ -1,4 +1,3 @@
-// Tests for the inline chat todo card (`/todos` command + todo-card hotkey).
 
 include!("todo_card_remote.rs");
 
@@ -29,7 +28,6 @@ fn toggle_todo_card_pushes_then_dismisses_trailing_card() {
         Some("todos")
     );
 
-    // Toggling again while the card is the trailing message dismisses it.
     app.toggle_todo_card();
     assert!(!app.display_messages.iter().any(|m| m.role == "todos"));
 }
@@ -40,7 +38,6 @@ fn toggle_todo_card_moves_stale_card_to_bottom_instead_of_stacking() {
     app.toggle_todo_card();
     app.push_display_message(DisplayMessage::system("later activity".to_string()));
 
-    // Card exists but is no longer trailing: toggling re-shows at the bottom.
     app.toggle_todo_card();
     let card_count = app
         .display_messages
@@ -120,7 +117,6 @@ fn refresh_todo_card_updates_content_when_todos_change() {
     assert!(card.content.contains("write the card"));
     assert!(card.content.contains("\"goals\""));
 
-    // Unchanged todos: refresh is a no-op.
     assert!(!app.refresh_todo_card_if_needed());
 
     crate::todo::save_todos(&session_id, &[todo("write the card", "completed")]).unwrap();
@@ -132,7 +128,6 @@ fn refresh_todo_card_updates_content_when_todos_change() {
         .expect("todo card still present");
     assert!(card.content.contains("completed"));
 
-    // Cleanup the persisted todo file for this throwaway session.
     let _ = crate::todo::save_todos(&session_id, &[]);
 }
 
@@ -254,8 +249,6 @@ impl PinTodosEnvGuard {
 impl Drop for PinTodosEnvGuard {
     fn drop(&mut self) {
         crate::env::remove_var("JCODE_PIN_TODOS");
-        // See enable(): flush the removal too, so later tests that expect
-        // pin_todos off do not observe this test's stale cached config.
         crate::config::invalidate_config_cache();
     }
 }
@@ -268,7 +261,6 @@ fn pinned_todos_payload_stays_empty_when_config_off() {
     let session_id = app.session.id().to_owned();
     crate::todo::save_todos(&session_id, &[pinned_band_todo("t1", "pin me", "pending")]).unwrap();
 
-    // display.pin_todos defaults to false: no payload, no redraw churn.
     assert!(!app.refresh_pinned_todos_if_needed());
     assert!(app.pinned_todos_payload_ref().is_none());
 
@@ -309,7 +301,6 @@ fn pinned_todos_render_before_resumed_server_history() {
     app.onboarding_startup_checked = true;
     app.push_display_message(crate::tui::DisplayMessage::system("Resumed transcript"));
 
-    // This is the startup seed, before any server History or polling tick.
     app.refresh_pinned_todos_now();
     assert!(
         app.pinned_todos_payload_ref()
@@ -389,7 +380,6 @@ fn pinned_todos_payload_refreshes_and_clears_with_config_and_todos() {
     let mut app = create_test_app();
     let session_id = app.session.id().to_owned();
 
-    // No todos yet: enabled but nothing to pin.
     app.refresh_pinned_todos_now();
     assert!(app.pinned_todos_payload_ref().is_none());
 
@@ -403,7 +393,6 @@ fn pinned_todos_payload_refreshes_and_clears_with_config_and_todos() {
     // Unchanged todos within the throttle window: no redraw.
     assert!(!app.refresh_pinned_todos_if_needed());
 
-    // Todos cleared: payload clears too.
     crate::todo::save_todos(&session_id, &[]).unwrap();
     app.refresh_pinned_todos_now();
     assert!(app.pinned_todos_payload_ref().is_none());
@@ -420,7 +409,6 @@ fn session_todos_and_swarm_plan_are_not_info_widget_data() {
         &[pinned_band_todo("t1", content, "in_progress")],
     )
     .unwrap();
-    // The private list remains available to transcript cards and tools.
     assert_eq!(
         crate::todo::load_todos(&session_id).unwrap()[0].content,
         content
@@ -705,8 +693,6 @@ fn indeterminate_background_update_preserves_last_known_percent() {
     let mut app = create_test_app();
     app.upsert_running_background_task("build".to_string(), "cargo build".to_string(), Some(42.0));
 
-    // A later phase-only parser update carries no percentage. It should update
-    // activity/label state without resetting the visible bar to zero.
     app.upsert_running_background_task("build".to_string(), "Compiling jcode".to_string(), None);
 
     let row = app
@@ -910,7 +896,6 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
         }
     }
 
-    // Activity changes trigger a redraw of the band.
     app.remote_swarm_members[0].status = "failed".into();
     app.refresh_pinned_todos_now();
     assert!(
@@ -961,7 +946,6 @@ fn pinned_todo_live_status_is_full_width_without_passive_gallery() {
         "Unassigned passive gallery must not appear: {text}"
     );
     assert!(rows.iter().all(|row| row.width() <= 160));
-    // Focus remains a separate interactive control surface, not a second passive list.
     app.swarm_enabled = true;
     app.debug_force_inline_gallery = true;
     app.swarm_panel_focused = true;

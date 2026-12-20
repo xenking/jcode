@@ -2,10 +2,6 @@
 async fn bridge_forwards_background_tool_before_busy_tool_completes() {
     use crate::protocol::{Request, ServerEvent};
 
-    // Exercise the production remote stdio bridge, not a JSON echo. The
-    // mock daemon deliberately keeps its tool unfinished until the client
-    // receives the background acknowledgement. Waiting for tool completion
-    // (or EOF) before forwarding either direction therefore deadlocks.
     tokio::time::timeout(Duration::from_secs(2), async {
         let directory = tempfile::tempdir().unwrap();
         let socket = directory.path().join("daemon.sock");

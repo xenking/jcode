@@ -214,8 +214,6 @@ fn prepared_messages_breakdown(prepared: &PreparedMessages) -> serde_json::Value
     })
 }
 
-// Diagnostic-only accounting. Do not use this walker for cache admission: those
-// estimates deliberately have their own fast-path/memoization semantics.
 #[derive(Default)]
 struct DiagnosticAllocations {
     seen: std::collections::HashSet<usize>,

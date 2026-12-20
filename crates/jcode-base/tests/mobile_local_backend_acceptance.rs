@@ -131,7 +131,6 @@ async fn phone_message_crosses_real_backend_sqlite_and_desktop_runner() {
     };
     api(&client, &base, &key, POST, "/mobile/sessions/acceptance-local", Some(json!({"source":"local", "host":"acceptance-laptop", "messages":[{"seq":0,"role":"user","text":"initial"}]})), 200).await;
     let message = json!({"kind":"message", "session_id":"acceptance-local", "text":"phone continuation 🦀", "images":[{"media_type":"image/png", "data":"aGk="}]});
-    // Synced is not live: reject rather than accidentally waking a cloud VM.
     api(
         &client,
         &base,
@@ -250,7 +249,6 @@ async fn phone_message_crosses_real_backend_sqlite_and_desktop_runner() {
             .await
             .unwrap()
     );
-    // Busy sessions remain live and can receive a queued continuation.
     host.busy.store(true, Ordering::SeqCst);
     assert!(
         !run_local_once(&client, &base, &key, "acceptance-laptop", &host)

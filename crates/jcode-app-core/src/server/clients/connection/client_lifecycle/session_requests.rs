@@ -106,9 +106,6 @@ impl ClientConnection {
                         {
                             return Ok(Outcome::Close);
                         }
-                        // The truncated History replaces the client transcript
-                        // (dropping the inline plan graph); re-send the plan so
-                        // the diagram comes back.
                         send_swarm_plan_to_session(
                             &self.client_session_id,
                             &self.env.swarm_members,
@@ -176,8 +173,6 @@ impl ClientConnection {
                         {
                             return Ok(Outcome::Close);
                         }
-                        // Same as rewind: restore the inline plan graph after
-                        // the transcript replacement.
                         send_swarm_plan_to_session(
                             &self.client_session_id,
                             &self.env.swarm_members,
@@ -198,8 +193,6 @@ impl ClientConnection {
                     }
                 }
             }
-            // Only a dedicated connection serves these; a session connection
-            // must not pretend to.
             Request::DesktopStateGet { id, .. }
             | Request::DesktopStatePut { id, .. }
             | Request::DesktopStateSubscribe { id, .. } => {

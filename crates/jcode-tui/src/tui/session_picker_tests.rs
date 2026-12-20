@@ -216,7 +216,6 @@ fn test_session_item_uses_single_primary_title_line() {
 
 #[test]
 fn test_status_inference() {
-    // Load sessions and ensure status display works
     let sessions = load_sessions().unwrap();
     for session in &sessions {
         let _ = session.status.display();
@@ -384,7 +383,7 @@ fn test_reseed_grouped_keeps_selection_when_list_changes() {
         })
         .collect();
     let mut picker = SessionPicker::new(initial.clone());
-    picker.next(); // select session_keep_1
+    picker.next();
     let target = picker
         .selected_session()
         .map(|s| s.id.clone())
@@ -420,7 +419,6 @@ fn test_search_mode_ctrl_j_k_navigate_session_list() {
     older.last_message_time = Utc::now() - ChronoDuration::minutes(1);
     let mut picker = SessionPicker::new(vec![older, newer]);
 
-    // Enter search mode (both visible sessions still match the empty query).
     picker
         .handle_overlay_key(KeyCode::Char('/'), KeyModifiers::empty())
         .unwrap();
@@ -430,7 +428,6 @@ fn test_search_mode_ctrl_j_k_navigate_session_list() {
         .map(|s| s.id.clone())
         .expect("a session is selected on entering search");
 
-    // Ctrl+J moves down the list without typing 'j' into the query.
     picker
         .handle_overlay_key(KeyCode::Char('j'), KeyModifiers::CONTROL)
         .unwrap();
@@ -444,7 +441,6 @@ fn test_search_mode_ctrl_j_k_navigate_session_list() {
         .expect("a session is selected after Ctrl+J");
     assert_ne!(first, second, "Ctrl+J should move the selection down");
 
-    // Ctrl+K moves back up to the original selection.
     picker
         .handle_overlay_key(KeyCode::Char('k'), KeyModifiers::CONTROL)
         .unwrap();
@@ -482,19 +478,16 @@ fn test_search_mode_ctrl_backspace_deletes_word() {
     let mut picker = picker_with_typed_query("hello world");
     assert_eq!(picker.search_query, "hello world");
 
-    // Ctrl+Backspace deletes the trailing word.
     picker
         .handle_overlay_key(KeyCode::Backspace, KeyModifiers::CONTROL)
         .unwrap();
     assert_eq!(picker.search_query, "hello ");
 
-    // The \u{8} alias some terminals send for Ctrl+Backspace also deletes a word.
     picker
         .handle_overlay_key(KeyCode::Char('\u{8}'), KeyModifiers::empty())
         .unwrap();
     assert_eq!(picker.search_query, "");
 
-    // Plain Backspace still deletes a single character.
     for c in "abc".chars() {
         picker
             .handle_overlay_key(KeyCode::Char(c), KeyModifiers::empty())
@@ -545,7 +538,6 @@ fn test_current_dir_highlight_marks_matching_sessions() {
     other.working_dir = Some("/home/jeremy/elsewhere".to_string());
 
     let mut picker = SessionPicker::new(vec![same.clone(), other.clone()]);
-    // Trailing slash on the current dir should still match (normalization).
     picker.set_current_dir(Some("/home/jeremy/project/".to_string()));
 
     assert!(picker.session_in_current_dir(&same));
@@ -558,8 +550,6 @@ fn test_current_dir_highlight_marks_matching_sessions() {
         "matching session should show the `here` marker: {text}"
     );
 
-    // The marker and directory line should be styled with the same-dir accent
-    // green so the highlight is visually distinct, not just present as text.
     let same_dir_color = rgb(120, 200, 140);
     let marker_styled_green = rows.iter().any(|line| {
         line.spans
@@ -588,7 +578,6 @@ fn test_current_dir_highlight_absent_without_current_dir() {
     let mut session = make_session("s", "s", false, SessionStatus::Closed);
     session.working_dir = Some("/home/jeremy/project".to_string());
     let picker = SessionPicker::new(vec![session.clone()]);
-    // No current_dir set: nothing is highlighted.
     assert!(!picker.session_in_current_dir(&session));
 }
 
@@ -614,8 +603,6 @@ fn highlight_spans_marks_query_occurrences() {
 
 #[test]
 fn highlight_spans_marks_each_token_independently() {
-    // Multi-word queries highlight every token (order independent), matching the
-    // AND-token filter semantics.
     let base = Style::default().fg(Color::White);
     let tokens = vec!["resume".to_string(), "bug".to_string()];
     let spans = SessionPicker::highlight_spans("Fix the Resume bug now", &tokens, base);
@@ -645,7 +632,6 @@ fn highlight_spans_without_query_returns_single_span() {
 fn search_highlights_matching_title_in_rendered_rows() {
     let session = make_session("abc", "deploy pipeline", false, SessionStatus::Closed);
     let mut picker = SessionPicker::new(vec![session]);
-    // make_session sets title = "Test session"; search a substring of the title.
     picker.search_query = "sess".to_string();
     let rows = picker.render_session_item_lines(picker.all_sessions.first().unwrap(), false);
     let has_highlight = rows[0]
@@ -664,7 +650,6 @@ fn search_highlights_match_in_preview_and_scrolls_to_it() {
     // in an early message. Searching for it should both highlight the match in the
     // preview pane and scroll the preview to the match rather than to the bottom.
     let mut session = make_session_with_many_turns("long", 60);
-    // Inject the unique term near the top of the transcript.
     session.messages_preview[4].content = "the magic flibbertigibbet token".to_string();
     let mut picker = SessionPicker::new(vec![session]);
     picker.focus = PaneFocus::Preview;
@@ -672,7 +657,6 @@ fn search_highlights_match_in_preview_and_scrolls_to_it() {
     let w = 100u16;
     let h = 16u16;
 
-    // Baseline: no search -> auto-scrolls to bottom.
     let _ = buffer_text(&mut picker, w, h);
     let bottom_scroll = picker.scroll_offset;
     assert!(
@@ -685,7 +669,6 @@ fn search_highlights_match_in_preview_and_scrolls_to_it() {
     picker.auto_scroll_preview = true;
     let text = buffer_text(&mut picker, w, h);
 
-    // The preview should have scrolled to the match (near the top), not the bottom.
     assert!(
         picker.scroll_offset < bottom_scroll,
         "preview should scroll up to the match (got {}, bottom was {})",

@@ -653,8 +653,6 @@ fn live_verify_failure_record_blocks_auto_use() -> Result<()> {
     let prev_jcode_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", dir.path());
 
-    // Ensure no env token is present, otherwise the gate short-circuits to
-    // "allowed" regardless of the saved record.
     let prev_env: Vec<(&str, Option<std::ffi::OsString>)> =
         ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
             .into_iter()

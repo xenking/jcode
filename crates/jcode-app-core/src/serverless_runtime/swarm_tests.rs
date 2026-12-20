@@ -566,8 +566,6 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
             .is_err()
     );
     registry.execute("swarm", list, call(root)).await?;
-    // Even when another worker owns the lock, obsolete spawn arguments
-    // must fail without seeding a lane or poisoning the enclosing script.
     {
         let _busy = room.spawn_lock.lock().await;
         let before = crate::todo::load_todos(root)?;

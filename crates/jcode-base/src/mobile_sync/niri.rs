@@ -151,8 +151,6 @@ async fn report_while_owner(path: &Path, focus: &mut desktop::FocusTimes) -> Res
             .await
             {
                 Ok(true) => {
-                    // Only layouts repeat on refresh. Clear acknowledged
-                    // one-shot closes without provoking a second POST.
                     sessions.retain(|p| p.window_closed_at_ms.is_none());
                     last = Some((Instant::now(), sessions));
                 }

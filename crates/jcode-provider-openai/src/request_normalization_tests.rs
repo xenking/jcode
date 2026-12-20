@@ -126,8 +126,6 @@ fn legacy_reorder_outputs<F: FnMut(OpenAiRequestLogLevel, &str)>(
             if let Some(call_id) = item.get("call_id").and_then(|v| v.as_str())
                 && used_outputs.contains(call_id)
             {
-                // The first original was already emitted next to its call.
-                // Only additional originals are actual duplicate outputs.
                 if !relocated_outputs.remove(call_id) {
                     dropped_duplicate_outputs += 1;
                 }
@@ -293,7 +291,7 @@ fn normalization_release_benchmark() {
             for which in [round % 2, 1 - round % 2] {
                 let mut nanos = 0;
                 for _ in 0..iterations {
-                    let owned = input.clone(); // Exclude fixture construction from both measurements.
+                    let owned = input.clone();
                     let start = Instant::now();
                     let (result, counts) = jcode_alloc_counter::count_thread(|| {
                         if which == 0 {

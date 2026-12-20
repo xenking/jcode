@@ -339,7 +339,6 @@ pub(crate) struct FlickerUiNotice {
     pub(crate) hint: String,
 }
 
-// Keep this outside h/j/k/l for the same reason as COPY_BADGE_KEYS.
 pub(super) const FLICKER_NOTICE_COPY_KEY: char = 'z';
 
 #[derive(Default)]
@@ -927,7 +926,6 @@ fn process_cpu_ticks() -> Option<u64> {
 
 #[cfg(unix)]
 fn clock_ticks_per_second() -> Option<f64> {
-    // `process_cpu_ticks` reports microseconds.
     Some(1_000_000.0)
 }
 
@@ -1267,14 +1265,12 @@ mod draw_call_tests {
         assert!((dps - 30.30).abs() < 0.5, "draws_per_second = {dps}");
         let avg_render = payload["summary"]["render_ms"]["avg"].as_f64().unwrap();
         assert!((avg_render - 4.0).abs() < 1e-9);
-        // (50 + 150 + 250) / 3 / 1000 = 0.15
         let ratio = payload["summary"]["avg_changed_cell_ratio"]
             .as_f64()
             .unwrap();
         assert!((ratio - 0.15).abs() < 1e-9, "ratio = {ratio}");
         assert_eq!(payload["samples"].as_array().unwrap().len(), 3);
 
-        // The ring buffer stays bounded.
         clear_draw_call_history();
         for i in 0..(DRAW_CALL_HISTORY_MAX_SAMPLES + 10) {
             record_draw_call_attribution(sample(i as u64, 1.0, None));
@@ -1309,8 +1305,6 @@ mod draw_call_tests {
 #[cfg(test)]
 #[cfg(test)]
 thread_local! {
-    // Per-thread copy of the last body path, so assertions are not clobbered by
-    // tests drawing on other threads into the process-global stats.
     static TEST_BODY_LAST: std::cell::RefCell<(String, Option<usize>)> =
         const { std::cell::RefCell::new((String::new(), None)) };
 }

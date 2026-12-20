@@ -218,7 +218,6 @@ pub struct PendingOpenAiUsageReset {
     redeem_request_id: String,
 }
 
-// Never expose bearer or refresh tokens in TUI state/debug output.
 impl std::fmt::Debug for PendingOpenAiUsageReset {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingOpenAiUsageReset")
@@ -489,7 +488,6 @@ async fn prepare_with_credentials(
                 chrono::DateTime::parse_from_rfc3339(expiry).is_ok_and(|expiry| expiry > now)
             })
         })
-        // Spend the soonest-expiring credit first, with non-expiring credits last.
         .min_by_key(|credit| {
             credit
                 .expires_at

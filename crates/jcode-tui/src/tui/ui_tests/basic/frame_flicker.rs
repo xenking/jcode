@@ -112,7 +112,6 @@ fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
         "a cold cache should bump the redraw interval above the deep-idle cadence"
     );
 
-    // The same applies to the final-minute `⏳ cache Ns` countdown.
     let warm_countdown = TestState {
         display_messages: vec![DisplayMessage::system("seed".to_string())],
         time_since_activity: Some(deep_idle),
@@ -151,7 +150,6 @@ fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
         "a 1h cache within its scaled countdown window must keep driving redraws"
     );
 
-    // A comfortably warm cache should not defeat the deep-idle short-circuit.
     let warm = TestState {
         display_messages: vec![DisplayMessage::system("seed".to_string())],
         time_since_activity: Some(deep_idle),
@@ -175,10 +173,6 @@ fn test_cold_cache_warning_keeps_redrawing_at_deep_idle() {
 fn test_active_swarm_spinner_keeps_redrawing_at_deep_idle() {
     let _lock = viewport_snapshot_test_lock();
     clear_flicker_frame_history_for_tests();
-    // Regression: the swarm strip/dock animates a 12.5 fps status spinner for
-    // active agents off the wall clock. A coordinator that is just watching
-    // its agents goes deep-idle itself, and without a dedicated wakeup the
-    // idle loop stops repainting, freezing every agent's spinner mid-frame.
     fn swarm_member(status: &str) -> crate::protocol::SwarmMemberStatus {
         crate::protocol::SwarmMemberStatus {
             session_id: format!("session-{status}"),

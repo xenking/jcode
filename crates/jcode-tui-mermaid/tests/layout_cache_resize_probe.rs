@@ -133,8 +133,6 @@ fn count_pngs(cache_dir: &Path, hash: u64) -> usize {
 #[test]
 #[ignore = "wall-clock probe; run explicitly with --ignored --nocapture (release build recommended)"]
 fn layout_cache_resize_speedup_probe() {
-    // ---- Phase 0: warm process-global one-time costs (font DB scan) with a
-    // throwaway diagram so they don't pollute the cold-render timing below.
     let warmup = probe_flowchart("warmup");
     let _ = render_at(&warmup, 120);
 
@@ -249,7 +247,7 @@ fn layout_cache_resize_speedup_probe() {
     let after_warm = debug_stats();
     assert_eq!(
         after_warm.layout_cache_misses - base.layout_cache_misses,
-        3, // phase-1 diagram (1) + cold-a (1) + cold-b (1)
+        3,
         "warm re-renders must not add layout-cache misses"
     );
     assert_eq!(

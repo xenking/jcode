@@ -199,7 +199,6 @@ fn nearest_supported_effort(available: &[&str], requested: &str) -> String {
     if available.is_empty() || available.contains(&requested) {
         return requested.to_string();
     }
-    // Swarm sentinels are not rungs; their policy is the root swarm effort.
     let requested = crate::prompt::swarm_root_reasoning_effort(requested).unwrap_or(requested);
     let Some(wanted) = jcode_provider_core::reasoning_effort_rank(requested) else {
         return requested.to_string();

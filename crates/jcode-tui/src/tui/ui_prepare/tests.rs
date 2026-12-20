@@ -232,7 +232,6 @@ fn matching_suffix_len_detects_prepended_history() {
         .map(|i| DisplayMessage::system(format!("msg {i}")))
         .collect();
 
-    // Base prepared from the old transcript: boundaries in transcript order.
     let base = PreparedMessages {
         wrapped_lines: Vec::new(),
         wrapped_plain_lines: Arc::new(Vec::new()),
@@ -258,7 +257,6 @@ fn matching_suffix_len_detects_prepended_history() {
         mermaid_pending_epoch: None,
     };
 
-    // New transcript: two older-history messages prepended, tail unchanged.
     let mut new_msgs: Vec<DisplayMessage> = vec![
         DisplayMessage::system("older history a"),
         DisplayMessage::system("older history b"),
@@ -266,12 +264,10 @@ fn matching_suffix_len_detects_prepended_history() {
     new_msgs.extend(old.iter().cloned());
     assert_eq!(matching_suffix_len(&base, &new_msgs), 4);
 
-    // Changed tail: no suffix reuse.
     let mut changed = new_msgs.clone();
     changed.last_mut().unwrap().content = "edited".to_string();
     assert_eq!(matching_suffix_len(&base, &changed), 0);
 
-    // Identical transcript: full suffix match.
     assert_eq!(matching_suffix_len(&base, &old), 4);
 }
 

@@ -555,8 +555,6 @@ fn acp_tool_kind_maps_core_tools() {
     assert_eq!(tool_kind("agentgrep"), "search");
     assert_eq!(tool_kind("webfetch"), "fetch");
     assert_eq!(tool_kind("swarm"), "other");
-    // Tools ACP clients gained with the full profile should not all render
-    // as generic "other" cards.
     assert_eq!(tool_kind("bg"), "execute");
     assert_eq!(tool_kind("codemode"), "execute");
     assert_eq!(tool_kind("skill_manage"), "read");
@@ -1060,7 +1058,6 @@ fn acp_turn_outcome_maps_terminal_limits_and_refusals() {
     assert_eq!(o.stop_reason(false), "end_turn");
     o.observe(&limit(Some("max_tokens"), "truncated"), 7);
     assert_eq!(o.stop_reason(false), "max_tokens");
-    // A continued model request clears an intermediate limit.
     o.observe(&ServerEvent::RetryRollback { attempt: 1, max: 3 }, 7);
     assert_eq!(o.stop_reason(false), "end_turn");
     o.observe(&limit(Some("max_turn_requests"), "limit"), 7);
@@ -1076,7 +1073,6 @@ fn acp_turn_outcome_maps_terminal_limits_and_refusals() {
         7,
     );
     assert_eq!(o.stop_reason(false), "refusal");
-    // Cancellation wins over everything for the cancelled prompt.
     assert_eq!(o.stop_reason(true), "cancelled");
 
     // Non-refusal provider notices are not refusals.

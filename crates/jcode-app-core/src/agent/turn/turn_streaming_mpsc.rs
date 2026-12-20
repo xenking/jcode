@@ -157,7 +157,6 @@ impl Agent {
             let messages =
                 crate::message::video::request_snapshot(messages, self.provider.as_ref())?;
             let messages: std::sync::Arc<[Message]> = messages.into();
-            // Non-blocking memory: uses pending result from last turn, spawns check for next turn
             let memory_pending = if self.provider.owns_agent_loop() {
                 None
             } else {
@@ -171,7 +170,6 @@ impl Agent {
                     })),
                 )
             };
-            // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
             // `messages` now owns the provider-facing request snapshot. Do not
@@ -194,8 +192,6 @@ impl Agent {
                     ephemeral_memory = Some(message.into_request_only());
                 }
             }
-            // Surface background plan-limit hits once so the user sees the
-            // upgrade prompt in the reply (see turn_loops for rationale).
             if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
@@ -207,7 +203,6 @@ impl Agent {
             }
             self.record_client_cache_request(&messages_with_memory);
 
-            // Request-only messages follow every durable block.
             let durable_message_count = messages_with_memory.len();
             messages_with_memory.extend(ephemeral_memory);
             messages_with_memory.extend(guardrail_retry_prompt.take());
@@ -449,9 +444,6 @@ impl Agent {
                 }
             };
 
-            // `complete_split` has consumed the request and returned an owned
-            // response stream. Keeping these full transcript snapshots alive
-            // while tokens arrive needlessly multiplies active-session memory.
             drop(stamped);
             drop(messages_with_memory);
             drop(memory_pending);
@@ -856,7 +848,6 @@ impl Agent {
                                 duration_secs: None,
                             });
                         }
-                        // Render as a regular tool row: start, input, exec, done.
                         use jcode_message_types::provider_native::ProviderNativeToolEvent;
                         let already_open =
                             jcode_message_types::provider_native::provider_native_display(
@@ -1271,12 +1262,9 @@ impl Agent {
                         openai_ws_delta = false;
                         openai_ws_reconnected = false;
                         serving_auth = None;
-                        // Preserve reported usage from the failed attempt, but
-                        // never let its model or counters bleed into the retry.
                         self.rollback_attempt(&mut usage_recorder, &mut worker_budget)
                             .await?;
                         reported_model = None;
-                        // never let its model, counters or cost bleed into the retry.
                         usage.rollback();
                         last_published_usage = None;
                         cache_write_ttls = None;
@@ -1338,8 +1326,6 @@ impl Agent {
                     } => {
                         saw_message_end = true;
                         if inline_output_tap {
-                            // Fold the finished text into the rolling tail so
-                            // it survives the next turn/continuation.
                             self.inline_output.set_live(&text_content);
                             self.inline_output.commit_live();
                         }
@@ -1443,7 +1429,6 @@ impl Agent {
                         self.last_upstream_provider = Some(provider.clone());
                         publish_upstream(provider, None, None);
                     }
-                    // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
@@ -1570,8 +1555,6 @@ impl Agent {
             ] = usage.counters();
             let has_usage = !usage.is_empty();
             let miss = if has_usage && !retry_after_compaction && !retry_after_network_recovery {
-                // Native compaction is applied below. Use evidence from this stream
-                // now so the request row carries the correct cache-miss classification.
                 if openai_native_compaction.is_some() {
                     self.kv_cache_monitor.note_provider_compaction();
                 }
@@ -1676,8 +1659,6 @@ impl Agent {
                 }
                 self.note_shake_provider_response(usage_cache_read).await;
             }
-            // Even a silent accepted response supersedes the previous request.
-            // Numeric placeholders are tagged Partial, never a free receipt.
             let output_tps_milli = usage_output.and_then(|tokens| {
                 jcode_session_types::output_tps_milli(tokens, timing.active_stream_ms)
             });
@@ -1745,7 +1726,6 @@ impl Agent {
                     .unwrap_or(usize::MAX)
             });
 
-            // Add assistant message to history
             let mut content_blocks = Vec::new();
             if !provider_native_items.is_empty() {
                 content_blocks.extend(provider_native_items.interleave(&text_content));
@@ -1809,9 +1789,6 @@ impl Agent {
                 self.record_compaction_divider(&event);
                 self.persist_session_best_effort("native compaction divider");
                 let _ = event_tx.send(crate::compaction::compaction_server_event(&event));
-                // The last usage report described the transcript that was just
-                // replaced; publish the new size so clients stop showing the
-                // pre-compaction context percentage.
                 if let Some(usage) = crate::agent::compaction_context_usage_event(
                     post_tokens,
                     Some(self.effective_context_budget().await),
@@ -1821,8 +1798,6 @@ impl Agent {
             }
 
             self.observe_cache_protection(cache_breaker_route, cache_breaker_invalidated)?;
-            // The official agent already completed its own task/tool loop. Never
-            // synthesize inference continuations or execute its tools in Jcode.
             if self.provider.owns_agent_loop() {
                 break;
             }
@@ -1989,7 +1964,6 @@ impl Agent {
                         for event in Self::build_soft_interrupt_events(injected, "D", None) {
                             let _ = event_tx.send(event);
                         }
-                        // Don't break - continue loop to process injected message
                         continue;
                     }
                     break;

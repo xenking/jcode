@@ -288,8 +288,6 @@ mod tests {
     #[test]
     fn unsupported_current_tier_steps_down_from_the_top_rung() {
         let ladder = speed_tier_ladder(Some("openai"), Some("gpt-5.5"));
-        // Ultrafast left over from a previous model: Up clamps to Fast and
-        // actually applies it instead of claiming it is already at max.
         assert_eq!(
             step_speed_tier(&ladder, Some("ultrafast"), 1),
             Some((1, "priority", false))

@@ -388,7 +388,6 @@ fn test_local_compacted_history_marker_scroll_expands_from_session() {
     app.scroll_offset = 0;
     app.scroll_up(1);
 
-    // Local sessions expand in place (no remote round-trip).
     assert_eq!(app.take_pending_compacted_history_load(), None);
     let state = app.compacted_history_lazy_state();
     assert!(
@@ -740,7 +739,6 @@ fn check_history_panel_snapshot(authoritative: bool, session_changed: bool) {
         ..
     } = &mut event
     {
-        // False still counts as a present identity field on full History.
         *is_canary = authoritative.then_some(false);
         *provider_name = Some("openai".to_string());
         *provider_model = Some("gpt-5.4".to_string());

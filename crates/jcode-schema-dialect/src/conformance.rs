@@ -252,8 +252,6 @@ fn compare(original: &Value, normalized: &Value, path: &str, errors: &mut Vec<Co
     };
 
     for key in LOAD_BEARING_KEYWORDS {
-        // A combiner flatten legitimately moves properties around, so only
-        // absence is checked, not equality.
         if original_map.contains_key(*key) && !normalized_map.contains_key(*key) {
             // `required` is the one load-bearing keyword a dialect may legally
             // shrink, because Gemini rejects names it cannot resolve (#655).

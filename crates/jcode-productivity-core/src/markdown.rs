@@ -65,7 +65,6 @@ pub fn render_markdown(r: &ProductivityReport) -> String {
         o.push_str("\n\n");
     }
 
-    // Headline grid.
     o.push_str("## At a glance\n\n");
     o.push_str("| Metric | Value |\n|---|---|\n");
     o.push_str(&format!("| 💬 Sessions | {} |\n", human(r.total_sessions)));
@@ -108,14 +107,12 @@ pub fn render_markdown(r: &ProductivityReport) -> String {
     ));
     o.push('\n');
 
-    // Human effort framing.
     o.push_str(&format!(
         "You've typed about **{} words** of prompts and your agent produced **{} characters** back.\n\n",
         human(r.user_words),
         human(r.assistant_chars)
     ));
 
-    // Top projects.
     if !r.top_projects.is_empty() {
         o.push_str("## 🗂️ Top projects\n\n");
         for (i, t) in r.top_projects.iter().enumerate() {
@@ -129,7 +126,6 @@ pub fn render_markdown(r: &ProductivityReport) -> String {
         o.push('\n');
     }
 
-    // Top tools with mini bars.
     if !r.top_tools.is_empty() {
         o.push_str("## 🧰 Most-used tools\n\n");
         let max = r.top_tools.first().map(|t| t.count).unwrap_or(1).max(1);
@@ -140,7 +136,6 @@ pub fn render_markdown(r: &ProductivityReport) -> String {
         o.push('\n');
     }
 
-    // Models.
     if !r.top_models.is_empty() {
         o.push_str("## 🤖 Models\n\n");
         for t in &r.top_models {
@@ -149,7 +144,6 @@ pub fn render_markdown(r: &ProductivityReport) -> String {
         o.push('\n');
     }
 
-    // Daily rhythm: 24h sparkline.
     o.push_str("## 🕒 Daily rhythm\n\n");
     o.push_str("```\n");
     o.push_str(&sparkline(&r.hour_hist));

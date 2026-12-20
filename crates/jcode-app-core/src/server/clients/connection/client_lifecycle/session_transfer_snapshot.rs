@@ -106,9 +106,6 @@ fn copy_session_snapshot(
         );
     }
     child.mark_closed_unregistered();
-    // The parent agent keeps ownership of any in-flight request; tell the
-    // forked agent so it treats the next prompt as fresh work instead of
-    // continuing (and duplicating) the parent's current turn.
     if side_question {
         child.append_fork_notice(parent_session_id, parent.display_name());
         child.inherit_from(parent, Inherit::LIMITS);

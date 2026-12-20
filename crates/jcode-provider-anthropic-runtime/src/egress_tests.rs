@@ -50,7 +50,6 @@ fn oauth_inference_follows_its_accounts_egress() {
     let dead = runtime.block_on(dead_proxy_url());
     let upstream = runtime.block_on(Upstream::start("{}"));
     let url = format!("{}/v1/messages", upstream.url);
-    // Labels are assigned by the store, so the policy names the stored ones.
     let team = oauth_account("team", "token-team");
     let solo = oauth_account("solo", "token-solo");
     let strict = oauth_account("strict", "token-strict");
@@ -67,7 +66,6 @@ fn oauth_inference_follows_its_accounts_egress() {
             (&format!("claude:{soft}"), "gone-optional"),
         ],
     );
-    // Built outside the runtime so no usage prewarm leaves the machine.
     let provider = |account: &str| oauth_provider(&url, account, "claude-opus-5");
     let (team, solo, strict, soft) = (
         provider(&team),
@@ -76,7 +74,6 @@ fn oauth_inference_follows_its_accounts_egress() {
         provider(&soft),
     );
 
-    // (a) The assigned account leaves through its proxy.
     assert!(runtime.block_on(send(&team)));
     assert!(
         proxy.saw(&format!("POST {url}?beta=true ")),
@@ -85,7 +82,6 @@ fn oauth_inference_follows_its_accounts_egress() {
     );
     assert_eq!(posts_seen(&upstream), 1);
 
-    // (b) Another account goes direct and never touches the proxy.
     assert!(runtime.block_on(send(&solo)));
     assert_eq!(posts(&proxy), 1);
     assert_eq!(posts_seen(&upstream), 2);
@@ -94,7 +90,6 @@ fn oauth_inference_follows_its_accounts_egress() {
     assert!(!runtime.block_on(send(&strict)));
     assert_eq!(posts_seen(&upstream), 2);
 
-    // (d) An optional proxy that is down falls back to direct.
     assert!(runtime.block_on(send(&soft)));
     assert_eq!(posts_seen(&upstream), 3);
     assert_eq!(posts(&proxy), 1);

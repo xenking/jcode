@@ -186,8 +186,6 @@ fn may_be_native(selector: Option<&Selector>, property: &str) -> bool {
     selector.is_some_and(|selector| property_declaration(&selector.schema, property) != Some(false))
 }
 
-// None means traversal could not rule out a native field. In that case keep the
-// field rather than guessing that it is a selector or the whole child payload.
 fn property_declaration(schema: &Value, property: &str) -> Option<bool> {
     fn visit(
         schema: &Value,

@@ -110,8 +110,6 @@ pub(super) fn check_lane_completion(worker: &str, task_id: &str) -> anyhow::Resu
 /// Completed and cancelled todos are skipped; a lane with nothing open is
 /// skipped and never blocks.
 pub(crate) fn plan_items_from_todos(todos: &[TodoItem]) -> Vec<PlanItem> {
-    // Index the full plan once. Even when the first member completed, it
-    // still supplies its lane's prerequisites. Keep first-match semantics.
     let mut first_in_lane = std::collections::HashMap::new();
     let mut by_id = std::collections::HashMap::new();
     let mut open = Vec::new();
@@ -140,8 +138,6 @@ pub(crate) fn plan_items_from_todos(todos: &[TodoItem]) -> Vec<PlanItem> {
                         if source.is_some_and(|todo| todo.status == "completed") {
                             continue;
                         }
-                        // Missing/deleted prerequisites fail closed. A cancelled
-                        // prerequisite is not successful completion either.
                         let blocker = source
                             .filter(|todo| is_open(todo))
                             .map(lane_id)
@@ -228,8 +224,6 @@ pub(crate) fn apply_assignment(
     worker_session: &str,
 ) -> bool {
     if is_lane_task(task_id) {
-        // The worker owns the whole lane; its own todo list drives each
-        // item's status, so only the owner is recorded here.
         let mut changed = false;
         for todo in lane_todos_mut(todos, task_id) {
             if todo.assigned_to.as_deref() != Some(worker_session) {
@@ -474,8 +468,6 @@ pub(crate) fn spawn_lane_message(initial_message: Option<&str>, brief: &str) -> 
     match initial_message.filter(|message| !message.trim().is_empty()) {
         Some(message) => {
             let brief = if crate::session::image_catalog::contains_markers(message) {
-                // A generated lane mirrors the entire prompt as task details.
-                // Keep those IDs searchable without injecting each image twice.
                 let description = crate::session::image_catalog::describe_markers(message);
                 brief.replacen(message, &description, 1)
             } else {
@@ -580,8 +572,6 @@ pub(crate) fn resync_lane_plan(todos: &[TodoItem], existing: &[PlanItem]) -> Opt
             item.assigned_to = previous.assigned_to.clone();
         }
     }
-    // Keep finished lanes that dropped out of the open todos, so a completed
-    // lane is not forgotten and its dependants stay satisfied.
     for previous in existing {
         if !items.iter().any(|item| item.id == previous.id)
             && crate::plan::is_completed_status(&previous.status)
@@ -881,7 +871,6 @@ mod tests {
                 ("lane:2:release".into(), stage_one),
             ]
         );
-        // One agent gets the whole lane, so the item names every step.
         assert_eq!(items[0].content, "parser: task p1, task p2");
         assert_eq!(items[0].subsystem.as_deref(), Some("parser"));
     }
@@ -977,7 +966,6 @@ mod tests {
         items[1].assigned_to = Some("session_ox_2".into());
         items[1].status = "running".into();
         assert!(apply_plan(&mut todos, &items));
-        // A finished lane completes every todo in it, owned by one worker.
         assert_eq!(todos[0].status, "completed");
         assert_eq!(todos[1].status, "completed");
         assert_eq!(todos[0].assigned_to.as_deref(), Some("session_fox_1"));
@@ -1045,16 +1033,13 @@ mod tests {
         let mut plan = plan_items_from_todos(&todos);
         plan[0].status = "running".into();
         plan[0].assigned_to = Some("session_fox_1".into());
-        // A lane added mid-run shows up; the running lane keeps its state.
         todos.push(laned("d1", 1, "docs"));
         let next = resync_lane_plan(&todos, &plan).expect("plan changed");
         let ids: Vec<&str> = next.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["lane:1:parser", "lane:1:ui", "lane:1:docs"]);
         assert_eq!(next[0].status, "running");
         assert_eq!(next[0].assigned_to.as_deref(), Some("session_fox_1"));
-        // Same todos again: nothing to do.
         assert_eq!(resync_lane_plan(&todos, &next), None);
-        // A finished lane leaving the open todos is kept as done.
         let mut done = next.clone();
         done[1].status = "done".into();
         todos.retain(|t| t.id != "u1");
@@ -1064,7 +1049,6 @@ mod tests {
                 .iter()
                 .any(|i| i.id == "lane:1:ui" && i.status == "done")
         );
-        // Hand-written plans are left alone.
         let mut hand = plan.clone();
         hand[0].id = "custom".into();
         assert_eq!(resync_lane_plan(&todos, &hand), None);
@@ -1236,7 +1220,6 @@ mod tests {
 
     #[test]
     fn colliding_ids_never_touch_an_unrelated_todo() {
-        // A hand-proposed plan and the todo list both number from "1".
         let mut todos = vec![TodoItem {
             id: "1".into(),
             content: "write the release notes".into(),
@@ -1276,7 +1259,6 @@ mod tests {
             &mut empty,
             &plan_items_from_todos(&[todo("a", "pending", None)])
         ));
-        // A completed todo is not reopened or reassigned by a later running item.
         let mut todos = vec![todo("a", "completed", None)];
         let mut items = plan_items_from_todos(&[todo("a", "pending", None)]);
         items[0].status = "running".into();

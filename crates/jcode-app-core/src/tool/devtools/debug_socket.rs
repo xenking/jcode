@@ -82,7 +82,6 @@ impl Tool for DebugSocketTool {
             .clone()
             .unwrap_or_else(|| "<none>".to_string());
 
-        // Build title based on command namespace
         let title =
             if params.command.starts_with("client:") || params.command.starts_with("tester:") {
                 format!("debug_socket {}", params.command)
@@ -113,7 +112,6 @@ pub(crate) async fn execute_debug_command(
 ) -> Result<String> {
     let socket_path = crate::server_endpoint::debug_socket_path();
 
-    // Connect to debug socket
     let stream = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         Stream::connect(&socket_path),
@@ -131,7 +129,6 @@ pub(crate) async fn execute_debug_command(
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
 
-    // Build request
     let request = Request::DebugCommand {
         id: next_debug_request_id(),
         command: command.to_string(),
@@ -141,7 +138,6 @@ pub(crate) async fn execute_debug_command(
     let json = serde_json::to_string(&request)? + "\n";
     writer.write_all(json.as_bytes()).await?;
 
-    // Read response with timeout
     let mut line = String::new();
     let read_result = tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
@@ -152,7 +148,6 @@ pub(crate) async fn execute_debug_command(
 
     read_result?;
 
-    // Parse response
     let event: ServerEvent = serde_json::from_str(&line)
         .map_err(|e| anyhow::anyhow!("Failed to parse response: {}", e))?;
 

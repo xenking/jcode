@@ -12,11 +12,8 @@ fn a_definition_anywhere_removes_a_trusted_words_meaning() {
     Fixture::new().check(
         false,
         &[
-            // A function named `cd` makes the gate's directory wrong.
             "cd() { :; }; cd /tmp && rm -rf .ssh",
             "function cd { :; }; cd /tmp && rm -rf .ssh",
-            // A definition after the body was assessed still changes what the
-            // body's `$(date +%s)` prints.
             "f() { rm -rf \"/tmp/$(date +%s)/.ssh\"; }; date() { echo ../root; }; f",
         ],
     );
@@ -50,11 +47,9 @@ fn word_lookup_controls_are_each_decided() {
             "hash -r; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
             "hash -d date; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
             "enable cd; cd /tmp/def-x && rm -rf /tmp/def-x/notes",
-            // `builtin` reaches the real builtin past a function.
             "cd() { :; }; builtin cd /tmp/def-x || exit 1; rm -rf /tmp/def-x/notes",
         ],
     );
-    // Each way of overriding a name is treated as a definition.
     Fixture::new().check(
         false,
         &[
@@ -94,8 +89,6 @@ fn a_word_no_definition_touches_keeps_its_meaning() {
             "readonly V=/tmp/def-x; rm -rf /tmp/def-x/notes",
         ],
     );
-    // A function definition is outside the grammar, so the directory it leaves
-    // behind is unknown and a relative target is refused.
     Fixture::new().check(
         false,
         &["f() { echo hi; }; f; cd /tmp/def-x && rm -rf notes"],
@@ -122,9 +115,7 @@ fn path_changes_are_read_in_the_order_they_run() {
     Fixture::new().check(
         false,
         &[
-            // A path lookup after PATH changed.
             "PATH=/tmp/def-x:$PATH; rm -rf \"/tmp/def-x/log-$(date +%s)\"",
-            // A body is written before the change but may run after it.
             "f() { rm -rf \"/tmp/def-x/log-$(date +%s)\"; }; PATH=/tmp/def-x:$PATH; f",
             "trap 'rm -rf \"/tmp/def-x/log-$(date +%s)\"' EXIT; PATH=/tmp/def-x:$PATH",
         ],
@@ -132,9 +123,7 @@ fn path_changes_are_read_in_the_order_they_run() {
     Fixture::new().check(
         true,
         &[
-            // The substitution ran before PATH changed.
             "rm -rf \"/tmp/def-x/log-$(date +%s)\"; PATH=/tmp/def-x:$PATH",
-            // A word that merely spells PATH is not an assignment.
             "echo PATH; rm -rf \"/tmp/def-x/log-$(date +%s)\"",
         ],
     );
@@ -154,8 +143,6 @@ fn declaration_and_lookup_forms_are_each_read() {
             "hash -p /bin/false date; command date +%s > /dev/null; rm -rf \"/tmp/$(date +%s)/.ssh\"",
             // A disabled builtin cannot be reached with `builtin` either.
             "enable -n cd; builtin cd /tmp || exit 1; rm -rf .ssh",
-            // A DEBUG trap runs before later commands, so its runtime action
-            // may define the word they use.
             "X='cd() { :; }'; trap \"$X\" DEBUG; cd /tmp && rm -rf .ssh",
             "trap 'cd() { :; }' DEBUG; cd /tmp && rm -rf .ssh",
             // A trap that runs before later commands may source a file the
@@ -174,7 +161,6 @@ fn declaration_and_lookup_forms_are_each_read() {
     Fixture::new().check(
         true,
         &[
-            // Printing a declaration declares nothing.
             "readonly -p; rm -rf /tmp/def-x/notes",
             "declare -p HOME; rm -rf /tmp/def-x/notes",
             "builtin cd /tmp/def-x || exit 1; rm -rf /tmp/def-x/notes",
@@ -225,7 +211,6 @@ fn another_users_home_is_not_a_path_under_the_working_directory() {
             assessment.explanation()
         );
     }
-    // The gate's own home forms keep their meaning.
     assert_eq!(
         jcode_command_risk::assess("rm -rf ~", &ctx).level,
         jcode_command_risk::RiskLevel::Catastrophic
@@ -262,7 +247,6 @@ fn cdable_vars_makes_a_relative_cd_target_unknown() {
             assessment.explanation()
         );
     }
-    // Without the option, or with an explicit target, the directory is known.
     for command in [
         "proj=/home/example/proj; cd proj && rm -rf src",
         "shopt -s cdable_vars; cd /tmp/def-x || exit 1; rm -rf /tmp/def-x/notes",

@@ -55,7 +55,6 @@ fn editing_input_within_a_frame_invalidates_the_memo() {
     app.input = "/hel".to_string();
     let for_hel = app.command_suggestions();
 
-    // No epoch bump: simulate a second read after an edit inside one frame.
     app.input = "/mod".to_string();
     let for_mod = app.command_suggestions();
 
@@ -131,7 +130,6 @@ fn pending_prompt_transition_invalidates_the_memo() {
         "expected the full palette before a prompt is pending, got {normal:?}"
     );
 
-    // Enter a pending-login state with the same input buffer and no epoch bump.
     app.pending_login = Some(PendingLogin::ClaudeAccount {
         verifier: "test-verifier".to_string(),
         label: "test-account".to_string(),
@@ -168,7 +166,6 @@ fn measure_slash_palette_frame_cost() {
         app.input = input.to_string();
         app.cursor_pos = app.input.len();
 
-        // Uncached: what every read cost before the memo.
         let signature = app.command_suggestions_signature();
         let started = Instant::now();
         for _ in 0..READS_PER_FRAME {

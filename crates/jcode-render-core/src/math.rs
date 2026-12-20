@@ -414,10 +414,6 @@ impl<'a> Parser<'a> {
             _ => {
                 let mut rendered =
                     command_symbol(&command).unwrap_or_else(|| format!("\\{command}"));
-                // The whitespace after a word command terminates the command
-                // name in TeX, but readers expect `\alpha \leq \pi` to keep
-                // its spacing, so preserve the separator in the output. Skip
-                // it before scripts so `\alpha ^2` still reads as α².
                 if had_separator && !matches!(self.peek(), Some('^' | '_')) {
                     rendered.push(' ');
                 }

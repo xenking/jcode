@@ -20,7 +20,6 @@ fn changelog_borrow_matches_owned_snapshot_and_refreshes_override() {
             }
         }
     }
-    // A previously rendered result owns its text and survives replacement.
     let _override = scoped_unseen_changelog_entries_override_for_tests(vec!["first".into()]);
     let first = build_updates_box_lines(80, 10);
     set_unseen_changelog_entries_override_for_tests(Some(vec!["second".into()]));

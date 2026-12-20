@@ -183,7 +183,6 @@ pub(super) fn background_dependency_todo_card_clock_and_progress_are_width_safe(
         let line = render_todo_item_line_with_background(&todo, &[], &tasks, "", width);
         assert!(extract_line_text(&line).width() <= width, "width={width}");
     }
-    // A terminal or unknown reference is absent from the live snapshot.
     let resolved = extract_line_text(&render_todo_item_line_with_background(
         &todo,
         &[],
@@ -297,7 +296,6 @@ pub(super) fn waiting_todo_row_shows_its_reason_and_never_wraps() {
         let line = render_todo_item_line_with_background(&todo, &[], &[], "", width);
         assert!(extract_line_text(&line).width() <= width);
     }
-    // The reason belongs to the wait: no IDs or a finished todo, no note.
     for (ids, status) in [
         (vec![], "pending"),
         (vec!["bench".to_string()], "completed"),
@@ -451,9 +449,7 @@ pub(super) fn render_todos_message_shows_grouped_card_with_status_glyphs() {
     assert!(plain.contains("✓ Wire the hotkey"), "{plain}");
     assert!(plain.contains("● Render the card"), "{plain}");
     assert!(plain.contains("○ Unrelated cleanup"), "{plain}");
-    // Confidence remains metadata rather than a visible item suffix.
     assert!(!plain.contains("plausible"), "{plain}");
-    // Priority remains metadata and is not repeated in the visible item label.
     assert!(!plain.contains("(high)"), "{plain}");
     assert!(
         !plain.contains('╭'),
@@ -519,7 +515,6 @@ pub(super) fn render_todos_message_shows_goal_scores_without_verbose_feedback() 
     assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(!plain.contains("Relevance representative"), "{plain}");
     assert!(!plain.contains("Coverage main_paths"), "{plain}");
-    // Only the plan-level assessment renders above the groups.
     assert!(
         plain.contains("Intent clear: Keep the agent aligned"),
         "{plain}"
@@ -908,8 +903,6 @@ pub(super) fn render_todos_message_collapses_passing_quality_gates() {
     }];
     let msg =
         DisplayMessage::todos(serde_json::json!({ "todos": todos, "goals": goals }).to_string());
-    // The detailed pinned view still exposes assessments. Finished transcript
-    // cards deliberately hide all prose, including passing quality summaries.
     let lines = render_pinned_todos_message(&msg, 100, crate::config::DiffDisplayMode::Off);
     let plain = lines
         .iter()
@@ -1351,7 +1344,6 @@ pub(super) fn render_todo_plan_update_card_shows_only_changed_intent_fields() {
         plain.contains("Understands user intent partial → clear"),
         "{plain}"
     );
-    // Unchanged fields and the full plan stay out of the refinement card.
     assert!(!plain.contains("User intention"), "{plain}");
     assert!(
         !plain.contains("Render the entire unchanged todo plan"),

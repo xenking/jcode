@@ -27,7 +27,6 @@ async fn a_change_the_user_did_not_make_is_written_with_its_cause_and_his_own_ne
     add_prompt(&mut agent);
     agent.set_setting_cause("routing: limit reached");
     agent.set_model("model-b").unwrap();
-    // His choice applied later, e.g. after a busy turn, is still his: no row.
     agent.set_setting_cause(SettingCause::User);
     agent.set_model("model-c").unwrap();
     assert_eq!(
@@ -46,13 +45,11 @@ async fn only_changes_the_user_did_not_make_are_written_into_the_chat_and_persis
     agent.session.save_prepared().expect("materialize session");
     let mut bus = crate::bus::Bus::global().subscribe();
 
-    // His own choice is in the footer: no row, no event, before or after the first prompt.
     agent.set_model("model-b").unwrap();
     agent.set_model("model-b").unwrap();
     add_prompt(&mut agent);
     agent.set_failover_cause("429 usage limit reached\nretry in 3h");
     agent.set_model("model-c").unwrap();
-    // A change behind the agent's back is caught at the next request boundary.
     provider.set_model("model-d").unwrap();
     agent.log_unrecorded_setting_changes();
 

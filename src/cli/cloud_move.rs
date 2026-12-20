@@ -103,10 +103,6 @@ const ENV_ALLOWLIST: &[&str] = &[
 const IGNORED_ALLOWLIST: &[&str] = &[".env", ".env.local", ".env.development", ".envrc"];
 const MAX_IGNORED_FILE_BYTES: u64 = 256 * 1024;
 
-// ---------------------------------------------------------------------------
-// Manifest
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct MoveManifest {
     pub format_version: u32,
@@ -558,10 +554,6 @@ fn validate_staged_workspace(repo: &RepoManifest, members: &[String]) -> Result<
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Entry points
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Serialize)]
 pub(crate) struct MoveReport {
     pub session_id: String,
@@ -669,7 +661,6 @@ pub(crate) fn run_move(
         );
     }
 
-    // ---- prepare -------------------------------------------------------
     step("prepare", "checking the cloud host");
     let (staging, sess, auth_accounts, epoch, repo, base) = std::thread::scope(|scope| {
         let preflight = scope.spawn(|| target.preflight(&host));
@@ -722,8 +713,6 @@ pub(crate) fn run_move(
                 auth_accounts: auth_accounts.clone(),
             };
 
-            // The shipped transcript: current conversation plus a hidden notice that
-            // tells the agent where it now runs and what did not come along.
             sess.apply_lineage(crate::session::Lineage {
                 migration_epoch: epoch,
                 ..sess.lineage()
@@ -738,8 +727,6 @@ pub(crate) fn run_move(
             )?;
             std::fs::write(stage.join("portable-workspace-v1"), b"1")?;
             stage_todo_state(&session_id, stage)?;
-            // Last known account limits, so the cloud UI shows them instantly
-            // instead of waiting on fresh usage probes.
             std::fs::write(
                 stage.join("limits.json"),
                 crate::usage::export_limits_snapshot(),
@@ -813,7 +800,6 @@ pub(crate) fn run_move(
             ],
         )
     })?;
-    // Keep the temporary archive alive until the move finishes.
     let _staging = staging;
 
     // ---- transfer + verify ---------------------------------------------
@@ -849,8 +835,6 @@ pub(crate) fn run_move(
             .map(|account| {
                 let host = &host;
                 scope.spawn(move || -> Result<CloudAuthBaseline> {
-                    // Export at send time so a token refreshed by another
-                    // local session during snapshotting is not shipped stale.
                     let credentials = transfer::export_cloud_account_at(
                         &storage::jcode_dir()?,
                         account.provider,
@@ -947,9 +931,6 @@ pub(crate) fn run_move(
     // one-way: the cloud copy is never imported back.
     storage::write_json_secret(&baseline_path(&session_id)?, &baselines)?;
 
-    // ---- commit ----------------------------------------------------------
-    // Local lease first: from here on local turns stop. If activation fails
-    // we roll the lease back so the session stays usable locally.
     step("commit", "handing ownership to the cloud host");
     let previous = storage::read_session_lease(&session_id);
     storage::write_session_lease(&storage::SessionLease {
@@ -1082,7 +1063,6 @@ pub(crate) fn run_return(
         .map(str::to_owned);
     let epoch = lease.epoch + 1;
 
-    // ---- export (cloud stops owning at `epoch`) --------------------------
     step("export", &format!("collecting the session from `{host}`"));
     let epoch_arg = epoch.to_string();
     let completion_supported = target
@@ -1180,7 +1160,6 @@ pub(crate) fn run_return(
         }
     }
 
-    // ---- code: fetch cloud snapshot as refs, then 3-way merge -----------
     let merge = match (&manifest.repo, lease.repo_root.as_deref()) {
         (Some(remote_repo), Some(root)) => {
             step("merge", "bringing cloud git work back");
@@ -1196,7 +1175,6 @@ pub(crate) fn run_return(
         _ => MergeOutcome::NoRepo,
     };
 
-    // ---- conversation: install the cloud transcript ----------------------
     step("session", "installing the cloud transcript locally");
     let mut sess: session::Session = read_json(&stage.join("session.json"))?;
     sess.apply_lineage(crate::session::Lineage {
@@ -1327,10 +1305,6 @@ fn complete_return(session_id: &str, epoch: u64) -> Result<()> {
         ..lease
     })
 }
-
-// ---------------------------------------------------------------------------
-// Remote side (hidden commands)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ReceiveReport {
@@ -1564,7 +1538,6 @@ fn export_return_archive(
             "session {session_id} is mid-turn on the cloud host; wait for the turn to finish (or cancel it) and retry"
         );
     }
-    // Stop owning first so nothing new lands after the snapshot.
     storage::write_session_lease(&storage::SessionLease {
         away_host: Some(
             if require_completion {
@@ -1667,16 +1640,11 @@ fn export_return_archive(
     match result {
         Ok(bytes) => Ok(bytes),
         Err(error) => {
-            // Could not export: keep owning the session here.
             storage::write_session_lease(&lease)?;
             Err(error)
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Status
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize)]
 pub(crate) struct WhereEntry {
@@ -1870,8 +1838,6 @@ fn create_repo_bundle(
     stage: &Path,
     base: Option<&str>,
 ) -> Result<()> {
-    // Older receivers fetch the branch ref explicitly. Excluding the branch
-    // tip omits that advertised ref, so only a strict ancestor is safe.
     let base = base.filter(|base| {
         *base != repo.head
             && git(
@@ -1921,7 +1887,6 @@ fn prepare_repo_snapshot(
         .context("repository has no commits yet; commit once before moving")?;
     let branch = git(&root_path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
 
-    // Temporary index so the user's real index is untouched.
     let index = stage.join("snapshot.index");
     let git_dir = PathBuf::from(git(&root_path, &["rev-parse", "--absolute-git-dir"])?);
     if let Err(error) = std::fs::copy(git_dir.join("index"), &index)
@@ -1949,7 +1914,6 @@ fn prepare_repo_snapshot(
     let snap_ref = format!("{SNAPSHOT_REF_PREFIX}/{session_id}/outgoing");
     git(&root_path, &["update-ref", &snap_ref, &snapshot])?;
 
-    // Allowlisted ignored files (for example .env) that the project needs.
     let mut ignored = Vec::new();
     for name in IGNORED_ALLOWLIST {
         let path = root_path.join(name);
@@ -2037,9 +2001,6 @@ fn restore_repo(
                 .ok()
             })
             .collect();
-        // A different session that already returned exported this exact state
-        // back, so nothing here is unreturned work. Sessions still living on
-        // this host are excluded: their working files are live.
         let exported = git(
             &root,
             &["for-each-ref", "--format=%(refname)", SNAPSHOT_REF_PREFIX],
@@ -2062,16 +2023,11 @@ fn restore_repo(
             }
         }
         let head_tree = git(&root, &["rev-parse", "HEAD^{tree}"]).ok();
-        // An empty checkout holds nothing that could be lost.
         let empty_tree = git(&root, &["hash-object", "-t", "tree", "/dev/null"]).ok();
         if !known.contains(&current)
             && head_tree.as_deref() != Some(current.as_str())
             && empty_tree.as_deref() != Some(current.as_str())
         {
-            // Preserve the unreturned state as a durable commit instead of
-            // refusing. Orphaned work from older sessions otherwise blocks
-            // every later move into this checkout. The rescue ref keeps the
-            // full tree (tracked and untracked) recoverable on this host.
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -2177,8 +2133,6 @@ fn restore_repo_contents(
             git(&root, &["update-ref", "--no-deref", "HEAD", &repo.head])?;
         }
     }
-    // Branch at original HEAD, working tree + index = snapshot, so uncommitted
-    // work stays uncommitted exactly as it was locally.
     git(&root, &["reset", "--quiet", "--hard", &repo.head])?;
     git(&root, &["read-tree", "--reset", "-u", &snap_ref])?;
     git(&root, &["reset", "--quiet", "--mixed", &repo.head])?;
@@ -2281,9 +2235,6 @@ fn plan_merge_back(
         return Ok(MergeOutcome::RefsOnly { cloud_snapshot }.into());
     }
 
-    // Step 1: commits. If the cloud branch strictly moved ahead of the
-    // local branch, fast-forward the local branch ref without touching the
-    // working tree yet.
     let local_head = git(root, &["rev-parse", "HEAD"])?;
     let local_branch = git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok();
     let cloud_head = remote.head.clone();
@@ -2303,17 +2254,12 @@ fn plan_merge_back(
         )
         .is_ok()
         {
-            // Local already contains the cloud commits.
         } else {
             // Both sides committed. Leave commits alone, merge trees only.
             // The cloud commits remain reachable from `cloud-head`.
         }
     }
 
-    // Step 2: working tree. 3-way merge of trees:
-    //   base   = snapshot both sides agreed on at move time
-    //   ours   = current local working tree (as a temp snapshot)
-    //   theirs = cloud working tree snapshot
     let base = base_snapshot
         .map(str::to_string)
         .or_else(|| git(root, &["merge-base", &local_head, &cloud_snapshot]).ok())
@@ -2338,7 +2284,6 @@ fn plan_merge_back(
             Vec::new(),
         ),
         Err(_) => {
-            // merge-tree exits 1 on conflicts but still prints the tree.
             let output = jcode_env::command("git")
                 .arg("-C")
                 .arg(root)
@@ -2370,8 +2315,6 @@ fn plan_merge_back(
     };
 
     if !conflicts.is_empty() {
-        // Do not write conflict markers into the user's files automatically.
-        // Keep everything as refs and let the agent/user resolve.
         return Ok(MergeOutcome::Conflicts {
             cloud_snapshot,
             files: conflicts,
@@ -2510,10 +2453,6 @@ fn snapshot_worktree_tree(root: &Path, scratch: &Path) -> Result<String> {
     git_env(root, &["add", "-A", "--", "."], &env)?;
     git_env(root, &["write-tree"], &env)
 }
-
-// ---------------------------------------------------------------------------
-// CLI glue
-// ---------------------------------------------------------------------------
 
 /// Prepare only the destination. In particular, do not read the transcript,
 /// snapshot the repository, copy credentials, or change session ownership.
@@ -2806,8 +2745,6 @@ pub(crate) fn run_cli(command: super::args::CloudCommand) -> Result<()> {
             });
             let empty = tempfile::tempdir()?;
             install_session(&sess, empty.path())?;
-            // Cancellation is serialized with export. Discard the old snapshot
-            // before restoring ownership so a later return includes new work.
             let archive = return_state_path(&session, epoch, "export.tar")?;
             if archive.exists() {
                 std::fs::remove_file(archive)?;
@@ -2836,16 +2773,10 @@ fn exec_attach(
         command.env("JCODE_SSH_LOCAL_WORKING_DIR", root);
     }
     command.arg("--resume").arg(session_id);
-    // The bridge still validates the original local lease and expiry. Attaching
-    // does not create a new grant or extend the time granted by the migration.
     command.env("JCODE_CLOUD_ENV_SESSION", session_id);
     let error = crate::platform::replace_process(&mut command);
     bail!("failed to attach to `{host}`: {error}")
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 fn resolve_session_id(session_ref: Option<&str>) -> Result<String> {
     if let Some(reference) = session_ref.filter(|s| !s.trim().is_empty()) {
@@ -2869,8 +2800,6 @@ fn install_session(sess: &session::Session, stage: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // Replace snapshot and drop the old journal: the incoming snapshot is
-    // the complete, newer transcript.
     let journal = session::session_journal_path_from_snapshot(&path);
     let _ = std::fs::remove_file(&journal);
     storage::write_json(&path, sess)?;
@@ -2973,8 +2902,6 @@ fn tar_dir(dir: &Path, out: &Path, names: &[&str]) -> Result<()> {
         .filter(|n| dir.join(n).exists())
         .collect();
     let mut command = jcode_env::command("tar");
-    // Gzip: transcripts and memory JSON shrink ~50x, and upload bandwidth, not
-    // latency, dominated the move. GNU tar on the receiver auto-detects it.
     command
         .arg("-czf")
         .arg(out)
@@ -3017,10 +2944,6 @@ fn step(phase: &str, detail: &str) {
         eprintln!("[cloud {phase}] {detail}");
     }
 }
-
-// ---------------------------------------------------------------------------
-// TUI handoff (`/cloud`, `/local`)
-// ---------------------------------------------------------------------------
 
 static STASHED_HANDOFF: std::sync::Mutex<Option<crate::tui::CloudHandoff>> =
     std::sync::Mutex::new(None);

@@ -126,7 +126,6 @@ impl InterruptSignal {
         }
         self.flag.store(false, std::sync::atomic::Ordering::SeqCst);
         if self.epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
-            // A newer fire raced with the reset; restore it.
             self.flag.store(true, std::sync::atomic::Ordering::SeqCst);
             self.notify.notify_waiters();
             return false;
@@ -199,7 +198,6 @@ mod tests {
     async fn notified_future_receives_notify_waiters_from_creation() {
         let notify = tokio::sync::Notify::new();
 
-        // Created before the notification, not yet polled: must be woken.
         let created_before = notify.notified();
         notify.notify_waiters();
         tokio::time::timeout(Duration::from_millis(100), created_before)
@@ -294,12 +292,10 @@ mod tests {
             "newer cancel must survive the stale deferred reset"
         );
 
-        // The reset scheduled for the latest fire still works.
         let second_epoch = signal.epoch();
         assert!(signal.reset_if_epoch(second_epoch));
         assert!(!signal.is_set());
 
-        // And a reset for an already-consumed epoch stays a no-op.
         assert!(!signal.reset_if_epoch(first_epoch));
     }
 

@@ -80,8 +80,6 @@ class DaemonLaunchdScript(unittest.TestCase):
         self.assertGreaterEqual(agent["ThrottleInterval"], 5)
         self.assertIs(agent["AbandonProcessGroup"], True)
         self.assertGreaterEqual(agent["ExitTimeOut"], 30)
-        # It never replaces a daemon someone else started, and never takes the
-        # replace path that records an owner stop.
         self.assertNotIn("--replace", agent["ProgramArguments"])
         self.assertTrue(self.loaded.exists())
 

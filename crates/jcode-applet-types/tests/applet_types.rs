@@ -264,7 +264,6 @@ fn patches_are_revisioned_atomic_and_path_restricted() {
         ),
         Err(PatchError::PathNotFound(_))
     ));
-    // A patch producing an invalid known node is rejected as a whole.
     assert!(matches!(
         apply_patch(
             &doc,

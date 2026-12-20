@@ -23,8 +23,6 @@ pub(super) fn start(app: &mut App, events: &mut Vec<(u64, ReplayEvent)>) -> Opti
     let show_header = facts.snapshot && !facts.background;
     render(app, std::mem::take(events));
     if show_header {
-        // Start at the same scrollable header even for long conversations.
-        // The first draw tells us whether the entire transcript already fits.
         app.scroll_offset = 0;
         app.auto_scroll_paused = true;
     }
@@ -52,8 +50,6 @@ impl Updates {
 }
 
 pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
-    // A snapshot is an authoritative replacement, never a delta on top of
-    // previously displayed or restored session totals.
     app.reset_session_usage();
     let mut remote = ReplayRemoteState::default();
     let mut turn = 0;

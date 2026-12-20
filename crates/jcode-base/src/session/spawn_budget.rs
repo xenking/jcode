@@ -117,7 +117,6 @@ mod tests {
             .unwrap();
         session.reserve_spawn_request().unwrap();
 
-        // The daemon died after dispatch, before booking.
         let mut restored = Session::load(id).unwrap();
         assert_eq!(restored.spawn_usage().unsettled_attempts, 1);
         restored.settle_interrupted_spawn_attempts().unwrap();

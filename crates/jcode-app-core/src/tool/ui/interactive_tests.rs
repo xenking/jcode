@@ -635,7 +635,6 @@ async fn one_entry_per_ask_id_and_answering_or_cancelling_removes_it() {
     let first = spawn_ask(request(session, "single-1"));
     next(&mut rx).await;
     assert_eq!(ids_with_prefix("ask-single-"), ["ask-single-1"]);
-    // Asking the same id again replaces the entry; the old waiter is told.
     let again = spawn_ask(request(session, "single-1"));
     let shown = next(&mut rx).await;
     assert!(matches!(first.await.unwrap(), Err(AskFailure::Withdrawn)));
@@ -666,7 +665,7 @@ async fn an_ask_nobody_can_answer_is_withdrawn_with_its_session() {
 async fn an_ask_with_no_client_stays_pending_however_long_and_shows_when_one_attaches() {
     let session = "no-client-session";
     let waiter = spawn_ask(request(session, "no-client-1"));
-    tokio::task::yield_now().await; // the ask is registered before time moves
+    tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(7 * 24 * 3600)).await;
     tokio::task::yield_now().await;
     assert!(!waiter.is_finished(), "nothing may answer for the user");
@@ -916,7 +915,6 @@ async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_
         assert_eq!(opened_by.as_ref(), Some(&opener));
     }
 
-    // Opening the key again changes nothing and shows nothing new.
     let again = open_client(session, opener.clone(), vec![question("Other?")], None)
         .await
         .unwrap();
@@ -924,7 +922,6 @@ async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_
     assert!(again.answer.is_none());
     assert!(desktop.try_recv().is_err());
 
-    // Not the turn's question: chat text and the agent's ask tool leave it alone.
     assert!(!answer_with_text(session, "Go", Vec::new()));
     assert!(pending_for(session).is_empty());
     assert!(withdraw_ask(session, &opened.request_id, "agent".into()).is_err());
@@ -979,7 +976,6 @@ async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_
     ));
     assert!(list_client(session).is_empty());
 
-    // Withdrawal reaches the opener's waiter with its reason.
     let withdrawn = open_client(session, opener, vec![question("Again?")], None)
         .await
         .unwrap();
@@ -1019,7 +1015,6 @@ async fn a_stopped_session_drops_its_client_asks_so_the_opener_hears_session_gon
             ..
         })
     ));
-    // No answer and no reason: the waiter is dropped, which the server reports as session_gone.
     assert!(opened.answer.unwrap().await.is_err());
     assert!(list_client(session).is_empty());
 }
@@ -1129,7 +1124,6 @@ async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
     });
     quiet(&mut shown).await;
     assert!(matches!(waiter.await.unwrap(), Err(AskFailure::NoClient)));
-    // A client that looks at the stopped session later is not shown it either.
     let (_reattached, mut again) = client(parent, true);
     quiet(&mut again).await;
 }
@@ -1146,7 +1140,6 @@ async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_
 
     stop_marker(parent);
     withdraw(parent);
-    // The restart drops every client; the owner then reconnects to the stopped parent.
     drop(owner);
     let (_reconnected, mut after_restart) = client(parent, true);
     quiet(&mut after_restart).await;
@@ -1155,7 +1148,6 @@ async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_
         "the worker's ask stays open, unanswered"
     );
 
-    // The owner resumes the parent on purpose: only then is the card shown again.
     crate::turn_activity::global().resume(parent).unwrap();
     let (_resumed, mut resumed) = client(parent, true);
     next(&mut resumed).await;
@@ -1179,7 +1171,6 @@ async fn an_open_card_of_a_session_stopped_before_restart_is_not_restored() {
             .await
             .unwrap();
         ids.push(entry.request_id.clone());
-        // The owner decision outlives the handoff; only the card is under test.
         std::mem::forget((entry, receiver));
     }
     let reload_id = "restart-open-cards";
@@ -1195,7 +1186,6 @@ async fn an_open_card_of_a_session_stopped_before_restart_is_not_restored() {
     .unwrap();
     assert_eq!(error.to_string(), "exec replaced by the test");
 
-    // The daemon restarts: nothing is in memory, and the owner stopped one session first.
     withdraw(stopped);
     withdraw(live);
     stop_marker(stopped);

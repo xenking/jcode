@@ -31,7 +31,6 @@ pub(super) fn member_icon(member: &SwarmMemberStatus) -> Option<String> {
     let name = member.friendly_name.as_deref()?;
     let icon = crate::id::session_icon(name);
     if icon == "💫" {
-        // Unknown word: don't show the generic fallback, keep the name.
         None
     } else {
         Some(icon.to_string())
@@ -84,7 +83,6 @@ fn member_body(member: &SwarmMemberStatus) -> Vec<String> {
     if let Some(note) = member_wait_note(member) {
         return vec![note];
     }
-    // Live streamed output wins: show the worker's in-progress assistant text.
     if let Some(tail) = member.output_tail.as_ref().filter(|t| !t.trim().is_empty()) {
         let mut body: Vec<String> = tail.lines().map(|l| l.to_string()).collect();
         if let Some(age) = member.status_age_secs {
@@ -154,7 +152,6 @@ fn badged_gallery(members: &[SwarmMemberStatus]) -> Vec<GalleryMember> {
         let badge = format!("[{}]", alt_chord_lower(&((index + 1) % 10).to_string()));
         let member = &mut gallery[member_index];
         member.label = format!("{badge} {}", member.label);
-        // Compact vertical rows use the icon instead of the label as identity.
         if let Some(icon) = &mut member.icon {
             *icon = format!("{badge} {icon}");
         }
@@ -176,10 +173,6 @@ pub(crate) fn render_swarm_chat_card_lines(
             .map(str::trim)
             .filter(|label| !label.is_empty())
         {
-            // Transcript cards belong to the spawn call, so the user-provided
-            // spawn label is the useful primary identity. The generated animal
-            // name remains represented by the session icon and is still used by
-            // the persistent swarm gallery/panel.
             gallery.label = label.to_string();
         }
     }
@@ -357,8 +350,6 @@ fn swarm_tree_rows<'a>(
     for root in roots {
         append_swarm_tree_rows(root, 0, true, &children, &mut visited, &mut rows, &[]);
     }
-    // Corrupt/cyclic parent edges should not make agents disappear. Append any
-    // unvisited component as another root in stable display order.
     for &index in display {
         let member = &members[index];
         if !visited.contains(member.session_id.as_str()) {
@@ -658,7 +649,6 @@ mod tests {
             member("mystery-session", "thinking", None, Some("mystery_role")),
             member("alpha-session", "failed", None, None),
         ];
-        // Unnamed session: label falls back to a session-id prefix.
         let mut unnamed = member("beta-session-long-id", "ready", None, None);
         unnamed.friendly_name = None;
         members.push(unnamed);
@@ -683,8 +673,6 @@ mod tests {
             "pop-out order must match rendered tile order"
         );
 
-        // Sanity: coordinator first, then the rest active-first
-        // (thinking/running), then failed, then idle/finished, ties by id.
         assert_eq!(order[0], "coord-session");
         assert_eq!(
             &order[1..],

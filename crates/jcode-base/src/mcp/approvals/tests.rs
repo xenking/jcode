@@ -81,7 +81,6 @@ fn tool_grant_lands_in_the_file_the_server_comes_from_and_touches_nothing_else()
     assert_eq!(env.read(&env.global()), expected);
 
     let mut live = McpConfig::load_for_dir(env.dir()).servers["gated"].clone();
-    // The in-memory copy of a long-running session predates the grant.
     live.approve_free.clear();
     assert!(live.requires_approval(&tool("plan_item")));
     refresh_policy(&mut live, env.dir(), "gated");

@@ -43,7 +43,6 @@ pub(super) fn build_raw_mime(
         address_headers, subject, reply_headers, boundary
     );
 
-    // Body part.
     raw.push_str(&format!("--{}\r\n", boundary));
     raw.push_str(
         "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
@@ -51,7 +50,6 @@ pub(super) fn build_raw_mime(
     raw.push_str(body);
     raw.push_str("\r\n");
 
-    // Attachment parts.
     for path in attachments {
         let data = std::fs::read(path)
             .map_err(|e| anyhow::anyhow!("Failed to read attachment {}: {}", path.display(), e))?;
@@ -116,7 +114,6 @@ pub(super) fn encode_header_value(value: &str) -> String {
             )
         })
         .collect::<Vec<_>>()
-        // Folding whitespace between encoded words is not rendered.
         .join("\r\n ")
 }
 

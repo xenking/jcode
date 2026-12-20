@@ -303,7 +303,6 @@ mod account_snapshot_tests {
         };
         assert!(openai.is_stale());
         assert!(openai_known_exhausted(&openai));
-        // Rolled over, rounded-but-not-enforced, and headroom are not exhausted.
         let rolled = OpenAIUsageData {
             seven_day: Some(window(1.0, &past)),
             ..openai.clone()
@@ -331,7 +330,6 @@ mod account_snapshot_tests {
             ..Default::default()
         };
         assert!(anthropic_known_exhausted(&anthropic));
-        // A later failed probe keeps the dated last-good exhaustion.
         let errored = UsageData {
             last_error: Some("HTTP 429".into()),
             ..anthropic.clone()
@@ -897,8 +895,6 @@ pub(super) fn usage_data_from_provider_report(report: &ProviderUsage) -> UsageDa
         extra_usage_enabled: extra_usage_enabled.unwrap_or(false),
         credits: report.credits.clone(),
         fetched_at: Some(Instant::now()),
-        // Reports do not carry the original probe timestamp or retry deadline.
-        // Only a successful report with actual limits proves last-good quota.
         last_success_at: (!stale && report.error.is_none() && !report.limits.is_empty())
             .then(Instant::now),
         refresh_after: None,

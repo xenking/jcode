@@ -383,7 +383,6 @@ fn a_provider_with_only_labelled_keys_counts_as_configured_and_serves_them() {
     save_labelled_api_key("opencode-go", "only", "sk-only").unwrap();
 
     assert!(openai_compatible_profile_is_configured(OPENCODE_GO_PROFILE));
-    // The env-driven runtime path and the profile path both serve the active key.
     assert_eq!(
         load_runtime_api_key(
             OPENCODE_GO_PROFILE.api_key_env,
@@ -468,7 +467,6 @@ fn a_bound_key_ignores_the_global_active_key_and_never_falls_back_to_it() {
     );
     assert!(validate_api_key_binding("opencode-go", Some("missing")).is_err());
 
-    // The bound key was removed after the session took it: error, not `third`.
     remove_labelled_api_key("opencode-go", "second").unwrap();
     assert!(key(&second).is_err());
     assert_eq!(

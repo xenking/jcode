@@ -22,7 +22,6 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
         let Some((start, end, link, destination)) = (|| {
             let start = annotation.get("start_index")?.as_u64()?;
             let end = annotation.get("end_index")?.as_u64()?;
-            // Validate against the actual character table before narrowing offsets.
             if start >= boundaries.len() as u64 || end >= boundaries.len() as u64 {
                 return None;
             }
@@ -39,7 +38,6 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
                     return None;
                 }
             };
-            // Never make file:, javascript:, or terminal-control payloads clickable.
             if !matches!(parsed.scheme(), "http" | "https")
                 || parsed.host_str().is_none()
                 || url.chars().any(char::is_control)
@@ -116,11 +114,8 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
             && trimmed.ends_with('\u{e201}')
             && !trimmed[..trimmed.len() - '\u{e201}'.len_utf8()].contains('\u{e201}');
         if is_marker {
-            // Preserve whitespace surrounding a marker covered by the annotation.
             rendered.push_str(&cited[..cited.len() - cited.trim_start().len()]);
         } else {
-            // Some APIs annotate ordinary prose rather than an opaque marker.
-            // Keep that prose and attach its source instead of replacing a claim.
             rendered.push_str(cited);
             if !rendered.ends_with(char::is_whitespace) {
                 rendered.push(' ');

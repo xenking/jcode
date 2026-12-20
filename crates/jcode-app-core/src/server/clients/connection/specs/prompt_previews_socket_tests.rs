@@ -153,12 +153,10 @@ async fn prompt_previews_over_socket_are_bounded_text_only_and_session_scoped() 
     assert_eq!(total, TURNS);
     assert_eq!(previews.len(), crate::protocol::MAX_PROMPT_PREVIEWS);
     assert!(bytes < 256 * 1024, "frame is {bytes} bytes");
-    // First marker: the huge body is cut, not shipped.
     assert_eq!(previews[0].ordinal, 0);
     assert!(previews[0].text.starts_with("huge request x x"));
     assert!(previews[0].truncated);
     assert!(previews[0].text.chars().count() <= crate::protocol::PROMPT_PREVIEW_CHARS + 1);
-    // Encoded attachments and service blocks are stripped.
     let attached = &previews[1].text;
     assert!(
         attached.contains("look at [attachment] please"),
@@ -166,10 +164,8 @@ async fn prompt_previews_over_socket_are_bounded_text_only_and_session_scoped() 
     );
     assert!(!attached.contains("QUJD") && !attached.contains("iVBOR"));
     assert!(!attached.contains("internal"));
-    // Service rows took no ordinal.
     assert_eq!(previews[2].text, "old request 2");
 
-    // Middle and last markers.
     for (id, ordinal) in [(11, TURNS / 2), (12, TURNS - 1)] {
         send(
             &mut writer,
@@ -189,8 +185,6 @@ async fn prompt_previews_over_socket_are_bounded_text_only_and_session_scoped() 
         assert_eq!(previews[0].text, format!("old request {ordinal}"));
     }
 
-    // The ordinal matches the paged history's prompt_offset for the same row,
-    // so clicking a marker opens the request its card showed.
     send(
         &mut writer,
         json!({"type":"get_history_page","id":13,"before":null,"limit":2}),
@@ -216,7 +210,6 @@ async fn prompt_previews_over_socket_are_bounded_text_only_and_session_scoped() 
         format!("old request {}", TURNS - 1)
     );
 
-    // Another session's prompts are never served on this attachment.
     send(
         &mut writer,
         json!({"type":"get_prompt_previews","id":14,"session_id":"session_other","from":0,"limit":10}),

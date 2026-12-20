@@ -230,8 +230,6 @@ async fn late_mcp_tools_are_announced_once_in_the_transcript() {
     assert!(text.contains("mcp action=search"));
     assert!(text.contains("mcp action=call"));
 
-    // Second pass: nothing new, no second announcement, and the cached
-    // tool list is unchanged.
     agent.announce_late_mcp_tools().await;
     let again = transcript_texts(&agent)
         .into_iter()
@@ -274,7 +272,6 @@ async fn truncated_late_mcp_announcement_does_not_repeat_after_restore() {
     assert_eq!(first.len(), 1);
     assert!(first[0].contains("... and 62 more; use mcp action=search to find them."));
 
-    // Simulate a session reload/restore where the in-memory tracking set starts empty.
     agent.tool_lock = crate::agent::tool_lock::ToolLock::new(crate::config::McpToolsMode::Auto);
 
     agent.announce_late_mcp_tools().await;
@@ -485,7 +482,6 @@ async fn native_deferral_moves_rare_builtins_behind_the_loader() {
         );
     }
 
-    // The deferred set must not disturb the locked, cached prefix.
     let again = agent.tool_definitions().await;
     assert_eq!(eager, eager_names(&again));
     assert_eq!(tools.len(), again.len());
@@ -559,8 +555,6 @@ async fn a_150_tool_server_adds_nothing_to_the_default_tool_list() {
         .sum();
     assert!(note > 0 && note < 16_000, "announcement is {note} bytes");
 
-    // Native deferral: every per-server definition is deferred, the eager
-    // prefix is unchanged.
     let mut native = native_deferred_agent(crate::config::McpToolsMode::Auto).await;
     let eager_before = eager_names(&native.tool_definitions().await);
     register_big_server(native.registry.clone()).await;

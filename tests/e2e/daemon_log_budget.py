@@ -101,8 +101,6 @@ def main(binary, measure_only):
                     reply = debug("message", prompt, "--session", session, "--wait")
                     assert "[log-budget] ack" in reply, reply
                 assert (root / "verify-tool.txt").is_file(), "no tool side effect"
-                # Force the next subscribe through persisted history rather
-                # than reading the already-resident session transcript.
                 def evicted():
                     stats = json.loads(debug("server:memory"))["sessions"]
                     return stats["idle_eviction_count"] > 0 and stats["live_count"] == 0

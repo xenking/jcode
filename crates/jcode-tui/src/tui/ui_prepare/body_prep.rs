@@ -237,12 +237,6 @@ pub(in super::super) fn prepare_body_incremental(
     // target did not exist when the base was built.
     let anchored_images = super::super::inline_image_ui::resolve_anchored_items_cached(app);
 
-    // The number of user prompts already rendered equals the number of cached
-    // user prompt texts. Re-counting `messages[..prev_msg_count]` here on every
-    // incremental append rescans the whole prior transcript, making a session
-    // that grows one message at a time O(n^2). `prev.user_prompt_texts` is
-    // extended in lockstep with each rendered user message, so its length is the
-    // exact prior prompt count.
     let prev_prompt_count = prev.user_prompt_texts.len();
     // 0-based ordinal of the next rendered user prompt, excluding synthetic
     // attached-image label messages, mirroring the session renderer's count.
@@ -478,8 +472,6 @@ pub(in super::super) fn matching_prefix_len(
     while k < limit && base.message_boundaries[k].msg_hash == messages[k].stable_cache_hash() {
         k += 1;
     }
-    // A DM row depends on its entire adjacent run, including newly appended
-    // messages. Rebuild from the start of that run rather than reuse stale text.
     while k > 0 && super::super::messages::is_collapsed_agent_dm(&messages[k - 1]) {
         k -= 1;
     }
@@ -620,8 +612,6 @@ pub(in super::super) fn prepare_body_prepended(
         swarm_members: app.swarm_members_for_transcript(),
     };
 
-    // The head sits at the very top of the transcript, so it starts with the
-    // same blank-separator state as a full rebuild (no content above it).
     let mut acc = BodyAcc::default();
     for (idx, msg) in messages[..head_count].iter().enumerate() {
         render_message_into(&ctx, &mut acc, msg, idx);
@@ -640,10 +630,6 @@ pub(in super::super) fn prepare_body_prepended(
         &acc.segments,
     );
 
-    // Blank-separator continuity at the seam: the suffix's first message baked
-    // a leading blank iff the dropped prefix rendered content; a full rebuild
-    // gives it one iff the head renders content. Both sides are non-empty in
-    // the real compacted flow; bail on the degenerate mismatch.
     if (cut_wrapped > 0) == head.wrapped_lines.is_empty() {
         return Err(prev);
     }
@@ -808,7 +794,6 @@ pub(super) fn prepare_streaming_cached(
         return empty_prepared_messages();
     }
 
-    // Read before rendering: see `stamp_mermaid_pending`.
     let mermaid_epoch_before = crate::tui::mermaid::deferred_render_epoch();
     let centered = app.centered_mode();
     markdown::set_center_code_blocks(centered);
@@ -852,9 +837,6 @@ pub(super) fn prepare_streaming_cached(
         lines.push(align_if_unset(line, align));
     }
 
-    // Streaming replies need the same copy targets as finalized messages.
-    // Extract before wrapping, then map the ranges after joining the cached
-    // stable head and live tail so targets spanning that boundary stay intact.
     let copy_targets = markdown::extract_copy_targets_from_rendered_lines(&lines);
     let mut prepared = if head_md_lines == 0 {
         wrap_lines(lines, &[], &[], &[], width)
@@ -913,7 +895,6 @@ pub(super) struct StreamingHeadKey {
 }
 
 thread_local! {
-    // One entry: only the reply being streamed on this thread is ever asked for.
     pub(super) static STREAMING_HEAD_WRAP: std::cell::RefCell<Option<(StreamingHeadKey, Arc<PreparedMessages>)>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -984,10 +965,6 @@ pub(in super::super) fn build_body_from_base(
     msg_count: usize,
 ) -> (Arc<PreparedMessages>, &'static str) {
     let messages = app.display_messages();
-    // A stale deferred-mermaid base (its background render finished after the
-    // base was built) must not be reused verbatim: cut it at the message that
-    // owns the first pending placeholder so that message and everything after
-    // it re-render and pick up the completed diagram.
     if let Some(stamp) = prev.mermaid_pending_epoch
         && crate::tui::mermaid::deferred_render_epoch() != stamp
     {
@@ -999,12 +976,9 @@ pub(in super::super) fn build_body_from_base(
                 prev_count = prepared.message_boundaries.len();
             }
             Some(_) => {
-                // No boundary tracking: cannot cut at the pending message.
                 return (Arc::new(prepare_body(app, width, false)), "full");
             }
             None => {
-                // Stamp outlived its placeholder (e.g. the pending tail was
-                // truncated away); clear it and reuse normally.
                 Arc::make_mut(&mut prev).mermaid_pending_epoch = None;
             }
         }

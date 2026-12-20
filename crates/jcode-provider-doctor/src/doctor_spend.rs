@@ -14,7 +14,6 @@ pub(crate) struct Call {
     pub total: Option<u64>,
     pub reported_usd: Option<f64>,
     pub accepted: bool,
-    // No receipt (e.g. subscription) differs from an unpriced or ambiguous one.
     pub metered: Option<UsagePricingStatus>,
 }
 
@@ -121,8 +120,6 @@ impl DoctorSpend {
         } = call.counts;
         let (read, write) = (read.unwrap_or(0), write.unwrap_or(0));
         let cached = read.saturating_add(write);
-        // If the prompt itself is absent, its cache subsets are still a known
-        // lower bound. Do not supply that fallback to the actual pricer.
         let prompt = if split_cache {
             input.unwrap_or(0).saturating_add(cached)
         } else {

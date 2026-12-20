@@ -72,9 +72,6 @@ await step("cancel stops a live turn", async () => {
   client.on("event", onEvent);
   try {
     await client.sendMessage(id, "Count from 1 to 400, one number per line, no commentary.");
-    // Cancel on the first token rather than after a fixed sleep: a fixed wait
-    // either races a fast turn (skipping the assertion, as it did) or slows
-    // every run down. The first delta proves generation is actually running.
     const started = await Promise.race([
       firstDelta,
       new Promise((resolve) => setTimeout(() => resolve(false), 30_000)),

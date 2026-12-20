@@ -37,7 +37,6 @@ impl App {
         if !crate::tui::is_ssh_remote() || self.remote_login_onboarding.checked {
             return false;
         }
-        // Never steal a draft, interrupt a running turn, or replace another UI.
         if self.remote_login.is_some() || self.pending_login.is_some() {
             self.remote_login_onboarding.dismiss();
             return false;
@@ -272,7 +271,6 @@ mod tests {
             assert!(app.remote_login.as_ref().unwrap().phase == Phase::ImportConsent);
             assert_eq!(app.remote_login.as_ref().unwrap().provider, "openai");
             assert!(app.remote_login.as_ref().unwrap().task.is_none());
-            // Default No is conservative even after Yes to the initial offer.
             app.handle_ssh_login_key(KeyCode::Enter, KeyModifiers::NONE, None);
             assert!(app.remote_login.is_none());
             assert!(

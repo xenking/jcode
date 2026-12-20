@@ -20,10 +20,6 @@ fn stored_code(scope: DeviceScope, code: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Device registry (persisted to ~/.jcode/devices.json)
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeviceRegistry {
     pub devices: Vec<PairedDevice>,
@@ -77,7 +73,6 @@ impl DeviceRegistry {
         let now = chrono::Utc::now();
         let expires = now + chrono::Duration::minutes(5);
 
-        // Clean up expired codes
         let now_str = now.to_rfc3339();
         self.pending_codes.retain(|c| c.expires_at > now_str);
 
@@ -155,7 +150,6 @@ impl DeviceRegistry {
 
         let now = chrono::Utc::now().to_rfc3339();
 
-        // Remove existing device with same ID (re-pairing)
         self.devices
             .retain(|d| d.id != device_id || d.scope != scope);
 

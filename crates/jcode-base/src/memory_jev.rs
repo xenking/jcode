@@ -177,8 +177,6 @@ fn build_batch_for_model(
     let mut questions = Map::new();
     for (index, entry) in entries.iter().enumerate() {
         let reference = format!("candidate_{index}");
-        // Only disclose relevance evidence. Provenance, internal IDs, access
-        // history, and embeddings stay local with the full original entry.
         let data = json!({
             "content": entry.content,
             "category": entry.category,
@@ -302,8 +300,6 @@ pub async fn select_with_transport<T: RelevanceTransport + ?Sized>(
                         skipped += 1;
                         continue;
                     }
-                    // Send the current bounded batch, then reconsider this entire
-                    // entry in the next batch rather than discarding its suffix.
                     entries.push_front(entry);
                     break;
                 }

@@ -295,9 +295,6 @@ async fn next_runnable_task_id_reclaiming_stranded(
         return Some(task_id);
     }
 
-    // Snapshot member liveness first so the plans write lock is not held
-    // across the members read lock (avoids lock-order inversions with paths
-    // that lock members before plans).
     let member_statuses: HashMap<String, String> = {
         let members = swarm_members.read().await;
         members
@@ -792,7 +789,6 @@ async fn handle_comm_assign_task_with_mode(
             let item_id = plan.items[found_idx].id.clone();
             let content = plan.items[found_idx].content.clone();
 
-            // Index resolved under this same plan lock, so it stays valid.
             let item = &mut plan.items[found_idx];
             item.assigned_to = Some(target_session.clone());
             item.status = "queued".to_string();
@@ -873,8 +869,6 @@ async fn handle_comm_assign_task_with_mode(
         coordinators: Arc::clone(swarm_coordinators),
     };
     persist_swarm_state_for(&swarm_id, &swarm_state).await;
-    // Mirror the assignment onto the requesting coordinator's matching todo so
-    // the pinned todo band shows this worker's emoji on that row.
     super::swarm_todo_link::link_assignment(
         &req_session_id,
         &selected_task_id,
@@ -1099,7 +1093,6 @@ pub(super) async fn handle_comm_assign_next(
         if (prefer_spawn.unwrap_or(false) || spawn_if_needed.unwrap_or(false))
             && (prefer_spawn.unwrap_or(false) || preferred_target.is_err())
         {
-            // Release a claimed reuse target before taking spawn admission.
             if let Ok(unused_target) = &preferred_target {
                 release_auto_assign_claim(&swarm_id, unused_target);
             }
@@ -1213,9 +1206,6 @@ pub(super) async fn handle_comm_assign_next(
                     swarm_mutation_runtime,
                 )
                 .await;
-                // The pick was claimed at resolve time; by now the assignment
-                // either landed in the plan (busy via assignment_loads) or was
-                // rejected, so the in-flight claim is spent either way.
                 release_auto_assign_claim(&swarm_id, &target_session);
             }
             Err(message) => {
@@ -1333,10 +1323,6 @@ pub(super) async fn handle_comm_task_control(
         None => return,
     };
 
-    // Workers spawned directly (without a plan) have no task to resume, but
-    // the coordinator still needs a reliable way to rouse an idle one. Treat
-    // wake/resume/start on a target session with no plan-assigned task as a
-    // direct session wake instead of failing with "No swarm plan exists".
     if task_id.trim().is_empty()
         && action_wakes_without_plan(action)
         && let Some(target) = target_session.as_deref()
@@ -1459,12 +1445,6 @@ pub(super) async fn handle_comm_task_control(
 
             let assignment_text =
                 build_control_assignment_text(action, &snapshot.content, message.as_deref());
-            // Validate the assignee is actually available BEFORE mutating any
-            // plan state. Resuming a plain-'running' task used to requeue it
-            // (flipping it to 'queued' and rewriting its progress record)
-            // first and only then discover the agent was missing or busy,
-            // leaving a live task falsely queued with its run history mangled
-            // even though the request was rejected.
             if action == TaskControlAction::Resume
                 && let Err(error) = crate::turn_activity::global().resume(&assignee)
             {

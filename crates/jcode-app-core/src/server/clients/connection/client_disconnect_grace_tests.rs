@@ -194,8 +194,6 @@ impl Fixture {
     }
 
     async fn attach_successor(&self) {
-        // Reserve the same live Agent under the same registry lock order used
-        // by claim_live_target_agent, then register the real event attachment.
         let mut connections = self.connections.write().await;
         assert!(Arc::ptr_eq(
             self.sessions.snapshot().await.get(&self.id).unwrap(),
@@ -543,7 +541,6 @@ async fn viewer_disconnect_keeps_headless_worker_alive() {
         member.swarm_id = Some("worker-swarm".into());
         member.report_back_to_session_id = Some("coordinator".into());
     }
-    // The worker's own turn holds the agent lock the whole time.
     let turn_guard = fixture.agent.clone().lock_owned().await;
     timeout(
         Duration::from_secs(1),
@@ -580,7 +577,6 @@ async fn disconnect_keeps_server_owned_turn_published() {
     crate::server::clear_reload_marker();
     let fixture = Fixture::new(true).await;
     let lease = fixture.agent.lock().await.claim_server_turn().unwrap();
-    // The server-owned turn holds the agent for its whole duration.
     let turn_guard = fixture.agent.clone().lock_owned().await;
     timeout(
         Duration::from_secs(1),

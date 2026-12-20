@@ -589,8 +589,6 @@ async fn live_api_cost_forwards_output_before_prompt_or_stream_end() {
         }
         for (input_tokens, output_tokens, expected) in reports {
             let pricing = if input_tokens.is_some() {
-                // The receipt arrived after output, but the late prompt is
-                // itself a new snapshot and must not need a final correction.
                 provider_tx
                     .send(Ok(StreamEvent::MeteredCost(Some(17))))
                     .await
@@ -603,7 +601,6 @@ async fn live_api_cost_forwards_output_before_prompt_or_stream_end() {
                 .send(Ok(token_report(input_tokens, output_tokens, None, None)))
                 .await
                 .unwrap();
-            // Do not release any more output until the client sees this report.
             let got = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     if let ServerEvent::TokenUsage {

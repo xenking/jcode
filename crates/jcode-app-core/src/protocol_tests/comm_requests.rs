@@ -97,7 +97,6 @@ fn test_stdin_request_event_roundtrip() -> Result<()> {
 
 #[test]
 fn test_stdin_request_event_defaults() -> Result<()> {
-    // is_password defaults to false when not present
     let json = r#"{"type":"stdin_request","request_id":"r1","prompt":"","tool_call_id":"tc1"}"#;
     let decoded = parse_event_json(json)?;
     let ServerEvent::StdinRequest { is_password, .. } = decoded else {

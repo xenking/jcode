@@ -9,7 +9,6 @@ impl Agent {
     /// Recover the live server context without clearing history, changing the
     /// session ID, or moving work into a new laptop-owned session.
     pub(crate) fn recover_runtime_context(&mut self) -> Result<serde_json::Value> {
-        // Re-scan the whole transcript, including old interrupted tool calls.
         self.reset_tool_output_tracking();
         let repaired = self.repair_missing_tool_outputs();
         let had_provider_session =

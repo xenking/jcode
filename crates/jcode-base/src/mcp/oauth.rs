@@ -587,7 +587,6 @@ async fn refresh(url: &str, reason: RefreshReason) -> Result<Option<String>> {
     let _transaction = lock_store(&path).await?;
     let mut store = load_store_at(&path)?;
     if generation(&store, &key) != revision || store.servers.get(&key) != Some(&snapshot) {
-        // Logout or a newer login won while the grant was in flight.
         return Ok(store
             .servers
             .get(&key)
@@ -638,15 +637,12 @@ fn http() -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         // Never proxy plaintext loopback credentials via environment proxies.
         .no_proxy()
-        // Pin localhost rather than trusting a DNS lookup for this exception.
         .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         .timeout(DISCOVERY_TIMEOUT)
         .build()
         .context("could not configure loopback OAuth HTTP client")?;
     Ok(HTTP.get_or_init(|| client).clone())
 }
-
-// Discovery -----------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct ProtectedResourceMetadata {
@@ -809,8 +805,6 @@ fn validate_auth_metadata(meta: &AuthServerMetadata, issuer: &str, local: bool) 
     if let Some(endpoint) = &meta.registration_endpoint {
         checked_url(endpoint, local)?;
     }
-    // The 2025-06-18 baseline predates mandatory capability advertisement, so
-    // absence is compatible. An explicit list excluding S256 is not.
     if meta
         .code_challenge_methods_supported
         .as_ref()
@@ -904,8 +898,6 @@ async fn discover(mcp_url: &str) -> Result<Discovery> {
         local,
     })
 }
-
-// Login ---------------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct RegistrationResponse {
@@ -1160,7 +1152,6 @@ pub async fn login(mcp_url: &str, browser: BrowserMode, on_url: impl FnOnce(&str
     let auth_url = auth_url.to_string();
     on_url(&auth_url);
     if matches!(browser, BrowserMode::Open) && open::that(&auth_url).is_err() {
-        // on_url already presented the URL, so manual opening still works.
         crate::logging::warn(
             "Could not open OAuth browser; open the displayed authorization URL manually",
         );

@@ -366,11 +366,6 @@ pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)>
     let inherited_modes = inherited_modes_raw
         .as_deref()
         .and_then(InheritedTerminalModes::decode);
-    // JCODE_RESUMING describes the session lifecycle, but only a valid modes
-    // handoff proves the previous process deliberately left the terminal live
-    // across exec. A restart used to restore the terminal before exec while the
-    // new process still took the resume path, leaving it on the primary screen
-    // without mouse capture.
     let inherited_terminal = has_terminal_exec_handoff(is_resuming, inherited_modes);
     let terminal = init_tui_terminal(inherited_terminal)?;
     crate::tui::mermaid::install_jcode_mermaid_hooks();
@@ -741,8 +736,6 @@ mod signal_cleanup_tests {
                 !cleanup.is_finished(),
                 "cleanup ran without waiting for the handoff lock"
             );
-            // Mark the editor as owning the terminal so the released cleanup
-            // takes the early-return path and writes nothing to the terminal.
             crate::tui::set_editor_terminal_ownership(true);
             cleanup
         });
@@ -754,9 +747,6 @@ mod signal_cleanup_tests {
 
     #[test]
     fn signal_cleanup_targets_stdout_not_stderr() {
-        // Same stream object as setup_terminal enables modes on. A write via
-        // this handle lands on the interactive terminal even when stderr is
-        // redirected to a file or pipe.
         let _stream = signal_cleanup_stream();
     }
 }

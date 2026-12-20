@@ -48,7 +48,6 @@ fn cloud_latency_todos_preserve_attach_correlation_and_payload() {
     assert!(
         matches!(event, ServerEvent::Todos { payload, .. } if payload == "private transcript must not be logged")
     );
-    // Repeated unsolicited snapshots are not additional bootstrap responses.
     assert!(timings.response_wait(&todo_event()).is_none());
     assert!(timings.parse_event("not json").is_err());
 }

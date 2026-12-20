@@ -87,7 +87,6 @@ fn skip_decision_requires_same_session_same_fingerprint_and_intact_display() {
         fingerprint: 42,
     };
 
-    // Exact match with intact display and unchanged session -> skip.
     assert!(should_skip_identical_history_payload(
         false,
         false,
@@ -111,7 +110,6 @@ fn skip_decision_requires_same_session_same_fingerprint_and_intact_display() {
         "ses_a",
         42
     ));
-    // Different session id -> re-apply.
     assert!(!should_skip_identical_history_payload(
         false,
         false,
@@ -119,7 +117,6 @@ fn skip_decision_requires_same_session_same_fingerprint_and_intact_display() {
         "ses_b",
         42
     ));
-    // Different payload (e.g. rewind truncation) -> re-apply.
     assert!(!should_skip_identical_history_payload(
         false,
         false,
@@ -127,7 +124,6 @@ fn skip_decision_requires_same_session_same_fingerprint_and_intact_display() {
         "ses_a",
         43
     ));
-    // Nothing applied yet -> re-apply.
     assert!(!should_skip_identical_history_payload(
         false, false, None, "ses_a", 42
     ));
@@ -138,7 +134,6 @@ fn images_match_retained_compares_count_and_lengths() {
     let retained = vec![image("aaaa"), image("bbbbbb")];
     let same = vec![image("aaaa"), image("bbbbbb")];
     assert!(history_images_match_retained(&same, &retained));
-    // Length-only comparison: equal lengths count as identical.
     let same_len = vec![image("cccc"), image("dddddd")];
     assert!(history_images_match_retained(&same_len, &retained));
 

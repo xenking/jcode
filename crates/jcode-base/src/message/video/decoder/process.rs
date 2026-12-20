@@ -45,8 +45,6 @@ impl Tool {
         };
         let path = jcode_env::var_os("PATH").ok_or(INSTALL)?;
         let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        // Resolve before clearing the environment. Do not search the project
-        // or accept a script, path or command from the video or model call.
         std::env::split_paths(&path)
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(&file))
@@ -186,8 +184,6 @@ async fn bounded(pipe: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> 
     Ok(data)
 }
 
-// Drain both pipes concurrently. A timeout, cancellation, or overflow drops
-// the child immediately instead of waiting for unbounded output or a full pipe.
 pub(super) async fn run(mut cmd: Command, limit: usize) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut child = cmd
         .kill_on_drop(true)

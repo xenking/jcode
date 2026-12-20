@@ -46,8 +46,6 @@ pub(super) async fn openrig_host_identity() -> Option<String> {
 }
 
 struct OpenrigIdentity {
-    // Only explicit identity requests reach this lock. Ping remains an
-    // independent liveness/presence snapshot even on cold starts.
     cached: Mutex<Option<(tokio::time::Instant, Option<String>)>>,
 }
 
@@ -67,7 +65,6 @@ impl OpenrigIdentity {
         }
         let identity = openrig_host_identity_at(url).await;
         let ttl = std::time::Duration::from_secs(if identity.is_some() { 60 } else { 5 });
-        // An expired claim is never returned if the host is no longer reachable.
         *cached = Some((tokio::time::Instant::now() + ttl, identity.clone()));
         identity
     }
@@ -358,8 +355,6 @@ pub(super) async fn handle_lightweight_control_request(
     }
 
     match request {
-        // Scheduled delivery opens a one-shot connection and names the target
-        // session explicitly. Reuse its live agent, not a new subscribed agent.
         Request::AccountUsage { id } => {
             super::account_usage::request(id, client_event_tx.clone());
         }

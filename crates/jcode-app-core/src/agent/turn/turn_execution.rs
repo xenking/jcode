@@ -64,8 +64,6 @@ impl Agent {
         self.fire_turn_start_hook("run");
         let result = self.run_turn_observed(&lease, print_output, None).await;
         self.finish_transcript_turn(result.as_ref().err());
-        // `jcode run` uses this path, so headless turns fire the same
-        // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(
             &result,
             turn_started_at,
@@ -142,7 +140,6 @@ impl Agent {
         let start_message_index = self.message_count();
         let result = self.run_turn_observed(&lease, false, status).await;
         self.finish_transcript_turn(result.as_ref().err());
-        // Headless and debug turns end here without the lifecycle hook.
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
         if result.is_ok() {
             self.refresh_session_title(None).await;
@@ -210,7 +207,6 @@ impl Agent {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(self.session.id())?;
         self.activate_viewed_session_for_turn();
-        // Inject any pending notifications before the user message
         let alert_start = self.session.message_count();
         let alerts = self.take_alerts();
         for alert in alerts {
@@ -249,9 +245,6 @@ impl Agent {
             && images.is_empty()
             && !local_resume
             && self.has_interrupted_ask();
-        // A reminder-only turn (e.g. reload recovery) used to persist an empty
-        // user message, so the model saw a blank prompt and asked about it.
-        // Carry the reminder as the turn's message instead.
         let (user_message, system_reminder, display_role, continues_turn) = match system_reminder {
             Some(reminder) if user_message.trim().is_empty() && images.is_empty() => (
                 std::borrow::Cow::Owned(if local_resume {
@@ -313,8 +306,6 @@ impl Agent {
             let has_item_context = queued_items
                 .iter()
                 .any(|item| item.active_skill.is_some() || !item.attachments.is_empty());
-            // A batch is one model call, not one user submission. Flattening it
-            // moves every image ahead of the text from earlier submissions.
             let separate_inputs = queued_items.len() > 1 && !continues_turn;
             let session_id = self.session.id().to_string();
             if !crate::recovery_gate::admit_input(
@@ -442,11 +433,6 @@ impl Agent {
                 && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
             self.emit_input_messages_since(input_start, only_context, &event_tx);
         }
-        // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
-        // into the transcript after the prompt, never into the system prompt.
-        // The system prompt precedes every message, so changing it for one turn
-        // invalidated the whole cached conversation on that turn and again on
-        // the next turn when it disappeared.
         if let Some(reminder) = system_reminder {
             let reminder_start = self.session.message_count();
             self.append_turn_system_reminder(&reminder)?;
@@ -515,8 +501,6 @@ impl Agent {
         if self.is_graceful_shutdown() {
             return Ok(());
         }
-        // The original attempt already persisted the turn's reminder in the
-        // transcript, so the retried request carries it unchanged.
         let _ = system_reminder;
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
@@ -678,8 +662,6 @@ impl Agent {
         user_message: &str,
         images: Vec<(String, String)>,
         display_role: Option<crate::session::StoredDisplayRole>,
-        // A synthetic continuation (reload recovery) resumes the previous
-        // turn, so it must not start a new model-usage turn.
         continues_turn: bool,
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
@@ -876,7 +858,6 @@ impl Agent {
 
     pub fn set_canary(&mut self, build_hash: &str) {
         if !self.session.is_canary() {
-            // Self-dev changes the tool surface, including hiding bundled docs.
             self.unlock_tools();
         }
         self.session.set_canary(build_hash);
@@ -992,7 +973,6 @@ impl Agent {
         println!("J-Code - Coding Agent");
         println!("Type your message, or 'quit' to exit.");
 
-        // Show available skills
         let skills = self.current_skills_snapshot();
         let skill_list = skills.list();
         if !skill_list.is_empty() {
@@ -1080,7 +1060,6 @@ impl Agent {
             println!();
         }
 
-        // Extract memories from session before exiting
         self.extract_session_memories().await;
 
         Ok(())

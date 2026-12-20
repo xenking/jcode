@@ -86,7 +86,6 @@ impl Cache {
         }
         self.clock = self.clock.wrapping_add(1);
         let mode = &mut generation.modes[usize::from(fuzzy)];
-        // Borrowed lookup allocates no token key and never scans other files.
         if let Some(entry) = mode.get_mut(token) {
             entry.used = self.clock;
             return Some(entry.outcome);
@@ -188,8 +187,6 @@ impl Cache {
         let bytes = EVIDENCE_BYTES
             + token.capacity()
             + segments.as_ref().map_or(0, |list| list.len() * 4 + 16);
-        // Reserve generation overhead even for an existing generation: eviction
-        // could remove its final entry before this insertion recreates it.
         let incoming_bytes = bytes + GENERATION_BYTES;
         if self.insertions >= PRUNE_EVERY
             || self.entries >= MAX_ENTRIES
@@ -602,7 +599,6 @@ mod tests {
             })
         );
         assert_eq!(resolve_one("alphax", &never), None);
-        // Narrowed evidence agrees with a full scan.
         for token in ["alp", "alpha", "alpine", "alphax", "alpha tool"] {
             assert_eq!(
                 scan_token(&text, token, &cancel, false).unwrap(),
@@ -754,8 +750,6 @@ mod tests {
                 Some(vec![None])
             );
         }
-        // Short literal tokens resolve through the segment-recording scan, so
-        // only the fuzzy lookup reaches the injected scanner.
         assert_eq!(calls, 1);
         let mut guard = cache.lock().unwrap();
         guard.insert(&text, "alpha", false, Some(hit(0)));

@@ -60,7 +60,6 @@ fn test_ctrl_wheel_over_inline_image_zooms_without_wrapping() {
     wheel(&mut app, MouseEventKind::ScrollDown, col);
     assert_eq!(app.image_expand_level(IMAGE_ID), ImageExpandLevel::Fit);
 
-    // Off the image, Ctrl+wheel falls through to chat scrolling.
     wheel(&mut app, MouseEventKind::ScrollUp, chat_width - 2);
     assert_eq!(app.image_expand_level(IMAGE_ID), ImageExpandLevel::Fit);
 }

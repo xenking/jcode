@@ -385,7 +385,6 @@ fn aborted_rollout_preparation_keeps_deferred_persistence_armed() {
             .join(format!("{}.json", session.id()));
         let (flushed, flushed_rx) = tokio::sync::oneshot::channel();
         let preparation = async move {
-            // The same flush reload preparation performs.
             crate::server::lifecycle::drain_deferred_persistence().await;
             let _ = flushed.send(());
             std::future::pending::<anyhow::Result<()>>().await

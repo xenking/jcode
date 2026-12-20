@@ -28,7 +28,6 @@ fn serve(script: &'static [u16]) -> (String, Arc<AtomicUsize>) {
             let (status, content_type, extra, body) = if request.starts_with("post ") {
                 let seen = counter.fetch_add(1, Ordering::SeqCst);
                 match script.get(seen).copied().unwrap_or(200) {
-                    // A throttle: the wait is short, the allowance is intact.
                     429 => (
                         "429 Too Many Requests",
                         "application/json",

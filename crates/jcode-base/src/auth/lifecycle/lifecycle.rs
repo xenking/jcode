@@ -227,7 +227,6 @@ pub fn provider_model_to_select_after_auth(
         if let Some(newer) = newest_frontier_release(provider_id, &models) {
             return Some(newer);
         }
-        // 2. Otherwise pick the best curated model by quality order.
         return matching_routes
             .iter()
             .min_by_key(|route| preferred_model_rank(orders, &route.model))

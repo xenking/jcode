@@ -4,7 +4,6 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { currentModelUsage } from "../scripts/current-model-usage.mjs";
 
-// Exercise the same minimum-catalog check as production without networking.
 function catalog(url) {
   assert.equal(url, "https://models.dev/api.json");
   const models = Object.fromEntries(Array.from({ length: 100 }, (_, i) =>
@@ -52,8 +51,6 @@ test("current rates use one indexed v2 aggregate, never stored prices, CI or raw
   }, catalog);
 
   assert.equal(reads, 1);
-  // Fresh input is already disjoint. Only the 40M-token row that actually
-  // wrote to cache is unpriced. The other agent rows are worth $240 at list.
   assert.deepEqual(results.map(row => ({ ...row })), [
     { month, source: "agent", responses: 7, tokens: 150000000, unpriced_tokens: 40000000,
       gross_btok: 0.15, unpriced_btok: 0.04, list_usd: 240 },

@@ -85,7 +85,6 @@ mod imp {
         let mut buf = [0u8; 4096];
         let drained = |buf: &mut [u8]| matches!(jcode_sys::read(&inotify, buf), Ok(n) if n > 0);
         loop {
-            // Block indefinitely: zero wakeups while nothing is published.
             match jcode_sys::poll_readable(&inotify, -1) {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -94,7 +93,6 @@ mod imp {
             if !drained(&mut buf) {
                 break;
             }
-            // Drain the burst until the publisher goes quiet.
             while matches!(jcode_sys::poll_readable(&inotify, DEBOUNCE_MS), Ok(true)) {
                 if !drained(&mut buf) {
                     break;

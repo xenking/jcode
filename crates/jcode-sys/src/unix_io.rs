@@ -240,7 +240,6 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(read(&r, &mut buf).unwrap(), 2);
         assert_eq!(&buf[..2], b"xy");
-        // Writer dropped: EOF.
         assert!(poll_readable(&r, 1000).unwrap());
         assert_eq!(read(&r, &mut buf).unwrap(), 0);
     }

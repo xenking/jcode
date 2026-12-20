@@ -43,7 +43,6 @@ fn transport_controls_do_not_reinterpret_response_content() {
         r#"{"type":"response.output_text.delta","delta":"x"} trailing"#,
         r#"{"type":"response.output_text.delta","type":"response.output_text.delta","delta":"x"}"#,
         r#"{"type":"response.output_text.delta","delta":"x","delta":"y"}"#,
-        // Value rejects the overflow even though typed parsing skips unknown fields.
         r#"{"type":"response.output_text.delta","delta":"falling back from websockets to https transport","unknown":1e999}"#,
         r#"{"type":"response.output_text.delta","delta":"stream disconnected before completion","unknown":1e999}"#,
     ] {
@@ -52,7 +51,6 @@ fn transport_controls_do_not_reinterpret_response_content() {
             "{data}"
         );
     }
-    // An unknown event is not made structured by a nested/quoted event type.
     assert!(matches!(
         parse(
             r#"{"type":"ping","delta":"stream disconnected before completion","nested":{"type":"response.completed"}}"#

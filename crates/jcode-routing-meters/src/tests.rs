@@ -84,7 +84,6 @@ fn model_classes_use_known_families_then_slugs() {
 fn calendar_month_starts_at_local_midnight() {
     let east = FixedOffset::east_opt(11 * 3600).unwrap();
     let west = FixedOffset::west_opt(8 * 3600).unwrap();
-    // 2026-12-01 00:30 in UTC+11 is still 2026-11-30 in UTC.
     let now = utc(2026, 11, 30, 13, 30);
     assert_eq!(
         window_start(Window::CALENDAR_MONTH, now, &east),
@@ -103,7 +102,6 @@ fn calendar_month_starts_at_local_midnight() {
 #[test]
 fn anchored_month_starts_and_resets_on_its_day() {
     let fifteenth = Window::Month { day: 15 };
-    // Before the 15th the period began on the 15th of last month.
     let early = utc(2026, 1, 10, 12, 0);
     assert_eq!(
         window_start(fifteenth, early, &Utc),
@@ -124,7 +122,6 @@ fn anchored_month_starts_and_resets_on_its_day() {
         window_reset(Window::CALENDAR_MONTH, early, &Utc),
         Some(utc(2026, 2, 1, 0, 0))
     );
-    // A rolling span loses nothing at one moment.
     assert_eq!(window_reset(Window::days(7), early, &Utc), None);
 }
 
@@ -136,9 +133,7 @@ fn ledger_sums_per_scope_and_span_window() {
         row(NOW - 50, "huggingface", "qwen/qwen3", 2.0, 2_000),
         row(NOW - 40, "opencode-go:second", "glm-5", 4.0, 4_000),
         row(NOW - 40, "opencode-go", "glm-5", 8.0, 8_000),
-        // Older than a 1h span.
         row(NOW - 7_200, "huggingface", "meta/llama", 100.0, 100_000),
-        // Not yet happened.
         row(NOW + 10, "huggingface", "meta/llama", 100.0, 100_000),
     ] {
         ledger.record(&r).unwrap();
@@ -168,7 +163,6 @@ fn ledger_sums_per_scope_and_span_window() {
 #[test]
 fn ledger_month_total_follows_the_local_month_boundary() {
     let (_dir, ledger) = ledger();
-    // 23:30 on Nov 30 and 00:10 on Dec 1, in UTC+11.
     ledger
         .record(&row(utc(2026, 11, 30, 12, 30), "huggingface", "m", 5.0, 5))
         .unwrap();
@@ -238,9 +232,7 @@ fn published_readings_expire_and_drop_rolled_over_windows() {
     let later = store.get(&acct, NOW + 200).unwrap();
     assert_eq!(later.len(), 1);
     assert_eq!(later[0].window, Window::days(7));
-    // Too old to trust at all.
     assert!(store.get(&acct, NOW + 601).is_none());
-    // A failed (empty) fetch removes the entry.
     store.publish(acct.clone(), NOW + 700, vec![]);
     assert!(store.get(&acct, NOW + 701).is_none());
     assert!(store.get(&id("other"), NOW).is_none());
@@ -279,7 +271,6 @@ const HF_POLICY: &str = r#"
 fn unreadable_meters_and_ledger_leave_no_entry() {
     let policy = policy(HF_POLICY);
     let dir = tempfile::tempdir().unwrap();
-    // A directory where the database file should be cannot be opened.
     let blocked = Ledger::at(dir.path());
     let snapshot = build(
         &policy,
@@ -291,7 +282,6 @@ fn unreadable_meters_and_ledger_leave_no_entry() {
     );
     assert!(snapshot.accounts.is_empty());
     assert!(snapshot.ledger.is_empty());
-    // Without a ledger store at all the budget is equally unknown.
     let snapshot = build(&policy, NOW, &Fixed(BTreeMap::new()), None, None, &Utc);
     assert_eq!(snapshot, Snapshot::default());
 }
@@ -353,7 +343,6 @@ fn slow_snapshot_build_does_not_hold_up_other_decisions() {
             let done_tx = done_tx.clone();
             scope.spawn(move || done_tx.send(cache.get_at(expired, p, build)).unwrap());
         }
-        // Same policy: the expired snapshot. Other policy: its own build.
         for _ in 0..2 {
             done.recv_timeout(Duration::from_secs(5))
                 .expect("a routing decision queued behind another snapshot build");
@@ -390,7 +379,6 @@ fn build_started_before_invalidation_does_not_replace_a_newer_snapshot() {
             })
         });
         started.recv().unwrap();
-        // Spend was recorded: everything built before this point is stale.
         cache.invalidate();
         assert_eq!(cache.get_at(t0, a, || marked(2.0)), marked(2.0));
         release.send(()).unwrap();
@@ -414,7 +402,6 @@ fn earlier_cold_build_finishing_last_does_not_replace_a_later_one() {
         let (started_tx, started) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let (cache, a) = (&cache, &a);
-        // No snapshot to fall back on yet, so both callers build.
         let first = scope.spawn(move || {
             cache.get_at(t0, a, || {
                 started_tx.send(()).unwrap();
@@ -451,7 +438,6 @@ fn panicking_build_lets_the_next_caller_rebuild() {
 
 #[test]
 fn ledger_crossing_a_budget_flips_the_verdict_from_use_to_gate_and_block() {
-    // Only the metered account, so the verdict is about its budget alone.
     let only_hf = HF_POLICY.replace(
         "id = \"claude:team\"",
         "id = \"claude:unused\"\n    models = [\"claude-*\"]",
@@ -492,7 +478,6 @@ fn ledger_crossing_a_budget_flips_the_verdict_from_use_to_gate_and_block() {
     ledger
         .record(&row(now - 90, "huggingface", "meta/llama", 4.0, 1))
         .unwrap();
-    // $9 of $10: still usable, with a warning.
     assert!(
         matches!(verdict(&ledger, Role::Interactive), Decision::Use { warnings, .. } if warnings.len() == 1)
     );
@@ -552,7 +537,6 @@ fn readings_reach_the_engine_through_the_snapshot() {
         },
         NOW,
     );
-    // The spent subscription hands over to the next account.
     assert!(matches!(decision, Decision::Use { account, .. } if account == id("huggingface")));
 }
 
@@ -639,7 +623,6 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
         "claude-oauth@team",
         Some(0),
     );
-    // Inside the trailing week: both team and own count for the owner's demand.
     add_request(
         &db,
         "team-1",
@@ -683,7 +666,6 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
     );
     let history = UsageHistory::at(&path);
     let forecast = history.forecasts(&["claude".into()], NOW).unwrap()["claude"];
-    // $800 from team turns plus $100 from own, $900 across all accounts.
     let expected = 900.0 / 604_800.0;
     assert!(
         (forecast - expected).abs() < 1e-12,
@@ -713,7 +695,6 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
     );
     assert_eq!(history.measured_scale(&team, &readings, NOW), None);
 
-    // Too small a movement is not enough to refine the prior.
     let tiny = vec![Reading {
         used: 4.0,
         ..readings[0].clone()
@@ -941,8 +922,6 @@ fn calibrated_20x_sibling_derives_the_5x_effective_scale() {
         "claude-oauth@own20x",
         Some(120_000_000),
     );
-    // Unattributed owner demand brings the trailing-week total to $1680,
-    // i.e. 10 units/hour against an 8h deadline (80 units absorbed).
     add_request(
         &db,
         "owner-demand",
@@ -1067,7 +1046,6 @@ fn several_calibrated_accounts_use_their_median_base_for_siblings() {
         "claude-oauth@ten10x",
         Some(0),
     );
-    // ten: $1 / percent over 50 points; twenty: $6 / percent over 50 points.
     add_request(
         &db,
         "ten",
@@ -1121,7 +1099,6 @@ fn several_calibrated_accounts_use_their_median_base_for_siblings() {
     let snapshot = build(&policy, NOW, &meters, None, Some(&history), &Utc);
     assert_eq!(snapshot.accounts[&ten].measured_scale, Some(1.0));
     assert_eq!(snapshot.accounts[&twenty].measured_scale, Some(6.0));
-    // Ratios are 1/10 = 0.10 and 6/20 = 0.30; median base 0.20 -> 5x = 1.0.
     assert_eq!(snapshot.accounts[&seat].effective_scale, Some(1.0));
     assert_eq!(
         snapshot.accounts[&seat].scale_source,

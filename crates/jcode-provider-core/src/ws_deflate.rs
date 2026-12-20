@@ -287,7 +287,6 @@ pub struct DeflateStream<S> {
     inner: S,
     mode: CompressionMode,
     negotiation: Negotiation,
-    // Read side.
     read_raw: Vec<u8>,
     read_out: Vec<u8>,
     read_out_pos: usize,
@@ -295,7 +294,6 @@ pub struct DeflateStream<S> {
     inbound_message_size: usize,
     inflater: Inflater,
     read_eof: bool,
-    // Write side.
     write_handshake_done: bool,
     write_in: Vec<u8>,
     write_out: Vec<u8>,
@@ -549,8 +547,6 @@ impl<S: AsyncRead + Unpin> AsyncRead for DeflateStream<S> {
                 return Poll::Ready(Ok(()));
             }
             if this.read_eof {
-                // Surface any trailing partial bytes so tungstenite reports
-                // the truncation itself.
                 if !this.read_raw.is_empty() {
                     let raw = std::mem::take(&mut this.read_raw);
                     this.push_read_out(&raw);
@@ -579,10 +575,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for DeflateStream<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        // Backpressure: never queue more than one batch ahead of the socket.
         ready!(this.poll_drain(cx))?;
         this.accept_write(buf)?;
-        // Opportunistically start sending; completion is driven by flush.
         if let Poll::Ready(Err(err)) = this.poll_drain(cx) {
             return Poll::Ready(Err(err));
         }

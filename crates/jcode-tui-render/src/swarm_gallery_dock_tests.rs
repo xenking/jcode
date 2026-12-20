@@ -20,13 +20,9 @@ fn dock_lists_agents_with_header_and_selected_tail() {
     for name in ["researcher", "implementer", "reviewer"] {
         assert!(joined.contains(name), "missing {name} in:\n{joined}");
     }
-    // Selected (coordinator, sorts first) shows its live tail with gutter.
     assert!(joined.contains("│ tracing refresh path"), "got:\n{joined}");
-    // Meta age line stays out of the tail.
     assert!(!joined.contains("2s ago"), "got:\n{joined}");
-    // Todo counter on the row.
     assert!(joined.contains("2/5"), "got:\n{joined}");
-    // Unfocused: no hint line.
     assert!(!joined.contains("j/k"), "got:\n{joined}");
 }
 
@@ -41,7 +37,6 @@ fn dock_focused_shows_hints_and_attention_count() {
     let joined: String = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
     assert!(joined.contains("⚠2"), "got:\n{joined}");
     assert!(joined.contains("j/k"), "got:\n{joined}");
-    // Selected row marked.
     let sel = lines
         .iter()
         .map(plain_line)
@@ -55,11 +50,9 @@ fn dock_windows_list_and_reports_overflow() {
     let members: Vec<GalleryMember> = (0..12)
         .map(|i| member(&format!("agent-{i:02}"), "running", None, &["w"]))
         .collect();
-    // Budget: header + 5 rows -> 7 hidden.
     let lines = render_swarm_dock(&members, 11, false, None, 0, 30, 7);
     assert!(lines.len() <= 7, "got {} lines", lines.len());
     let joined: String = lines.iter().map(plain_line).collect::<Vec<_>>().join("\n");
-    // Selection stays visible even at the end of the list.
     assert!(joined.contains("agent-11"), "got:\n{joined}");
     assert!(joined.contains("+7 more"), "got:\n{joined}");
 }

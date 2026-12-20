@@ -143,9 +143,6 @@ async fn spawn_tester(opts: serde_json::Value) -> Result<String> {
         cmd.stderr(Stdio::from(stderr_file));
         drop(slave);
 
-        // Drain the master side so TUI output (including image escapes) does
-        // not back up. Log it for debugging; the thread ends when the child
-        // exits and the slave side closes.
         let mut stdout_log = stdout_file;
 
         std::thread::Builder::new()

@@ -662,7 +662,6 @@ fn metric_span(label: &'static str, value: usize, color: Color) -> Span<'static>
 fn provider_item(report: &jcode_usage_types::ProviderUsage) -> UsageOverlayItem {
     let status = provider_status(report);
     let subtitle = provider_subtitle(report);
-    // The account's icon leads wherever the account is named.
     let title = match report
         .account
         .as_ref()
@@ -790,8 +789,6 @@ pub fn format_usage_bar(percent: f32, width: usize) -> String {
     let filled = filled.min(width);
     let empty = width.saturating_sub(filled);
     let bar: String = "█".repeat(filled) + &"░".repeat(empty);
-    // Right-align the number so the `%` (and any "· resets" suffix) lines up
-    // across rows with different percentages.
     format!("{} {:>3.0}%", bar, percent)
 }
 

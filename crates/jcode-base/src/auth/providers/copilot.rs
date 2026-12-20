@@ -136,7 +136,6 @@ pub struct CopilotApiToken {
 impl CopilotApiToken {
     pub fn is_expired(&self) -> bool {
         let now = chrono::Utc::now().timestamp();
-        // Refresh 60 seconds before actual expiry
         now >= self.expires_at - 60
     }
 }

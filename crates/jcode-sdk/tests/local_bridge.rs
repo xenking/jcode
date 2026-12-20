@@ -109,7 +109,6 @@ fn same_session_id_on_two_daemons_never_crosses_connections() {
         client
             .send_message("session_shared_id", label, vec![], None)
             .unwrap();
-        // A round trip ensures the preceding send reached the translator.
         client.ping().unwrap();
     }
     for server in servers {

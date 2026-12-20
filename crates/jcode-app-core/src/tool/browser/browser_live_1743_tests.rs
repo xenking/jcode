@@ -61,7 +61,6 @@ async fn live_issue_1743_acceptance() {
     let base = jcode_env::var("JCODE_LIVE_FIXTURE").unwrap();
     let mut all = true;
 
-    // A "user" tab opened before the agent starts, scrolled down.
     devtools(&format!("/json/new?{base}/long"), reqwest::Method::PUT).await;
     let user_url = format!("{base}/long");
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -93,7 +92,6 @@ async fn live_issue_1743_acceptance() {
         ),
     );
 
-    // R2 user's own tabs visible
     let listing = call(json!({"action":"list_tabs","browser":"chrome"})).await;
     let sees_user = listing
         .as_ref()
@@ -114,7 +112,6 @@ async fn live_issue_1743_acceptance() {
         format!("user_tab={user_tab:?} listing_ok={}", listing.is_ok()),
     );
 
-    // R3 acting on the user's tab does not need a new login (same tab, same cookies)
     if let Some(tab) = user_tab {
         let read =
             call(json!({"action":"get_content","browser":"chrome","tab_id":tab,"format":"title"}))
@@ -126,7 +123,6 @@ async fn live_issue_1743_acceptance() {
         );
     }
 
-    // R4 user's scroll position untouched by agent actions elsewhere
     let _ = call(json!({"action":"open","browser":"chrome","url":format!("{base}/ok")})).await;
     let _ = call(json!({"action":"get_content","browser":"chrome"})).await;
     if let Some(tab) = user_tab {
@@ -141,7 +137,6 @@ async fn live_issue_1743_acceptance() {
         );
     }
 
-    // R5 upload a document
     let file = std::env::temp_dir().join("jcode-1743-upload.txt");
     std::fs::write(&file, "hello").unwrap();
     let _ = call(json!({"action":"open","browser":"chrome","url":format!("{base}/upload")})).await;
@@ -158,7 +153,6 @@ async fn live_issue_1743_acceptance() {
         ),
     );
 
-    // R6 login page: hand back to the user with resume guidance
     let opened =
         call(json!({"action":"open","browser":"chrome","url":format!("{base}/login")})).await;
     let tab = opened
@@ -216,7 +210,6 @@ async fn live_issue_1743_acceptance() {
         format!("{:?}", again.map(|o| o.output)),
     );
 
-    // R8 internal pages: actionable error
     let internal = call(json!({"action":"open","browser":"chrome","url":"chrome://version"})).await;
     let snap = call(json!({"action":"scroll","browser":"chrome","position":"top"})).await;
     all &= report(

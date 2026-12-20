@@ -65,12 +65,10 @@ fn test_timeline_roundtrip() {
         },
     ];
 
-    // Serialize to JSON
     let json = serde_json::to_string_pretty(&events).unwrap();
     assert!(json.contains("user_message"));
     assert!(json.contains("stream_text"));
 
-    // Deserialize back
     let parsed: Vec<TimelineEvent> = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed.len(), 4);
     assert_eq!(parsed[0].t, 0);
@@ -231,13 +229,11 @@ fn test_timeline_to_replay_events() {
     let replay_events = timeline_to_replay_events(&events);
     assert!(!replay_events.is_empty());
 
-    // First event should be a Server(TextDelta)
     match &replay_events[0].1 {
         ReplayEvent::Server(ServerEvent::TextDelta { text }) => assert!(!text.is_empty()),
         _ => panic!("Expected Server(TextDelta)"),
     }
 
-    // Last event should be Server(Done)
     match &replay_events.last().unwrap().1 {
         ReplayEvent::Server(ServerEvent::Done { .. }) => {}
         _ => panic!("Expected Server(Done)"),
@@ -352,13 +348,11 @@ fn test_user_message_and_thinking() {
 
     let replay_events = timeline_to_replay_events(&events);
 
-    // First should be UserMessage
     assert!(matches!(
         &replay_events[0].1,
         ReplayEvent::UserMessage { .. }
     ));
 
-    // Second should be StartProcessing
     assert!(matches!(
         &replay_events[1].1,
         ReplayEvent::StartProcessing {
@@ -366,7 +360,6 @@ fn test_user_message_and_thinking() {
         }
     ));
 
-    // Third should be Server(TextDelta)
     assert!(matches!(
         &replay_events[2].1,
         ReplayEvent::Server(ServerEvent::TextDelta { .. })
@@ -670,7 +663,6 @@ fn test_batch_tool_input_preserved() {
 
     let replay_events = timeline_to_replay_events(&events);
 
-    // Verify the ToolInput delta contains the batch input
     let input_delta = replay_events.iter().find_map(|(_, e)| match e {
         ReplayEvent::Server(ServerEvent::ToolInput { delta, .. }) => Some(delta.clone()),
         _ => None,
@@ -687,7 +679,6 @@ fn test_batch_tool_input_preserved() {
         "Batch should have 3 tool calls"
     );
 
-    // Verify IDs match
     let start_id = replay_events.iter().find_map(|(_, e)| match e {
         ReplayEvent::Server(ServerEvent::ToolStart { id, .. }) => Some(id.clone()),
         _ => None,

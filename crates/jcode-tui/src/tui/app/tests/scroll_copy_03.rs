@@ -4,13 +4,10 @@ fn test_scroll_render_bottom() {
     let (app, mut terminal) = create_scroll_test_app(80, 15, 1, 20);
     let text = render_and_snap(&app, &mut terminal);
 
-    // At bottom (scroll_offset=0), filler content should be visible.
     assert!(
         text.contains("stretch content"),
         "expected filler content at bottom position"
     );
-    // Should have scroll indicator or prompt preview since content extends above viewport.
-    // The prompt preview (N›) renders on top of the ↑ indicator, so check for either.
     assert!(
         text.contains('↑') || text.contains('›'),
         "expected ↑ indicator or prompt preview when content extends above viewport"
@@ -27,7 +24,6 @@ fn test_scroll_render_scrolled_up() {
     // counter path this test was written for.
     app.chat_native_scrollbar = false;
 
-    // Seed scroll metrics, then enter paused/scrolled mode via the real key path.
     let _ = render_and_snap(&app, &mut terminal);
     let (up_code, up_mods) = scroll_up_key(&app);
     app.handle_key(up_code, up_mods).unwrap();
@@ -108,12 +104,10 @@ fn test_scroll_top_does_not_snap_to_bottom() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(80, 25, 1, 24);
 
-    // Top position in paused mode (absolute offset from top).
     app.scroll_offset = 0;
     app.auto_scroll_paused = true;
     let text_top = render_and_snap(&app, &mut terminal);
 
-    // Bottom position (auto-follow mode).
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
     let text_bottom = render_and_snap(&app, &mut terminal);
@@ -133,12 +127,10 @@ fn test_scroll_content_shifts() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(80, 25, 1, 12);
 
-    // Render at bottom
     app.scroll_offset = 0;
     app.auto_scroll_paused = false;
     let text_bottom = render_and_snap(&app, &mut terminal);
 
-    // Render scrolled up (absolute line 10 from top)
     app.scroll_offset = 10;
     app.auto_scroll_paused = true;
     let text_scrolled = render_and_snap(&app, &mut terminal);
@@ -154,7 +146,6 @@ fn test_scroll_render_with_mermaid() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 2, 10);
 
-    // Render at several positions without crashing.
     for (offset, paused) in [(0, false), (5, true), (10, true), (20, true), (50, true)] {
         app.scroll_offset = offset;
         app.auto_scroll_paused = paused;
@@ -171,7 +162,6 @@ fn test_scroll_visual_debug_frame() {
 
     crate::tui::visual_debug::enable();
 
-    // Render at bottom, verify frame capture works
     app.scroll_offset = 0;
     terminal
         .draw(|f| crate::tui::ui::draw(f, &app))
@@ -180,15 +170,12 @@ fn test_scroll_visual_debug_frame() {
     let frame = crate::tui::visual_debug::latest_frame();
     assert!(frame.is_some(), "visual debug frame should be captured");
 
-    // Render at scroll_offset=10, verify no panic
     app.scroll_offset = 10;
     app.auto_scroll_paused = true;
     terminal
         .draw(|f| crate::tui::ui::draw(f, &app))
         .expect("draw at offset=10 failed");
 
-    // Note: latest_frame() is global and may be overwritten by parallel tests,
-    // so we only verify the frame capture mechanism works, not exact values.
     let frame = crate::tui::visual_debug::latest_frame();
     assert!(
         frame.is_some(),
@@ -255,12 +242,10 @@ fn test_scroll_key_then_render() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(80, 25, 1, 40);
 
-    // Render at bottom first (populates LAST_MAX_SCROLL)
     let _text_before = render_and_snap(&app, &mut terminal);
 
     let (up_code, up_mods) = scroll_up_key(&app);
 
-    // Scroll up three times (9 lines total)
     for _ in 0..3 {
         app.handle_key(up_code.clone(), up_mods).unwrap();
     }
@@ -291,8 +276,6 @@ fn scroll_arms_force_full_repaint_to_clear_wide_grapheme_ghosts() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(80, 25, 1, 60);
 
-    // Render at bottom first so LAST_MAX_SCROLL is populated and there is room
-    // to actually move the viewport upward.
     let _ = render_and_snap(&app, &mut terminal);
 
     let (up_code, up_mods) = scroll_up_key(&app);
@@ -314,7 +297,6 @@ fn scroll_arms_force_full_repaint_to_clear_wide_grapheme_ghosts() {
          around kitty image placeholders (issue #404)"
     );
 
-    // Scrolling back down to the bottom should likewise arm a full repaint.
     let (down_code, down_mods) = scroll_down_key(&app);
     let mut armed_on_down = false;
     let mut hard_cleared_on_down = false;
@@ -445,10 +427,8 @@ fn test_scroll_round_trip() {
     let (up_code, up_mods) = scroll_up_key(&app);
     let (down_code, down_mods) = scroll_down_key(&app);
 
-    // Render at bottom before scrolling (populates LAST_MAX_SCROLL)
     let _text_original = render_and_snap(&app, &mut terminal);
 
-    // Scroll up 3x
     for _ in 0..3 {
         app.handle_key(up_code.clone(), up_mods).unwrap();
     }
@@ -458,7 +438,6 @@ fn test_scroll_round_trip() {
     // because process-wide render state can influence viewport clamping.
     let _text_scrolled = render_and_snap(&app, &mut terminal);
 
-    // Scroll back down until at bottom
     for _ in 0..20 {
         app.handle_key(down_code.clone(), down_mods).unwrap();
         if !app.auto_scroll_paused {
@@ -471,7 +450,6 @@ fn test_scroll_round_trip() {
     );
     assert!(!app.auto_scroll_paused);
 
-    // Verify we're back at the bottom and rendering still succeeds.
     let _text_restored = render_and_snap(&app, &mut terminal);
 }
 
@@ -486,21 +464,17 @@ fn test_scroll_down_past_bottom_does_not_accumulate_phantom_offset() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(80, 25, 1, 12);
 
-    // Establish a rendered scroll extent.
     render_and_snap(&app, &mut terminal);
     let rendered_max = crate::tui::ui::last_max_scroll();
     assert!(rendered_max > 2, "expected scrollable chat content");
 
-    // Pause partway up the transcript.
     app.scroll_offset = 1;
     app.auto_scroll_paused = true;
 
-    // Simulate streaming so scroll_max_estimate() inflates above rendered_max.
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
     app.streaming.streaming_text = "x".repeat(20_000).into();
 
-    // Hammer scroll-down well past the bottom.
     for _ in 0..200 {
         app.scroll_down(1);
         if !app.auto_scroll_paused {
@@ -522,8 +496,6 @@ fn test_scroll_down_past_bottom_does_not_accumulate_phantom_offset() {
 #[test]
 fn test_scroll_acceleration_multiplier_scales_with_flick_speed() {
     use std::time::Duration;
-    // A fast flick (short gap between wheel events) gets a subtle 2x boost; a
-    // slow, deliberate notch stays at 1x for precise positioning.
     assert_eq!(
         App::scroll_acceleration_multiplier(Duration::from_millis(10)),
         2
@@ -559,14 +531,11 @@ fn test_fast_flick_enqueues_more_lines_than_a_slow_notch() {
         "a fast flick commits more lines than a slow notch ({fast} > {slow})"
     );
     assert_eq!(slow, 3, "a deliberate notch uses the base intent");
-    // Even a maximum-velocity multiplier stays within the controllable cap.
     assert!(App::scroll_intent_lines(8) <= 5, "intent is capped");
 }
 
 #[test]
 fn test_momentum_drain_decelerates_to_one_line() {
-    // The drain rate eases out: a large queue glides several lines per frame,
-    // decelerating to a single line as it empties (natural momentum decay).
     let mut app = create_test_app();
     app.mouse_scroll_queue = 40;
     let big = app.mouse_scroll_drain_amount();
@@ -595,10 +564,8 @@ fn test_queued_wheel_down_at_bottom_does_not_accumulate_phantom_scroll() {
     let (mut app, mut terminal) = create_scroll_test_app(80, 25, 1, 12);
     render_and_snap(&app, &mut terminal);
 
-    // Already following the bottom.
     assert!(!app.auto_scroll_paused);
 
-    // Simulate a burst of queued downward wheel momentum.
     app.mouse_scroll_target = Some(super::MouseScrollTarget::Chat);
     app.mouse_scroll_queue = 24;
 
@@ -670,13 +637,10 @@ fn repro_ctrl_shift_jk_scroll_with_text_in_input() {
     assert!(app.auto_scroll_paused, "Ctrl+K should scroll up");
     let plain_offset = app.scroll_offset;
 
-    // Reset to bottom.
     app.follow_chat_bottom();
 
-    // Now put text in the input box, like a real user mid-prompt.
     app.input = "some draft text".to_string();
 
-    // Ctrl+Shift+K with text present.
     app.handle_key(
         KeyCode::Char('k'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
@@ -692,7 +656,6 @@ fn repro_ctrl_shift_jk_scroll_with_text_in_input() {
     );
     let shift_up_offset = app.scroll_offset;
 
-    // Ctrl+Shift+J should scroll back down.
     app.handle_key(
         KeyCode::Char('j'),
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
@@ -707,7 +670,6 @@ fn repro_ctrl_shift_jk_scroll_with_text_in_input() {
         "Ctrl+Shift+J must not alter input text"
     );
 
-    // Plain Ctrl+K with text still acts as kill-to-end-of-line (emacs habit).
     app.follow_chat_bottom();
     app.input = "draft".to_string();
     app.cursor_pos = 0;
@@ -731,7 +693,6 @@ fn test_history_anchor_keeps_distance_from_bottom_after_prepend() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = anchor_test_app();
 
-    // Render at a scrolled-up position so the statics reflect a real frame.
     render_and_snap(&app, &mut terminal);
     let total_before = crate::tui::ui::last_total_wrapped_lines();
     assert!(total_before > 0, "expected a rendered transcript");
@@ -741,8 +702,6 @@ fn test_history_anchor_keeps_distance_from_bottom_after_prepend() {
     render_and_snap(&app, &mut terminal);
     let total_before = crate::tui::ui::last_total_wrapped_lines();
 
-    // Simulate the reader sitting 4 lines from the top: capture an anchor as if a
-    // load were triggered, then "prepend" by growing the transcript.
     app.capture_history_anchor(0);
     let anchor = app
         .pending_history_anchor
@@ -809,7 +768,6 @@ fn test_history_anchor_reconciles_into_scroll_offset_after_render() {
     );
     assert!(app.pending_history_anchor.is_some());
 
-    // Prepend + render so the resolved scroll is published, then reconcile.
     app.display_messages.insert(
         0,
         DisplayMessage {
@@ -944,8 +902,6 @@ fn test_prompt_jump_loads_older_history_when_at_top() {
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     render_and_snap(&app, &mut terminal);
 
-    // At the top with no earlier loaded prompt, a prompt-up jump should pull in
-    // the older compacted history instead of doing nothing.
     app.scroll_offset = 0;
     app.auto_scroll_paused = true;
     app.scroll_to_prev_prompt();
@@ -989,11 +945,9 @@ fn repro_wheel_up_from_bottom_always_moves_viewport() {
                     app.status = ProcessingStatus::Streaming;
                 }
 
-                // Establish the rendered scroll extent at the bottom.
                 let bottom = render_and_snap(&app, &mut terminal);
                 let max_scroll = crate::tui::ui::last_max_scroll();
                 if max_scroll == 0 {
-                    // Content fits; nothing to scroll. Not a failure.
                     continue;
                 }
 
@@ -1050,7 +1004,6 @@ fn repro_wheel_down_after_up_burst_moves_viewport() {
                     continue;
                 }
 
-                // Flick up several notches.
                 for _ in 0..4 {
                     app.handle_mouse_event(MouseEvent {
                         kind: MouseEventKind::ScrollUp,
@@ -1164,13 +1117,11 @@ fn repro_scroll_up_holds_while_reasoning_streams() {
             app.is_processing = true;
             app.status = ProcessingStatus::Streaming;
 
-            // Render at the bottom so scroll metrics are populated.
             let bottom = render_and_snap(&app, &mut terminal);
             if crate::tui::ui::last_max_scroll() == 0 {
                 continue;
             }
 
-            // Reasoning begins streaming in (paced through StreamBuffer).
             app.handle_server_event(
                 crate::protocol::ServerEvent::ReasoningDelta {
                     text: "let me think about this carefully\n".repeat(8),
@@ -1184,7 +1135,6 @@ fn repro_scroll_up_holds_while_reasoning_streams() {
                 render_and_snap(&app, &mut terminal);
             }
 
-            // User scrolls up while reasoning is still streaming.
             app.handle_key(KeyCode::PageUp, KeyModifiers::empty())
                 .unwrap();
             let scrolled = render_and_snap(&app, &mut terminal);
@@ -1263,7 +1213,6 @@ fn repro_mouse_wheel_during_token_by_token_reasoning() {
             continue;
         }
 
-        // Token-by-token reasoning trickles in with paced reveal between tokens.
         let tokens = [
             "Let ",
             "me ",
@@ -1294,7 +1243,6 @@ fn repro_mouse_wheel_during_token_by_token_reasoning() {
             render_and_snap(&app, &mut terminal);
         }
 
-        // Wheel up one notch (momentum-queue path).
         app.handle_mouse_event(MouseEvent {
             kind: MouseEventKind::ScrollUp,
             column: 10,
@@ -1319,8 +1267,6 @@ fn repro_mouse_wheel_during_token_by_token_reasoning() {
             continue;
         }
 
-        // Keep trickling reasoning tokens + draining momentum; the scrolled view
-        // must hold (not snap back), as it would in the real loop.
         for i in 0..20 {
             app.handle_server_event(
                 crate::protocol::ServerEvent::ReasoningDelta {
@@ -1375,7 +1321,6 @@ fn repro_scroll_held_across_reasoning_close_and_answer() {
                 continue;
             }
 
-            // Reasoning streams in.
             app.handle_server_event(
                 crate::protocol::ServerEvent::ReasoningDelta {
                     text: "thinking about the question in some detail here\n".repeat(6),
@@ -1386,7 +1331,6 @@ fn repro_scroll_held_across_reasoning_close_and_answer() {
             app.apply_stream_ops(ops);
             render_and_snap(&app, &mut terminal);
 
-            // User scrolls up to read earlier history while it thinks.
             app.handle_mouse_event(MouseEvent {
                 kind: MouseEventKind::ScrollUp,
                 column: 10,
@@ -1403,7 +1347,6 @@ fn repro_scroll_held_across_reasoning_close_and_answer() {
                 continue;
             }
 
-            // Reasoning closes (anchors) and the answer begins -- the big reflow.
             app.handle_server_event(
                 crate::protocol::ServerEvent::ReasoningDone {
                     duration_secs: None,
@@ -1435,7 +1378,6 @@ fn repro_scroll_held_across_reasoning_close_and_answer() {
             // bottom-follow frame, and the user must still be able to scroll further.
             let _ = (scrolled, after);
 
-            // Verify scrolling still responds after the reflow.
             let before_more = render_and_snap(&app, &mut terminal);
             app.handle_mouse_event(MouseEvent {
                 kind: MouseEventKind::ScrollUp,
@@ -1480,7 +1422,6 @@ mod input_scroll_tests;
 fn command_palette_open_does_not_move_existing_rows() {
     let _render_lock = scroll_render_test_lock();
 
-    // Case 1: mostly-empty session (packed layout, free space below input).
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 0, 4);
     let before = render_and_snap(&app, &mut terminal);
     app.input = "/".to_string();

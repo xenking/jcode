@@ -80,10 +80,9 @@ pub(super) fn test_new_grouped_hides_debug_by_default() {
     let mut picker = SessionPicker::new_grouped(groups, vec![orphan_normal, orphan_debug]);
 
     assert!(!picker.show_test_sessions);
-    // Canary sessions are now visible by default, only debug sessions are hidden
-    assert_eq!(picker.visible_sessions.len(), 3); // normal + canary + orphan_normal
+    assert_eq!(picker.visible_sessions.len(), 3);
     assert!(picker.visible_session_iter().all(|s| !s.is_debug));
-    assert_eq!(picker.hidden_test_count, 2); // debug + orphan_debug
+    assert_eq!(picker.hidden_test_count, 2);
 
     picker.toggle_test_sessions();
     assert!(picker.show_test_sessions);
@@ -522,8 +521,6 @@ pub(super) fn test_filter_mode_cycles_through_requested_session_sources() {
 
     picker.cycle_filter_mode();
     assert_eq!(picker.filter_mode, SessionFilterMode::Active);
-    // No live processes own these synthetic sessions, so the Active view is
-    // empty in tests.
     assert_eq!(picker.visible_sessions.len(), 0);
 
     picker.cycle_filter_mode();
@@ -594,7 +591,6 @@ pub(super) fn test_filter_mode_keyboard_shortcuts_cycle_both_directions() {
         .unwrap();
     assert_eq!(picker.filter_mode, SessionFilterMode::All);
 
-    // Alt+S cycles even while typing a search query, without inserting text.
     picker
         .handle_overlay_key(KeyCode::Char('/'), KeyModifiers::empty())
         .unwrap();
@@ -634,7 +630,6 @@ pub(super) fn live_claude_takeover_requires_explicit_key_and_confirmation() {
     let mut picker = SessionPicker::new(vec![session]);
     picker.set_live_presence_for_test(vec![live_presence("claude:claude-live-id", false)]);
 
-    // Ordinary Enter remains an ordinary resume and never implies takeover.
     let ordinary = picker
         .handle_overlay_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();

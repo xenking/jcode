@@ -24,7 +24,6 @@ where
         _ = redraw.tick() => true,
         event = bus.recv() => match event {
             Ok(BusEvent::ClipboardPasteCompleted(result)) => app.handle_clipboard_paste_completed(result),
-            // Only clipboard completions are part of disconnected input.
             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => false,
             Err(broadcast::error::RecvError::Closed) => anyhow::bail!("TUI event bus closed"),
         },

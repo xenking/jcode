@@ -117,8 +117,6 @@ pub(super) async fn submit_remote_slash_after_dispatch(
 
     let skill_name = invocation.name.to_string();
     if skill_snapshot.get(&skill_name).is_none() {
-        // Preserve the existing unknown-skill and built-in slash-command
-        // handling, including the helpful endorsed-skill installation hint.
         app.input = raw_input;
         app.cursor_pos = app.input.len();
         app.submit_input_after_remote_dispatch(first_already_recorded);

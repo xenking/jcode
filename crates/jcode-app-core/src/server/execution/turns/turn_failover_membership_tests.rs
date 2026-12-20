@@ -39,7 +39,6 @@ fn prepared_switch_rechecks_source_membership_before_mutation() {
     crate::config::Config::invalidate_cache();
     let provider = TwoAccountProvider::default();
     let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
-    // This could have been prepared while both accounts were enrolled.
     let target = FailoverTarget {
         selection: None,
         spec: "openai-api:gpt-6.1-sol".into(),

@@ -397,8 +397,6 @@ pub fn build_responses_input_with_media(
                                 && persistent
                                 && item["type"] == provider_native::OPENAI_MESSAGE_PHASE
                             {
-                                // The marker follows the text at output_item.done. Do
-                                // not let an empty message change an earlier answer.
                                 if let Some(last) = items[start..].last_mut()
                                     && last["role"] == "assistant"
                                     && last.get("phase").is_none()
@@ -693,8 +691,6 @@ fn reorder_outputs<F: FnMut(OpenAiRequestLogLevel, &str)>(
             if let Some(call_id) = item.get("call_id").and_then(|v| v.as_str())
                 && used_outputs.contains(call_id)
             {
-                // The first original was already emitted next to its call.
-                // Only additional originals are actual duplicate outputs.
                 if !relocated_outputs.remove(call_id) {
                     dropped_duplicate_outputs += 1;
                 }
@@ -1212,7 +1208,6 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         assert_eq!(loaded, vec!["mcp__weather__forecast"]);
-        // Everything before the insertion point is unchanged (cache prefix).
         assert_eq!(&input[..pos], &before[..pos]);
     }
 

@@ -402,7 +402,6 @@ impl App {
 
     fn serverless_send_code(&mut self, email: String, sim: bool) {
         if let Some(page) = self.serverless_page_mut() {
-            // Keep the email and its retry action until delivery is confirmed.
             if sim {
                 page.input.clear();
                 page.step = ServerlessStep::EnterCode {

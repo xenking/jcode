@@ -242,8 +242,6 @@ fn preview_receive_drops_staging_and_does_not_modify_repository() {
         git(repository.path(), &["status", "--porcelain"]).unwrap(),
         before
     );
-    // A real follow-up is a different transaction at the same epoch, not an
-    // identity collision with a persisted preview.
     group.preview = false;
     assert_ne!(receipt(&group).unwrap().manifest_sha256, {
         group.preview = true;

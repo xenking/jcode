@@ -1030,7 +1030,6 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
                     .draw(|frame| crate::tui::ui::draw(frame, &app))
                     .unwrap();
                 let rendered = buffer_to_text(&terminal);
-                // The startup router above the picker intentionally lists every account.
                 let (_, picker) = rendered
                     .split_once("ACCOUNT")
                     .expect("account table header");

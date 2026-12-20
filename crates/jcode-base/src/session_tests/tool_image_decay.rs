@@ -76,8 +76,6 @@ fn small_screenshots_survive_append_save_and_load() -> Result<()> {
         assert_eq!(inline_image_count(&session.messages), index + 1);
     }
 
-    // Every screenshot is still inline in the stored transcript, and every tool
-    // result is still paired, so the transcript stays replayable as-is.
     assert_eq!(session.messages.len(), screenshots);
     assert_eq!(inline_image_count(&session.messages), screenshots);
     assert!(
@@ -136,8 +134,6 @@ fn loading_legacy_transcript_decays_old_screenshots() -> Result<()> {
         .map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
 
-    // Simulate a transcript written before decay existed by appending the raw
-    // messages without going through the decaying load path.
     let session_id = "session_tool_image_legacy";
     let mut legacy = Session::create_with_id(session_id.to_string(), None, None);
     let screenshots = 7;
@@ -145,7 +141,6 @@ fn loading_legacy_transcript_decays_old_screenshots() -> Result<()> {
     for index in 0..screenshots {
         add_screenshot(&mut legacy, index);
     }
-    // Inflate the payload after append so load sees all 56 MiB intact.
     for message in &mut legacy.messages {
         let blocks = message.content.as_mut_slice();
         let [

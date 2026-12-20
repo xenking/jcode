@@ -25,17 +25,14 @@ fn presumed_focus_expires_only_while_unconfirmed() {
     let timeout = crate::tui::app::App::PRESUMED_FOCUS_TIMEOUT + std::time::Duration::from_secs(1);
     let old = std::time::Instant::now() - timeout;
 
-    // Fresh client: focus is presumed and stays so inside the grace period.
     let mut app = create_test_app();
     app.expire_presumed_focus();
     assert!(app.client_focused());
 
-    // Never touched and never told about focus: stop presuming.
     app.app_started = old;
     app.expire_presumed_focus();
     assert!(!app.client_focused());
 
-    // Input proves focus and restores it immediately, for good.
     app.note_client_interaction();
     assert!(app.client_focused());
     app.expire_presumed_focus();

@@ -159,7 +159,6 @@ tar czf "$work/$archive" -C "$stage" "$artifact"
 
 current_step="upload_release_asset"
 write_status
-# Recheck after the hosted build in case another process finalized the draft.
 gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,targetCommitish | \
   jq -e --arg sha "$sha" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha' >/dev/null
 gh release upload "$tag" "$work/$archive" "$work/SHA256SUMS.macos-aarch64" --repo "$repo" --clobber

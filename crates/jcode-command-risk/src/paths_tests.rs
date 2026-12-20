@@ -19,7 +19,6 @@ fn ctx() -> RiskContext {
 #[test]
 fn home_directory_is_catastrophic_in_every_spelling() {
     let ctx = ctx();
-    // Each of these denotes /home/u. A model under pressure could emit any.
     let spellings = [
         "~",
         "$HOME",
@@ -165,7 +164,6 @@ fn glob_over_a_protected_directory_is_catastrophic() {
 #[test]
 fn unresolvable_targets_escalate_rather_than_pass() {
     let ctx = ctx();
-    // We deliberately do not expand these, so we cannot vouch for them.
     for raw in ["$SOME_VAR", "`cat paths.txt`", "$(echo /)"] {
         let expanded = expand(raw, &ctx);
         let finding = classify_target(&expanded, raw, true, &ctx)
@@ -220,8 +218,6 @@ fn individual_credential_files_are_protected_not_just_their_directory() {
 
 #[test]
 fn ordinary_config_files_remain_editable() {
-    // The inverse: config directories are protected as a whole, but agents
-    // legitimately rewrite individual files inside them all day.
     let ctx = ctx();
     for path in [
         "/home/u/.config/app/settings.toml",
@@ -233,7 +229,6 @@ fn ordinary_config_files_remain_editable() {
             "{path} should stay editable"
         );
     }
-    // ...while the roots themselves stay protected.
     for path in [
         "/home/u/.config",
         "/home/u/.jcode",

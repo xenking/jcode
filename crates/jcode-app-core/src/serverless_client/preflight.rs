@@ -29,8 +29,6 @@ fn transient(error: &anyhow::Error) -> bool {
     }
     error.is::<tokio::time::error::Elapsed>()
         || error.downcast_ref::<std::io::Error>().is_some_and(|io| {
-            // getaddrinfo failures have no portable ErrorKind. Classify
-            // only the underlying I/O error, never a server response body.
             matches!(
                 io.kind(),
                 ErrorKind::ConnectionAborted

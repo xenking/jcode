@@ -366,8 +366,6 @@ impl<'de, S: Sink> Visitor<'de> for Walk<'_, S> {
                     continue;
                 }
                 Key::Plain => {
-                    // IDs, paths, and timestamps beside a user prompt are not
-                    // something the user typed. Never raise them above Other.
                     let source = if tagged.weight() > Source::Other.weight() {
                         Source::Other
                     } else {
@@ -377,8 +375,6 @@ impl<'de, S: Sink> Visitor<'de> for Walk<'_, S> {
                     continue;
                 }
             };
-            // Tags inside tool payloads or reasoning (for example a tool input
-            // containing `"role": "user"`) must not promote that content.
             if let Some(tag) = tag
                 && !(tagged.is_low() && tag.weight() > tagged.weight())
             {
@@ -451,9 +447,6 @@ impl Visitor<'_> for KeySeed {
             }
             "toolUseResult" | "tool_use_result" | "output" | "tool_output" | "stdout"
             | "stderr" => Key::Force(Source::ToolOutput),
-            // Tool-call intent labels are the agent's own one-line summary of
-            // what it is doing, so they rank above assistant prose and far
-            // above the raw arguments around them.
             "intent" => Key::Force(Source::Intent),
             "meta" | "metadata" => Key::Force(Source::Other),
             _ => Key::Plain,
@@ -552,7 +545,6 @@ mod tests {
         assert_eq!(source_of(with_intent, "WHY"), Source::Intent);
         assert_eq!(source_of(with_intent, "CMD"), Source::ToolInput);
         assert_eq!(source_of(json, "OUT"), Source::ToolOutput);
-        // Identifiers beside a prompt are not something the user typed.
         assert_eq!(source_of(json, "m1"), Source::Other);
     }
 

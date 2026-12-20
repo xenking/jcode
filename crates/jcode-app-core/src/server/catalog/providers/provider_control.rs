@@ -322,8 +322,6 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
     if let Some(label) = label.or(bound.as_deref()) {
         return pool.is_member(&account_key(family, Some(label)), true);
     }
-    // Older relays persisted just the subscription method. If a login is
-    // excluded and the source is ambiguous, don't infer consent to leave it.
     let prefix = format!("{family}:");
     !pool
         .excluded
@@ -353,8 +351,6 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     };
     let key = match (name, provider.active_resolved_credential()) {
         ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
-            // Unpinned sessions run on the global active login, which is
-            // exactly the account the router just proposed leaving.
             let Some(label) = provider.oauth_account_label().or_else(|| {
                 if name == "openai" {
                     crate::auth::codex::active_account_label()
@@ -1368,8 +1364,6 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     }
     spawn_deferred_auth_refreshes(busy);
     crate::bus::Bus::global().publish_models_updated();
-    // Catalogs that refresh in the background announce themselves again with
-    // their own ModelsUpdated once the network fetch completes.
     let _ = client_event_tx.send(ServerEvent::Done { id });
 }
 
@@ -1441,8 +1435,6 @@ pub(super) async fn handle_invalidate_openai_usage(
     // prompt cannot be rejected by the pre-reset quota cooldown.
     crate::usage::invalidate_openai_usage_reset_state(account_label.as_deref()).await;
     let _ = client_event_tx.send(ServerEvent::Done { id });
-    // Push a fresh AccountUsage snapshot (and update the startup snapshot) so
-    // the Account router UI reflects the redeemed banked reset immediately.
     super::account_usage::request_after_auth_change(0, client_event_tx.clone());
 }
 
@@ -1610,7 +1602,6 @@ fn spawn_account_switch_refresh(
 
         crate::bus::Bus::global().publish_models_updated();
         let event = available_models_updated_event(&agent).await;
-        // Account activation remains valid if its requesting client disconnected.
         if let Err(error) = client_event_tx.send(event) {
             crate::logging::debug(&format!(
                 "Account switch catalog notification was not delivered: {error}"

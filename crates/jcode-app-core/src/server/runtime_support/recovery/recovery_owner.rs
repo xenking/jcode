@@ -132,8 +132,6 @@ impl RecoveryOwner {
                         if paths.is_empty() {
                             continue;
                         }
-                        // A busy daemon also retires old records without an
-                        // independent directory timer on an idle daemon.
                         if tokio::time::Instant::now() >= gc_at {
                             collect_garbage();
                             gc_at = tokio::time::Instant::now() + GARBAGE_COLLECTION_INTERVAL;
@@ -168,7 +166,6 @@ impl RecoveryOwner {
 
     pub(super) async fn reconcile_once(&self) -> RecoveryPass {
         let mut work = RecoveryPass::default();
-        // Writes published before this point are already covered by discovery.
         take_changed_paths();
         let paths = Self::scan_startup(&mut work);
         self.reconcile_paths(&mut work, paths).await;
@@ -255,7 +252,6 @@ impl RecoveryOwner {
                     }
                     work.tasks.push(tokio::spawn(async move {
                         owner.run(agent, lease, claimed, stop).await;
-                        // run has released its lease and drained publication.
                         retired_tx.send_replace(true);
                         let mut attempts = ACTIVE_ATTEMPTS
                             .lock()
@@ -344,8 +340,6 @@ impl RecoveryOwner {
             )?)
             .is_some()
         {
-            // Keep the durable obligation, but wait for a client to show it to rather
-            // than loading the same transcript on every admission retry.
             return Ok(RecoveryAdmission::WaitingForAskOwner);
         }
         let agent = self
@@ -475,8 +469,6 @@ impl RecoveryOwner {
                         .await;
                     return;
                 }
-                // An unanswered ask keeps the record Claimed: the answer, not
-                // this resume, is its receipt.
                 crate::agent::ResumePlan::AwaitingAsk => {}
                 _ => {
                     if !matches!(admit_resume(session_id, lease.identity()), Ok(true)) {
@@ -518,9 +510,6 @@ impl RecoveryOwner {
                 .await
                 .map(|_| crate::agent::ResumeOutcome::Continued)
             } else {
-                // The continuation is part of the assistant turn: no user-role
-                // prompt is admitted, so the resumed request keeps the
-                // pre-restart prefix.
                 super::turn_failover::process_reserved_resume_with_server_failover(
                     Arc::clone(&agent),
                     &lease,

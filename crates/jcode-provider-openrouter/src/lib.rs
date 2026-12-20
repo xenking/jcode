@@ -494,7 +494,7 @@ fn normalize_model_created_timestamp(created: Option<u64>) -> Option<u64> {
     let ts = created?;
     // Model providers occasionally return malformed `created` values. Avoid
     // rendering obviously bogus dates such as "Apr 1993" in the model picker.
-    const FIRST_PLAUSIBLE_MODEL_RELEASE_SECS: u64 = 1_577_836_800; // 2020-01-01
+    const FIRST_PLAUSIBLE_MODEL_RELEASE_SECS: u64 = 1_577_836_800;
     const ONE_YEAR_SECS: u64 = 365 * 24 * 60 * 60;
     let now_plus_slack = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

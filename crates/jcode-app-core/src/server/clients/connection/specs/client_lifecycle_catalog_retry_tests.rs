@@ -82,7 +82,6 @@ async fn busy_model_catalog_updates_coalesce_and_retry_until_idle() {
         assert!(delay <= Duration::from_millis(1600));
         assert!(delay > Duration::ZERO);
     }
-    // No new bus event is needed when the busy turn ends.
     assert!(retry.deadline.is_some());
     retry.complete();
     assert!(retry.deadline.is_none());
@@ -105,7 +104,6 @@ async fn failing_catalog_builds_stop_polling_until_the_next_models_update() {
         retry.deadline.is_none(),
         "a build that keeps failing must not rebuild the catalog forever"
     );
-    // The next ModelsUpdated re-arms the retry.
     retry.queue();
     assert!(retry.deadline.is_some());
 }

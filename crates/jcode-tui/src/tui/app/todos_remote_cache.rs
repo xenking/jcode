@@ -34,7 +34,6 @@ impl RemoteTodoCache {
                 crate::logging::debug(&format!("Invalid remote todo snapshot: {error}"));
                 serde_json::Value::Null
             }
-            // No remote snapshot yet is an ordinary empty state, not a parse error.
             None => serde_json::Value::Null,
         };
         let todos = crate::tui::todo_card_payload::visible_todos(
@@ -43,8 +42,6 @@ impl RemoteTodoCache {
                 Vec::new()
             }),
         );
-        // Only explicit gateway status supplies liveness. A durable assignment is
-        // still useful for its stable icon but never sufficient to start a spinner.
         let agents = payload
             .get("workers")
             .and_then(|v| v.as_object())

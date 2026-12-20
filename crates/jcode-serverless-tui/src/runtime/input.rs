@@ -40,7 +40,6 @@ impl View {
     /// last row must not leave a backlog of invisible steps for Up to undo.
     pub(super) fn clamp_cursors(&mut self, state: &DashboardState, onboarding: bool) {
         let Some(snap) = state.snapshot.as_ref() else {
-            // Keep the restored view until the first poll after a hot reload.
             return;
         };
         let clamp = |cursor: &mut usize, len: usize| *cursor = (*cursor).min(len.saturating_sub(1));

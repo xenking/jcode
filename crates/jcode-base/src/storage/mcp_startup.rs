@@ -30,7 +30,6 @@ pub(crate) fn read(
         Ok(Some(choice)) => (choice.fingerprint == fingerprint).then_some(choice.enabled),
         Ok(None) => None,
         Err(error) => {
-            // A damaged override could have disabled an otherwise enabled server.
             crate::logging::warn(&format!(
                 "MCP server {name} disabled until startup preference is repaired: {error}"
             ));
@@ -56,7 +55,6 @@ pub(crate) fn save(
 ) -> anyhow::Result<()> {
     let path = choice_path(home, project, name);
     let Some(enabled) = enabled else {
-        // Returning to the declared setting restores future edits to it.
         return match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),

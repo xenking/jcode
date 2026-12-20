@@ -27,8 +27,6 @@ pub(super) fn wire_range<'a>(
     offset: usize,
 ) -> impl Iterator<Item = WireMessage> + 'a {
     messages.enumerate().filter_map(move |(index, message)| {
-        // Match desktop history visibility, including images accompanying
-        // model-only generated-image visual context reminders.
         if message
             .content
             .iter()
@@ -45,7 +43,6 @@ pub(super) fn wire_range<'a>(
         let mut has_parts = false;
         let mut is_tool_result = false;
         for block in &message.content {
-            // Even after the text limit, later tool results change the role.
             if matches!(block, ContentBlock::ToolResult { .. }) {
                 is_tool_result = true;
             }
@@ -138,8 +135,6 @@ pub(super) fn message_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {
 // are eligible. Canonicalization rejects traversal and symlink escapes.
 pub(super) fn generated_images(text: &str) -> Vec<WireImage> {
     let mut fragments = text.split("![").skip(1).take(64).peekable();
-    // No destination means no filesystem work, even for long prose histories.
-    // Reuse this iterator so the text prefix is not scanned a second time.
     if fragments.peek().is_none() {
         return Vec::new();
     }
@@ -192,8 +187,6 @@ pub(super) fn generated_images(text: &str) -> Vec<WireImage> {
     images
 }
 
-// ToolOutput images are persisted as Image blocks following their ToolResult,
-// exactly like user attachments. Never resolve attachment data as a local path.
 pub(super) fn attached_images(blocks: &[ContentBlock]) -> Vec<WireImage> {
     let mut images = Vec::new();
     for block in blocks {

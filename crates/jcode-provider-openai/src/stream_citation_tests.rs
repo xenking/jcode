@@ -78,8 +78,6 @@ fn streamed_citation_is_corrected_from_completed_item_before_text_done() {
         json!({"type":"response.output_text.delta", "delta":prefix}),
         json!({"type":"response.output_text.delta", "delta":"\u{e200}ci"}),
         json!({"type":"response.output_text.delta", "delta":"te\u{e202}turn0search12\u{e201}"}),
-        // Streaming annotation events are optional. The completed item is the
-        // authoritative fallback even when this frame wasn't delivered.
         json!({"type":"response.output_text.annotation.added", "annotation":
             annotated_part(prefix, "macOS license")["annotations"][0]}),
         done(vec![annotated_part(prefix, "macOS license")]),

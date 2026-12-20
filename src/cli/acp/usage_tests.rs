@@ -30,7 +30,7 @@ fn prompt_usage_deduplicates_live_snapshots_and_resets_per_call() {
         (10, 2, 4, None),
         (10, 3, 4, Some(5)),
         (10, 3, 4, Some(5)),
-        (8, 1, 2, Some(0)), // stale, not a reclassification
+        (8, 1, 2, Some(0)),
     ] {
         usage.observe_snapshot(
             &snapshot(input, output, Some(read), write, None),
@@ -122,7 +122,7 @@ fn prompt_response_omits_unreported_usage_and_cache_fields() {
         prompt_response("end_turn", &usage),
         json!({"stopReason":"end_turn"})
     );
-    usage.begin_call(); // setup before a retry without any answer
+    usage.begin_call();
     usage.begin_call();
     usage.observe_snapshot(&snapshot(10, 2, None, None, None), "openai");
     assert_eq!(

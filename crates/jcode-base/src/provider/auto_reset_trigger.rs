@@ -256,7 +256,6 @@ mod tests {
     fn blocked_without_dates_is_long_wait() {
         let unknown = input(true, vec![], Some(1));
         assert!(decide(BlockedWaitOver, 10, &unknown, now()).is_redeem());
-        // A clock past the reset means it already rolled over: wait.
         let passed = input(true, vec![(1.0, at(-1))], Some(1));
         assert!(!decide(BlockedWaitOver, 10, &passed, now()).is_redeem());
     }

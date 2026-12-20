@@ -353,7 +353,6 @@ async fn run_on_thread(
         )),
         other => other,
     };
-    // Drop pending host-call futures before the runtime goes away.
     drop(ctx);
     drop(rt);
     result
@@ -560,7 +559,6 @@ async fn call_tool(shared: &Arc<Shared>, name: String, raw_args: String) -> Stri
     let seq = shared.record(&name, CallStatus::InFlight, 0, 0, None);
     let started = Instant::now();
     let fut = shared.host.call_tool(name, args);
-    // Timeout and cancellation still tear down any outstanding work.
     let handle = AbortOnDropHandle::new(shared.host_tasks.spawn_on(fut, &shared.outer));
     let result = match handle.await {
         Ok(result) => result,

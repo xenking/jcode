@@ -61,8 +61,6 @@ impl TimelineStore {
     }
 
     fn push(&mut self, event: TimelineEvent) {
-        // Collapse consecutive duplicates so a burst of identical intents (or
-        // repeated edits to the same file under one intent) reads as one node.
         if let Some(last) = self.events.back() {
             if last.kind == event.kind && last.label == event.label && last.detail == event.detail {
                 return;
@@ -271,7 +269,6 @@ pub(super) fn render_timeline_widget(data: &InfoWidgetData, inner: Rect) -> Vec<
     }
 
     if hidden > 0 && (lines.len() as u16) < inner.height {
-        // Only if we somehow have spare room (rare) note the truncation.
         lines.insert(
             1,
             Line::from(vec![Span::styled(

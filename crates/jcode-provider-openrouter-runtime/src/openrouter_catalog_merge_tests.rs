@@ -263,7 +263,6 @@ default_model = "stealth/space-bunny-alpha"
         .await
         .expect("live catalog fetch should succeed");
 
-    // The pinned form the runtime actually carries.
     {
         let mut model = provider.model.try_write().expect("model lock");
         *model = "stealth/space-bunny-alpha@Stealth".to_string();
@@ -299,7 +298,6 @@ fn named_profiles_keep_distinct_disk_cache_namespaces() {
         ..Default::default()
     };
 
-    // Construct "first" then "second"; the env var now points at "second".
     let first = OpenRouterProvider::new_named_openai_compatible(
         "first",
         &make_profile("https://first.models.test/v1"),
@@ -323,7 +321,6 @@ fn named_profiles_keep_distinct_disk_cache_namespaces() {
         Some("second")
     );
 
-    // Write a distinct on-disk cache for each namespace.
     let cache_dir = temp.path().join("cache");
     std::fs::create_dir_all(&cache_dir).expect("create cache dir");
     let now = std::time::SystemTime::now()

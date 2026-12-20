@@ -64,7 +64,6 @@ impl Peer {
     }
 }
 
-// Keep even a broken blocking implementation from hanging the test process.
 fn bounded_client(script: impl FnOnce() + Send + 'static) {
     let (done_tx, done_rx) = mpsc::channel();
     let thread = std::thread::spawn(move || {
@@ -84,7 +83,6 @@ fn sync_stream_timeouts_cancel_only_the_read_and_allow_recovery() {
         stream.read_exact(&mut request).await.unwrap();
         assert_eq!(&request, b"ping");
         stream.write_all(b"pong").await.unwrap();
-        // Keep the server handle alive until the client consumes the response.
         let mut closed = [0];
         assert_eq!(stream.read(&mut closed).await.unwrap(), 0);
     });

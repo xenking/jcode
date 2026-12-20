@@ -100,7 +100,6 @@ fn highlight_backend_probe() {
 
     let rss_before = vm_rss_bytes();
 
-    // First pass: pays lazy grammar compilation for every language.
     let cold_start = std::time::Instant::now();
     for (ext, code) in &lines {
         let spans = highlight_line(code, Some(ext));
@@ -111,8 +110,6 @@ fn highlight_backend_probe() {
     }
     let cold = cold_start.elapsed();
 
-    // Steady state: repeated highlighting with warm grammars, sized to mimic
-    // re-rendering a large transcript several times.
     const STEADY_ITERS: usize = 200;
     let steady_start = std::time::Instant::now();
     for _ in 0..STEADY_ITERS {
@@ -134,8 +131,6 @@ fn highlight_backend_probe() {
     );
     println!("  RSS growth from grammars:  {rss_growth_mb:.1} MB");
 
-    // Regression guards, generous enough for CI noise/debug builds: the fancy
-    // backend measured ~40 MB growth on this workload, onig ~10 MB.
     assert!(
         rss_growth_mb < 25.0,
         "compiled highlight grammars grew RSS by {rss_growth_mb:.1} MB; \

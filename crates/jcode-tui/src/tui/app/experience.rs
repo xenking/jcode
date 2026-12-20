@@ -7,8 +7,6 @@ pub(super) struct Survey {
     pending: Option<mpsc::Receiver<String>>,
 }
 
-// Local dogfood override: a manually created file records the first three
-// distinct sessions to reach prompt three. Never create it for ordinary users.
 fn claim_preview(path: &std::path::Path, session: &str) -> std::io::Result<bool> {
     use std::io::{Read, Write};
     let mut file = std::fs::OpenOptions::new()
@@ -35,7 +33,6 @@ fn claim_local_preview(session: &str) -> bool {
     };
     match claim_preview(&dir.join("feedback-preview"), session) {
         Ok(claimed) => claimed,
-        // Most users have not opted in to the local override.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
             crate::logging::debug(&format!("Cannot claim feedback preview: {error}"));

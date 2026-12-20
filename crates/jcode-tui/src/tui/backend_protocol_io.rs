@@ -50,9 +50,6 @@ impl RemoteConnection {
     /// `\n`) from the persistent read buffer, leaving any partial remainder in
     /// place for the next read.
     pub(super) fn take_buffered_line(&mut self) -> Option<Vec<u8>> {
-        // Only inspect bytes appended since the previous unsuccessful scan.
-        // Without this cursor, a 27 MB History line delivered in 8 KB chunks
-        // causes roughly 45 GB of redundant memory scanning.
         let scan_start = self.read_buffer_scan_start.min(self.read_buffer.len());
         let unscanned = &self.read_buffer[scan_start..];
         let relative_newline = unscanned.iter().position(|&b| b == b'\n');
@@ -66,9 +63,7 @@ impl RemoteConnection {
         };
         let newline = scan_start + relative_newline;
         let mut line: Vec<u8> = self.read_buffer.drain(..=newline).collect();
-        line.pop(); // drop trailing '\n'
-        // `position` stopped at the first newline, so none of the remaining
-        // bytes have been inspected yet.
+        line.pop();
         self.read_buffer_scan_start = 0;
         // A single oversized line (e.g. a multi-megabyte `History` event)
         // permanently grows this persistent buffer. Once the line has been
@@ -203,9 +198,6 @@ impl RemoteConnection {
     pub async fn next_event(&mut self) -> RemoteRead {
         let mut stray_lines = 0usize;
         loop {
-            // Serve any complete line already buffered before touching the
-            // socket. This drains backlog left by a previous (possibly
-            // cancelled) call before issuing a new read.
             if let Some(line) = self.take_buffered_line() {
                 match self.classify_protocol_line(line, &mut stray_lines) {
                     LineOutcome::Event(event) => return RemoteRead::Event(*event),
@@ -227,8 +219,6 @@ impl RemoteConnection {
                 }
             };
             if chunk.is_empty() {
-                // EOF. Surface any trailing partial line for diagnostics, then
-                // report a clean peer-closed disconnect.
                 if self.read_buffer.is_empty() {
                     crate::logging::warn(&format!(
                         "RemoteConnection::next_event: peer closed (session_id={:?}, client_instance_id={:?})",

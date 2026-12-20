@@ -25,8 +25,6 @@ const TOO_LARGE: &str =
     "Video read too large. Request a shorter interval, fewer frames, or smaller dimensions.";
 const TIMEOUT: &str = "Video decoding timed out. Try a shorter interval.";
 
-// Bound aggregate decoder memory and CPU across concurrent requests. Each
-// permit covers at most one child at a time.
 static DECODERS: Semaphore = Semaphore::const_new(4);
 
 pub(super) fn dependency_error(err: &anyhow::Error) -> bool {
@@ -175,7 +173,6 @@ impl Segment {
                 && segment.end_seconds.is_finite(),
             "Choose a nonempty interval inside the video."
         );
-        // Compression is a replay hint for the model, not a JPEG quality knob.
         ensure!(segment.compression.is_none_or(f64::is_finite), INVALID);
         if let Some(options) = &segment.frames {
             ensure!(
@@ -242,8 +239,6 @@ impl Source {
             height: number(&video["height"])?,
         }
         .validate()?;
-        // The model crops in display pixels. FFmpeg autorotates before our
-        // filter graph, which also normalizes non-square source pixels.
         let aspect = ratio(&video["sample_aspect_ratio"], ':').unwrap_or(1.0);
         size.width = (f64::from(size.width) * aspect).round() as u32;
         let rotation = video["side_data_list"]

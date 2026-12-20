@@ -141,7 +141,6 @@ fn swarm_image_messages_persist_in_a_form_older_builds_read() {
         editing_by: None,
     };
     let json = serde_json::to_value(PersistedSoftInterrupt::from(message)).unwrap();
-    // Builds without the SwarmImages source know `system` and ignore the flag.
     assert_eq!(json["source"], "system");
     assert_eq!(json["swarm_images"], true);
     let restored =

@@ -30,8 +30,6 @@ pub async fn bootstrap_mobile_relay(url: &str, requested: &str) -> Result<GrantE
             .context("Sign in to your Jcode account before connecting a mobile relay")?;
         relay_grant(url, &token, requested).await?
     };
-    // The flag follows the owned daemon. Never populate named vault keys from
-    // numeric slot IDs, or attempt missing-route repair from this workspace.
     crate::env::set_var(READ_ONLY, "1");
     install_grant(url, &exchange, &[]);
     Ok(exchange)

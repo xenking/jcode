@@ -47,8 +47,6 @@ await step("an instance cannot read the user's session transcripts", async () =>
     console.log("     (no user sessions on this machine; skipping)");
     return;
   }
-  // Pick a record with real content, so an empty result means "blocked"
-  // rather than "that session happened to be empty".
   let victim;
   for (const name of records.slice(0, 40)) {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
@@ -87,7 +85,6 @@ await step("a session id cannot escape the sessions directory", async () => {
 await step("the instance can still peek its own sessions", async () => {
   const session = await client.createSession(process.cwd());
   await client.sendMessage(session.session_id, "peek probe");
-  // Give the daemon a moment to persist the record.
   await new Promise((resolve) => setTimeout(resolve, 1500));
   const own = await client.peekSession(session.session_id, 5);
   assert.ok(own.length > 0, "an instance must still read its own transcripts");

@@ -97,7 +97,6 @@ impl Tool for ConversationSearchTool {
 
         let mut output = String::new();
 
-        // Handle stats request
         if params.stats == Some(true) {
             let stats = manager.stats();
             output.push_str(&format!(
@@ -117,7 +116,6 @@ impl Tool for ConversationSearchTool {
             ));
         }
 
-        // Handle keyword search
         if let Some(query) = params.query {
             let results = session_messages
                 .as_deref()
@@ -159,7 +157,6 @@ impl Tool for ConversationSearchTool {
             }
         }
 
-        // Handle turn range request
         if let Some(range) = params.turns {
             let turns = session_messages.as_deref().map(|messages| {
                 messages
@@ -189,7 +186,6 @@ impl Tool for ConversationSearchTool {
                     for block in &msg.content {
                         match block {
                             crate::message::ContentBlock::Text { text, .. } => {
-                                // Truncate very long messages
                                 if text.len() > 1000 {
                                     output.push_str(crate::util::truncate_str(text, 1000));
                                     output.push_str("... (truncated)\n");
@@ -497,9 +493,6 @@ mod tests {
 
     #[test]
     fn snippet_from_large_message_is_short_and_contains_hit() {
-        // 4 MiB of mixed-width text with the hit in the middle. The offset
-        // mapping walks chars with O(1) extra state instead of building a
-        // per-byte table, so this stays cheap in memory.
         let half = "ab·İΣ ".repeat(4 * 1024 * 1024 / 2 / 9);
         let text = format!("{half}HiddenNeedle{half}");
         let snippet = extract_snippet(&text, "hiddenneedle");

@@ -195,8 +195,6 @@ pub(super) fn visually_appealing_prompt_batched_retry_renders_complete_todo_card
 
     assert!(rendered.contains("✓ todo"), "{rendered}");
     assert!(rendered.contains("pelican-bike"), "{rendered}");
-    // The plan intent renders inline with the understanding state on a single
-    // ellipsized line (2e847827f). The full text lives in the todo payload.
     let intent_line = rendered
         .lines()
         .find(|line| line.contains("Intent clear:"))
@@ -209,9 +207,6 @@ pub(super) fn visually_appealing_prompt_batched_retry_renders_complete_todo_card
         shown.len() > 20 && OBJECTIVE.starts_with(shown),
         "batched todo plan intent should show the objective prefix:\n{rendered}"
     );
-    // Compact transcript cards show the goal's quality assessments rather than
-    // repeating its potentially long feedback-loop prose. The full prose remains
-    // available in the serialized todo payload and the todos side panel.
     assert!(rendered.contains("Relevance missing · Coverage missing"));
     assert!(!compact.contains(&without_whitespace(FEEDBACK)));
     let goal_details = rendered
@@ -453,8 +448,6 @@ pub(super) fn split_plan_segments_returns_none_without_plan_block() {
 
 #[test]
 pub(super) fn transcript_assistant_message_omits_tool_summary_restored_from_history() {
-    // History restore fills `tool_calls`, live turns do not. The transcript
-    // must look the same either way, so no `tool:` line in the chat view.
     let restored = DisplayMessage {
         role: "assistant".to_string(),
         content: "Formatting touched 2 extra files.".to_string(),
@@ -1309,8 +1302,6 @@ pub(super) fn compaction_divider_is_one_centered_rule_line_when_collapsed() {
     );
     let label_at = text.find("compacted").expect("label present");
     let _ = label_at;
-    // Three spans: left rule, ` label `, right rule. Centering means the two
-    // rule runs differ by at most one cell.
     let spans = &lines[0].spans;
     assert_eq!(spans.len(), 3, "rule, label, rule");
     let left = spans[0].content.chars().count();

@@ -13,7 +13,6 @@ pub(super) fn render_swarm_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
         return Framed::default();
     }
 
-    // Dock mode: this session manages agents.
     if !info.managed_members.is_empty() {
         return render_swarm_dock(info, inner);
     }
@@ -231,7 +230,6 @@ fn background_task_rows(
 ) -> (Vec<Line<'static>>, usize) {
     let row_width = width.saturating_sub(UnicodeWidthStr::width(indent)).max(12);
     if !info.rows.is_empty() {
-        // Most recently active task first.
         let total = info.rows.len();
         let shown = total.min(max_rows);
         let lines = info
@@ -318,7 +316,6 @@ pub(crate) fn background_task_row_line(
         )
     };
 
-    // icon + space + label + two spaces + bar + space + status
     let fixed_width = UnicodeWidthStr::width(
         format!("◌   {}{} {}", active_bar, remaining_bar, status_label).as_str(),
     );
@@ -367,7 +364,7 @@ fn dock_status_rank(status: &str) -> u8 {
         "blocked" | "waiting_network" | "failed" | "crashed" => 0,
         "running" | "streaming" | "thinking" => 1,
         "ready" | "spawned" => 2,
-        _ => 3, // completed, done, stopped
+        _ => 3,
     }
 }
 
@@ -501,7 +498,6 @@ fn render_swarm_dock(info: &SwarmInfo, inner: Rect) -> Framed {
         let label_pad = name_w
             .saturating_sub(UnicodeWidthStr::width(label.as_str()) + if star { 2 } else { 0 });
 
-        // glyph + space + name + gap, then activity, then " right".
         let right_w = UnicodeWidthStr::width(right.as_str());
         let fixed = 2 + name_w + 2 + if right_w > 0 { right_w + 1 } else { 0 };
         let activity_w = width.saturating_sub(fixed);

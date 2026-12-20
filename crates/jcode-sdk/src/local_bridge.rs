@@ -36,8 +36,6 @@ struct LocalBridge {
 
 impl Transport for LocalBridge {
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        // The reader thread holds a client reference while waiting for EOF.
-        // Interrupt its read on last-client drop, even if the daemon is idle.
         let task = self.task.clone();
         let runtime = self.runtime.clone();
         Some(Arc::new(move || {

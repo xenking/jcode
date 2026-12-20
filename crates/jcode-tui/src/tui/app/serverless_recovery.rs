@@ -386,8 +386,6 @@ impl App {
         self.input = draft.input;
         self.cursor_pos = draft.cursor;
         self.pending_images = draft.images;
-        // The first lock did not survive exec. Compete for the same endpoint
-        // again before subscribing. Keep ownership through local completion.
         let Ok(guard) = draft.target.key.reserve_local_resume() else {
             self.block_local_resume(session, "Local continuation stopped: could not reserve this session. Check other windows. Nothing was sent.");
             return;
@@ -524,8 +522,6 @@ impl App {
     }
 
     pub(super) fn local_resume_disconnected(&mut self) {
-        // A readiness decision belongs to one connection. After writing we
-        // instead wait for a terminal or an authoritative idle snapshot.
         if let Some(LocalResume::Ready(target, guard)) = self
             .local_resume
             .take_if(|state| matches!(state, LocalResume::Ready(..)))

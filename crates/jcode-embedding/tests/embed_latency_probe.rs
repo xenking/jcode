@@ -34,7 +34,6 @@ fn embed_latency_probe() {
     let embedder = jcode_embedding::Embedder::load_from_dir(&dir).expect("load model");
     let load = load_start.elapsed();
 
-    // Warm once (first run pays one-time plan setup).
     let _ = embedder
         .embed("warmup sentence for the embedding probe")
         .expect("warm embed");

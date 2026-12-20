@@ -90,14 +90,12 @@ fn response_model_metadata_is_late_bound_and_cleared_between_attempts() {
         // No metadata on the fallback attempt must not reuse the old ID.
         recorder.observe("openrouter", "high", [Some(30), Some(3), None, None]);
         recorder.finish();
-        // Nor can a metadata-only attempt leak into the next response.
         recorder.resolve_model("failed-metadata-only".into());
         recorder.finish();
         recorder.observe("openrouter", "coder", [Some(40), Some(4), None, None]);
         recorder.resolve_model("actual-coder".into());
         recorder.resolve_model("\n\0".into());
         recorder.resolve_model("x".repeat(257));
-        // Drop persists the last response with its valid metadata.
     }
     assert_eq!(reports.len(), 3);
     assert_eq!(reports[0].0, "high");

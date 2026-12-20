@@ -1,4 +1,3 @@
-# Publish the pushed commit, never the developer's checkout or local binary.
 set -eu
 sha=$1
 eligible() {
@@ -13,7 +12,6 @@ eligible || exit 0
 notes=${2-}
 set -- gh workflow run selfdev-snapshot.yml --repo 1jehuang/jcode --ref master -f "sha=$sha"
 if [ -n "$notes" ]; then set -- "$@" -f "release_notes=$notes"; fi
-# Use the monitor embedded in the running binary, not a local working-tree script.
 if [ -n "${JCODE_EMBEDDED_RELEASE_MONITOR:-}" ]; then
     exec python3 -c "$JCODE_EMBEDDED_RELEASE_MONITOR" "$sha" "$@"
 fi

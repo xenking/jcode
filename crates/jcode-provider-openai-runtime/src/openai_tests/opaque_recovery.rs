@@ -190,7 +190,6 @@ async fn opaque_recovery_public_case(
             .await
             .unwrap();
         if cancel {
-            // Poll the stream while waiting for the recovery request.
             tokio::pin!(http_seen_rx);
             loop {
                 tokio::select! {

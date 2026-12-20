@@ -24,7 +24,6 @@ fn test_rewrite_command_with_full_path() {
 
     let cmd = "browser ping";
     let result = rewrite_command_with_full_path(cmd);
-    // If binary exists, it rewrites; if not, returns unchanged
     if browser_binary_path().exists() {
         assert!(result.contains("ping"));
         assert!(result.contains(".jcode/browser"));
@@ -79,7 +78,6 @@ fn test_should_prompt_extension_install_only_before_setup_complete() {
     };
     assert!(should_prompt_extension_install(&incomplete));
 
-    // A completed setup whose bridge is healthy stays inert.
     let complete_and_healthy = BrowserStatus {
         setup_complete: true,
         responding: true,
@@ -135,7 +133,6 @@ fn test_should_attempt_firefox_launch_only_when_firefox_closed_and_bridge_silent
     };
     assert!(!should_attempt_firefox_launch(&responding, false));
 
-    // Already ready: nothing to do.
     let ready = BrowserStatus {
         responding: true,
         compatible: true,
@@ -328,8 +325,6 @@ async fn test_inspect_browser_status_without_binary() {
 
 #[tokio::test]
 async fn test_ensure_browser_ready_noninteractive_without_binary() {
-    // See test_inspect_browser_status_without_binary: serialize against tests
-    // that mutate JCODE_HOME under the test-env lock.
     let _guard = crate::storage::lock_test_env();
     let status = ensure_browser_ready_noninteractive().await.unwrap();
     assert_eq!(status.backend, "firefox_agent_bridge");
@@ -716,10 +711,8 @@ fn bridge_updates_only_to_strictly_newer_releases() {
     assert!(is_newer_release(Some("v0.9.9"), "v0.10.0"));
     assert!(!is_newer_release(Some("v0.10.1"), "v0.10.1"));
     assert!(!is_newer_release(Some("v0.10.1"), "v0.10.0"));
-    // Installs from before jcode recorded a version update once.
     assert!(is_newer_release(None, "v0.10.1"));
     assert!(is_newer_release(Some("garbage"), "v0.10.1"));
-    // A malformed latest tag never triggers a download.
     assert!(!is_newer_release(None, "nightly"));
 }
 
@@ -745,7 +738,6 @@ fn bridge_update_is_skipped_until_the_bridge_is_installed() {
         .enable_all()
         .build()
         .unwrap();
-    // No network call happens: first-time installs stay an explicit setup.
     let update = rt
         .block_on(update_bridge_if_newer(BrowserKind::Firefox, true))
         .unwrap();

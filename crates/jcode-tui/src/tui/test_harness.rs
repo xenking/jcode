@@ -28,10 +28,6 @@ fn write_unpoisoned<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-// ============================================================================
-// Deterministic Clock
-// ============================================================================
-
 /// Global test clock for deterministic timing in tests.
 /// When enabled, all time queries go through this clock instead of system time.
 static TEST_CLOCK: OnceLock<RwLock<TestClock>> = OnceLock::new();
@@ -143,10 +139,6 @@ pub fn now_ms() -> u64 {
             .as_millis() as u64
     }
 }
-
-// ============================================================================
-// Event Recording & Replay
-// ============================================================================
 
 /// Global event recorder.
 static EVENT_RECORDER: OnceLock<Mutex<EventRecorder>> = OnceLock::new();
@@ -330,10 +322,6 @@ impl EventPlayer {
     }
 }
 
-// ============================================================================
-// Test Log Bundle
-// ============================================================================
-
 /// A comprehensive test log bundle for debugging and CI.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TestBundle {
@@ -473,7 +461,6 @@ impl TestBundle {
 }
 
 fn chrono_now() -> String {
-    // Simple ISO 8601 timestamp
     let now = std::time::SystemTime::now();
     let duration = now
         .duration_since(std::time::UNIX_EPOCH)
@@ -607,45 +594,35 @@ impl HeadlessBuffer {
     }
 }
 
-// ============================================================================
-// Widget IDs (Stable Identifiers)
-// ============================================================================
-
 /// Stable widget identifiers for testing.
 /// These IDs remain consistent across renders for reliable assertions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WidgetId {
-    // Main layout areas
     MessagesArea,
     InputArea,
     StatusLine,
     QueuedMessages,
 
-    // Status line components
     Spinner,
     TokenCounter,
     ElapsedTime,
     ModelName,
     SessionName,
 
-    // Input components
     InputText,
     InputCursor,
     InputHint,
 
-    // Message components
     MessageUser(u32),
     MessageAssistant(u32),
     MessageSystem(u32),
     MessageTool(u32),
 
-    // Scroll indicators
     ScrollUp,
     ScrollDown,
     ScrollPosition,
 
-    // Popups/overlays
     CommandPalette,
     SessionPicker,
     HelpOverlay,
@@ -737,10 +714,6 @@ impl WidgetRegistry {
     }
 }
 
-// ============================================================================
-// Test Script DSL
-// ============================================================================
-
 /// A test script for automated testing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestScript {
@@ -813,10 +786,6 @@ impl TestScript {
     }
 }
 
-// ============================================================================
-// Utility Functions
-// ============================================================================
-
 /// Strip ANSI escape codes from text.
 pub fn strip_ansi(s: &str) -> String {
     // Simple regex-free ANSI stripper
@@ -825,10 +794,8 @@ pub fn strip_ansi(s: &str) -> String {
 
     while let Some(c) = chars.next() {
         if c == '\x1b' {
-            // Skip escape sequence
             if chars.peek() == Some(&'[') {
-                chars.next(); // consume '['
-                // Skip until we hit a letter
+                chars.next();
                 while let Some(&next) = chars.peek() {
                     chars.next();
                     if next.is_ascii_alphabetic() {

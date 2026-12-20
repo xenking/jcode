@@ -123,7 +123,6 @@ async fn mount_patch_wait_and_close() {
     );
     let id = inst.id.clone();
 
-    // Invalid views are rejected without changing anything.
     let err = tool
         .execute(
             json!({"action":"update","instance":id,"view":{"type":"image","source":{"path":"/etc/x"},"alt":"x"}}),

@@ -198,8 +198,6 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     );
     extra.ping().unwrap();
     drop(extra);
-    // A live master closes on the final client drop even if an EventStream
-    // keeps its channel's Inner alive. Other transport instances are unaffected.
     let independent = SharedSshTransport::new(owner.inner.options.clone()).unwrap();
     let independent_client = independent
         .connect_with(|cmd| configured(cmd, &config))

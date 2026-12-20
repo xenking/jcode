@@ -35,7 +35,6 @@ async fn fixture() -> (Wakeups, WebSocketStream<TcpStream>) {
     )
     .await
     .unwrap();
-    // The subscription itself intentionally generates one queue recheck.
     tokio::time::timeout(Duration::from_secs(1), wakeups.wait(FALLBACK))
         .await
         .unwrap();
@@ -83,8 +82,6 @@ async fn changed_source_closes_old_socket_and_authenticates_only_new_endpoint() 
         format!("http://{}", new.local_addr().unwrap()),
         "fixture-new-account".into(),
     ));
-    // Scope checks run every five seconds. The bound includes scheduling margin,
-    // not an assertion about connection latency or throughput.
     let (stream, _) = tokio::time::timeout(Duration::from_secs(7), new.accept())
         .await
         .expect("changed source must leave the old subscription and its cooldown")
@@ -303,7 +300,6 @@ async fn error_backoff_cannot_be_bypassed_by_buffered_hint() {
     let start = tokio::time::Instant::now();
     wakeups.wait(Duration::from_secs(20)).await;
     assert!(start.elapsed() >= Duration::from_secs(20));
-    // Backoff did not consume the pending queue hint.
     assert!(wakeups.receiver.has_changed().unwrap());
 }
 

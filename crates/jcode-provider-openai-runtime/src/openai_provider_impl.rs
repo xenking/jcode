@@ -472,8 +472,6 @@ impl Provider for OpenAIProvider {
                     }
                     return;
                 };
-                // Video turns rewrite input across sampling rounds. Do not use
-                // the pre-sampling request as positive prefix evidence.
                 if video.is_none()
                     && tx
                         .send(Ok(StreamEvent::CacheObservation(CacheObservation::Input(
@@ -601,8 +599,6 @@ impl Provider for OpenAIProvider {
                                 && !jcode_provider_core::roll_back_for_replay(&tx, 1, MAX_RETRIES)
                                     .await
                             {
-                                // The fresh connection below replays the
-                                // response the failed continuation started.
                                 return;
                             }
                             note_socket_reset(&tx, WebSocketReset::ReuseFailed).await;
@@ -613,7 +609,6 @@ impl Provider for OpenAIProvider {
                     }
                 }
 
-                // Normal path: fresh connection with full input (with retry logic)
                 let mut last_error = None;
                 let mut force_https_for_request = false;
                 let mut skip_backoff_once = false;
@@ -965,8 +960,6 @@ impl Provider for OpenAIProvider {
                                         ]
                                     },
                                 );
-                                // A durable UI notice is a transcript fence. It
-                                // must follow rollback of this failed attempt.
                                 if let Some(notice) = overload_notice {
                                     emit_status_detail(&tx, notice).await;
                                 }
@@ -1022,7 +1015,6 @@ impl Provider for OpenAIProvider {
                     }
                 }
 
-                // All retries exhausted
                 if let Some(e) = last_error {
                     log_openai_stream_lifecycle(
                         jcode_base::logging::LogLevel::Error,
@@ -1085,7 +1077,6 @@ impl Provider for OpenAIProvider {
     }
 
     fn model(&self) -> String {
-        // Use try_read to avoid blocking - fall back to default if locked
         self.model
             .try_read()
             .map(|m| m.clone())

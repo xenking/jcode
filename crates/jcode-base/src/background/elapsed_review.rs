@@ -12,7 +12,6 @@ fn next_review_gap(gap: Duration) -> Duration {
 
 impl BackgroundTaskManager {
     pub(super) fn arm_elapsed_review(&self, tool_name: &str, task_id: &str) {
-        // Waiting on a worker or another task is not itself a slow command.
         if !matches!(tool_name, "bash" | "selfdev-build") {
             return;
         }
@@ -32,8 +31,6 @@ impl BackgroundTaskManager {
                 let Ok(status) = serde_json::from_slice::<TaskStatusFile>(&bytes) else {
                     return;
                 };
-                // None means the task finished, opted out of notifications, or
-                // its detached process died: stop reviewing.
                 let Some(event) = review_event(status, output_path.clone(), tail) else {
                     return;
                 };
@@ -138,7 +135,6 @@ mod tests {
         .await?;
         assert!(task.elapsed_review && task.wake);
         assert_eq!(task.output_tail, "still compiling");
-        // No second review before the doubled gap elapses.
         tokio::time::pause();
         tokio::time::advance(REVIEW_AFTER).await;
         while let Ok(event) = events.try_recv() {
@@ -146,7 +142,6 @@ mod tests {
                 !matches!(event, BusEvent::BackgroundTaskStalled(e) if e.task_id == info.task_id)
             );
         }
-        // The review recurs at 5m + 10m so a forgotten task resurfaces.
         tokio::time::advance(REVIEW_AFTER).await;
         tokio::time::resume();
         let again = tokio::time::timeout(Duration::from_secs(5), async {

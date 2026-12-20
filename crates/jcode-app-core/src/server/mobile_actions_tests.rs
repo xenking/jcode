@@ -289,7 +289,6 @@ async fn saved_source_with<P: Provider + 'static>(
         .get_mut(&f.session_id)
         .unwrap()
         .working_dir = Some(cwd);
-    // Deliberately distinguish the saved snapshot from the running agent.
     let mut source = Session::load(&f.session_id)?;
     source.set_system_prompt(Some("original prompt".into()));
     let mut limits = source.limits();

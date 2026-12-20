@@ -17,7 +17,6 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 release_id() {
-  # releases/tags/<tag> 404s for drafts, so search the authenticated list.
   gh api "repos/$repo/releases?per_page=100" --paginate \
     --jq ".[] | select(.tag_name == \"$tag\") | .id" | head -n1
 }
@@ -26,7 +25,6 @@ id="$(release_id)"
 [ -n "$id" ] || { echo "No release found for $tag" >&2; exit 1; }
 
 for attempt in 1 2 3 4 5; do
-  # name<TAB>digest<TAB>download-url, for binaries plus provenance.
   gh api "repos/$repo/releases/$id/assets?per_page=100" --paginate \
     --jq '.[] | select(.state == "uploaded") | select((.name | endswith(".tar.gz")) or (.name | endswith(".exe")) or .name == "release-provenance.json") | [.name, (.digest // ""), .url] | @tsv' \
     | sort > "$work/assets.tsv"
@@ -46,8 +44,6 @@ for attempt in 1 2 3 4 5; do
 
   (cd "$work" && gh release upload "$tag" SHA256SUMS --repo "$repo" --clobber)
 
-  # Another job may have attached an asset while we hashed. Repeat until the
-  # attached set equals the set we just covered.
   gh api "repos/$repo/releases/$id/assets?per_page=100" --paginate \
     --jq '.[] | select(.state == "uploaded") | select((.name | endswith(".tar.gz")) or (.name | endswith(".exe")) or .name == "release-provenance.json") | .name' \
     | sort > "$work/after.txt"

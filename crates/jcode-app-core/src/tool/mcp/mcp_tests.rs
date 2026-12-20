@@ -381,7 +381,6 @@ fn search_name_matches_beat_description_matches() {
         )
     );
     assert_eq!(match_rank(&terms, "mcp__x__y", "x", "y", "nothing"), None);
-    // An empty query lists everything.
     assert!(match_rank(&BTreeSet::new(), "a", "b", "c", "").is_some());
 }
 
@@ -475,7 +474,6 @@ fn search_result(n: usize, description_chars: usize) -> McpSearchResult {
 
 #[test]
 fn search_results_fit_the_budget_adaptively() {
-    // Small results come back whole, long descriptions included.
     let small = vec![search_result(0, 2_000)];
     let (out, detailed) =
         fit_search_results(&small, SEARCH_TOKEN_BUDGET).expect("serializable search results");
@@ -490,7 +488,6 @@ fn search_results_fit_the_budget_adaptively() {
     assert!(crate::mcp::budget::estimate_tokens(&out) <= SEARCH_TOKEN_BUDGET);
     assert!(!out.contains("more matches"));
 
-    // Far over budget: leading matches keep detail, the rest are named.
     let large: Vec<_> = (0..400).map(|n| search_result(n, 1_000)).collect();
     let (out, detailed) =
         fit_search_results(&large, SEARCH_TOKEN_BUDGET).expect("serializable search results");
@@ -499,7 +496,6 @@ fn search_results_fit_the_budget_adaptively() {
     assert!(out.contains("mcp__s__tool_399"));
     assert!(crate::mcp::budget::estimate_tokens(&out) <= SEARCH_TOKEN_BUDGET + 2_000);
 
-    // Opting in returns everything.
     let (_, detailed) =
         fit_search_results(&large, usize::MAX).expect("serializable search results");
     assert_eq!(detailed, 400);

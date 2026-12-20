@@ -140,7 +140,6 @@ pub(super) struct Exchange {
 }
 
 impl Exchange {
-    // The agent consumes cumulative counters for a single streamed completion.
     pub(super) fn observe(&mut self, event: &mut StreamEvent) {
         if let StreamEvent::TokenUsage {
             input_tokens,
@@ -170,8 +169,6 @@ impl Exchange {
 
     pub(super) async fn append(&mut self, turn: &Turn, request: &mut Value) -> Result<()> {
         let items = self.pending.take().context("Missing video call")?;
-        // parallel_tool_calls is false. A simultaneous ordinary function call
-        // would require an answer from the agent loop before any continuation.
         ensure!(
             !items.iter().any(|i| matches!(
                 i["type"].as_str(),

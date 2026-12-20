@@ -277,7 +277,6 @@ fn effective_context_subset_accounting_does_not_double_count() {
         effective_context_tokens_from_usage("openai-api", 10_000, Some(6_000), Some(2_000)),
         10_000
     );
-    // No cache info at all: pass through.
     assert_eq!(
         effective_context_tokens_from_usage("opencode-go", 396_000, None, None),
         396_000
@@ -308,7 +307,6 @@ fn effective_context_infers_split_accounting_from_counter_shape() {
         effective_context_tokens_from_usage("unknown", 10_000, Some(500_000), None),
         510_000
     );
-    // Any cache_creation implies split accounting.
     assert_eq!(
         effective_context_tokens_from_usage("unknown", 10_000, Some(2_000), Some(1_000)),
         13_000
@@ -429,7 +427,6 @@ fn image_token_cost_is_bounded_not_base64_length() {
     }]
     .into();
 
-    // Flat per-image cost, far below the raw payload.
     let family = TokenFamily::Generic;
     let image_tokens = message_token_estimate(family, &image_msg);
     assert_eq!(image_tokens, IMAGE_TOKEN_COST);
@@ -438,7 +435,6 @@ fn image_token_cost_is_bounded_not_base64_length() {
         "image should not be charged anywhere near its base64 length"
     );
 
-    // The token estimate for four such images stays small.
     let tokens = estimate_compaction_tokens(family, None, image_tokens * 4, DEFAULT_TOKEN_BUDGET);
     assert_eq!(
         tokens,
@@ -579,7 +575,6 @@ fn local_summaries_keep_previous_summary_tools_and_files() {
         Message::user("Edited src/compaction.rs and Cargo.toml, ignored https://example.com"),
     ];
 
-    // The reason, not the soft token budget, determines whether this is recovery.
     for (reason, expected) in [
         (LocalCompactionReason::Manual, "Manual checkpoint"),
         (
@@ -636,7 +631,6 @@ fn emergency_truncation_replaces_large_images_with_text_marker() {
 
 #[test]
 fn detects_request_payload_too_large_errors() {
-    // Image rejections are a different class.
     assert!(is_image_rejection_error(
         "Anthropic API error (400 Bad Request): {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.720.content.0.tool_result.content.1.image.source.base64.media_type: Input should be 'image/jpeg', 'image/png', 'image/gif' or 'image/webp'\"}}"
     ));
@@ -658,7 +652,6 @@ fn detects_request_payload_too_large_errors() {
         "413 Request Entity Too Large"
     ));
     assert!(is_request_payload_too_large_error("request too large"));
-    // Not a payload error — should not match.
     assert!(!is_request_payload_too_large_error(
         "rate limit exceeded, retry after 20s"
     ));
@@ -725,8 +718,6 @@ fn image_msg(data_len: usize) -> Message {
 
 #[test]
 fn strip_large_images_drops_oldest_until_under_budget() {
-    // Four 1000-char images = 4000 total; budget 2500 should drop the two
-    // oldest (leaving 2000 <= 2500), keeping the two most recent.
     let mut messages = vec![
         image_msg(1000),
         image_msg(1000),
@@ -736,10 +727,8 @@ fn strip_large_images_drops_oldest_until_under_budget() {
 
     let stripped = emergency_strip_large_images(&mut messages, 2500);
     assert_eq!(stripped, 2);
-    // Oldest two replaced with text markers.
     assert!(matches!(messages[0].content[0], ContentBlock::Text { .. }));
     assert!(matches!(messages[1].content[0], ContentBlock::Text { .. }));
-    // Most recent two preserved as images.
     assert!(matches!(messages[2].content[0], ContentBlock::Image { .. }));
     assert!(matches!(messages[3].content[0], ContentBlock::Image { .. }));
     if let ContentBlock::Text { text, .. } = &messages[0].content[0] {
@@ -865,8 +854,6 @@ fn outbound_image_trim_keeps_the_sent_prefix_stable_between_steps() {
         }
         previous = sent;
     }
-    // 40 images arrive past the budget; a cut that follows each one rewrites
-    // the sent prefix 40 times.
     assert_eq!(rewrites, 5, "the sent prefix changes once per step");
 }
 

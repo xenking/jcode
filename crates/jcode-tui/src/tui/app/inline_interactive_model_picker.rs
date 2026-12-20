@@ -4,7 +4,6 @@ use super::*;
 
 impl App {
     pub(super) fn open_model_picker_inner(&mut self, preserve_input: bool) {
-        // A fresh open starts at step one, so no stale effort list is kept.
         self.model_picker_effort_parent = None;
         let picker_started = std::time::Instant::now();
         const RECENT_AUTH_BOOST_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);

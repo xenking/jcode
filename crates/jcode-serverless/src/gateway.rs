@@ -159,8 +159,6 @@ fn admin_transcript_view(
             .then(|| encode(saved))
             .flatten();
     }
-    // The viewer prefers `context.history`; drop the stale one so the merged
-    // relay history (which includes the pending turn) is shown.
     if let Some(obj) = saved.as_object_mut() {
         obj.remove("context");
         obj.insert("relay_history".into(), serde_json::Value::Array(history));
@@ -774,7 +772,6 @@ async fn handle_request(
         return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
     }
 
-    // Operator resume menu: summaries of every saved transcript. Admin token required.
     if method == "GET" && path == "/v1/admin/sessions" {
         let authorized = handlers.admin_token.as_ref().is_some_and(|expected| {
             !expected.expose().is_empty()
@@ -840,7 +837,6 @@ async fn handle_request(
             .await;
     }
 
-    // Per-session turn ledger: requested vs served model, account, outcome.
     if method == "GET"
         && let Some(rest) = path.strip_prefix("/v1/admin/turns/")
     {
@@ -958,7 +954,6 @@ async fn handle_request(
                     && let Ok(mut tenants) =
                         serde_json::from_value::<Vec<VaultTenantSummary>>(v["tenants"].clone())
                 {
-                    // Enrich each tenant entry with their account email from disk.
                     for entry in &mut tenants {
                         let meta_path = storage_root
                             .join("tenants")
@@ -1463,7 +1458,6 @@ async fn handle_request(
                 )
                 .await;
             };
-            // Only on-demand clients promise not to reconnect automatically on EOF.
             let idle = capabilities_header
                 .as_deref()
                 .is_some_and(|caps| caps.split(',').any(|cap| cap.trim() == CAP_IDLE_CLOSE_V1))

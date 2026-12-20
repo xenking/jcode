@@ -32,7 +32,6 @@ fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
             .content
             .contains("Saving a default model")
     );
-    // Choosing a runtime route still stages a request for the remote daemon.
     for _ in 0..3 {
         if app.inline_interactive_state.is_some() {
             app.handle_inline_interactive_key(KeyCode::Enter, crossterm::event::KeyModifiers::NONE)
@@ -351,7 +350,6 @@ fn model_picker_fuzzy_filter_preserves_release_order_for_equal_matches() {
 #[test]
 fn model_picker_exact_bare_id_promotes_effort_rows_in_route_order() {
     let mut longer = picker_entry("gpt-5.5", "OpenAI", 5000);
-    // Give the longer ID the same exact token score via route metadata.
     longer.options[0].detail = "upgrade from gpt-5".to_string();
     let effort_row = |provider, usage| PickerEntry {
         effort: Some("high".to_string()),
@@ -898,7 +896,6 @@ fn provider_allowlist_keeps_current_model_and_never_empties_picker() {
     let models: Vec<&str> = filtered.iter().map(|r| r.model.as_str()).collect();
     assert_eq!(models, ["gpt-5.5", "qwen3-coder"]);
 
-    // A filter matching nothing falls back to the full list.
     let filtered = filter_routes_by_provider_allowlist(
         routes.clone(),
         Some(&["nonexistent".to_string()]),
@@ -908,7 +905,6 @@ fn provider_allowlist_keeps_current_model_and_never_empties_picker() {
     );
     assert_eq!(filtered.len(), routes.len());
 
-    // None / empty / blank-entry allowlists are no-ops.
     assert_eq!(
         filter_routes_by_provider_allowlist(routes.clone(), None, "x", "OpenAI", None).len(),
         2

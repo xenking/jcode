@@ -57,8 +57,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
         .map(|row| row.id.as_str())
         .zip(&after_public)
         .collect();
-    // Only this call's rows are echoed. A field that did not change since the
-    // call started is not resent.
     let mut changed = Vec::new();
     let mut own: HashSet<&str> = HashSet::new();
     for (row, public) in after.rows.iter().zip(&after_public) {
@@ -76,8 +74,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
         let Some(public) = before_public.get(row.id.as_str()) else {
             continue;
         };
-        // A row another writer added and this call dropped was never named to
-        // the model, so it is not a removal from the model's picture.
         if !seen_public.contains_key(row.id.as_str()) {
             continue;
         }
@@ -87,9 +83,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
             _ => {}
         }
     }
-    // Another writer's changes reach the model as a per-lane count. The rows
-    // themselves stay one read_result away, and echoing all of them is what
-    // made a long session's receipts grow with its plan.
     let mut other_lanes: BTreeMap<&str, usize> = BTreeMap::new();
     let touched = |id: &str| {
         own.contains(id) || (before_public.contains_key(id) && !after_map.contains_key(id))
@@ -99,8 +92,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
     for id in ids {
         let at_view = seen_public.get(id);
         let at_call = before_public.get(id);
-        // A row this call changed, renamed or deleted is this call's change,
-        // not another writer's, even when its old identity is gone.
         if at_view == at_call || touched(id) {
             continue;
         }
@@ -140,7 +131,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
         .iter()
         .filter(|row| own.contains(row.id.as_str()) && is_incomplete_todo(row))
         .collect();
-    // Work in progress comes first, then the rest in plan order.
     open_rows
         .sort_by_key(|row| crate::todo::canonical_todo_status(&row.status) != Some("in_progress"));
     let open_total = after
@@ -160,9 +150,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
     if open_total > shown {
         fields["open_more"] = json!(open_total - shown);
     }
-    // Keep plan and goal updates and diagnostics. Only the row array, the
-    // unchanged goals and the repeated plan are replaced by the receipt and
-    // the full snapshot handle.
     let mut array = serde_json::Deserializer::from_str(full).into_iter::<Vec<Value>>();
     array.next().context("todo output is missing rows")??;
     let mut tail = &full[array.byte_offset()..];
@@ -175,8 +162,6 @@ pub(super) fn render(input: Receipt<'_>) -> Result<Option<String>> {
     let tail = trim_goals(&tail, goal_groups)?;
     let receipt =
         |body: &Value| format!("Todo delta:\n{body}\nUse read_result to open the snapshot.{tail}");
-    // A handle is fixed-width. Skip the artifact write for small
-    // updates whose ordinary echo is already shorter than the receipt.
     fields["snapshot"] = json!(format!("result:{}", "0".repeat(64)));
     if receipt(&fields).len() >= full.len() {
         return Ok(None);

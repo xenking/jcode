@@ -121,7 +121,6 @@ impl Observation {
                 attachment.publisher = Some(tx);
             }
             Err(_) => {
-                // No usable client grant. Never try to acquire one just for replay.
                 self.attachment = None;
             }
         }
@@ -141,7 +140,6 @@ impl App {
         if self.observation.capture_only {
             return true;
         }
-        // The fork keeps the observation code/test seam but does not send telemetry.
         false
     }
 
@@ -240,8 +238,6 @@ impl App {
             header: HEADER.get(),
             surface: self.observed_surface(),
         };
-        // Do not stat feature markers at animation frequency. The publisher
-        // independently rechecks consent before every network operation.
         if let Some(attachment) = &self.observation.attachment {
             if self.remote_session_id.as_deref() != Some(&attachment.session)
                 || !self.is_serverless_session()

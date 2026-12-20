@@ -61,7 +61,6 @@ fn expiring_reset_needs_a_grant_due_soon_and_used_quota() {
         now,
         600
     ));
-    // The wall rule still refuses the same login: it is not at its limit.
     assert!(!auto_reset_eligible(&usage(0.4, 300), Some("work")));
 }
 

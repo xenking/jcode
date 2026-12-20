@@ -187,8 +187,6 @@ async fn communicate_await_members_background_returns_immediately_and_notifies()
         .await
         .expect("peer should enter running state");
 
-    // Background await (the default) must return promptly with a hand-off
-    // message instead of blocking until the peer finishes.
     let await_output = tokio::time::timeout(
         Duration::from_secs(5),
         tool.execute(
@@ -213,8 +211,6 @@ async fn communicate_await_members_background_returns_immediately_and_notifies()
         .await
         .expect("peer message should finish");
 
-    // The backgrounded watcher should deliver a swarm-await notification to the
-    // requesting (watcher) session once the peer reaches ready.
     let event = watcher
         .read_until(Duration::from_secs(5), |event| {
             matches!(
@@ -673,7 +669,6 @@ async fn communicate_message_routes_as_dm_while_broadcast_targets_swarm() {
     let sender_session = sender.session_id().await.expect("sender session id");
     let peer_session = peer.session_id().await.expect("peer session id");
 
-    // Ensure both sessions are part of the same swarm before messaging.
     wait_for_member_presence(&mut sender, &sender_session, &peer_session)
         .await
         .expect("peer should join the swarm");
@@ -681,7 +676,6 @@ async fn communicate_message_routes_as_dm_while_broadcast_targets_swarm() {
     let tool = CommunicateTool::new();
     let ctx = test_ctx(&sender_session, &repo_dir);
 
-    // `message` with a `to_session` should arrive at the peer scoped as a DM.
     let dm_output = tool
         .execute(
             json!({
@@ -799,8 +793,6 @@ async fn communicate_message_routes_as_dm_while_broadcast_targets_swarm() {
         Some("broadcast")
     );
 
-    // `broadcast` should reach the peer scoped as a broadcast even though no
-    // explicit target is supplied.
     let broadcast_output = tool
         .execute(
             json!({

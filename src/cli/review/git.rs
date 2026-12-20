@@ -192,7 +192,6 @@ fn diff(
     if output.is_empty() {
         return Ok(None);
     }
-    // With --raw -z --patch, a second NUL separates the path records from the patch.
     let boundary = output
         .windows(2)
         .position(|bytes| bytes == b"\0\0")

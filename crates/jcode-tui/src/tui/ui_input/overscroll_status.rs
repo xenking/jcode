@@ -249,19 +249,19 @@ pub(super) struct OverscrollLevels {
 /// how full is the context".
 pub(super) const OVERSCROLL_LADDER: &[fn(&mut OverscrollLevels)] = &[
     |l| l.account_windows = 1,
-    |l| l.account_bar = 1, // drop account bar before shortening other facts
-    |l| l.context_bar = 1, // keep token counts when the context bar cannot fit
-    |l| l.auth = 1,        // hide auth ("OAuth"/"API key")
-    |l| l.cache = 1,       // hide the prompt-cache countdown
-    |l| l.git = 1,         // "~3 +1 ?2 ↑1" -> "±6 ↑1"
-    |l| l.branch = 1,      // long branch -> 12 chars
-    |l| l.provider = 1,    // hide provider
-    |l| l.context = 1,     // "74k/256k 29%" -> "29%"
-    |l| l.git = 2,         // hide git status
-    |l| l.branch = 2,      // hide branch
-    |l| l.model = 1,       // drop reasoning effort
-    |l| l.machine = 1,     // "☁ jcode-cloud:" -> "☁ "
-    |l| l.dir = 1,         // "~/…/jcode" -> "jcode"
+    |l| l.account_bar = 1,
+    |l| l.context_bar = 1,
+    |l| l.auth = 1, // hide auth ("OAuth"/"API key")
+    |l| l.cache = 1,
+    |l| l.git = 1,
+    |l| l.branch = 1,
+    |l| l.provider = 1, // hide provider
+    |l| l.context = 1,
+    |l| l.git = 2, // hide git status
+    |l| l.branch = 2,
+    |l| l.model = 1,
+    |l| l.machine = 1,
+    |l| l.dir = 1,
 ];
 
 pub(super) fn overscroll_fact_spans(

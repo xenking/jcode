@@ -250,7 +250,7 @@ class IntegrationTests(unittest.TestCase):
             process = ModuleProcess(directory)
             try:
                 process.output('0 streaming, 1 root sessions')
-                time.sleep(.15)  # Let the initial subscription wake settle.
+                time.sleep(.15)
                 server.change_during_query = True
                 server.event()
                 process.output('1 streaming, 1 root sessions', timeout=1)
@@ -265,7 +265,7 @@ class IntegrationTests(unittest.TestCase):
                 process.output('0 root sessions')
                 log = Path(directory) / 'discovery.log'
                 before = log.read_text()
-                time.sleep(.65)  # More than three shortened fallback intervals.
+                time.sleep(.65)
                 self.assertEqual(before, log.read_text())
             finally:
                 process.close()

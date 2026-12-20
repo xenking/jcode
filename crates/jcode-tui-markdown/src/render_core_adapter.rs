@@ -119,8 +119,6 @@ fn role_color(role: StyleRole, kind: &BlockKind) -> ratatui::style::Color {
         StyleRole::Link => link_fg(),
         StyleRole::Html => html_fg(),
         StyleRole::Reasoning => md_dim_color(),
-        // Display math is framed by `push_math_display` with `math_fg`;
-        // this arm only ever colors inline math inside prose.
         StyleRole::Math => math_inline_fg(),
         StyleRole::Strong => match kind {
             BlockKind::Heading { level } => match level {
@@ -179,8 +177,6 @@ pub fn document_to_lines_with_width(doc: &Document, width: Option<usize>) -> Vec
                 )));
             }
             BlockKind::BlockQuote => {
-                // The quote gutter (`│ ` per nesting level) is baked into the
-                // stored lines by the parser, so render spans verbatim.
                 for sl in &block.lines {
                     lines.push(styled_line_to_line(sl, &block.kind));
                 }

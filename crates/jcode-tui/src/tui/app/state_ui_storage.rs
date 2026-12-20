@@ -12,8 +12,6 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
     };
 
     let mut compact = match crate::tui::ui::tools_ui::canonical_tool_name(name) {
-        // The question labels and options are the decision card's source.
-        // Dropping them here breaks both live and restored transcript rows.
         "ask" => obj(vec![(
             "questions",
             input
@@ -21,9 +19,6 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
         )]),
-        // Unlike an optional technical summary, the source is the codemode
-        // card's body. Keep it on insertion and subsequent snapshot compaction
-        // so completed calls and restored history render the same preview.
         "codemode" => obj(vec![(
             "code",
             input
@@ -126,8 +121,6 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
         )]),
-        // Web/search tools: keep the URL/query so the transcript row still
-        // shows what was fetched or searched after storage compaction.
         "webfetch" => obj(vec![(
             "url",
             input
@@ -243,8 +236,6 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                     .unwrap_or(serde_json::Value::Null),
             ),
         ]),
-        // Swarm rows: keep the action and routing fields so the transcript
-        // summary ("spawn '...'", "dm → worker-1", ...) survives compaction.
         "swarm" => obj(vec![
             (
                 "action",
@@ -365,9 +356,6 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                     })
                     .unwrap_or(serde_json::Value::Null),
             ),
-            // Keep the draft/send body so the Gmail draft card still renders
-            // its content after storage compaction (previously dropped, which
-            // made every reloaded draft card show "(empty body)").
             (
                 "body",
                 input
@@ -489,9 +477,6 @@ pub(crate) fn compact_display_message_tool_data(message: &mut DisplayMessage) {
 }
 
 pub(crate) fn compact_display_messages_for_storage(messages: &mut [DisplayMessage]) {
-    // Local startup, reload snapshots, and paged history bypass the remote
-    // History event handler. Normalize here too so persisted model-facing DMs
-    // cannot return as full, pink system messages after a restore.
     super::remote_notifications::normalize_swarm_delivery_messages(messages);
     for message in messages {
         compact_display_message_tool_data(message);

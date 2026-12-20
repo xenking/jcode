@@ -81,7 +81,6 @@ impl<T: Send + 'static> Batch<T> {
     }
 
     pub(crate) fn submit(&'static self, path: PathBuf, value: T) -> Result<()> {
-        // Serialize arming an update with disabling and draining on exit.
         let daemon = lock(&DAEMON);
         if let Some(daemon) = daemon.as_ref() {
             self.queue(&daemon.runtime, WINDOW, path, value);

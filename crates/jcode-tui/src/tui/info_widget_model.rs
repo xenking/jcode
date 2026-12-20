@@ -150,9 +150,6 @@ impl InfoWidgetData {
             }
         }
 
-        // The initial remote snapshot normally supplies the tier row.
-        // Keep two transient slots so applying it does not push Changes down. Never
-        // guess either value, and never retain slots after the owner clears pending.
         if self.startup_runtime_pending {
             while rows.len() < 2 {
                 rows.push(RuntimeRow {

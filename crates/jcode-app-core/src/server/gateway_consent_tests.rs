@@ -176,7 +176,6 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
             .map(|m| &m.id)
             .eq(before.iter_messages().map(|m| &m.id))
     );
-    // Choosing the same route manually is still a pin, even when pooled.
     apply_set_route(3, selection, false, &mut agent, &tx);
     assert!(!relay.automatic_account_failover());
     assert!(!relay_target_allowed(

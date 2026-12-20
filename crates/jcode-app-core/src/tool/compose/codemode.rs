@@ -111,8 +111,6 @@ impl Host for RegistryHost {
             }
             let args = match args {
                 Value::Object(mut map) => {
-                    // Keep the existing opt-in for tools with their own query defaults.
-                    // The registry independently leaves nested data intact.
                     map.entry(jcode_tool_core::ACCEPT_LARGE_OUTPUT_KEY)
                         .or_insert(Value::Bool(true));
                     Value::Object(map)
@@ -318,7 +316,6 @@ fn render_report_with_body(out: &jcode_codemode::RunOutput) -> (RenderedReport, 
         (None, None) => report.push_str("result: undefined\n"),
     }
     let body_bytes = report.len();
-    // The budgeted error path renders short diagnostics before the console.
     let budget_body_end = if out.error.is_some() {
         console_bytes
     } else {
@@ -522,7 +519,6 @@ impl Tool for CodemodeTool {
             .into());
         }
         if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
-            // Nothing happened: surface as a tool error so the model retries.
             anyhow::bail!("{report}");
         }
         let status = if out.error.is_some() {

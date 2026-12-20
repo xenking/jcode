@@ -9,8 +9,6 @@ use std::{
 
 const EXPENSIVE_TOKENS: u64 = 50_000;
 const CONSECUTIVE_REQUESTS: u8 = 3;
-// Five substantial tails totaling 80k catch sustained waste without treating
-// a small, normally changing suffix on a warm cache as a stall.
 const PLATEAU_MIN_TAIL: u64 = 10_000;
 const PLATEAU_TOTAL: u64 = 80_000;
 const PLATEAU_REQUESTS: u8 = 5;
@@ -367,13 +365,11 @@ mod tests {
 
     #[test]
     fn sub_threshold_waste_single_miss_and_warm_tails_do_not_pause() {
-        // 3 misses wasting 249_999 in total stay below the threshold.
         let mut breaker = CacheBreaker::default();
         miss(&mut breaker, 83_333, 83_333);
         for _ in 0..3 {
             assert!(miss(&mut breaker, 83_333, 0).is_none());
         }
-        // Exactly 250_000 (83_333 + 83_333 + 83_334) with 3 misses pauses.
         let mut breaker = CacheBreaker::default();
         miss(&mut breaker, 83_333, 83_333);
         assert!(miss(&mut breaker, 83_333, 0).is_none());
@@ -385,7 +381,6 @@ mod tests {
         miss(&mut breaker, 500_000, 500_000);
         assert!(miss(&mut breaker, 500_000, 0).is_none());
         assert!(miss(&mut breaker, 500_000, 0).is_none());
-        // Healthy growth: every request reads the previous prompt back.
         let mut breaker = CacheBreaker::default();
         let mut prompt = 20_000;
         for _ in 0..40 {
@@ -397,7 +392,6 @@ mod tests {
     #[test]
     fn a_miss_that_leaves_the_eight_request_window_no_longer_counts() {
         const PROMPT: u64 = 100_000;
-        // Warm start, two misses, `healthy` warm requests, then a third miss.
         let third_miss = |healthy: usize| {
             let mut breaker = CacheBreaker::default();
             miss(&mut breaker, PROMPT, PROMPT);

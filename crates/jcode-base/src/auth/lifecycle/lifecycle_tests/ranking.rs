@@ -372,8 +372,6 @@ fn post_auth_frontier_promotion_ignores_cheaper_and_specialized_variants() {
 
 #[test]
 fn post_auth_frontier_promotion_no_op_when_curated_is_still_newest() {
-    // When the live catalog contains nothing newer than the curated flagship,
-    // the curated quality order decides and frontier promotion is a no-op.
     let activation = activation_for_provider_id("claude-api");
     let routes = vec![
         route("claude-haiku-4-5-20251001", "Anthropic", "claude-api", true),
@@ -493,7 +491,6 @@ fn post_auth_model_selection_classifies_every_login_provider() {
     let mut ranked_seen: std::collections::BTreeSet<String> = Default::default();
     for descriptor in crate::provider_catalog::login_providers() {
         let Some(provider_id) = normalized_auth_provider_id(Some(descriptor.id)) else {
-            // AutoImport / non-runtime descriptors have no activation id.
             continue;
         };
         let activation = activation_for_provider_id(provider_id);
@@ -526,7 +523,6 @@ fn post_auth_model_selection_classifies_every_login_provider() {
 /// Anthropic API-key login that auto-selected Haiku instead of Opus.
 #[test]
 fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
-    // (provider_id, api_method, provider_display, cheap_first_routes, expected flagship)
     let cases: &[(&str, &str, &str, &[&str], &str)] = &[
         (
             "claude",

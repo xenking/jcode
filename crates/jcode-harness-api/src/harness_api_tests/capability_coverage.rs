@@ -97,7 +97,6 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("RoutingGateAnswer", Covered),
     ("RoutingIntent", Covered),
     ("RunSubagent", ClientInternal),
-    // The same typed runtime-command gateway is exposed by ApiRequest.
     ("RuntimeCommand", Covered),
     (
         "ScreenContext",
@@ -155,7 +154,6 @@ fn reference_client_requests_at(
     }
     let mut found = BTreeSet::new();
     collect_requests(root, &mut found)?;
-    // covered by construction and would otherwise pollute the diff.
     for api_only in [
         "CreateSession",
         "AttachSession",
@@ -236,7 +234,6 @@ fn reference_scrape_fails_closed_except_for_absent_vendored_sources() {
             .as_nanos()
     ));
     std::fs::create_dir(&root).unwrap();
-    // Ensure fixtures are removed even when an assertion fails.
     struct Fixture(std::path::PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {

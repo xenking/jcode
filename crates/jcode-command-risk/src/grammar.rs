@@ -32,7 +32,6 @@ use crate::{assign, command_words};
 /// Only the forms named in [`program_ok`] are admitted; every other use of a
 /// word in this list is outside the grammar.
 const SHELL_WORDS: &[&str] = &[
-    // Reserved words. The structural ones are handled by `words_ok`.
     "if",
     "then",
     "else",
@@ -55,7 +54,6 @@ const SHELL_WORDS: &[&str] = &[
     "{",
     "}",
     "!",
-    // Builtins that change what a later word runs, assigns, reads or enters.
     "alias",
     "unalias",
     "hash",
@@ -82,7 +80,6 @@ const SHELL_WORDS: &[&str] = &[
     "printf",
     "pushd",
     "popd",
-    // Builtins with a modelled plain form.
     "cd",
     "set",
     "env",
@@ -153,8 +150,6 @@ fn source(text: &str) -> bool {
         {
             return false;
         }
-        // `((` starts an arithmetic command, which assigns variables the model
-        // does not evaluate.
         if words.is_empty() && end == "(" {
             if open_paren {
                 return false;
@@ -317,7 +312,6 @@ fn words_ok(words: &[Token], frames: &mut Vec<Frame>, in_double_bracket: &mut bo
 
 /// `if`/`while`/`until`/`elif` take a command whose status decides the branch.
 fn condition(words: &[Token]) -> bool {
-    // `if ! cmd` is the negation the walk models: it only inverts status.
     let words: Vec<Token> = words
         .iter()
         .skip_while(|word| word.text == "!")
@@ -386,7 +380,6 @@ fn program_ok(name: &str, args: &[Token]) -> bool {
         // assesses the payload and the script text it is given.
         return true;
     }
-    // A wrapper's payload is a command too, and is validated here.
     match name {
         "env" => {
             return match env_payload(args) {
@@ -414,8 +407,6 @@ fn program_ok(name: &str, args: &[Token]) -> bool {
             .any(|arg| matches!(arg.text.as_str(), "-v" | "-R")),
         "trap" => trap(args),
         "exit" => args.len() <= 1,
-        // Builtins that write no variable the gate reads, enter no directory
-        // and run nothing: their name is the whole of their modelled effect.
         "echo" | "true" | "false" | ":" | "pwd" | "return" | "shift" | "break" | "continue"
         | "wait" | "jobs" | "kill" | "umask" | "ulimit" | "type" | "dirs" | "times" | "caller"
         | "logout" | "suspend" | "bind" | "complete" | "compgen" | "fc" | "disown" | "bg"
@@ -485,8 +476,6 @@ fn set(args: &[Token]) -> bool {
     while let Some(arg) = iter.next() {
         let text = arg.text.as_str();
         if text == "--" {
-            // `set -- a b` writes the positional parameters, which the model
-            // tracks like any other value.
             return true;
         }
         if text == "-o" || text == "+o" {
@@ -494,7 +483,6 @@ fn set(args: &[Token]) -> bool {
                 return false;
             }
         } else if let Some(letters) = text.strip_prefix(['-', '+']) {
-            // `set -euo pipefail`: a bundled `o` takes the next word.
             let mut open = false;
             for letter in letters.chars() {
                 match letter {
@@ -579,7 +567,6 @@ fn env_payload(args: &[Token]) -> Result<Option<usize>, ()> {
                 || arg.text.starts_with("--chdir=")
                 || assign::is_assignment_word(&arg.text) => {}
             _ if arg.is_flag() => return Err(()),
-            // The first other word starts the payload.
             _ => return Ok(Some(index)),
         }
     }

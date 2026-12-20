@@ -90,14 +90,12 @@ pub struct RemoteConnection {
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
-    // Remember the submitted mode, not the possibly changed preference at ack time.
     pub(crate) local_tools_request: Option<(u64, bool)>,
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
     client_instance_id: Option<String>,
     next_request_id: u64,
     pending_runtime_commands: std::collections::HashSet<u64>,
     pending_context_meters: std::collections::HashSet<u64>,
-    // Bootstrap Done is not turn completion. Retain ids for duplicate acks.
     control_done_ids: std::sync::Mutex<std::collections::VecDeque<u64>>,
     request_timings: super::cloud_latency::RequestTimings,
     tool_diff: RemoteDiffTracker,
@@ -241,8 +239,6 @@ impl RemoteConnection {
         let socket_connect_ms = socket_connect_start.elapsed().as_millis();
         let (reader, writer) = stream.into_split();
         let quota_setup_start = Instant::now();
-        // Quotas for headed clients belong to this daemon connection. Clear
-        // previous/local snapshots before any startup account rows are drawn.
         let usage_generation = crate::usage::clear_remote_account_usage();
         if !super::is_ssh_remote() {
             Self::spawn_usage_hydration(move || {
@@ -270,7 +266,6 @@ impl RemoteConnection {
             local_tools_request: None,
             cloud_callbacks: Vec::new(),
             client_instance_id: client_instance_id.map(str::to_string),
-            // Keep reattached turn Done distinct from bootstrap acknowledgments.
             next_request_id: (rand::random::<u64>() & ((1_u64 << 62) - 1)) | (1_u64 << 62),
             pending_runtime_commands: Default::default(),
             pending_context_meters: Default::default(),
@@ -303,7 +298,6 @@ impl RemoteConnection {
         }
 
         let ssh_ready_ms = ssh_ready_start.elapsed().as_millis();
-        // Subscribe to events
         timing = timing.during("subscribe");
         let subscribe_start = Instant::now();
         let (working_dir, selfdev) = super::subscribe_metadata(remote_working_dir);
@@ -345,8 +339,6 @@ impl RemoteConnection {
         let subscribe_ms = subscribe_start.elapsed().as_millis();
         conn.next_request_id += 1;
 
-        // If resuming a session, the target-aware Subscribe attaches directly to
-        // that session and returns History, so avoid a second bootstrap request.
         timing = timing.during("bootstrap_request");
         let bootstrap_request_start = Instant::now();
         let mut bootstrap_request = "get_history";
@@ -607,7 +599,6 @@ impl RemoteConnection {
     ) -> Result<u64> {
         // Output token usage snapshots are cumulative within a single API call.
         self.last_keyboard_cancel = None;
-        // Reset per-call watermark before sending the next user request.
         self.reset_call_output_tokens_seen();
 
         let id = self.next_request_id;
@@ -910,8 +901,6 @@ impl RemoteConnection {
         let id = self.next_request_id;
         self.next_request_id += 1;
 
-        // The server responds by sending a fresh History payload for the same
-        // session. Allow that payload to replace the current display state.
         self.has_loaded_history = false;
         self.send_request(Request::RewindUndo { id }).await?;
         Ok(id)

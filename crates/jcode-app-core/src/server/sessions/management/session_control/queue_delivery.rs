@@ -50,7 +50,6 @@ impl SessionControlHandle {
                     && existing.active_skill == active_skill
                     && existing.system_reminder == system_reminder
                     && existing.author == author
-                    // A lost Ack can be retried after the server promoted this prompt.
                     && (existing.mode == mode
                         || existing.mode.is_in_flight()
                         || (existing.urgent && existing.mode == QueuedMessageMode::AfterYield)),
@@ -58,7 +57,6 @@ impl SessionControlHandle {
             );
             false
         } else {
-            // The durable receipt prevents a retry from creating a second turn.
             self.user_prompt_was_delivered(&client_id)?
         };
         if has_input {

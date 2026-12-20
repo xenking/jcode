@@ -223,9 +223,6 @@ pub(super) async fn start_next_queued_prompt(
     if *state.client_is_processing || crate::turn_cancel_registry::has_active_turn(session_id) {
         return;
     }
-    // A runtime update is draining or replacing the daemon. Leave the prompts in
-    // the durable queue: the release re-triggers this dispatch, and a new daemon
-    // finds them after the client reconnects.
     let activity = crate::turn_activity::global();
     // Admission is the only gate that keeps a Stop or a runtime hold from
     // turning a preserved queued prompt into a provider call. Never claim the
@@ -295,8 +292,6 @@ pub(super) async fn start_next_queued_prompt(
             info.current_tool_name = None;
         }
     }
-    // Internal requests have no transport request to correlate. Their stable
-    // caller id is carried on the turn-start pickup event instead.
     const QUEUED_TURN_REQUEST_ID: u64 = 0;
     start_processing_message(
         ProcessingMessage {
@@ -473,10 +468,6 @@ pub(super) async fn start_processing_message_with_retry(
             );
             return false;
         }
-        // After a reload the client combines a queued user follow-up with the
-        // reload continuation reminder into one send. Only the reminder is a
-        // replay. Suppressing the whole message silently dropped the user's
-        // queued prompt, so strip the reminder and run the real content.
         crate::logging::info(&format!(
             "Stripping delivered reload recovery reminder but keeping queued content session={} id={} content_chars={} images={}",
             client_session_id,
@@ -807,9 +798,6 @@ pub(super) async fn start_processing_message_with_retry(
         let mut retry_ready = false;
         let (completion_report, push_body, push_title, push_dir, push_prompt) = {
             let agent = report_agent.lock().await;
-            // EOF can discard the actor's completion queue. Capture the final
-            // result here, before publishing the terminal, while this producer
-            // still owns both the lease and the exact transcript tail.
             if let Some(category) = failure
                 && (reuse || agent.message_count() > start_message_index)
                 && let Some(sessions) = sessions.as_ref().and_then(std::sync::Weak::upgrade)
@@ -846,7 +834,6 @@ pub(super) async fn start_processing_message_with_retry(
                 .map(crate::util::format_error_chain)
                 .as_deref(),
         );
-        // The skill judge runs on its own task once the turn is over.
         if result.is_ok() && !owned_worker {
             crate::agent::skill_advice::after_user_turn(
                 Arc::clone(&report_agent),
@@ -967,8 +954,6 @@ pub(super) async fn start_processing_message_with_retry(
             Some(turn_lease.publication_pin()),
         ));
         let _ = tx.send(terminal_event);
-        // Drain before releasing ownership: independently spawned fanout tasks
-        // must not deliver an old terminal after a newer turn starts.
         events.finish().await;
         // A cancel can land while this turn is still cleaning up, after its own
         // signal was unregistered and reset. Nothing else would disarm it, and
@@ -1124,7 +1109,6 @@ pub(super) async fn cancel_processing_message(
                     *state.message_id,
                     cancel_start.elapsed().as_millis()
                 ));
-                // Keep the supervisor alive to repair and persist tool calls.
                 crate::turn_cancel_registry::force_stop(&session_label);
                 match tokio::time::timeout(std::time::Duration::from_millis(500), &mut handle).await
                 {
@@ -1135,7 +1119,6 @@ pub(super) async fn cancel_processing_message(
                         cancel_start.elapsed().as_millis()
                     )),
                     Err(_) => {
-                        // Do not report a stop while the turn is still running.
                         *state.task = Some(handle);
                         return;
                     }

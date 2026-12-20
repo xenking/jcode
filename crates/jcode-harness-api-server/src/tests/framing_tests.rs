@@ -87,7 +87,6 @@ async fn each_frame_starts_from_a_clean_buffer() {
 
 #[tokio::test]
 async fn aggregate_pdf_base64_payload_fits_transport_frame() {
-    // 32 MiB decoded budget expands to 44,739,244 base64 bytes.
     let payload = "A".repeat((32 * 1024 * 1024_usize).div_ceil(3) * 4);
     let input = format!("{{\"pdf_data\":\"{payload}\"}}\n");
     let mut reader = BufReader::new(input.as_bytes());

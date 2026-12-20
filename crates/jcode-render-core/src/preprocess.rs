@@ -477,8 +477,6 @@ fn normalize_latex_delimiters_and_environments(text: &str) -> String {
         }
         line_start = false;
 
-        // Four-space and tab-indented Markdown code is literal just like fenced
-        // and inline code. Keep the whole logical line byte-for-byte unchanged.
         if leading_columns >= 4 {
             out.push(ch);
             index += ch.len_utf8();
@@ -750,8 +748,6 @@ fn delimited_content_looks_like_prose(rest: &str, close_delimiter: &str) -> bool
     {
         return true;
     }
-    // Short prose lists like `\[old, new\]` have no four-letter word.
-    // Preserve them without changing mathematical tuples like `\[x, y\]`.
     if !body.contains('\n')
         && body.contains(',')
         && body

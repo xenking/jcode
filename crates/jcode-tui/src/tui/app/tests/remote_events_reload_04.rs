@@ -605,10 +605,8 @@ fn test_remote_fatal_model_endpoint_error_fails_fast_without_retry_budget() {
         &mut remote,
     );
 
-    // No retry scheduled: pending cleared immediately, no backoff timer set.
     assert!(app.rate_limit_pending_message.is_none());
     assert!(app.rate_limit_reset.is_none());
-    // Auto-poke is stopped, and an actionable hint is shown.
     assert!(!app.auto_poke_incomplete_todos);
     assert!(
         app.display_messages()
@@ -620,7 +618,6 @@ fn test_remote_fatal_model_endpoint_error_fails_fast_without_retry_budget() {
             .map(|m| m.content.clone())
             .collect::<Vec<_>>()
     );
-    // It must not have produced a "retrying (attempt N/M)" message.
     assert!(
         !app.display_messages()
             .iter()
@@ -1037,8 +1034,6 @@ fn with_neutral_remote_model_hints<T>(f: impl FnOnce() -> T) -> T {
     let _guard = crate::storage::lock_test_env();
     let prev_model = jcode_env::var_os("JCODE_MODEL");
     let prev_provider = jcode_env::var_os("JCODE_PROVIDER");
-    // "unknown" is sanitized to no-hint and, unlike removing the var, also
-    // suppresses the config default_model fallback.
     crate::env::set_var("JCODE_MODEL", "unknown");
     crate::env::remove_var("JCODE_PROVIDER");
 
@@ -1240,7 +1235,6 @@ fn test_remote_effort_identity_falls_back_to_session_model_before_history() {
     );
     assert!(efforts.contains(&"xhigh"));
 
-    // Server-reported values still win once they arrive.
     app.remote_provider_name = Some("openai".to_string());
     app.remote_provider_model = Some("gpt-5.3-codex".to_string());
     let (provider, model) = app.remote_effort_identity();
@@ -1575,11 +1569,9 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     let mut app = create_named_provider_test_app("anthropic", "claude-sonnet-4-6");
     crate::provider::anthropic::set_cache_ttl_1h(true);
 
-    // A representative cold turn: most of the prompt is freshly written to cache,
-    // a little is read back, and only a small uncached remainder is fresh input.
-    app.streaming.streaming_input_tokens = 1_000; // uncached fresh input
-    app.streaming.streaming_cache_read_tokens = Some(40_000); // served from cache
-    app.streaming.streaming_cache_creation_tokens = Some(100_000); // written to cache (premium)
+    app.streaming.streaming_input_tokens = 1_000;
+    app.streaming.streaming_cache_read_tokens = Some(40_000);
+    app.streaming.streaming_cache_creation_tokens = Some(100_000);
     app.streaming.streaming_output_tokens = 2_000;
     app.cost.remote_call.cache_write_ttls = Some(crate::message::CacheWriteTtls {
         five_minutes: 0,
@@ -1587,12 +1579,6 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     });
     app.update_cost_impl();
 
-    // Expected:
-    //   fresh input:    1_000  * $3   / 1e6 = $0.003
-    //   output:         2_000  * $15  / 1e6 = $0.030
-    //   cache read:    40_000  * $0.3 / 1e6 = $0.012
-    //   cache write:  100_000  * $6   / 1e6 = $0.600
-    //   total                                = $0.645
     let expected = 0.003 + 0.030 + 0.012 + 0.600;
     assert!(
         (app.cost.total_cost - expected).abs() < 1e-4,
@@ -1626,7 +1612,6 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
     crate::provider::anthropic::set_cache_ttl_1h(true);
 
-    // One completed call with split-accounting cache telemetry.
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             output_tps_milli: None,
@@ -1646,9 +1631,6 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
         &mut remote,
     );
 
-    // Same expected math as the local split-accounting test:
-    //   input 1_000 * $3 + output 2_000 * $15 + read 40_000 * $0.3
-    //   + write 100_000 * ($3 * 2x) = $0.645
     let expected = 0.003 + 0.030 + 0.012 + 0.600;
     assert!(
         (app.cost.total_cost - expected).abs() < 1e-4,
@@ -1761,7 +1743,6 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
         "standard-tier cost should be ${standard_call_cost:.4}, got ${standard_cost:.4}"
     );
 
-    // Fast mode on: same usage now bills $0.030 + $0.150 = $0.180.
     app.remote_service_tier = Some("auto".to_string());
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
@@ -1854,7 +1835,6 @@ fn test_info_widget_local_gemini_shows_oauth_auth_method() {
 fn test_debug_command_message_respects_queue_mode() {
     let mut app = create_test_app();
 
-    // Test 1: When not processing, should submit directly
     let initial_session_messages = app.session.message_count();
     app.is_processing = false;
     let result = app.handle_debug_command("message:hello");
@@ -1877,13 +1857,11 @@ fn test_debug_command_message_respects_queue_mode() {
     assert_eq!(submitted_message.display_role, None);
     assert_eq!(submitted_message.content_preview(), "hello");
 
-    // Reset for next test
     app.pending_turn = false;
     app.messages.clear();
     app.display_messages.clear();
     app.session.messages_mut_for_tests().clear();
 
-    // Test 2: When processing with queue_mode=true, should queue
     app.is_processing = true;
     app.queue_mode = true;
     let result = app.handle_debug_command("message:queued_msg");
@@ -1895,7 +1873,6 @@ fn test_debug_command_message_respects_queue_mode() {
     assert_eq!(app.queued_count(), 1);
     assert_eq!(app.queued_messages()[0], "queued_msg");
 
-    // Test 3: When processing with queue_mode=false, should interleave
     app.queued_messages.clear();
     app.queue_mode = false;
     let result = app.handle_debug_command("message:interleave_msg");
@@ -1909,9 +1886,6 @@ fn test_debug_command_message_respects_queue_mode() {
 
 #[test]
 fn test_debug_command_side_panel_latency_bench_reports_immediate_redraw() {
-    // run_side_panel_latency_bench mutates process-global mermaid/markdown
-    // state (diagram-mode override, ACTIVE_DIAGRAMS snapshot/restore), so
-    // serialize with the other diagram-mutating tests.
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     let result = app.handle_debug_command(
@@ -2156,8 +2130,6 @@ fn test_remote_judge_shows_processing_until_split_response() {
     assert!(app.pending_split_startup_message.is_none());
     assert!(app.pending_split_label.is_none());
 }
-
-// ====================================================================
 
 /// Mirror the part of the remote tick loop that reveals paced stream text and
 /// replays a deferred `Done` (see `remote.rs`), so tests can settle a turn
@@ -2897,7 +2869,6 @@ fn test_server_waiting_for_network_connection_phase_sets_status_and_exempts_stal
         app.status
     );
 
-    // Simulate a long offline period exceeding the stream stall timeout.
     app.last_stream_activity = Some(
         Instant::now()
             .checked_sub(Duration::from_secs(3600))

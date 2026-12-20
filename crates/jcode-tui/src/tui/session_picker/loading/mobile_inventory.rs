@@ -155,8 +155,6 @@ fn register(
         if !valid_id(&remote.session_id) || !should_verify(home, &remote.session_id) {
             continue;
         }
-        // Never let metadata discovery supersede a migration. Only update an
-        // existing managed-cloud lease at the exact epoch we verified remotely.
         let existing = storage::read_session_lease(&remote.session_id);
         if existing
             .as_ref()
@@ -175,7 +173,6 @@ fn register(
         });
         lease.repo_root = remote.cwd;
         if let Some(updated_at) = remote.updated_at.or_else(|| metadata.updated_at.clone()) {
-            // Ignore malformed timestamps rather than poisoning picker sorting.
             if chrono::DateTime::parse_from_rfc3339(&updated_at).is_ok() {
                 lease.updated_at = updated_at;
             }
@@ -187,7 +184,6 @@ fn register(
             storage::write_session_lease(&lease)?;
             changed = true;
         }
-        // A picker-only sidecar preserves metadata, never a canonical transcript.
         let path = home
             .join("cloud/mobile-session-titles")
             .join(format!("{}.json", lease.session_id));

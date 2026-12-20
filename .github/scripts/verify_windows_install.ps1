@@ -51,7 +51,6 @@ $env:JCODE_WINDOWS_SETUP_SKIP_PROCESS_LIFECYCLE = '1'
 
 $installScript = Join-Path $repoRoot 'scripts\install.ps1'
 
-# Simulate a previous CLI update that populated current before reinstall.
 $buildsDir = Join-Path $localAppData 'jcode\builds'
 $currentDir = Join-Path $buildsDir 'current'
 $currentPath = Join-Path $currentDir 'jcode.exe'

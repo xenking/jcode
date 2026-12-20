@@ -212,8 +212,6 @@ pub(crate) async fn classify_with_client(
                 .iter()
                 .map(|(id, value)| ((*id).clone(), (*value).clone()))
                 .collect();
-            // evaluate validates the exact batch IDs and typed probabilities before
-            // anything is merged. Never feed previous answers into subsequent state.
             client.evaluate(state.clone(), batch)
         }))
         .await?;
@@ -392,8 +390,6 @@ fn parse_response(
         scores.insert(id.clone(), json!(probability));
     }
     let score = |id: &str| scores[id].as_f64().expect("validated probability");
-    // Strictly greater comparisons keep the first outcome on exact ties, so
-    // the coding agent is the default. Family scores are not outcomes or gates.
     let mut best_score = score("coding_agent");
     let mut best = VoiceIntent::CodingAgent;
     let mut consider = |id: &str, intent: VoiceIntent| {
@@ -481,8 +477,6 @@ mod tests {
             }))
             .unwrap()
         };
-        // Reconstruct the old request exactly: full policy prepended to each
-        // question, with no policy in state. Ordinary metadata tips it over 64 KiB.
         let mut old_state = state.clone();
         old_state.as_object_mut().unwrap().remove("policy");
         let mut old_questions = questions.clone();
@@ -529,8 +523,6 @@ mod tests {
             candidate.title = "\0".repeat(320);
             candidate.working_dir = Some("C:\\projects\\jcode".into());
         }
-        // Each field is individually legal. Raw JSON still fits, but encoding
-        // state inside the gateway envelope escapes every control escape again.
         let offered_state: Map<String, Value> = offered
             .iter()
             .enumerate()

@@ -63,7 +63,6 @@ fn recent_activity_or_recent_turn_start_is_not_stalled() {
         evaluate_stall(inputs("running", Some(30), 900), WINDOW),
         None
     );
-    // Stale activity clock from an earlier turn, but the turn just started.
     assert_eq!(
         evaluate_stall(inputs("running", Some(5000), 20), WINDOW),
         None
@@ -135,11 +134,9 @@ fn update_stalls_notifies_once_and_rearms_after_recovery() {
     let first = update_stalls(&members, &coordinators, WINDOW, silent, no_tool);
     assert_eq!(first.len(), 2);
     let by_id: HashMap<_, _> = first.iter().map(|s| (s.session_id.as_str(), s)).collect();
-    // Unowned worker falls back to the swarm coordinator.
     assert_eq!(by_id[worker].recipient_session_id.as_deref(), Some(coord));
     assert_eq!(by_id[worker].label, format!("{worker}-name"));
     assert_eq!(by_id[worker].silent_secs, 800);
-    // Spawned worker reports to its explicit owner.
     assert_eq!(
         by_id[owned].recipient_session_id.as_deref(),
         Some("wd_test_owner")
@@ -175,11 +172,9 @@ fn update_stalls_notifies_once_and_rearms_after_recovery() {
             .is_none()
     );
 
-    // Still stalled: no repeat notification.
     let second = update_stalls(&members, &coordinators, WINDOW, silent, no_tool);
     assert!(second.is_empty());
 
-    // Activity resumes for one worker: it is cleared.
     let recovered = |sid: &str| if sid == worker { Some(1) } else { Some(800) };
     assert!(update_stalls(&members, &coordinators, WINDOW, recovered, no_tool).is_empty());
     assert!(stalled_for_secs(worker).is_none());
@@ -194,12 +189,10 @@ fn update_stalls_notifies_once_and_rearms_after_recovery() {
             .is_none()
     );
 
-    // A fresh stall after recovery notifies again.
     let again = update_stalls(&members, &coordinators, WINDOW, silent, no_tool);
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].session_id, worker);
 
-    // A long-running tool clears the stall flag.
     let tool = |sid: &str| sid == owned;
     assert!(update_stalls(&members, &coordinators, WINDOW, silent, tool).is_empty());
     assert!(stalled_for_secs(owned).is_none());

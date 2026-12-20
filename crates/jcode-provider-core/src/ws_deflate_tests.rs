@@ -123,7 +123,6 @@ async fn reference_server(
             String::from_utf8(payload.clone()).unwrap()
         };
         seen.push((header.rsv1, header.payload_len, text.clone()));
-        // Echo back.
         let mut frame = Vec::new();
         if accept_deflate {
             let mut out = Vec::with_capacity(text.len() + 64);

@@ -14,8 +14,6 @@ pub(super) async fn spawn_assignment_session(
         request_nonce: Some(ctx.tool_call_id.clone()),
         spawn_mode: worker.spawn_mode.clone(),
         model: worker.model.clone(),
-        // Worker effort is not agent-controlled: the server applies
-        // `agents.swarm_effort` (default "low").
         effort: None,
         speed: None,
         label: None,

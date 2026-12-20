@@ -29,11 +29,11 @@ def main():
             subprocess.run([runner, 'launch', '--evidence', folder, '--binary', getattr(args, name)], check=True)
             cleanup.callback(subprocess.run, [runner, 'cleanup', '--evidence', folder], check=True)
             seat = seats[name] = harness(folder)
-            block = (b'fixture line 01\n' * 65536)  # exactly 1 MiB
+            block = (b'fixture line 01\n' * 65536)
             with (seat.root / 'workspace/verify-large.txt').open('wb') as target:
                 for _ in range(args.mib):
                     target.write(block)
-        for i in range(11):  # one warmup per arm, then ten pairs in alternating order
+        for i in range(11):
             for name in (list(times) if i % 2 == 0 else list(reversed(times))):
                 seat = seats[name]
                 offset = len(seat.records())

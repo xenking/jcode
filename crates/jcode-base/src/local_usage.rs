@@ -77,7 +77,6 @@ pub fn record(kind: Kind, name: &str, surface: Surface) {
     if test_session || config().local_usage_recording == LocalUsageRecording::Disabled {
         return;
     }
-    // Reject path separators, controls and anything outside the identifier alphabet.
     if !(matches!((kind, name), (Kind::SlashCommand, UNKNOWN_COMMAND | "?"))
         || (!name.is_empty()
             && name

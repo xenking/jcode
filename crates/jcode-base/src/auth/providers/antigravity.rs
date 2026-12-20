@@ -870,7 +870,6 @@ mod tests {
     fn project_lookup_tries_configured_endpoint_first() {
         let endpoints = project_lookup_endpoints("https://configured.example.com");
         assert_eq!(endpoints[0], "https://configured.example.com");
-        // The fixed fallback list still follows, unchanged and deduplicated.
         assert_eq!(endpoints.len(), 1 + LOAD_ENDPOINTS.len());
         for fallback in LOAD_ENDPOINTS {
             assert!(endpoints.contains(&fallback.to_string()));
@@ -907,8 +906,6 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept().await {
                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
                 let mut buf = [0u8; 4096];
-                // Drain the request so the client isn't left waiting on a
-                // half-closed connection before we reply.
                 let _ = stream.read(&mut buf).await;
                 let _ = stream.write_all(body.as_bytes()).await;
                 let _ = stream.shutdown().await;

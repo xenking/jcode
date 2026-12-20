@@ -239,7 +239,6 @@ impl SonioxSession {
                 }
                 chunk = async {
                     if samples >= limit_samples {
-                        // Segment is full: leave the rest queued for the next session.
                         more = true;
                         None
                     } else {
@@ -429,7 +428,6 @@ impl TranscriptState {
             if self.final_text.len() + provisional.len() > MAX_RESPONSE_BYTES {
                 return Err(VoiceError::ResponseTooLarge);
             }
-            // Each response carries the complete provisional tail.
             self.provisional = provisional;
             update.final_changed = self.final_text.len() != before;
         }

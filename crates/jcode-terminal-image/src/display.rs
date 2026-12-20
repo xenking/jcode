@@ -34,19 +34,16 @@ pub enum ImageProtocol {
 impl ImageProtocol {
     /// Detect the best available image protocol for the current terminal
     pub fn detect() -> Self {
-        // Check for Kitty first (most capable)
         if jcode_env::var("KITTY_WINDOW_ID").is_ok() {
             return Self::Kitty;
         }
 
-        // Check TERM for Kitty-compatible terminals.
         if let Ok(term) = jcode_env::var("TERM")
             && is_kitty_terminal_name(&term)
         {
             return Self::Kitty;
         }
 
-        // Check TERM_PROGRAM for Kitty-compatible terminals.
         if let Ok(term_program) = jcode_env::var("TERM_PROGRAM") {
             if is_kitty_terminal_name(&term_program) {
                 return Self::Kitty;
@@ -54,20 +51,17 @@ impl ImageProtocol {
             if term_program == "iTerm.app" {
                 return iterm2_protocol();
             }
-            // WezTerm supports Sixel
             if term_program == "WezTerm" {
                 return Self::Sixel;
             }
         }
 
-        // Check LC_TERMINAL for iTerm2
         if let Ok(lc_terminal) = jcode_env::var("LC_TERMINAL")
             && lc_terminal == "iTerm2"
         {
             return iterm2_protocol();
         }
 
-        // Check for Sixel-capable terminals
         if Self::detect_sixel() {
             return Self::Sixel;
         }
@@ -77,14 +71,12 @@ impl ImageProtocol {
 
     /// Detect if terminal supports Sixel graphics
     fn detect_sixel() -> bool {
-        // Only enable Sixel if we have ImageMagick to do the conversion
         if !*HAS_IMAGEMAGICK {
             return false;
         }
 
         if let Ok(term) = jcode_env::var("TERM") {
             let term_lower = term.to_lowercase();
-            // Known Sixel-capable terminals
             if term_lower.contains("xterm")
                 || term_lower.contains("foot")
                 || term_lower.contains("mlterm")
@@ -96,7 +88,6 @@ impl ImageProtocol {
             }
         }
 
-        // Check TERM_PROGRAM for other Sixel terminals
         if let Ok(prog) = jcode_env::var("TERM_PROGRAM")
             && (prog == "mintty" || prog == "contour")
         {
@@ -182,8 +173,6 @@ impl ImageDisplayParams {
     pub fn from_terminal() -> Self {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((120, 40));
 
-        // Use about 2/3 of terminal width, capped at 100 columns
-        // Use about 1/2 of terminal height, capped at 30 rows
         Self {
             max_cols: (cols * 2 / 3).clamp(40, 100),
             max_rows: (rows / 2).clamp(10, 30),
@@ -206,10 +195,8 @@ pub fn display_image(path: &Path, params: &ImageDisplayParams) -> io::Result<boo
         return Ok(false);
     }
 
-    // Read the image file
     let data = std::fs::read(path)?;
 
-    // Get image dimensions to calculate aspect ratio
     let (img_width, img_height) = get_image_dimensions(&data).unwrap_or((0, 0));
 
     match protocol {
@@ -233,7 +220,6 @@ fn get_image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         return Some((width, height));
     }
 
-    // JPEG: look for SOF0/SOF2 markers
     if data.len() > 2 && data[0] == 0xFF && data[1] == 0xD8 {
         let mut i = 2;
         while i + 9 < data.len() {
@@ -242,13 +228,11 @@ fn get_image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
                 continue;
             }
             let marker = data[i + 1];
-            // SOF0 (baseline) or SOF2 (progressive)
             if marker == 0xC0 || marker == 0xC2 {
                 let height = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
                 let width = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
                 return Some((width, height));
             }
-            // Skip to next marker
             if i + 3 < data.len() {
                 let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
                 i += 2 + len;
@@ -258,25 +242,20 @@ fn get_image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // GIF: parse header
     if data.len() > 10 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
         let width = u16::from_le_bytes([data[6], data[7]]) as u32;
         let height = u16::from_le_bytes([data[8], data[9]]) as u32;
         return Some((width, height));
     }
 
-    // WebP: parse RIFF header
     if data.len() > 30 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        // VP8 chunk
         if &data[12..16] == b"VP8 " && data.len() > 30 {
-            // VP8 bitstream starts at offset 23, dimensions at offset 26
             if data[23] == 0x9D && data[24] == 0x01 && data[25] == 0x2A {
                 let width = (u16::from_le_bytes([data[26], data[27]]) & 0x3FFF) as u32;
                 let height = (u16::from_le_bytes([data[28], data[29]]) & 0x3FFF) as u32;
                 return Some((width, height));
             }
         }
-        // VP8L (lossless)
         if &data[12..16] == b"VP8L" && data.len() > 25 {
             let bits = u32::from_le_bytes([data[21], data[22], data[23], data[24]]);
             let width = (bits & 0x3FFF) + 1;
@@ -299,25 +278,21 @@ fn calculate_display_size(
         return (max_cols.min(40), max_rows.min(20));
     }
 
-    // Terminal cells are typically ~2:1 aspect ratio (taller than wide)
-    // So we need to account for that when calculating display size
-    let cell_aspect = 2.0; // height/width ratio of a terminal cell
+    let cell_aspect = 2.0;
 
     let img_aspect = img_width as f64 / img_height as f64;
     let max_width = max_cols as f64;
-    let max_height = max_rows as f64 * cell_aspect; // Convert rows to "width units"
+    let max_height = max_rows as f64 * cell_aspect;
 
     let (display_width, display_height) = if img_aspect > max_width / max_height {
-        // Image is wider than available space
         (max_width, max_width / img_aspect)
     } else {
-        // Image is taller than available space
         (max_height * img_aspect, max_height)
     };
 
     (
         (display_width as u16).max(10),
-        (display_height / cell_aspect) as u16, // Convert back to rows
+        (display_height / cell_aspect) as u16,
     )
 }
 
@@ -331,7 +306,6 @@ fn display_kitty(
     let (cols, rows) =
         calculate_display_size(img_width, img_height, params.max_cols, params.max_rows);
 
-    // Encode image data as base64
     let encoded = BASE64.encode(data);
 
     let mut stdout = io::stdout().lock();
@@ -361,7 +335,6 @@ fn display_kitty(
         let more = if is_last { 0 } else { 1 };
 
         if is_first {
-            // First chunk includes all parameters
             write!(
                 stdout,
                 "\x1b_Ga=T,f=100,c={},r={},m={};{}\x1b\\",
@@ -373,7 +346,6 @@ fn display_kitty(
         }
     }
 
-    // Newline after image
     writeln!(stdout)?;
     stdout.flush()?;
 
@@ -391,7 +363,6 @@ fn display_iterm2(
     let (cols, rows) =
         calculate_display_size(img_width, img_height, params.max_cols, params.max_rows);
 
-    // Encode image data as base64
     let encoded = BASE64.encode(data);
 
     let filename = path
@@ -404,7 +375,6 @@ fn display_iterm2(
 
     let mut stdout = io::stdout().lock();
     stdout.write_all(payload.as_bytes())?;
-    // Newline after image
     writeln!(stdout)?;
     stdout.flush()?;
 
@@ -453,15 +423,9 @@ fn display_sixel(
     let (cols, rows) =
         calculate_display_size(img_width, img_height, params.max_cols, params.max_rows);
 
-    // Calculate pixel dimensions based on typical terminal cell size
-    // Assuming ~8px wide x 16px tall cells (common default)
     let pixel_width = (cols as u32) * 8;
     let pixel_height = (rows as u32) * 16;
 
-    // Use ImageMagick to convert to Sixel
-    // -geometry: resize to fit
-    // -colors 256: limit palette for Sixel
-    // sixel:-: output Sixel to stdout
     let output = jcode_env::command("convert")
         .arg(path)
         .arg("-geometry")
@@ -556,7 +520,6 @@ mod tests {
 
     #[test]
     fn jcode_desktop_environment_uses_kitty_graphics() {
-        // Isolate environment-dependent detection from the parallel test suite.
         const CHILD: &str = "JCODE_TEST_DESKTOP_IMAGE_CHILD";
         if jcode_env::var_os(CHILD).is_some() {
             assert_eq!(ImageProtocol::detect(), ImageProtocol::Kitty);
@@ -587,17 +550,14 @@ mod tests {
 
     #[test]
     fn test_calculate_display_size() {
-        // Wide image
         let (w, h) = calculate_display_size(1920, 1080, 80, 24);
         assert!(w <= 80);
         assert!(h <= 24);
 
-        // Tall image
         let (w, h) = calculate_display_size(1080, 1920, 80, 24);
         assert!(w <= 80);
         assert!(h <= 24);
 
-        // Square image
         let (w, h) = calculate_display_size(500, 500, 80, 24);
         assert!(w <= 80);
         assert!(h <= 24);

@@ -26,11 +26,10 @@ impl ClientConnection {
             } else {
                 tokio::select! {
                 biased;
-                // Prioritize direct client I/O over background bus traffic.
                 read = read_request_line(&mut self.reader, &mut pending_line, &mut self.line) => {
                     match read {
                         Ok(true) => {}
-                        Ok(false) => break, // Client disconnected
+                        Ok(false) => break,
                         Err(e) => {
                             crate::logging::error(&format!("Client read error: {}", e));
                             break;
@@ -96,7 +95,6 @@ impl ClientConnection {
                     }
                     continue;
                 }
-                // Forward bus events to this client
                 bus_event = self.bus_rx.recv(), if self.client_subscribed => {
                     match bus_event {
                         Ok(BusEvent::ModelUsageUpdated(route)) => {
@@ -135,7 +133,6 @@ impl ClientConnection {
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             // A catalog update may also have been lost.
                             self.model_catalog_retry.queue();
-                            // So may a turn release: dispatch anything now due.
                             if !self.client_is_processing && !crate::turn_cancel_registry::has_active_turn(&self.client_session_id) {
                                 dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
                             }
@@ -147,11 +144,6 @@ impl ClientConnection {
                             }
                         }
                         Ok(BusEvent::TurnReleased(session_id)) => {
-                            // Turns the daemon starts itself (swarm reports,
-                            // background completions) have no processing task on
-                            // this connection, so their end is only seen here.
-                            // Without this, held after-yield prompts waited until
-                            // an unrelated request swept them into the wrong turn.
                             if session_id == self.client_session_id && !self.client_is_processing {
                                 dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
                             }
@@ -239,7 +231,6 @@ impl ClientConnection {
                     maybe_idle_compact(&self.agent, &self.client_session_id, self.client_is_processing).await;
                     continue;
                 }
-                // Handle client debug commands from debug socket
                 debug_cmd = self.debug_cmd_rx.recv() => {
                     if let Some((request_id, command)) = debug_cmd
                         && self.client_event_tx
@@ -310,7 +301,6 @@ impl ClientConnection {
                         "client_lifecycle: Error",
                     );
                 } else {
-                    // Scope before the abort releases the turn's identity.
                     let scoped = turn_scope(Some(&self.env.sessions), session_id);
                     if !crate::turn_cancel_registry::force_stop(session_id)
                         && crate::turn_cancel_registry::has_active_turn(session_id)
@@ -732,8 +722,6 @@ impl ClientConnection {
                 continue;
             }
 
-            // Queue controls are acknowledged after their durable mutation, not
-            // by the generic pre-dispatch Ack below.
             if matches!(
                 &request,
                 Request::QueuePrompt { .. }
@@ -750,7 +738,6 @@ impl ClientConnection {
                 continue;
             }
 
-            // Send ack
             let ack = ServerEvent::Ack { id: request.id() };
             let json = encode_event(&ack);
             {
@@ -870,8 +857,6 @@ impl ClientConnection {
             if self.client_subscribed {
                 let newly_attached = self.ensure_owner_attachment().await;
                 if newly_attached {
-                    // Messages parked behind an update outlive the daemon that took them.
-                    // Other queued prompts stay queued until the user acts.
                     if !self.client_is_processing {
                         dispatch_queued_prompt!(self, true);
                     }

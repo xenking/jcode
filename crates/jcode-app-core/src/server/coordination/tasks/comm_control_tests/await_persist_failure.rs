@@ -90,13 +90,11 @@ async fn unpersisted_completion_counts_as_resolved_and_commits_once_disk_recover
     .await
     .expect("wake");
 
-    // The record on disk is still pending, but this process knows better.
     assert!(
         !crate::server::runtime_ssh_loops::session_has_pending_await(requester),
         "a resolved await must not keep deferring the coordinator's continuations"
     );
     assert!(load_state(&state.key).unwrap().final_response.is_some());
-    // A second finalizer (restarted watcher, stop path) must not wake twice.
     let (_, again) = crate::server::await_members_state::persist_final_response(
         &state,
         false,

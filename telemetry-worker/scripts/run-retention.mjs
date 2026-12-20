@@ -79,7 +79,6 @@ if (!apply) {
       return { run: () => execute(), bind: (...params) => ({ run: () => execute(params) }) };
     },
   }]));
-  // Use the hourly cron identity to skip unrelated nightly maintenance.
   const pending = [];
   await worker.scheduled({ cron: "17 0-3,5-23 * * *" }, env, {
     waitUntil(promise) { pending.push(promise); },

@@ -15,19 +15,10 @@ impl Server {
         // Jev memory recall does not need a local embedding model. Optional
         // embedding consumers (such as semantic compaction) load it on demand.
 
-        // Warm the lightweight session-search index after daemon startup. This
-        // keeps the first agent `session_search` call from paying the cold
-        // indexing cost while leaving exhaustive searches available on demand.
         if temporary_server_policy.is_none() {
             crate::tool::spawn_recent_index_warmup();
         }
 
-        // Reconcile background-task status files orphaned by a previous
-        // process image (crash or exec-based reload). Non-detached tasks die
-        // with their owning process but their status files still say Running,
-        // which leaves phantom entries in `bg list` and blocks `bg wait`
-        // until timeout. Detached tasks are untouched (they survive reloads
-        // and reconcile via their real pid).
         let run_retention = !cfg!(test)
             && temporary_server_policy.is_none()
             && jcode_env::var_os("JCODE_TEST_SESSION").as_deref()
@@ -111,7 +102,6 @@ impl Server {
             });
         }
 
-        // Spawn the bus monitor for swarm coordination
         let monitor_file_touch = self.handles.file_touch.clone();
         let monitor_swarm_members = Arc::clone(&self.handles.swarm_state.members);
         let monitor_swarms_by_id = Arc::clone(&self.handles.swarm_state.swarms_by_id);
@@ -236,7 +226,6 @@ impl Server {
 
         // Upload transcripts for the iOS app when the user enabled mobile sync.
         crate::mobile_sync::spawn_background_sync();
-        // On Jcode Cloud machines, run sessions the phone starts or continues.
         crate::mobile_runner::spawn_cloud_runner();
         // On the user's own computer, take messages the phone sends to
         // sessions running here (only while mobile sync is enabled).
@@ -255,14 +244,12 @@ impl Server {
         });
         Self::spawn_cloud_activity_keepalive(Arc::clone(&self.handles.swarm_state.members));
 
-        // Initialize the memory agent early so it's ready for all sessions
         if crate::config::config().features.memory {
             tokio::spawn(async {
                 let _ = crate::memory_agent::init().await;
             });
         }
 
-        // Spawn the background ambient/schedule loop.
         if let Some(ref runner) = self.handles.ambient_runner {
             let ambient_handle = runner.clone();
             let ambient_provider = Arc::clone(&self.handles.provider);
@@ -649,7 +636,6 @@ impl Server {
                         has_live_headless_worker(&idle_sessions, &idle_swarm_state).await;
 
                     if idle_monitor_should_start(count, has_live_headless_worker) {
-                        // No clients connected
                         if idle_since.is_none() {
                             idle_since = Some(std::time::Instant::now());
                             crate::logging::info(&format!(
@@ -671,7 +657,6 @@ impl Server {
                             }
                         }
                     } else {
-                        // Clients connected - reset idle timer
                         if idle_since.is_some() {
                             crate::logging::info("Client connected. Idle timer cancelled.");
                         }
@@ -702,14 +687,11 @@ impl Server {
         swarm_event_tx: broadcast::Sender<SwarmEvent>,
     ) {
         let mut last_cleanup = Instant::now();
-        // Per-recipient notice still waiting for injection, so bursts of peer
-        // edits fold into one model-facing message.
         let mut pending_file_notices: HashMap<String, PendingFileActivityNotice> = HashMap::new();
-        const TOUCH_EXPIRY: Duration = Duration::from_secs(30 * 60); // 30 min
-        const CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60); // 5 min
+        const TOUCH_EXPIRY: Duration = Duration::from_secs(30 * 60);
+        const CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
         loop {
-            // Periodic cleanup of expired file touches
             if last_cleanup.elapsed() > CLEANUP_INTERVAL {
                 file_touch.expire_older_than(TOUCH_EXPIRY).await;
                 last_cleanup = Instant::now();
@@ -731,7 +713,6 @@ impl Server {
                     let path = touch.path.clone();
                     let session_id = touch.session_id.clone();
 
-                    // Record this touch
                     file_touch
                         .record_touch(
                             path.clone(),
@@ -749,7 +730,6 @@ impl Server {
                         )
                         .await;
 
-                    // Record event for subscription
                     {
                         let members = swarm_members.read().await;
                         let member = members.get(&session_id);
@@ -775,7 +755,6 @@ impl Server {
                         .await;
                     }
 
-                    // Find the swarm this session belongs to
                     let swarm_session_ids: Vec<String> = {
                         let members = swarm_members.read().await;
                         if let Some(member) = members.get(&session_id) {
@@ -794,9 +773,6 @@ impl Server {
                         }
                     };
 
-                    // Only notify on modifications, and only about prior peer modifications.
-                    // Plain reads are still tracked for later context/listing but should not
-                    // proactively alert the swarm.
                     let is_modification = touch.op.is_modification();
                     if is_modification {
                         crate::logging::info(&format!(
@@ -829,8 +805,6 @@ impl Server {
                         vec![]
                     };
 
-                    // If swarm peers previously touched this file, notify both sides so they
-                    // can coordinate before the work diverges further.
                     if !previous_touches.is_empty() {
                         crate::logging::info(&format!(
                             "[file-activity] {} touched by peers before modification — sending alerts",
@@ -861,7 +835,6 @@ impl Server {
                                     <= 1
                             });
 
-                        // Alert the current agent about previous peer touches (one per agent).
                         if let Some(member) = current_member.filter(|_| first_own_modification) {
                             for prev in &previous_touches {
                                 let prev_member = members.get(&prev.session_id);
@@ -913,7 +886,6 @@ impl Server {
                             }
                         }
 
-                        // Alert previous agents about the current modification.
                         for prev in &previous_touches {
                             if let Some(prev_member) = members.get(&prev.session_id) {
                                 let entry = FileActivityEntry {
@@ -965,8 +937,6 @@ impl Server {
                     }
                 }
                 BusEvent::LaneEdited(edit) => {
-                    // The coordinator steers a worker by editing its lane; the
-                    // worker's todo list already matches, so just tell it.
                     let message = format!(
                         "[lane updated by coordinator] {}: {}. Re-read `todo` before continuing.",
                         edit.lane, edit.summary
@@ -1124,12 +1094,7 @@ impl Server {
                 // swarm strip so a coordinator can see each managed agent's work.
                 BusEvent::TodoUpdated(event) => {
                     dispatch_swarm_todo_progress(&event, &swarm_members, &swarms_by_id).await;
-                    // Worker-owned lanes whose dependencies are met get a
-                    // worker automatically; no launch call is involved.
                     self::lane_dispatch::on_todos_saved(&event.session_id, &event.todos);
-                    // A coordinator's todo list is its lane plan: keep a
-                    // running plan mirroring every save, so new or reshaped
-                    // lanes are picked up without relaunching.
                     if let Some(swarm_id) = self::swarm_todo_link::resync_plan_after_todo_save(
                         &event.session_id,
                         &event.todos,
@@ -1152,9 +1117,7 @@ impl Server {
                 BusEvent::SwarmOutputTail(tail) => {
                     dispatch_swarm_output_tail(&tail, &swarm_members, &swarms_by_id).await;
                 }
-                _ => {
-                    // Ignore other events
-                }
+                _ => {}
             }
             drop(delivery);
         }

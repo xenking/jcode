@@ -252,7 +252,6 @@ fn sample_memory_profile(storage_root: &std::path::Path, mem_used_mb: u64) -> Me
         }
     }
 
-    // Sum persisted tenant session files under storage_root.
     let mut total_bytes = 0u64;
     if let Ok(tenants) = std::fs::read_dir(storage_root.join("tenants")) {
         for entry in tenants.flatten() {

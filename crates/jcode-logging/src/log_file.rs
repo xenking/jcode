@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 const MIB: u64 = 1024 * 1024;
 const SEGMENT_BYTES: u64 = 64 * MIB;
 const TOTAL_BYTES: u64 = 256 * MIB;
-const RETAIN_DAYS: Days = Days::new(6); // today plus six previous dates
+const RETAIN_DAYS: Days = Days::new(6);
 const CHECK_BYTES: u64 = MIB;
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -39,8 +39,6 @@ impl LogFile {
         {
             let result = self.refresh(now, day != self.day, bytes.len() as u64);
             if let Err(err) = result {
-                // Keep the open file usable even if maintenance fails. Avoid
-                // printing another maintenance error on every subsequent log.
                 eprintln!("jcode logger rotation failed: {err}");
                 self.day = day;
                 self.bytes_until_check = CHECK_BYTES;
@@ -128,8 +126,6 @@ pub(super) fn cleanup(dir: &Path, day: NaiveDate) {
         return;
     };
     let len = fs::metadata(daily_path(dir, day)).map_or(0, |m| m.len());
-    // Let the first append rotate a pre-existing oversized active file before
-    // counting it against the budget for the rest of the log family.
     if len > SEGMENT_BYTES {
         return;
     }
@@ -248,7 +244,7 @@ mod tests {
         let mut first = LogFile::open(dir.clone(), day).unwrap();
         let mut second = LogFile::open(dir.clone(), day).unwrap();
         first.append(now, b"before\n").unwrap();
-        first.file.set_len(SEGMENT_BYTES).unwrap(); // sparse fixture
+        first.file.set_len(SEGMENT_BYTES).unwrap();
         first.bytes_until_check = 0;
 
         first.append(now, b"current A\n").unwrap();

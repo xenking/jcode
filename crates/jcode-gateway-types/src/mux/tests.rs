@@ -94,7 +94,6 @@ async fn a_paused_reader_can_resume_a_large_history() {
         };
         let receive = async {
             backlog.await.unwrap();
-            // Let the next chunk reach the full channel before reading its backlog.
             tokio::time::sleep(Duration::from_millis(20)).await;
             let mut reply = String::new();
             tab.read_line(&mut reply).await.unwrap();

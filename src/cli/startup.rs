@@ -373,7 +373,6 @@ fn parse_and_prepare_args(args: Args) -> Result<Args> {
             matches!(args.command, None | Some(Command::SelfDev { build: false })),
             "--jarvis currently supports the interactive TUI only"
         );
-        // Validate the selected backend before entering raw terminal mode.
         drop(crate::tui::jarvis::create_speech_player()?);
         if args.jarvis_session_only {
             crate::tui::jarvis::enable_for_session();
@@ -428,7 +427,6 @@ fn remote_working_dir_is_absolute(path: &str) -> bool {
 }
 
 fn spawn_background_update_check(args: &Args) {
-    // JCODE_NO_AUTO_UPDATE disables the whole background check (release and source builds).
     let check_updates = should_spawn_background_update_check(args)
         && jcode_env::var_os("JCODE_NO_AUTO_UPDATE").is_none();
     let auto_update = should_auto_install_update(args);
@@ -450,10 +448,6 @@ fn spawn_background_update_check(args: &Args) {
                     ));
                 }
                 update::UpdateCheckResult::UpdateInstalled { version, path } => {
-                    // When an interactive TUI session is running, hand the switch
-                    // to the app's graceful reload path (saves the input line,
-                    // waits for the current turn, resumes the session) instead of
-                    // exec-ing over the live UI, which visibly resets the screen.
                     if let Some(session_id) = terminal::get_current_session() {
                         logging::info(&format!(
                             "Updated to {}. Requesting graceful session reload...",
@@ -792,7 +786,6 @@ mod tests {
         git(&["init", "-b", "source"]);
         git(&["commit", "--allow-empty", "-m", "initial"]);
 
-        // A local branch without tracking is skipped before claiming a fetch slot.
         let result = hot_exec::check_for_updates_in(repo.path(), || {
             panic!("untracked checkouts must not fetch or claim the fetch slot")
         });
@@ -802,7 +795,6 @@ mod tests {
             crate::bus::UpdateStatus::Skipped { .. }
         ));
 
-        // Local branches supply tracking controls without fetching or networking.
         git(&["branch", "upstream"]);
         git(&["branch", "--set-upstream-to=upstream", "source"]);
         let result = hot_exec::check_for_updates_in(repo.path(), || false);
@@ -822,7 +814,6 @@ mod tests {
             crate::bus::UpdateStatus::Available { .. }
         ));
 
-        // Local commits alone are not updates.
         git(&["checkout", "upstream"]);
         git(&["branch", "--set-upstream-to=source", "upstream"]);
         let result = hot_exec::check_for_updates_in(repo.path(), || false);

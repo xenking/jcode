@@ -160,8 +160,6 @@ impl Gate {
                 return Verdict::Answer(Box::new(ServerFrame::reply(id, empty)));
             }
             Some("list_sessions") => {
-                // The bridge pages before this gate filters, so ask for all
-                // sessions and apply the peer's limit to the published ones.
                 let limit = request.remove("limit").and_then(|limit| limit.as_u64());
                 limit.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX))
             }
@@ -194,15 +192,11 @@ impl Gate {
     }
 
     fn release(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
-        // Only a JSON reply to a request this gate forwarded leaves. Events
-        // and anything unparsable stay behind.
         let Ok(mut reply) = serde_json::from_slice::<Map<String, Value>>(frame) else {
             return None;
         };
         let id = reply.get("reply_to")?.as_u64()?;
         let limit = self.expected.remove(&id)?;
-        // Filter by what the reply is, not by what was asked, so no request
-        // can carry an unfiltered session list out.
         if reply.get("ev").and_then(Value::as_str) == Some("sessions") {
             let published = Arc::clone(&self.published.borrow());
             keep_published(&mut reply, &published, limit);
@@ -222,8 +216,6 @@ fn keep_published(
     if let Some(Value::Array(sessions)) = reply.get_mut("sessions") {
         sessions.retain(|session| is_published(session["session_id"].as_str()));
         if let Some(limit) = limit {
-            // A limit means the most recently updated sessions, as it does
-            // when the bridge pages. Rows without a time sort last.
             sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_at_ms"].as_i64()));
             sessions.truncate(limit);
         }

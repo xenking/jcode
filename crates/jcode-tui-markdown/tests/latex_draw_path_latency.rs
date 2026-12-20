@@ -42,7 +42,6 @@ fn a_hanging_tex_toolchain_never_blocks_the_markdown_draw_path() {
     jcode_env::set_var("JCODE_PDFLATEX_COMMAND", &stub);
     jcode_env::set_var("JCODE_PDFTOCAIRO_COMMAND", &stub);
 
-    // Unique sources so no earlier run left a cached artifact on disk.
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

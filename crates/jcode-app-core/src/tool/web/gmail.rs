@@ -313,8 +313,6 @@ impl Tool for GmailTool {
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("thread_id is required for thread action"))?;
 
-                // Accept a message ID too: if the thread lookup fails, try
-                // resolving the ID as a message and use its containing thread.
                 let thread = match self.client.get_thread(id).await {
                     Ok(t) => t,
                     Err(thread_err) => {
@@ -561,8 +559,6 @@ impl Tool for GmailTool {
                     }
                 }
 
-                // Merge: any field the caller omits keeps the draft's current
-                // value, including reply threading, so a revision stays a reply.
                 let existing = self.client.get_draft(draft_id).await?;
                 let current = existing.message.as_ref();
                 let merged = merge_draft_fields(
@@ -843,8 +839,6 @@ mod draft_merge_tests {
         let actions = schema["properties"]["action"]["enum"].as_array().unwrap();
         assert!(actions.contains(&json!("search")));
         assert!(!actions.contains(&json!("list")));
-        // The runtime deserializer still accepts old transcripts. Execution
-        // continues to route both spellings through the same list_messages arm.
         let legacy: GmailInput = serde_json::from_value(json!({
             "action": "list", "query": "is:unread", "label_ids": ["INBOX"], "max_results": 5
         }))

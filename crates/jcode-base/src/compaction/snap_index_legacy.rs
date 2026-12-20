@@ -138,7 +138,6 @@ pub(super) fn build_snapcompact_index(
             }
         }
     }
-    // Reuse unspent bucket budgets for sparse archives, still prioritizing rules.
     for priority in 0..=1 {
         for (i, (_, p, entry)) in candidates.iter().enumerate() {
             if !chosen[i] && *p == priority && used + entry.len() <= INDEX_LIMIT {

@@ -135,7 +135,6 @@ fn fetch_and_cache(
     let network = StageTimer::new("fetch");
     let bytes = fetch()?;
     network.finish("success");
-    // Validate the full snapshot + journal before replacing the last good copy.
     let snapshot = parse_for_session(&bytes, session_id)?;
     if let Some(path) = path {
         if cache::write(path, &bytes).is_err() {
@@ -338,7 +337,6 @@ mod tests {
         let path = temp.path().join("cloud.preview");
         let old = wire("cached", "Last good cloud copy");
         cache::write(&path, &old).unwrap();
-        // Exercise refresh validation directly, including network and identity failures.
         assert!(fetch_and_cache("cached", Some(&path), || None).is_none());
         assert!(fetch_and_cache("cached", Some(&path), || Some(b"broken".to_vec())).is_none());
         assert!(

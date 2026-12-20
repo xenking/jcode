@@ -31,8 +31,6 @@ impl Drop for Env {
                 None => jcode_base::env::remove_var(key),
             }
         }
-        // `install_config` caches this test's egress rules process-wide. Drop
-        // them with the home they came from, or later tests dial its proxies.
         jcode_base::config::invalidate_config_cache();
     }
 }
@@ -134,7 +132,6 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
     let provider = provider("fixture-refresh");
 
     let mut mark = (0, 0);
-    // What reached the proxy and the endpoint since the last call.
     let mut moved = || {
         let now = (posts(&proxy), served(&upstream));
         let delta = (now.0 - mark.0, now.1 - mark.1);
@@ -142,7 +139,6 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
         delta
     };
 
-    // (a) The assigned account leaves through its proxy.
     activate(&work);
     assert!(send(&provider).await);
     assert!(
@@ -157,7 +153,6 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
         "every request came via the proxy"
     );
 
-    // (b) An account without egress goes direct and never touches the proxy.
     activate(&solo);
     assert!(send(&provider).await);
     let (through_proxy, at_endpoint) = moved();
@@ -169,7 +164,6 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
     assert!(!send(&provider).await);
     assert_eq!(moved(), (0, 0));
 
-    // (d) An optional proxy that is down falls back to direct.
     activate(&soft);
     assert!(send(&provider).await);
     let (through_proxy, at_endpoint) = moved();

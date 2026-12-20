@@ -229,7 +229,6 @@ async fn ssh_readiness_rejects_locally_accepted_but_closed_adapter() {
         let mut reader = BufReader::new(peer);
         let mut line = String::new();
         reader.read_line(&mut line).await.unwrap();
-        // Simulate the adapter discovering a failed ProxyCommand handshake.
     });
     assert!(
         remote
@@ -511,7 +510,6 @@ async fn native_resume_filters_duplicate_control_done_but_preserves_turn_done() 
         RemoteRead::Event(ServerEvent::Done { id: 44 })
     ));
 
-    // An ordinary Message's Done still completes normally on this client.
     let message_id = remote.send_message("next turn".to_string()).await.unwrap();
     writer
         .write_all(format!("{{\"type\":\"done\",\"id\":{message_id}}}\n").as_bytes())
@@ -621,7 +619,6 @@ async fn next_event_skips_corrupt_json_frame_and_recovers() {
         .expect("dummy remote should retain peer stream");
     let (_reader, mut writer) = peer.into_split();
 
-    // Corrupt JSON that passes the '{' prefix check but fails to parse.
     writer
         .write_all(b"{\"type\":\"done\",\"id\":\n")
         .await
@@ -714,9 +711,6 @@ async fn next_event_is_cancellation_safe_for_large_payloads() {
         .expect("dummy remote should retain peer stream");
     let (_reader, mut writer) = peer.into_split();
 
-    // A History-sized payload: a single string field large enough to span
-    // many socket reads, mimicking the multi-megabyte base64 image data
-    // carried by a real `History` event for an image-bearing session.
     let big_text = "x".repeat(2 * 1024 * 1024);
     let event = ServerEvent::StatusDetail {
         detail: big_text.clone(),
@@ -724,15 +718,12 @@ async fn next_event_is_cancellation_safe_for_large_payloads() {
     let encoded = crate::protocol::encode_event(&event);
     let encoded_len = encoded.len();
 
-    // Feed the encoded event in small chunks from a background task, so the
-    // reader sees a partially-available line for most of the test.
     let writer_task = tokio::spawn(async move {
         for chunk in encoded.as_bytes().chunks(4096) {
             writer
                 .write_all(chunk)
                 .await
                 .expect("chunk should write to peer");
-            // Yield so the reader gets a chance to observe a partial line.
             tokio::task::yield_now().await;
         }
     });
@@ -788,7 +779,6 @@ async fn next_event_reassembles_event_split_across_reads() {
         .write_all(&bytes[..mid])
         .await
         .expect("first half should write");
-    // Give the reader a chance to observe the partial line.
     tokio::task::yield_now().await;
     writer
         .write_all(&bytes[mid..])
@@ -928,9 +918,6 @@ fn remote_protocol_frame_limit_rejects_oversize_and_overflow() {
 
 #[tokio::test]
 async fn request_send_does_not_block_ui_when_server_stops_reading() {
-    // Regression: the TUI awaited socket writes inline, so when the daemon's
-    // receive buffer filled while it was blocked writing to us, the UI loop
-    // stopped reading and both ends deadlocked (frozen session).
     let mut remote = RemoteConnection::dummy();
     let writer = remote.writer();
     let _guard = writer.lock().await;
@@ -959,7 +946,6 @@ async fn focus_is_reported_once_per_change_and_only_to_servers_that_accept_it() 
     remote.sync_focus(false, false).await;
     remote.note_server_capabilities(&["session_tools".to_string()]);
     remote.sync_focus(false, false).await;
-    // Stream keepalive Pongs carry no capabilities and must not unset support.
     remote.note_server_capabilities(&[crate::protocol::CLIENT_FOCUS_CAPABILITY.to_string()]);
     remote.note_server_capabilities(&[]);
 
