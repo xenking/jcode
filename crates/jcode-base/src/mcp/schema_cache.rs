@@ -22,6 +22,7 @@
 //!   with the live schemas; if they drift, the tool registry reconciles and the
 //!   one-shot late-registration rebuild (#206) surfaces the corrected set.
 
+pub use super::protocol::fingerprint_config;
 use super::protocol::{McpServerConfig, McpToolDef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,40 +95,6 @@ impl Default for McpSchemaCache {
             servers: Arc::new(BTreeMap::new()),
         }
     }
-}
-
-/// Stable fingerprint of a server's launch configuration. Two configs that
-/// would spawn/connect the same server (and therefore expose the same tools)
-/// produce the same fingerprint; any meaningful change invalidates the cache.
-pub fn fingerprint_config(config: &McpServerConfig) -> String {
-    use std::collections::BTreeMap as SortedMap;
-    use std::hash::{Hash, Hasher};
-
-    // Use a deterministic hash over normalized fields. env is sorted so map
-    // ordering does not affect the fingerprint.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    config.command.hash(&mut hasher);
-    for arg in &config.args {
-        arg.hash(&mut hasher);
-        // Separator so ["a","b"] and ["ab"] differ.
-        0u8.hash(&mut hasher);
-    }
-    let sorted_env: SortedMap<&String, &String> = config.env.iter().collect();
-    for (k, v) in sorted_env {
-        k.hash(&mut hasher);
-        v.hash(&mut hasher);
-        0u8.hash(&mut hasher);
-    }
-    config.transport.hash(&mut hasher);
-    config.url.hash(&mut hasher);
-    let sorted_headers: SortedMap<&String, &String> = config.headers.iter().collect();
-    for (k, v) in sorted_headers {
-        k.hash(&mut hasher);
-        v.hash(&mut hasher);
-        0u8.hash(&mut hasher);
-    }
-    config.shared.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
 }
 
 fn cache_path() -> Option<PathBuf> {

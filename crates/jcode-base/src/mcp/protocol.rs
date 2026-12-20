@@ -1,7 +1,10 @@
 //! MCP Protocol types (JSON-RPC 2.0)
 
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 
 /// Default reply timeout when a server config does not set `timeout_secs`.
 pub const DEFAULT_MCP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -960,11 +963,19 @@ impl McpConfig {
     /// Remote/client sessions run inside a long-lived server whose cwd is
     /// unrelated to the session's project, so the session working directory
     /// must be threaded through explicitly (issue #420).
+    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+        let mut merged = Self::load_declared_for_dir(project_dir);
+        if let Ok(home) = crate::storage::jcode_dir() {
+            merged.apply_server_choices(&home, project_dir);
+        }
+        merged
+    }
+
     #[expect(
         clippy::collapsible_if,
         reason = "Import logic keeps source-specific MCP config merge order explicit"
     )]
-    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+    fn load_declared_for_dir(project_dir: Option<&std::path::Path>) -> Self {
         // Codex CLI is a one-time migration. Claude Code remains a live source.
         Self::import_from_codex_once();
 
@@ -1119,6 +1130,118 @@ impl McpConfig {
             }
             existing.insert(name, cfg);
         }
+    }
+}
+
+/// Stable fingerprint of a server's launch configuration. Two configs that
+/// would spawn/connect the same server (and therefore expose the same tools)
+/// produce the same fingerprint; any meaningful change invalidates the cache.
+pub fn fingerprint_config(config: &McpServerConfig) -> String {
+    use std::collections::BTreeMap as SortedMap;
+    use std::hash::{Hash, Hasher};
+
+    // Use a deterministic hash over normalized fields. env is sorted so map
+    // ordering does not affect the fingerprint.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    config.command.hash(&mut hasher);
+    for arg in &config.args {
+        arg.hash(&mut hasher);
+        // Separator so ["a","b"] and ["ab"] differ.
+        0u8.hash(&mut hasher);
+    }
+    let sorted_env: SortedMap<&String, &String> = config.env.iter().collect();
+    for (k, v) in sorted_env {
+        k.hash(&mut hasher);
+        v.hash(&mut hasher);
+        0u8.hash(&mut hasher);
+    }
+    config.transport.hash(&mut hasher);
+    config.url.hash(&mut hasher);
+    let sorted_headers: SortedMap<&String, &String> = config.headers.iter().collect();
+    for (k, v) in sorted_headers {
+        k.hash(&mut hasher);
+        v.hash(&mut hasher);
+        0u8.hash(&mut hasher);
+    }
+    config.shared.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn choice_path(home: &Path, project: Option<&Path>, name: &str) -> PathBuf {
+    let mut key = Sha256::new();
+    if let Some(root) = project {
+        key.update(root.as_os_str().as_encoded_bytes());
+    }
+    key.update([0]);
+    key.update(name.as_bytes());
+    home.join("mcp-startup")
+        .join(format!("{:x}.json", key.finalize()))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StartupChoice {
+    fingerprint: String,
+    enabled: bool,
+}
+
+impl StartupChoice {
+    fn apply(self, config: &mut McpServerConfig) {
+        if self.fingerprint == fingerprint_config(config) {
+            config.disabled = Some(!self.enabled);
+            config.enabled = Some(self.enabled);
+        }
+    }
+}
+
+impl McpConfig {
+    fn apply_server_choices(&mut self, home: &Path, project: Option<&Path>) {
+        for (name, server) in &mut self.servers {
+            let path = choice_path(home, project, name);
+            if let Ok(json) = std::fs::read(path)
+                && let Ok(choice) = serde_json::from_slice::<StartupChoice>(&json)
+            {
+                choice.apply(server);
+            }
+        }
+    }
+
+    /// Change automatic connection on the next config load, for this project
+    /// and launch configuration only. Existing connections are unaffected.
+    pub fn set_server_enabled(
+        project: Option<&Path>,
+        name: &str,
+        fingerprint: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        let current = Self::load_declared_for_dir(project);
+        let config = current
+            .servers
+            .get(name)
+            .context("MCP server no longer configured")?;
+        ensure!(
+            fingerprint_config(config) == fingerprint,
+            "MCP configuration changed"
+        );
+        let home = crate::storage::jcode_dir()?;
+        let path = choice_path(&home, project, name);
+        // Reverting to the declared setting must also restore the effect of
+        // future edits in the source configuration.
+        if config.is_enabled() == enabled {
+            return match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.into()),
+            };
+        }
+        crate::storage::ensure_dir(&home.join("mcp-startup"))?;
+        crate::storage::write_json_secret(
+            &path,
+            &StartupChoice {
+                fingerprint: fingerprint.to_owned(),
+                enabled,
+            },
+        )?;
+        Ok(())
     }
 }
 

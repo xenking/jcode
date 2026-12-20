@@ -25,7 +25,7 @@ pub use client::{
 pub use manager::{McpAttachment, McpManager};
 pub use pool::{SharedMcpPool, get_shared_pool, init_shared_pool};
 pub use protocol::*;
-pub use schema_cache::{McpSchemaCache, fingerprint_config};
+pub use schema_cache::McpSchemaCache;
 pub use tool::{
     McpTool, approval_request, create_mcp_tools, create_mcp_tools_from_cached,
     create_mcp_tools_from_cached_many, dispatch_name, dispatch_names, render_tool_result,
