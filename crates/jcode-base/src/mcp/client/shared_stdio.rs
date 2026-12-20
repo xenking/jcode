@@ -218,7 +218,30 @@ struct Request {
 
 async fn dispatch(handle: &McpHandle, request: Request) -> Result<Value> {
     match request.method.as_str() {
-        "tools/list" => Ok(json!({"tools": handle.tools()})),
+        "tools/list" => {
+            let caps = handle
+                .capabilities
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            Ok(json!({"tools": handle.tools(), "capabilities": &*caps}))
+        }
+        "skills/list" | "skills/get" | "resources/read" if handle.supports_skills() => {
+            // Shared peers can read SKILL.md only, never arbitrary resources.
+            if request.method != "skills/list" {
+                let uri = request
+                    .params
+                    .as_ref()
+                    .and_then(|p| p["uri"].as_str())
+                    .context("Missing skill URI")?;
+                super::skills::skill_directory(uri)?;
+            }
+            let _active = crate::runtime_activity::global().try_enter_global()?;
+            handle
+                .request(&request.method, request.params)
+                .await?
+                .result
+                .context("missing MCP skill result")
+        }
         "tools/call" => {
             let _active = crate::runtime_activity::global().try_enter_global()?;
             handle
@@ -290,7 +313,61 @@ impl McpClient {
             backend: Backend::Peer(writer),
             relay: None,
         };
-        client.refresh_tools().await?;
+        // Existing owners return only tools. Capabilities from this private
+        // handshake must never be inferred from an untrusted tools/list reply.
+        #[derive(Deserialize)]
+        struct PeerInfo {
+            tools: Vec<super::McpToolDef>,
+            #[serde(default)]
+            capabilities: super::ServerCapabilities,
+        }
+        let result = client
+            .handle
+            .request("tools/list", None)
+            .await?
+            .result
+            .context("missing MCP peer info")?;
+        let peer: PeerInfo = serde_json::from_value(result)?;
+        *client
+            .handle
+            .capabilities
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = peer.capabilities;
+        *client
+            .handle
+            .tools
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = peer.tools;
         Ok(client)
     }
+}
+
+#[tokio::test]
+async fn skill_capabilities_reach_shared_peers_without_forwarding_unrelated_reads() {
+    let (owner, script) = super::skills::tests::server(
+        "library",
+        json!({"resources":{},"extensions":{"io.modelcontextprotocol/skills":{}}}),
+        vec![("skills/list", json!({}), json!({"skills":[]}))],
+    );
+    let (socket, peer) = UnixStream::pair().unwrap();
+    let bridge = tokio::spawn(serve_peer(socket, owner, Arc::new(Semaphore::new(2))));
+    let config: McpServerConfig =
+        serde_json::from_value(json!({"command":"unused","timeout_secs":2})).unwrap();
+    let mut client = McpClient::attach_peer("library".to_string(), &config, peer)
+        .await
+        .unwrap();
+    let handle = client.handle();
+    assert!(handle.supports_skills());
+    assert!(handle.list_skills().await.unwrap().is_empty());
+    let err = handle
+        .request(
+            "resources/read",
+            Some(json!({"uri":"skill://docs/other.txt"})),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("SKILL.md"));
+    client.shutdown().await;
+    bridge.await.unwrap().unwrap();
+    script.await.unwrap();
 }

@@ -476,7 +476,7 @@ pub(super) async fn start(
         pending,
         closed,
         stop: Notify::new(),
-        request_timeout: super::client::request_timeout_for(config),
+        request_timeout: super::protocol::request_timeout_for(config),
         fallback_to_sse: AtomicBool::new(false),
         // Even custom headers (not just Authorization) can contain credentials.
         // Never follow a redirect with them to a server-selected destination.
