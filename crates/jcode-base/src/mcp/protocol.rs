@@ -1,10 +1,9 @@
 //! MCP Protocol types (JSON-RPC 2.0)
 
+use crate::storage::mcp_startup;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
 
 /// Default reply timeout when a server config does not set `timeout_secs`.
 pub const DEFAULT_MCP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -966,9 +965,38 @@ impl McpConfig {
     pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
         let mut merged = Self::load_declared_for_dir(project_dir);
         if let Ok(home) = crate::storage::jcode_dir() {
-            merged.apply_server_choices(&home, project_dir);
+            for (name, server) in &mut merged.servers {
+                if let Some(enabled) =
+                    mcp_startup::read(&home, project_dir, name, &fingerprint_config(server))
+                {
+                    server.disabled = None;
+                    server.enabled = Some(enabled);
+                }
+            }
         }
         merged
+    }
+
+    /// Change automatic connection on the next load of this project. The
+    /// launch fingerprint must match the settings shown when the user chose.
+    pub fn set_server_enabled(
+        project: Option<&std::path::Path>,
+        name: &str,
+        fingerprint: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        let current = Self::load_declared_for_dir(project);
+        let config = current
+            .servers
+            .get(name)
+            .context("Server no longer configured")?;
+        ensure!(
+            fingerprint_config(config) == fingerprint,
+            "MCP configuration changed"
+        );
+        let choice = (config.is_enabled() != enabled).then_some(enabled);
+        let home = crate::storage::jcode_dir()?;
+        mcp_startup::save(&home, project, name, fingerprint, choice)
     }
 
     #[expect(
@@ -1165,84 +1193,6 @@ pub fn fingerprint_config(config: &McpServerConfig) -> String {
     }
     config.shared.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
-}
-
-fn choice_path(home: &Path, project: Option<&Path>, name: &str) -> PathBuf {
-    let mut key = Sha256::new();
-    if let Some(root) = project {
-        key.update(root.as_os_str().as_encoded_bytes());
-    }
-    key.update([0]);
-    key.update(name.as_bytes());
-    home.join("mcp-startup")
-        .join(format!("{:x}.json", key.finalize()))
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StartupChoice {
-    fingerprint: String,
-    enabled: bool,
-}
-
-impl StartupChoice {
-    fn apply(self, config: &mut McpServerConfig) {
-        if self.fingerprint == fingerprint_config(config) {
-            config.disabled = Some(!self.enabled);
-            config.enabled = Some(self.enabled);
-        }
-    }
-}
-
-impl McpConfig {
-    fn apply_server_choices(&mut self, home: &Path, project: Option<&Path>) {
-        for (name, server) in &mut self.servers {
-            let path = choice_path(home, project, name);
-            if let Ok(json) = std::fs::read(path)
-                && let Ok(choice) = serde_json::from_slice::<StartupChoice>(&json)
-            {
-                choice.apply(server);
-            }
-        }
-    }
-
-    /// Change automatic connection on the next config load, for this project
-    /// and launch configuration only. Existing connections are unaffected.
-    pub fn set_server_enabled(
-        project: Option<&Path>,
-        name: &str,
-        fingerprint: &str,
-        enabled: bool,
-    ) -> Result<()> {
-        let current = Self::load_declared_for_dir(project);
-        let config = current
-            .servers
-            .get(name)
-            .context("MCP server no longer configured")?;
-        ensure!(
-            fingerprint_config(config) == fingerprint,
-            "MCP configuration changed"
-        );
-        let home = crate::storage::jcode_dir()?;
-        let path = choice_path(&home, project, name);
-        // Reverting to the declared setting must also restore the effect of
-        // future edits in the source configuration.
-        if config.is_enabled() == enabled {
-            return match std::fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(err) => Err(err.into()),
-            };
-        }
-        crate::storage::ensure_dir(&home.join("mcp-startup"))?;
-        crate::storage::write_json_secret(
-            &path,
-            &StartupChoice {
-                fingerprint: fingerprint.to_owned(),
-                enabled,
-            },
-        )?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

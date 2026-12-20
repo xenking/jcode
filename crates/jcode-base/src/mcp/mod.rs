@@ -31,3 +31,7 @@ pub use tool::{
     create_mcp_tools_from_cached_many, dispatch_name, dispatch_names, render_tool_result,
     take_accept_large_output,
 };
+
+#[cfg(test)]
+#[path = "tests/startup.rs"]
+mod startup_tests;
