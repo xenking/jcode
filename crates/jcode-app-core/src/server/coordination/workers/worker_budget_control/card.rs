@@ -1,20 +1,33 @@
 use super::Delivery;
 use crate::protocol::{AskKind, AskOption, AskQuestion};
 use crate::tool::interactive::{self, AskRequest};
-use jcode_base::worker_budget::{self, PendingBudget};
+use jcode_base::worker_budget::{self, BudgetPhase, PendingBudget};
 use jcode_session_types::budget::{BudgetDecision, BudgetRequest};
+
+pub(super) fn provider_only(request: &BudgetRequest) -> bool {
+    let extra = request.extra;
+    extra.requests > 0 && extra.tool_calls == 0 && extra.runtime_secs == 0
+}
 
 impl Delivery {
     pub(super) fn offer_card(&self, pending: &PendingBudget) {
+        let extra = pending.request.extra;
+        let provider_only = provider_only(&pending.request);
+        if provider_only && pending.phase() != BudgetPhase::Escalated {
+            return;
+        }
         let request = pending.request.clone();
+        let amount = match extra.requests {
+            1 if provider_only => "1 provider request".into(),
+            requests if provider_only => format!("{requests} provider requests"),
+            _ => format!(
+                "{} tools, {} seconds and {} provider requests",
+                extra.tool_calls, extra.runtime_secs, extra.requests
+            ),
+        };
         let question = format!(
-            "Grant {} tools, {} seconds and {} provider requests to {}?\nReason: {}\nRemaining: {}",
-            request.extra.tool_calls,
-            request.extra.runtime_secs,
-            request.extra.requests,
-            request.worker,
-            request.reason,
-            request.remaining_work,
+            "Grant {amount} to {}?\nReason: {}\nRemaining: {}",
+            request.worker, request.reason, request.remaining_work,
         );
         let delivery = self.clone();
         tokio::spawn(async move {
