@@ -142,6 +142,7 @@ async fn fixture(provider: Arc<StreamingMockProvider>) -> Fixture {
         &worker,
         Some(&SpawnGrant {
             limits: SpawnLimits {
+                requests: Some(8),
                 runtime_secs: Some(0),
                 ..Default::default()
             },
@@ -446,5 +447,73 @@ async fn driven_budget_decision_queues_for_a_busy_worker_once() -> Result<()> {
     );
     drop(queued);
     drop(_running);
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes process-wide JCODE_HOME state"
+)]
+async fn provider_budget_card_waits_for_escalation_to_the_same_coordinator() -> Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let fixture = fixture(provider_answering("waiting")).await;
+    let (tx, mut cards) = mpsc::unbounded_channel();
+    let owner = crate::tool::interactive::attach(COORDINATOR, tx);
+    let reply = reply_data(
+        &fixture.delivery,
+        &fixture.worker,
+        BudgetAction::Request {
+            extra: BudgetDelta {
+                requests: 8,
+                ..Default::default()
+            },
+            reason: "provider limit reached".into(),
+            remaining_work: "finish the check".into(),
+        },
+    )
+    .await;
+    assert_eq!(reply["status"], "pending");
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _cancel = stop.clone().drop_guard();
+    let (events, rx) = broadcast::channel(1);
+    fixture.delivery.start(rx, stop);
+    assert!(
+        timeout(Duration::from_millis(100), cards.recv())
+            .await
+            .is_err(),
+        "a coordinator can decide without interrupting the attached owner"
+    );
+
+    fixture
+        .members
+        .write()
+        .await
+        .get_mut(COORDINATOR)
+        .unwrap()
+        .status = "offline".into();
+    events
+        .send(crate::server::SwarmEvent {
+            id: 1,
+            session_id: COORDINATOR.into(),
+            session_name: None,
+            swarm_id: Some("budget-swarm".into()),
+            event: crate::server::SwarmEventType::StatusChange {
+                old_status: "running".into(),
+                new_status: "offline".into(),
+            },
+            timestamp: Instant::now(),
+            absolute_time: std::time::SystemTime::now(),
+        })
+        .unwrap();
+    timeout(Duration::from_secs(3), cards.recv())
+        .await?
+        .expect("escalated card");
+    assert_eq!(
+        owner.pending_ask_ids(),
+        [format!("ask-{}", reply["request"]["id"].as_str().unwrap())]
+    );
     Ok(())
 }
