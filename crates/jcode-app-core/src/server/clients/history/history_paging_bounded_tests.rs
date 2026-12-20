@@ -1104,7 +1104,7 @@ fn clean_pages_preserve_turns_and_user_images_across_hidden_tool_runs() {
 #[ignore]
 fn compare_history_presentations_on_copied_session() {
     use super::bounded::{compact_error_runs, projected_page, records};
-    let path = std::env::var_os("JCODE_TEST_HISTORY_COPY").unwrap();
+    let path = jcode_env::var_os("JCODE_TEST_HISTORY_COPY").unwrap();
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let started = std::time::Instant::now();
     let session = crate::session::Session::load_from_path(std::path::Path::new(&path)).unwrap();
