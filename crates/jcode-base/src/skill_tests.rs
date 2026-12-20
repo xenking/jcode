@@ -81,6 +81,7 @@ fn test_skill(name: &str, description: &str, content: &str) -> Skill {
         content: content.to_string(),
         path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
         source: SkillSource::User,
+        package: None,
         search_text: std::sync::OnceLock::from(build_skill_search_text(name, description, content)),
     }
 }
@@ -917,8 +918,9 @@ fn unloadable_skills_are_reported_instead_of_silently_skipped() {
 fn mode_classification_is_explicit_frontmatter_then_name() {
     for (name, explicit, expected) in [
         ("poteto-mode", None, true),
-        ("selfdev", None, true),
-        ("swarm", None, true),
+        ("selfdev", None, false),
+        ("swarm", None, false),
+        ("swarm", Some(true), true),
         ("go-review", None, false),
         ("go-review", Some(true), true),
         ("poteto-mode", Some(false), false),
@@ -943,4 +945,31 @@ fn shadow_warning_fires_once_per_skill_and_winner_since_boot() {
     assert!(shadow_warning_is_new(&name, win));
     assert!(!shadow_warning_is_new(&name, win));
     assert!(shadow_warning_is_new(&name, other));
+}
+
+#[test]
+fn switching_a_workflow_keeps_independent_pins_and_can_toggle_off() {
+    let mut pins = vec!["native-ui".to_owned(), "egm-mode".to_owned()];
+    toggle_session_mode(&mut pins, "poteto-mode");
+    assert_eq!(pins, ["native-ui", "poteto-mode"]);
+    toggle_session_mode(&mut pins, "matt-mode");
+    assert_eq!(pins, ["native-ui", "matt-mode"]);
+    toggle_session_mode(&mut pins, "matt-mode");
+    assert_eq!(pins, ["native-ui"]);
+}
+
+#[test]
+fn listing_reports_package_from_installer_or_explicit_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("SKILL.md");
+    let load = |extra: &str| {
+        let body = format!("---\nname: flow\ndescription: Try it\n{extra}---\nBody");
+        SkillRegistry::parse_skill_content(&body, path.clone(), SkillSource::User)
+            .unwrap()
+            .listing_entry()
+    };
+    assert!(load("")["package"].is_null());
+    std::fs::write(root.path().join(".pstack-upstream"), "").unwrap();
+    assert_eq!(load("")["package"], "Poteto");
+    assert_eq!(load("package: Project tools\n")["package"], "Project tools");
 }
