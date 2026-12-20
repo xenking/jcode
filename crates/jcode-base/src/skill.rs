@@ -58,6 +58,7 @@ pub struct Skill {
     pub content: String,
     pub path: PathBuf,
     source: SkillSource,
+    package: Option<String>,
     /// Normalized search text, built on first use. Normalizing every skill
     /// body eagerly dominated `load_global` (the TUI loads it before its first
     /// frame), yet only memory-entry conversion ever reads it.
@@ -69,6 +70,7 @@ struct SkillFrontmatter {
     name: String,
     description: String,
     icon: Option<String>,
+    package: Option<String>,
     mode: Option<bool>,
     #[serde(rename = "allowed-tools")]
     allowed_tools: Option<NameList>,
@@ -694,6 +696,7 @@ impl SkillRegistry {
 
         let SkillFrontmatter {
             name,
+            package,
             description,
             icon,
             mode,
@@ -712,7 +715,21 @@ impl SkillRegistry {
                 .collect(),
             NameList::Sequence(tools) => tools,
         });
+        let package = package.filter(|p| !p.trim().is_empty()).or_else(|| {
+            if source == SkillSource::Bundled || path.file_name()? != "SKILL.md" {
+                return None;
+            }
+            let dir = path.parent()?;
+            [
+                (".pstack-upstream", "Poteto"),
+                (".egm-upstream", "EGM"),
+                (".mattpocock-upstream", "Matt"),
+            ]
+            .into_iter()
+            .find_map(|(marker, family)| dir.join(marker).is_file().then(|| family.to_owned()))
+        });
         Ok(Skill {
+            package,
             name,
             description,
             icon,
@@ -868,6 +885,7 @@ impl SkillRegistry {
         };
         let allowed_tools = list("allowed-tools");
         Some(SkillFrontmatter {
+            package: scalar("package"),
             name,
             description,
             icon,
@@ -1262,7 +1280,24 @@ pub fn endorsed_skills() -> &'static [EndorsedSkill] {
 /// classifies through this one rule, so a skill never shows as a mode in one
 /// place and as a plain skill in another.
 pub fn name_implies_mode(name: &str) -> bool {
-    matches!(name, "selfdev" | "swarm") || name.ends_with("-mode")
+    name.ends_with("-mode")
+}
+
+/// These workflows each choose the next step for the session. Other pins
+/// (for example native-ui) augment a workflow and survive switching it.
+pub fn is_workflow_mode(name: &str) -> bool {
+    matches!(name, "poteto-mode" | "matt-mode" | "egm-mode")
+}
+
+pub fn toggle_session_mode(pins: &mut Vec<String>, name: &str) {
+    if let Some(index) = pins.iter().position(|pin| pin == name) {
+        pins.remove(index);
+    } else {
+        if is_workflow_mode(name) {
+            pins.retain(|pin| !is_workflow_mode(pin));
+        }
+        pins.push(name.to_owned());
+    }
 }
 
 impl Skill {
@@ -1274,7 +1309,7 @@ impl Skill {
     pub fn listing_entry(&self) -> serde_json::Value {
         serde_json::json!({
             "name": self.name, "description": self.description, "icon": self.icon,
-            "mode": self.is_mode(), "path": self.path, "source": self.source(),
+            "package": self.package, "mode": self.is_mode(), "path": self.path, "source": self.source(),
             "allowed_tools": self.allowed_tools,
             "suggests": self.suggests, "states": self.states,
         })

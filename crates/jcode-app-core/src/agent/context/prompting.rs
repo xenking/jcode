@@ -501,11 +501,7 @@ impl Agent {
             toggle if toggle.starts_with("toggle ") => {
                 let name = toggle.trim_start_matches("toggle ");
                 let mut names = self.session.pinned_skill_names().to_vec();
-                if let Some(index) = names.iter().position(|active| active == name) {
-                    names.remove(index);
-                } else {
-                    names.push(name.to_owned());
-                }
+                crate::skill::toggle_session_mode(&mut names, name);
                 self.set_pinned_skills(names)?;
             }
             name => self.set_pinned_skill(Some(name))?,
