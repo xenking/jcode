@@ -11,29 +11,10 @@ use crate::remote::rig_skill::{
     root::{Root, stage_name},
     scope::Scope,
 };
+use jcode_harness_api::rig_projection::{PruneRigSkills, PruneRigSkillsReceipt};
 use jcode_sys::renameat_noreplace;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{collections::BTreeSet, path::PathBuf};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireRequest {
-    v: u32,
-    #[serde(rename = "id")]
-    _id: u64,
-    req: String,
-    #[serde(alias = "rig")]
-    rig_id: String,
-    #[serde(alias = "seat")]
-    seat_id: String,
-    #[serde(alias = "generation")]
-    seat_generation: String,
-    #[serde(alias = "working_dir")]
-    target_cwd: PathBuf,
-    active_skill_names: Vec<String>,
-    #[serde(default)]
-    operation_id: Option<String>,
-}
 
 pub(in crate::remote::rig_skill) struct Request {
     pub(in crate::remote::rig_skill) scope: Scope,
@@ -44,7 +25,7 @@ pub(in crate::remote::rig_skill) struct Request {
 
 impl Request {
     pub(in crate::remote::rig_skill) fn parse(frame: &[u8]) -> Result<Self, Refusal> {
-        let wire: WireRequest = serde_json::from_slice(frame)
+        let wire: PruneRigSkills = serde_json::from_slice(frame)
             .map_err(|error| Refusal::Invalid(format!("malformed prune request: {error}")))?;
         if wire.v != jcode_harness_api::API_VERSION_MAJOR
             || wire.req != super::super::PRUNE_REQUEST
@@ -79,26 +60,13 @@ impl Request {
     }
 }
 
-#[derive(Default, Serialize)]
-pub(in crate::remote::rig_skill) struct Outcome {
-    removed: Vec<String>,
-    skipped_modified: Vec<String>,
-    unchanged: Vec<String>,
-}
-
-impl Outcome {
-    pub(in crate::remote::rig_skill) fn managed_changed(&self) -> bool {
-        !self.removed.is_empty()
-    }
-}
-
 pub(in crate::remote::rig_skill) fn prune(
     root: &Root,
     request: &Request,
     managed: &mut ManagedSkills,
     recheck: impl Fn() -> Result<(), Refusal>,
-) -> Result<Outcome, Refusal> {
-    let mut result = Outcome::default();
+) -> Result<PruneRigSkillsReceipt, Refusal> {
+    let mut result = PruneRigSkillsReceipt::default();
     let tree = SkillTree::open(root, tree::PROJECTED, false)?;
     for name in managed.names(&request.scope) {
         if request.active.contains(&name.to_ascii_lowercase()) {

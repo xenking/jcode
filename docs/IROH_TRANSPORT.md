@@ -48,7 +48,7 @@ Neither role becomes the local owner UI. Pairing is not a project permission or 
 
 ## Project OpenRig skills and guidance on a remote seat
 
-Only an authenticated Iroh `owner-device` peer can use these requests. They are not local Harness API requests. The daemon offers `rig_skill_install_v1` in `hello_ok` on those connections while `$JCODE_HOME/iroh/rig-skill-grants.json` exists. It advertises `rig_skills_prune_v1` only to a peer with a rig-scoped grant. Delete the grant file to turn access off. Installed skills stay.
+Only an authenticated Iroh `owner-device` peer can use these requests. They are not local Harness API requests. Typed wire payloads and the prune receipt are available in `jcode_harness_api::rig_projection`; the local decoder still treats all three request tags as unknown. The daemon offers `rig_skill_install_v1` in `hello_ok` on those connections while `$JCODE_HOME/iroh/rig-skill-grants.json` exists. It advertises `rig_skills_prune_v1` only to a peer with a rig-scoped grant. Delete the grant file to turn access off. Installed skills stay.
 
 ```json
 [{"peer":"<owner endpoint ID>","rig_id":"rig-1","seat":"seat-1","generation":"g1","root":"/canonical/absolute/root","allow_agents_merge":true}]

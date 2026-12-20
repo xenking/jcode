@@ -52,9 +52,7 @@ pub(super) fn install(
             Manifest::load_legacy(dir)
         }
         .ok_or_else(|| modified(&wanted.name, "not a managed skill or unreadable manifest"))?;
-        if !scoped
-            && (previous.receipt().scope != wanted.scope || previous.receipt().name != wanted.name)
-        {
+        if !scoped && !previous.belongs_to_install(wanted) {
             return Err(modified(&wanted.name, "managed by another scope or name"));
         }
         if !previous.clean(dir) {
@@ -63,7 +61,7 @@ pub(super) fn install(
                 "files or layout changed after install",
             ));
         }
-        if previous.receipt() == wanted {
+        if previous.is_exact(wanted) {
             return Ok(());
         }
         if !scoped {

@@ -39,8 +39,7 @@ pub(super) fn install(access: &RigSkillAccess, frame: Value) -> Result<Value, Re
 }
 
 pub(super) fn merge(access: &RigSkillAccess, bytes: &[u8]) -> Result<Value, Refusal> {
-    let request = guidance::MergeRequest::parse(bytes)?;
-    let scope = request.scope();
+    let (scope, request) = guidance::MergeRequest::parse(bytes)?;
     let mutation = Authorized::new(access, Mutation::Guidance, &scope, &request.working_dir)?;
     mutation.run(
         request.operation_id.as_deref(),
@@ -65,7 +64,7 @@ pub(super) fn prune(access: &RigSkillAccess, bytes: &[u8]) -> Result<Value, Refu
         request.digest_inputs(),
         |root, managed| {
             let outcome = prune::prune(root, &request, managed, || mutation.recheck())?;
-            Ok((to_value(&outcome)?, outcome.managed_changed()))
+            Ok((to_value(&outcome)?, !outcome.removed.is_empty()))
         },
     )
 }

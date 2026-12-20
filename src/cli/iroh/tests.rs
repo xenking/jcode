@@ -1062,7 +1062,6 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         "seat_id": "seat-1", "seat_generation": "g1", "target_cwd": scoped_root,
         "active_skill_names": [], "operation_id": "prune-probe",
     });
-    assert!(serde_json::from_value::<jcode_harness_api::ClientFrame>(prune.clone()).is_err());
     let skill = root.join(".jcode/skills/probe/SKILL.md");
     let agents = root.join("AGENTS.md");
     std::fs::write(&agents, "local user guidance\n").unwrap();
@@ -1071,6 +1070,15 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         "generation": "g1", "working_dir": root, "expected_sha256": null,
         "content": "managed remote guidance\n",
     });
+    // The local decoder accepts future tags as Unknown, never as an executable projection request.
+    for extension in [&scoped_install, &guidance, &prune] {
+        let local = serde_json::from_value::<jcode_harness_api::ClientFrame>(extension.clone())
+            .expect("extensions decode through the local forward-compatibility catch-all");
+        assert!(matches!(
+            local.request,
+            jcode_harness_api::ApiRequest::Unknown
+        ));
+    }
     tokio::task::spawn_blocking(move || {
         let cap = json!("rig_skill_install_v1");
         let guidance_cap = json!("rig_agents_merge_v1");

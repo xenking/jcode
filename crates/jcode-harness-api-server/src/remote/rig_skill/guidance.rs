@@ -5,7 +5,7 @@ use super::{
     projection::{is_sha256_hex, sha256_hex},
     scope::Scope,
 };
-use serde::Deserialize;
+use jcode_harness_api::rig_projection::MergeRigAgentsGuidance;
 use std::{ops::Range, path::PathBuf};
 
 pub(super) const REQUEST: &str = "merge_rig_agents";
@@ -18,37 +18,23 @@ const INTEGRITY: &str = "<!-- OPENRIG MANAGED GUIDANCE sha256=";
 const COMMENT_END: &str = " -->\n";
 const NO_PREDECESSOR: &str = "none";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct MergeRequest {
-    v: u32,
-    #[serde(rename = "id")]
-    _id: u64,
-    req: String,
-    #[serde(default, alias = "rig")]
-    rig_id: Option<String>,
-    #[serde(alias = "seat_id")]
-    seat: String,
-    #[serde(alias = "seat_generation")]
-    generation: String,
-    #[serde(default)]
     pub(super) operation_id: Option<String>,
-    #[serde(alias = "target_cwd")]
     pub(super) working_dir: PathBuf,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     expected_sha256: Option<String>,
     content: String,
 }
 
 impl MergeRequest {
-    pub(super) fn parse(frame: &[u8]) -> Result<Self, Refusal> {
+    pub(super) fn parse(frame: &[u8]) -> Result<(Scope, Self), Refusal> {
         let invalid = |message: &str| Refusal::Invalid(message.into());
-        let wire: Self = serde_json::from_slice(frame)
+        let wire: MergeRigAgentsGuidance = serde_json::from_slice(frame)
             .map_err(|error| Refusal::Invalid(format!("malformed guidance request: {error}")))?;
         if wire.v != jcode_harness_api::API_VERSION_MAJOR || wire.req != REQUEST {
             return Err(invalid("invalid guidance request envelope"));
         }
-        wire.scope().validate(wire.operation_id.as_deref())?;
+        let scope = Scope::new(wire.rig_id, wire.seat, wire.generation);
+        scope.validate(wire.operation_id.as_deref())?;
         if !wire.working_dir.is_absolute() {
             return Err(invalid("working_dir must be absolute"));
         }
@@ -66,15 +52,13 @@ impl MergeRequest {
                 "guidance must be at most 65536 bytes, end in LF and contain no NUL or managed markers",
             ));
         }
-        Ok(wire)
-    }
-
-    pub(super) fn scope(&self) -> Scope {
-        Scope::new(
-            self.rig_id.clone(),
-            self.seat.clone(),
-            self.generation.clone(),
-        )
+        let request = Self {
+            operation_id: wire.operation_id,
+            working_dir: wire.working_dir,
+            expected_sha256: wire.expected_sha256,
+            content: wire.content,
+        };
+        Ok((scope, request))
     }
 
     pub(super) fn digest_inputs(&self) -> impl serde::Serialize + '_ {

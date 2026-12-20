@@ -3,6 +3,7 @@
 
 use super::{Refusal, scope::Scope};
 use base64::Engine;
+use jcode_harness_api::rig_projection::InstallRigSkill;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -13,31 +14,6 @@ const MAX_PATH_BYTES: usize = 255;
 const MAX_PATH_DEPTH: usize = 8;
 const MAX_NAME_BYTES: usize = 128;
 pub(super) const SKILL_MANIFEST: &str = "SKILL.md";
-
-#[derive(Deserialize)]
-struct WireRequest {
-    #[serde(flatten)]
-    scope: Scope,
-    #[serde(default)]
-    operation_id: Option<String>,
-    #[serde(alias = "target_cwd")]
-    working_dir: PathBuf,
-    skill: WireSkill,
-}
-
-#[derive(Deserialize)]
-struct WireSkill {
-    name: String,
-    version: u32,
-    files: Vec<WireFile>,
-}
-
-#[derive(Deserialize)]
-struct WireFile {
-    path: String,
-    sha256: String,
-    content_base64: String,
-}
 
 /// A request whose shape, limits and digests have all been checked.
 pub(super) struct InstallRequest {
@@ -92,13 +68,18 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, Refusal> {
-    let wire: WireRequest = serde_json::from_value(frame)
+    let mut wire: InstallRigSkill = serde_json::from_value(frame)
         .map_err(|error| Refusal::Invalid(format!("malformed request: {error}")))?;
-    wire.scope.validate(wire.operation_id.as_deref())?;
-    parse_skill(wire).map_err(Refusal::Invalid)
+    let scope = Scope::new(
+        wire.rig_id.take(),
+        std::mem::take(&mut wire.seat),
+        std::mem::take(&mut wire.generation),
+    );
+    scope.validate(wire.operation_id.as_deref())?;
+    parse_skill(wire, scope).map_err(Refusal::Invalid)
 }
 
-fn parse_skill(wire: WireRequest) -> Result<InstallRequest, String> {
+fn parse_skill(wire: InstallRigSkill, scope: Scope) -> Result<InstallRequest, String> {
     if !wire.working_dir.is_absolute() {
         return Err("working_dir must be absolute".into());
     }
@@ -149,7 +130,7 @@ fn parse_skill(wire: WireRequest) -> Result<InstallRequest, String> {
         working_dir: wire.working_dir,
         operation_id: wire.operation_id,
         receipt: Receipt {
-            scope: wire.scope,
+            scope,
             name: skill.name,
             files: receipt_files,
         },

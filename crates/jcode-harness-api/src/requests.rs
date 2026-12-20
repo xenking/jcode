@@ -2,6 +2,133 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod rig_projection {
+    //! Wire types for capability-gated Iroh owner-device projections.
+    //!
+    //! These extension frames are purposely not variants of the local `ApiRequest`.
+    //! The Iroh gate owns their validation and authorization.
+
+    use std::path::PathBuf;
+
+    use serde::{Deserialize, Serialize};
+
+    /// Request body for `install_rig_skill`, carried beside `v`, `id` and `req`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct InstallRigSkill {
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "rig")]
+        pub rig_id: Option<String>,
+        #[serde(alias = "seat_id")]
+        pub seat: String,
+        #[serde(alias = "seat_generation")]
+        pub generation: String,
+        #[serde(alias = "target_cwd")]
+        pub working_dir: PathBuf,
+        pub skill: RigSkillBundle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub operation_id: Option<String>,
+    }
+
+    /// One version-1 bundle. The schema version does not version the file contents.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RigSkillBundle {
+        pub name: String,
+        pub version: u32,
+        pub files: Vec<RigSkillFile>,
+    }
+
+    /// A single file relative to its projected skill directory.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct RigSkillFile {
+        pub path: String,
+        pub sha256: String,
+        pub content_base64: String,
+    }
+
+    /// `merge_rig_agents` request frame, sent only after capability negotiation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct MergeRigAgentsGuidance {
+        pub v: u32,
+        pub id: u64,
+        pub req: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "rig")]
+        pub rig_id: Option<String>,
+        #[serde(alias = "seat_id")]
+        pub seat: String,
+        #[serde(alias = "seat_generation")]
+        pub generation: String,
+        #[serde(alias = "target_cwd")]
+        pub working_dir: PathBuf,
+        /// Required on the wire. Null means do not replace an existing managed block.
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        pub expected_sha256: Option<String>,
+        pub content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub operation_id: Option<String>,
+    }
+
+    /// `prune_rig_skills` request frame, scoped to one grant and complete active set.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct PruneRigSkills {
+        pub v: u32,
+        pub id: u64,
+        pub req: String,
+        #[serde(alias = "rig")]
+        pub rig_id: String,
+        #[serde(alias = "seat")]
+        pub seat_id: String,
+        #[serde(alias = "generation")]
+        pub seat_generation: String,
+        #[serde(alias = "working_dir")]
+        pub target_cwd: PathBuf,
+        pub active_skill_names: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub operation_id: Option<String>,
+    }
+
+    /// Body of `rig_skills_pruned`, excluding the usual Harness envelope.
+    #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PruneRigSkillsReceipt {
+        pub removed: Vec<String>,
+        pub skipped_modified: Vec<String>,
+        pub unchanged: Vec<String>,
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn projection_ids_are_optional_on_all_three_requests() {
+            fn round_trip<T: serde::de::DeserializeOwned + Serialize>(
+                mut value: serde_json::Value,
+            ) {
+                for operation in [None, Some("attempt-1")] {
+                    if let Some(id) = operation {
+                        value["operation_id"] = json!(id);
+                    }
+                    let typed: T = serde_json::from_value(value.clone()).unwrap();
+                    assert_eq!(serde_json::to_value(typed).unwrap(), value);
+                }
+            }
+            round_trip::<InstallRigSkill>(json!({
+                "rig_id": "r", "seat": "s", "generation": "g", "working_dir": "/work",
+                "skill": {"name": "a", "version": 1, "files": []}
+            }));
+            round_trip::<MergeRigAgentsGuidance>(json!({
+                "v": 1, "id": 1, "req": "merge_rig_agents", "rig_id": "r", "seat": "s",
+                "generation": "g", "working_dir": "/work", "expected_sha256": null, "content": "a\n"
+            }));
+            round_trip::<PruneRigSkills>(json!({
+                "v": 1, "id": 1, "req": "prune_rig_skills", "rig_id": "r", "seat_id": "s",
+                "seat_generation": "g", "target_cwd": "/work", "active_skill_names": []
+            }));
+        }
+    }
+}
+
 /// A session-local tool executed by the client, or an effective tool description.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionToolDefinition {

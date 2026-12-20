@@ -50,8 +50,12 @@ impl Manifest {
         Some(Self::from_receipt(receipt))
     }
 
-    pub(super) fn receipt(&self) -> &Receipt {
-        &self.receipt
+    pub(super) fn belongs_to_install(&self, wanted: &Receipt) -> bool {
+        self.receipt.scope == wanted.scope && self.receipt.name == wanted.name
+    }
+
+    pub(super) fn is_exact(&self, wanted: &Receipt) -> bool {
+        self.receipt == *wanted
     }
 
     pub(super) fn clean(&self, dir: &File) -> bool {
