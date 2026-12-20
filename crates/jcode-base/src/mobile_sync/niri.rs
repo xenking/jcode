@@ -73,7 +73,7 @@ impl Account {
         Ok(storage::jcode_dir()? == self.home
             && generation().await? == Some(self.enabled_at)
             && subscription_catalog::configured_api_key().as_deref() == Some(&self.key)
-            && subscription_api::configured_api_base() == self.base)
+            && subscription_api::configured_api_base().as_deref() == Some(self.base.as_str()))
     }
 }
 
@@ -121,9 +121,12 @@ async fn report_while_owner(path: &Path, focus: &mut desktop::FocusTimes) -> Res
     let Some(key) = subscription_catalog::configured_api_key() else {
         return Ok(());
     };
+    let Some(base) = subscription_api::configured_api_base() else {
+        return Ok(());
+    };
     let account = Account {
         home,
-        base: subscription_api::configured_api_base(),
+        base,
         key,
         enabled_at,
     };
@@ -231,7 +234,8 @@ pub async fn summary(verify: bool) -> Result<String> {
         );
         let key = subscription_catalog::configured_api_key()
             .context("sign in with jcode account login")?;
-        let base = subscription_api::configured_api_base();
+        let base = subscription_api::configured_api_base()
+            .context(subscription_catalog::CLOUD_NOT_CONFIGURED)?;
         let response: Inventory = daemon_http_client()
             .get(format!("{base}/mobile/sessions"))
             .query(&[("limit", 1), ("include_live", 1)])
