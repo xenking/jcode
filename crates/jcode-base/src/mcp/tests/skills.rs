@@ -3,13 +3,12 @@ use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const URI: &str = "skill://team/docs/SKILL.md";
-const TEXT: &str =
-    "---\r\nname: docs\r\ndescription: Пример\r\nmetadata:\r\n  team: docs\r\n---\r\n# Read me\r\n";
+const TEXT: &str = "---\r\nname: docs\r\ndescription: Example — docs\r\nmetadata:\r\n  team: docs\r\n---\r\n# Read me\r\n";
 
 fn entry(uri: &str) -> Value {
     json!({
         "uri":uri,
-        "frontmatter":{"name":"docs","description":"Пример","metadata":{"team":"docs"}},
+        "frontmatter":{"name":"docs","description":"Example — docs","metadata":{"team":"docs"}},
         "resources":[{"uri":uri,"size":TEXT.len(),"digest":format!("sha256:{:x}",Sha256::digest(TEXT))}]
     })
 }
@@ -103,7 +102,7 @@ async fn discovery_is_lazy_and_scoped_by_server_and_uri() {
     assert_eq!(skills.len(), 2);
     assert_eq!(skills[0].server(), "library");
     assert_eq!(skills[0].name(), skills[1].name());
-    assert_eq!(skills[0].description(), "Пример");
+    assert_eq!(skills[0].description(), "Example — docs");
     assert_ne!(skills[0].uri(), skills[1].uri());
     assert!(skills[1].is_dynamic());
     assert!(handle.read_skill(&skills[1]).await.is_err());

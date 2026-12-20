@@ -75,14 +75,16 @@ impl McpSkill {
 
     fn new(server: &str, mut entry: Entry) -> Result<Self> {
         let dir = skill_directory(&entry.uri)?;
+        let (_, directory) = dir
+            .rsplit_once('/')
+            .context("Missing MCP skill directory")?;
         let name = &entry.frontmatter.name;
         let description = &entry.frontmatter.description;
         ensure!(
             (1..=64).contains(&name.chars().count())
                 && name.split('-').all(|part| !part.is_empty()
                     && part.chars().all(|c| c.is_lowercase() || c.is_numeric()))
-                && urlencoding::decode(dir.rsplit('/').next().unwrap_or_default())?
-                    == name.as_str(),
+                && urlencoding::decode(directory)? == name.as_str(),
             "Invalid MCP skill name or directory mismatch"
         );
         ensure!(

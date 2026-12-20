@@ -342,6 +342,7 @@ impl McpClient {
     }
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn skill_capabilities_reach_shared_peers_without_forwarding_unrelated_reads() {
     let (owner, script) = super::skills::tests::server(

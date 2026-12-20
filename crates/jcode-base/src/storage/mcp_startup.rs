@@ -26,9 +26,25 @@ pub(crate) fn read(
     name: &str,
     fingerprint: &str,
 ) -> Option<bool> {
-    let json = std::fs::read(choice_path(home, project, name)).ok()?;
-    let choice: StartupChoice = serde_json::from_slice(&json).ok()?;
-    (choice.fingerprint == fingerprint).then_some(choice.enabled)
+    match load(&choice_path(home, project, name)) {
+        Ok(Some(choice)) => (choice.fingerprint == fingerprint).then_some(choice.enabled),
+        Ok(None) => None,
+        Err(error) => {
+            // A damaged override could have disabled an otherwise enabled server.
+            crate::logging::warn(&format!(
+                "MCP server {name} disabled until startup preference is repaired: {error}"
+            ));
+            Some(false)
+        }
+    }
+}
+
+fn load(path: &Path) -> anyhow::Result<Option<StartupChoice>> {
+    match std::fs::read(path) {
+        Ok(json) => Ok(Some(serde_json::from_slice(&json)?)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
 }
 
 pub(crate) fn save(
@@ -58,6 +74,21 @@ pub(crate) fn save(
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn damaged_override_blocks_startup_until_repaired() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    assert_eq!(read(home, None, "docs", "v1"), None);
+    save(home, None, "docs", "v1", Some(false))?;
+    std::fs::write(choice_path(home, None, "docs"), b"{")?;
+    assert_eq!(read(home, None, "docs", "v1"), Some(false));
+    save(home, None, "docs", "v1", None)?;
+    assert_eq!(read(home, None, "docs", "v1"), None);
+    Ok(())
+}
+
+#[cfg(test)]
 #[test]
 fn startup_choices_are_scoped_to_project_name_and_launch_config() {
     let home = tempfile::tempdir().unwrap();
