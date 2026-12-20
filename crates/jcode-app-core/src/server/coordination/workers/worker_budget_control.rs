@@ -267,6 +267,10 @@ impl Delivery {
         }
         if phase == Reminded || reassigned || restore {
             self.announce(&updated, reassigned || restore).await;
+        } else if card::provider_only(request) {
+            // Escalation to the same coordinator has no new wake. Show the
+            // deferred owner card without repeating tool or runtime offers.
+            self.offer_card(&updated);
         }
         Ok(Some(updated.deadline(config)))
     }

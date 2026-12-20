@@ -139,14 +139,18 @@ at the limit. A grant rearms the warning.
 The worker calls `swarm request_budget` with extra `tool_calls`, `runtime_secs`,
 or `requests`, plus `reason` and `remaining_work`. At a native `limits.requests`
 cap, the daemon submits the typed request on the worker's behalf before another
-turn dispatch, including a mid-stream replay. A grant resumes the
-pending work. A denial stops it with the coordinator's reason and uses no
-additional provider request. The direct parent receives the
-request even when idle with a client attached. The wake includes usage and
+turn dispatch, including a mid-stream replay. It asks for enough to cover any
+existing overrun and up to eight more rounds, capped at the current request
+limit (one round for a zero limit). The coordinator can grant fewer rounds.
+A grant resumes the pending work. A denial stops it with the coordinator's
+reason and uses no additional provider request. The direct parent receives
+the request even when idle with a client attached. The wake includes usage and
 limits. `swarm status` and `swarm list` show budgets and pending request IDs for
 visible workers. The coordinator uses `grant_budget` or `deny_budget` with
 `to_session` and the exact `request_id`. Denial also requires a `reason`. An
-attached person can decide through the Grant/Deny card.
+attached person can decide through the Grant/Deny card. For provider-only
+requests the card appears on escalation, giving the coordinator time to
+decide first. Requests for tools or runtime show a card immediately.
 
 An unanswered request gets one reminder. If it remains unanswered, or if the
 coordinator becomes unavailable, the daemon redirects it to the swarm root
