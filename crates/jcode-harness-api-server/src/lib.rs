@@ -34,7 +34,10 @@ mod framing;
 mod remote;
 pub mod search_index;
 pub mod timing;
-pub use remote::{PublishedSessions, RemoteAccess, run_remote_bridge_stream};
+pub use remote::{
+    PublishedSessions, RemoteAccess, RigSkillAccess, RigSkillGrant, RigSkillGrantSource,
+    run_remote_bridge_stream,
+};
 mod transcribe;
 pub mod translate;
 mod usage_stats;

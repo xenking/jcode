@@ -961,3 +961,123 @@ async fn hello_advertises_listening_addrs_for_redial_hint() {
     endpoint.close().await;
     accepts.await.unwrap();
 }
+
+/// Send one raw frame on a fresh Harness stream and return its reply. The
+/// hello reply comes first, so its capabilities are returned with it.
+fn rig_skill_call(key: SecretKey, addr: EndpointAddr, request: &Value) -> (Value, Value) {
+    use std::io::{BufRead, Write};
+    let connection = IrohConnection::dial(loopback().secret_key(key), addr).unwrap();
+    let transport: Box<dyn jcode_sdk::Transport> =
+        Box::new(IrohTransport::open(connection).unwrap());
+    let (mut read, mut write) = transport.split().unwrap();
+    let mut next = |id: u64| loop {
+        let mut line = String::new();
+        assert!(read.read_line(&mut line).unwrap() > 0, "stream closed");
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame["reply_to"] == id {
+            break frame;
+        }
+    };
+    writeln!(
+        write,
+        "{}",
+        json!({"v":1,"id":1,"req":"hello","min_version":1,"max_version":1,"client":"openrig"})
+    )
+    .unwrap();
+    write.flush().unwrap();
+    let hello = next(1);
+    writeln!(write, "{request}").unwrap();
+    write.flush().unwrap();
+    (hello, next(request["id"].as_u64().unwrap()))
+}
+
+fn rig_skill_request(root: &Path) -> Value {
+    let content = "---\nname: probe\n---\nmarker r1-7f3a\n";
+    json!({
+        "v": 1, "id": 2, "req": "install_rig_skill",
+        "seat": "seat-1", "generation": "g1", "working_dir": root,
+        "skill": {"name": "probe", "version": 1, "required": true, "files": [{
+            "path": "SKILL.md",
+            "sha256": format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(content)),
+            "content_base64": "LS0tCm5hbWU6IHByb2JlCi0tLQptYXJrZXIgcjEtN2YzYQo=",
+        }]},
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("daemon.sock");
+    let mut daemon = fake_daemon(UnixListener::bind(&socket).unwrap());
+    let [owner, other_owner, peer_daemon] = std::array::from_fn(|_| SecretKey::generate());
+    let policy = policy(
+        temp.path(),
+        &format!(
+            "{} role=owner-device rig\n{} role=owner-device laptop\n{} role=daemon ai-core\n",
+            owner.public(),
+            other_owner.public(),
+            peer_daemon.public()
+        ),
+    );
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("seat");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        temp.path().join("rig-skill-grants.json"),
+        json!([{"peer": owner.public().to_string(), "seat": "seat-1", "generation": "g1", "root": root}])
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        temp.path().join("rig-skill-grants.json"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let endpoint = endpoint.clone();
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                Arc::new(Stub::default()),
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
+    });
+    let request = rig_skill_request(&root);
+    let skill = root.join(".jcode/skills/probe/SKILL.md");
+    tokio::task::spawn_blocking(move || {
+        let cap = json!("rig_skill_install_v1");
+        // A daemon peer never sees the capability and is refused by role.
+        let (hello, refused) = rig_skill_call(peer_daemon, addr.clone(), &request);
+        assert!(!hello["capabilities"].as_array().unwrap().contains(&cap));
+        assert_eq!(refused["code"], "permission_denied", "{refused}");
+        // Another owner device holds no grant, whatever the request claims.
+        let (hello, refused) = rig_skill_call(other_owner, addr.clone(), &request);
+        assert!(hello["capabilities"].as_array().unwrap().contains(&cap));
+        assert_eq!(refused["code"], "permission_denied", "{refused}");
+        assert!(!skill.exists());
+        let (_, installed) = rig_skill_call(owner.clone(), addr.clone(), &request);
+        assert_eq!(installed["ev"], "rig_skill_installed", "{installed}");
+        assert!(
+            std::fs::read_to_string(&skill)
+                .unwrap()
+                .contains("marker r1-7f3a")
+        );
+        let (_, again) = rig_skill_call(owner, addr, &request);
+        assert_eq!(again, installed);
+    })
+    .await
+    .unwrap();
+    while let Ok(frame) = daemon.try_recv() {
+        assert_ne!(
+            frame["type"], "install_rig_skill",
+            "an install reached the daemon"
+        );
+        assert!(!frame.to_string().contains("install_rig_skill"));
+    }
+    endpoint.close().await;
+    accepts.await.unwrap();
+}

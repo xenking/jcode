@@ -46,6 +46,20 @@ Neither role becomes the local owner UI. Pairing is not a project permission or 
 
 `$JCODE_HOME/iroh/peers` holds one `<endpoint-id> role=<role> <label>` line per key. A line without `role=` comes from an older release and means `owner-device`.
 
+## Install OpenRig skills on a remote seat
+
+An `owner-device` peer can install one OpenRig skill projection into a seat root on this daemon with the `install_rig_skill` request. The daemon offers `rig_skill_install_v1` in `hello_ok` only on Iroh `owner-device` connections, and only while `$JCODE_HOME/iroh/rig-skill-grants.json` exists. The local socket never offers it. Delete the file to switch the capability off. Installed skills stay.
+
+```json
+[{"peer": "<owner endpoint ID>", "seat": "<seat ID>", "generation": "<generation>", "root": "/canonical/absolute/root"}]
+```
+
+The daemon reads the file for every install, and a file that does not parse refuses them all. It must be a regular file owned by the daemon user with mode `0600` (no group or other access), at most 256 KiB, and not a link. The peer is the connection's authenticated endpoint ID, never a request field. The request's `seat`, `generation` and `working_dir` must match one grant exactly. A root that contains or lies inside a root granted to another peer or seat is refused. The root must be canonical, with no link in any component, so on macOS write `/private/var/...`, not `/var/...`.
+
+The request carries the skill's `name`, `version: 1` and up to 64 `files`, each with a relative `path`, its lowercase `sha256` and `content_base64`. The files total at most 1 MiB decoded and include exactly one top-level `SKILL.md`. Path components use `[A-Za-z0-9._-]`, none start with a dot, and no two paths collide case-insensitively. Every digest is checked before anything is written.
+
+The skill lands in `<root>/.jcode/skills/<name>/` with a receipt, `.rig-skill-receipt.json`. Every directory is opened from `/` down without following links. The files are staged in `<root>/.jcode/.rig-skill-stage-*` and published with one rename that never replaces an existing entry, so the skill is absent or complete. A failed install removes only the entries it staged, through the held directory. If anything else appeared there, the hidden stage stays behind, unpublished and never loaded. The reply is `rig_skill_installed` with the seat, generation, name and files sorted by path. Repeating the same request returns the same reply. Anything already at the destination that is not this install, including a user's own skill or a locally edited file, is a `conflict:` error and stays as it was. Updates are not supported yet.
+
 ## Proxy a remote Harness API on loopback
 
 To let a local WebSocket client drive a remote daemon's Harness API, run on the local machine:

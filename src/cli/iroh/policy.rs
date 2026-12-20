@@ -62,6 +62,11 @@ impl Policy {
         self.peers.subscribe()
     }
 
+    /// `$JCODE_HOME/iroh`, where every policy file lives.
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub(super) fn published(&self) -> PublishedSessions {
         self.published.subscribe()
     }

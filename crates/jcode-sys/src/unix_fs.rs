@@ -110,6 +110,52 @@ pub fn renameat(from_dir: impl AsFd, from: &CStr, to_dir: impl AsFd, to: &CStr) 
     .map(drop)
 }
 
+/// Rename `from` to `to` only if `to` does not exist, as one atomic step.
+/// An existing `to`, even an empty directory, fails with `AlreadyExists`.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+pub fn renameat_noreplace(
+    from_dir: impl AsFd,
+    from: &CStr,
+    to_dir: impl AsFd,
+    to: &CStr,
+) -> io::Result<()> {
+    let (from_fd, to_fd) = (from_dir.as_fd().as_raw_fd(), to_dir.as_fd().as_raw_fd());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: live descriptors and NUL-terminated names.
+    let rc = unsafe {
+        libc::renameat2(
+            from_fd,
+            from.as_ptr(),
+            to_fd,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: live descriptors and NUL-terminated names.
+    let rc = unsafe {
+        libc::renameatx_np(
+            from_fd,
+            from.as_ptr(),
+            to_fd,
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    check(rc).map(drop)
+}
+
+/// Platforms without an exclusive rename report `Unsupported`.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+pub fn renameat_noreplace(
+    _from_dir: impl AsFd,
+    _from: &CStr,
+    _to_dir: impl AsFd,
+    _to: &CStr,
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// `linkat(2)` without flags. Never replaces an existing `to`.
 pub fn linkat(from_dir: impl AsFd, from: &CStr, to_dir: impl AsFd, to: &CStr) -> io::Result<()> {
     // SAFETY: live descriptors and NUL-terminated names.

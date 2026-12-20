@@ -127,7 +127,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 31;
+pub const API_VERSION_MINOR: u32 = 32;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,
@@ -139,6 +139,10 @@ pub use jcode_background_types::{
 pub const AGENT_MESSAGES_CAPABILITY: &str = "agent_messages_v1";
 /// Send an exact-session DM in the recipient's live swarm without naming that swarm separately.
 pub const AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY: &str = "agent_messages_recipient_swarm_v1";
+/// An Iroh owner-device peer may send `install_rig_skill` to install one
+/// OpenRig skill projection into a root this daemon granted to that peer, seat
+/// and generation. Never offered on the local socket.
+pub const RIG_SKILL_INSTALL_CAPABILITY: &str = "rig_skill_install_v1";
 
 /// Envelope wrapping every client-to-server frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

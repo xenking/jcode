@@ -27,6 +27,7 @@ mod offers;
 mod peers;
 mod policy;
 mod proxy;
+mod rig_skill_grants;
 use peers::{PeerAllowlist, PeerRole};
 use policy::Policy;
 
@@ -428,9 +429,12 @@ async fn accept<F: Inbound>(
                         .await;
                         return;
                     }
+                    let peer_id = connection.remote_id();
                     serve_peer(connection, role, peers, |send, recv| {
                         let access = match role {
-                            PeerRole::OwnerDevice => RemoteAccess::Full,
+                            PeerRole::OwnerDevice => RemoteAccess::Full {
+                                rig_skills: rig_skill_grants::access(policy.dir(), peer_id),
+                            },
                             PeerRole::Daemon => RemoteAccess::Inspect(policy.published()),
                             PeerRole::Governance => unreachable!("governance peers were refused before stream acceptance"),
                         };

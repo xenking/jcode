@@ -2,7 +2,7 @@
 //! here first. A refused request never reaches the bridge, and a reply leaves
 //! only when it answers a request that was let through.
 
-use super::REMOTE_CLIENT;
+use super::{AbortOnDrop, REMOTE_CLIENT};
 use crate::{read_frame_bytes, run_bridge_stream, write_json_line};
 use anyhow::{Context, Result};
 use jcode_harness_api::{ApiEvent, ErrorCode, ServerFrame};
@@ -113,14 +113,6 @@ where
 
 fn lock(gate: &Mutex<Gate>) -> MutexGuard<'_, Gate> {
     gate.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-struct AbortOnDrop(tokio::task::JoinHandle<Result<()>>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 #[derive(Debug)]
