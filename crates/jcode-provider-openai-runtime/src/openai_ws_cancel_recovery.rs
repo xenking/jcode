@@ -1,4 +1,4 @@
-//! Recover transport affinity, never the response chain, after an interrupted turn.
+//! Resume interrupted turns from the completion preceding the cancelled request.
 use super::*;
 
 // This is background recovery, not the latency of acknowledging Escape. A
@@ -67,14 +67,13 @@ impl Drop for RecoverableAttempt {
                 || tokio::time::timeout_at(deadline, drain(&mut state))
                     .await
                     .unwrap_or(false);
+            // The stream commits the response ID, output and input cursor only
+            // after delivery succeeds. They still describe the last confirmed
+            // response here. Never promote the cancelled response during drain.
+            // The next send rechecks the canonical prefix and tool results.
+            let retained = recovered && !state.last_response_id.is_empty();
             if recovered {
-                state.last_response_id.clear();
-                state.last_response_output.clear();
-                state.last_input_item_count = 0;
-                state.last_input_item_hashes.clear();
-                state.message_count = 0;
                 state.last_activity_at = Instant::now();
-                state.last_response_completed_at = Instant::now();
                 *slot = Some(state);
             }
             log_openai_stream_lifecycle(
@@ -83,7 +82,7 @@ impl Drop for RecoverableAttempt {
                 || {
                     vec![
                         ("transport_retained", recovered.to_string()),
-                        ("response_chain_retained", "false".to_string()),
+                        ("response_chain_retained", retained.to_string()),
                         (
                             "drain_timeout_ms",
                             CANCEL_DRAIN_TIMEOUT.as_millis().to_string(),
@@ -173,7 +172,7 @@ mod tests {
             ws_stream,
             identity: ("fixture".into(), None, "fixture".into(), None),
             cache_key: Some("fixture-cache".into()),
-            last_response_id: "unseen-response".into(),
+            last_response_id: "previous-response".into(),
             connected_at: Instant::now(),
             last_activity_at: Instant::now(),
             last_response_completed_at: Instant::now(),
@@ -255,7 +254,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_drain_answers_ping_and_clears_entire_response_chain() {
+    async fn cancellation_drain_answers_ping_and_preserves_previous_cursor() {
         let _env_lock = jcode_base::storage::lock_test_env();
         let (state, mut peer) = pair().await;
         let connected_at = state.connected_at;
@@ -282,11 +281,11 @@ mod tests {
             .expect("clean terminal event retains transport");
         assert_eq!(state.connected_at, connected_at);
         assert_eq!(state.cache_key.as_deref(), Some("fixture-cache"));
-        assert!(state.last_response_id.is_empty());
-        assert!(state.last_response_output.is_empty());
-        assert!(state.last_input_item_hashes.is_empty());
-        assert_eq!(state.last_input_item_count, 0);
-        assert_eq!(state.message_count, 0);
+        assert_eq!(state.last_response_id, "previous-response");
+        assert_eq!(state.last_response_output[0]["type"], "function_call");
+        assert_eq!(state.last_input_item_hashes, [42]);
+        assert_eq!(state.last_input_item_count, 1);
+        assert_eq!(state.message_count, 2);
         server.await.unwrap();
     }
 
@@ -314,9 +313,9 @@ mod tests {
             .expect("delayed completion retains warm socket");
         assert_eq!(state.connected_at, connected_at);
         assert_eq!(state.cache_key.as_deref(), Some("fixture-cache"));
-        assert!(state.last_response_id.is_empty());
-        assert!(state.last_response_output.is_empty());
-        assert!(state.last_input_item_hashes.is_empty());
+        assert_eq!(state.last_response_id, "previous-response");
+        assert_eq!(state.last_response_output[0]["type"], "function_call");
+        assert_eq!(state.last_input_item_hashes, [42]);
         server.await.unwrap();
     }
 
@@ -329,7 +328,10 @@ mod tests {
         let guard = tokio::time::timeout(Duration::from_millis(100), slot.lock())
             .await
             .unwrap();
-        assert!(guard.as_ref().unwrap().last_response_id.is_empty());
+        assert_eq!(
+            guard.as_ref().unwrap().last_response_id,
+            "previous-response"
+        );
     }
 
     #[test]
