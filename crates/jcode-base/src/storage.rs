@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 pub use jcode_storage::*;
+pub(crate) mod mcp_startup;
 
 use anyhow::Result;
 use serde::de::DeserializeOwned;

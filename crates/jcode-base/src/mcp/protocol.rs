@@ -1,5 +1,7 @@
 //! MCP Protocol types (JSON-RPC 2.0)
 
+use crate::storage::mcp_startup;
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -960,11 +962,48 @@ impl McpConfig {
     /// Remote/client sessions run inside a long-lived server whose cwd is
     /// unrelated to the session's project, so the session working directory
     /// must be threaded through explicitly (issue #420).
+    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+        let mut merged = Self::load_declared_for_dir(project_dir);
+        if let Ok(home) = crate::storage::jcode_dir() {
+            for (name, server) in &mut merged.servers {
+                if let Some(enabled) =
+                    mcp_startup::read(&home, project_dir, name, &fingerprint_config(server))
+                {
+                    server.disabled = None;
+                    server.enabled = Some(enabled);
+                }
+            }
+        }
+        merged
+    }
+
+    /// Change automatic connection on the next load of this project. The
+    /// launch fingerprint must match the settings shown when the user chose.
+    pub fn set_server_enabled(
+        project: Option<&std::path::Path>,
+        name: &str,
+        fingerprint: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        let current = Self::load_declared_for_dir(project);
+        let config = current
+            .servers
+            .get(name)
+            .context("Server no longer configured")?;
+        ensure!(
+            fingerprint_config(config) == fingerprint,
+            "MCP configuration changed"
+        );
+        let choice = (config.is_enabled() != enabled).then_some(enabled);
+        let home = crate::storage::jcode_dir()?;
+        mcp_startup::save(&home, project, name, fingerprint, choice)
+    }
+
     #[expect(
         clippy::collapsible_if,
         reason = "Import logic keeps source-specific MCP config merge order explicit"
     )]
-    pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+    fn load_declared_for_dir(project_dir: Option<&std::path::Path>) -> Self {
         // Codex CLI is a one-time migration. Claude Code remains a live source.
         Self::import_from_codex_once();
 
@@ -1120,6 +1159,40 @@ impl McpConfig {
             existing.insert(name, cfg);
         }
     }
+}
+
+/// Stable fingerprint of a server's launch configuration. Two configs that
+/// would spawn/connect the same server (and therefore expose the same tools)
+/// produce the same fingerprint; any meaningful change invalidates the cache.
+pub fn fingerprint_config(config: &McpServerConfig) -> String {
+    use std::collections::BTreeMap as SortedMap;
+    use std::hash::{Hash, Hasher};
+
+    // Use a deterministic hash over normalized fields. env is sorted so map
+    // ordering does not affect the fingerprint.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    config.command.hash(&mut hasher);
+    for arg in &config.args {
+        arg.hash(&mut hasher);
+        // Separator so ["a","b"] and ["ab"] differ.
+        0u8.hash(&mut hasher);
+    }
+    let sorted_env: SortedMap<&String, &String> = config.env.iter().collect();
+    for (k, v) in sorted_env {
+        k.hash(&mut hasher);
+        v.hash(&mut hasher);
+        0u8.hash(&mut hasher);
+    }
+    config.transport.hash(&mut hasher);
+    config.url.hash(&mut hasher);
+    let sorted_headers: SortedMap<&String, &String> = config.headers.iter().collect();
+    for (k, v) in sorted_headers {
+        k.hash(&mut hasher);
+        v.hash(&mut hasher);
+        0u8.hash(&mut hasher);
+    }
+    config.shared.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 #[cfg(test)]
