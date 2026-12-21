@@ -4276,6 +4276,7 @@ dependencies = [
  "jcode-provider-anthropic-runtime",
  "jcode-provider-core",
  "jcode-provider-openai-runtime",
+ "jcode-provider-openrouter",
  "jcode-provider-openrouter-runtime",
  "jcode-routing-policy",
  "jcode-schema-dialect",

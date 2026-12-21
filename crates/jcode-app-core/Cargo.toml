@@ -150,6 +150,7 @@ jcode-harness-api-server = { path = "../jcode-harness-api-server" }
 jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime", default-features = false, features = ["test-support"] }
 jcode-provider-anthropic = { path = "../jcode-provider-anthropic" }
 jcode-provider-openrouter-runtime = { path = "../jcode-provider-openrouter-runtime" }
+jcode-provider-openrouter = { path = "../jcode-provider-openrouter" }
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
 # The application consumes a corpus registered by the executable. Only its
 # own documentation tests need to embed the real corpus directly.
