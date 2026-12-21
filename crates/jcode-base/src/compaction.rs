@@ -38,26 +38,35 @@ pub struct CompactionProjection {
     pub snapcompact_message_index: Option<usize>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompactionReplayFormat {
+    /// Readable history with one current plan sent after the cached prefix as
+    /// a request-only message. Only direct Anthropic places its cache
+    /// breakpoints before that tail, so only it can afford a moving plan.
     #[default]
     PlainText,
-    AnthropicBoundThinking,
+    /// Readable history whose plan updates stay where they were first sent.
+    /// Anthropic binds signed thinking to all preceding input, and implicit
+    /// prefix caches (OpenRouter, Hugging Face, DeepSeek, OpenAI-compatible
+    /// chat) reuse only an exact earlier request, so every request must extend
+    /// the previous one.
+    AppendOnlyText,
     OpenAiResponses,
 }
 
 impl CompactionReplayFormat {
     pub fn for_route(provider: &str, model: &str) -> Self {
         if openai_native_replay_route(provider, model) {
-            Self::OpenAiResponses
-        } else if matches!(
+            return Self::OpenAiResponses;
+        }
+        let direct_claude = matches!(
             jcode_provider_core::parse_provider_hint(provider),
             Some(jcode_provider_core::ActiveProvider::Claude)
-        ) && jcode_provider_core::anthropic::anthropic_thinking_always_on(model)
-        {
-            Self::AnthropicBoundThinking
-        } else {
+        );
+        if direct_claude && !jcode_provider_core::anthropic::anthropic_thinking_always_on(model) {
             Self::PlainText
+        } else {
+            Self::AppendOnlyText
         }
     }
 

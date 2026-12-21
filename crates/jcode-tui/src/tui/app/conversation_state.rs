@@ -273,8 +273,9 @@ impl App {
                 let discarded_oversized_native =
                     manager.discard_oversized_openai_native_compaction();
                 let model = self.provider.model();
-                let accepts_native =
-                    crate::compaction::openai_native_replay_route(self.provider.name(), &model);
+                let replay_format =
+                    crate::compaction::CompactionReplayFormat::for_route(self.provider.name(), &model);
+                let accepts_native = replay_format.accepts_native_summary();
                 let recovered_native = manager.recover_native_text(&base_messages, accepts_native);
                 if self.provider.uses_jcode_compaction() {
                     let action = manager.ensure_context_fits(&base_messages, self.provider.clone());
@@ -296,7 +297,7 @@ impl App {
                         self.provider.supports_image_input(),
                         &model,
                     ),
-                    accepts_native,
+                    replay_format,
                 );
                 if let Some(message) = replay.appended_plan_update {
                     if !self.messages.is_empty() {

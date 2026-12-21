@@ -285,6 +285,162 @@ fn compacted_todo_updates_extend_the_full_responses_prefix() {
     assert_eq!(request(&mut manager, &mut session, false), after_compaction);
 }
 
+/// Hugging Face and OpenRouter route DeepSeek to hosts with implicit prefix
+/// caches. Each request must extend the last one exactly, both as the hashed
+/// durable messages the KV monitor compares and as the chat wire JSON. A plan
+/// moved to the tail on every request made each request's last item differ
+/// from the next request's item at the same position.
+#[test]
+fn deepseek_tool_rounds_after_compaction_only_append_to_the_wire_prefix() {
+    let _guard = crate::storage::lock_test_env();
+    let mut session = crate::session::Session::create(None, None);
+    session.add_message(Role::User, Message::user("Build the replay stand.").content);
+    let mut todos = vec![crate::todo::TodoItem {
+        id: "stand".into(),
+        status: "in_progress".into(),
+        content: "Build local BO stand".into(),
+        ..Default::default()
+    }];
+    crate::todo::save_todos(session.id(), &todos).unwrap();
+    let checkpoint = crate::session::StoredCompactionState {
+        summary_text: "Earlier conversation".into(),
+        plan_context: Some(format_compaction_plan(session.id()).unwrap()),
+        openai_encrypted_content: None,
+        snapcompact: None,
+        covers_up_to_turn: 1,
+        original_turn_count: 1,
+        compacted_count: session.message_count(),
+    };
+    let mut manager = CompactionManager::new();
+    manager.restore_persisted_state(&checkpoint, session.message_count());
+    session.adopt_compaction(Some(checkpoint));
+
+    let format =
+        CompactionReplayFormat::for_route("OpenRouter", "deepseek-ai/DeepSeek-V4.1-Flash-1214");
+    assert_eq!(format, CompactionReplayFormat::AppendOnlyText);
+    let request = |manager: &mut CompactionManager, session: &mut crate::session::Session| {
+        let messages = Message::with_timestamps(
+            &manager
+                .messages_for_api_session(session, false, format)
+                .messages,
+        );
+        assert!(messages.iter().all(|message| !message.is_request_only()));
+        let wire = jcode_provider_openrouter::request::build_chat_messages(
+            &messages, "system", true, false, false,
+        );
+        (crate::message::cache_relevant_message_hashes(&messages), wire)
+    };
+    let add_round = |session: &mut crate::session::Session, round: usize| {
+        let id = format!("call_{round}");
+        session.add_message(
+            Role::Assistant,
+            vec![
+                ContentBlock::Reasoning {
+                    text: format!("Round {round}: inspect the stand."),
+                },
+                ContentBlock::ToolUse {
+                    id: id.clone(),
+                    name: "bash".into(),
+                    input: serde_json::json!({"command": format!("echo {round}")}),
+                    thought_signature: None,
+                },
+            ],
+        );
+        session.add_message_with_duration(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: id,
+                content: format!("output {round}"),
+                is_error: None,
+            }],
+            Some(250 + round as u64),
+        );
+    };
+
+    let (mut hashes, mut wire) = request(&mut manager, &mut session);
+    for round in 0..4 {
+        add_round(&mut session, round);
+        if round == 2 {
+            todos[0].status = "completed".into();
+            crate::todo::save_todos(session.id(), &todos).unwrap();
+        }
+        let (next_hashes, next_wire) = request(&mut manager, &mut session);
+        assert!(
+            next_hashes.starts_with(&hashes),
+            "round {round}: durable message {} changed",
+            hashes
+                .iter()
+                .zip(&next_hashes)
+                .position(|(old, new)| old != new)
+                .unwrap_or(hashes.len())
+        );
+        assert!(
+            next_wire.starts_with(&wire),
+            "round {round}: wire item {} changed:\nbefore {}\nafter  {}",
+            wire.iter()
+                .zip(&next_wire)
+                .position(|(old, new)| old != new)
+                .unwrap_or(0),
+            serde_json::to_string(&wire).unwrap(),
+            serde_json::to_string(&next_wire).unwrap(),
+        );
+        assert!(next_wire.len() > wire.len());
+        (hashes, wire) = (next_hashes, next_wire);
+    }
+    let plan_items = wire
+        .iter()
+        .filter(|item| {
+            item["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("Build local BO stand"))
+        })
+        .count();
+    assert_eq!(plan_items, 2, "checkpoint plan plus one in-place delta");
+
+    // Direct Claude still receives one trailing plan. It is request-only, so
+    // the KV monitor must not count it as durable input. The same moving tail
+    // on an implicit prefix cache is the regression: the next round's wire
+    // replaces it with the tool call instead of appending after it.
+    let plain_wire = |manager: &mut CompactionManager, session: &mut crate::session::Session| {
+        let messages = manager
+            .messages_for_api_session(session, false, CompactionReplayFormat::PlainText)
+            .messages;
+        assert!(messages.last().is_some_and(Message::is_request_only));
+        jcode_provider_openrouter::request::build_chat_messages(
+            &Message::with_timestamps(&messages),
+            "system",
+            true,
+            false,
+            false,
+        )
+    };
+    let before = plain_wire(&mut manager, &mut session);
+    add_round(&mut session, 4);
+    let after = plain_wire(&mut manager, &mut session);
+    assert!(!after.starts_with(&before));
+}
+
+#[test]
+fn implicit_prefix_cache_routes_keep_plan_updates_append_only() {
+    for (provider, model) in [
+        ("OpenRouter", "deepseek-ai/DeepSeek-V4.1-Flash-1214"),
+        ("openrouter", "anthropic/claude-sonnet-4"),
+        ("Hugging Face", "deepseek-ai/DeepSeek-V4.1-Flash-1214"),
+        ("bedrock", "claude-sonnet-4"),
+        ("opencode-go", "deepseek-v4-pro"),
+    ] {
+        assert_eq!(
+            CompactionReplayFormat::for_route(provider, model),
+            CompactionReplayFormat::AppendOnlyText,
+            "{provider}/{model}"
+        );
+    }
+    assert_eq!(
+        CompactionReplayFormat::for_route("openai", "gpt-6.2-sol"),
+        CompactionReplayFormat::OpenAiResponses
+    );
+}
+
 #[test]
 fn responses_replay_sends_only_a_small_delta_for_a_large_plan_edit() {
     let _guard = crate::storage::lock_test_env();

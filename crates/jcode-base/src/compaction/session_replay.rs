@@ -43,8 +43,9 @@ impl CompactionManager {
         session: &mut crate::session::Session,
         all_messages: &[Message],
         supports_image_input: bool,
-        accepts_native: bool,
+        format: CompactionReplayFormat,
     ) -> CompactionReplay {
+        let accepts_native = format.accepts_native_summary();
         let (mut checkpoint_changed, warn_missing_native_summary) =
             self.prepare_checkpoint(all_messages, accepts_native);
         let (plan_changed, mut appended_plan_update) = self.refresh_plan(session);
@@ -61,11 +62,6 @@ impl CompactionManager {
             self.append_plan_update(session, message);
             projection.messages.push(message.clone());
         }
-        let format = if accepts_native {
-            CompactionReplayFormat::OpenAiResponses
-        } else {
-            CompactionReplayFormat::PlainText
-        };
         self.project_session_plan(session, retained_len, format, &mut projection);
         CompactionReplay {
             messages: projection.messages,
@@ -117,7 +113,8 @@ impl CompactionManager {
     ) {
         let active = session.iter_messages_from(self.compacted_count);
         // Responses reuses past input by position. Anthropic also binds signed
-        // thinking to all preceding input, even past a cache breakpoint.
+        // thinking to all preceding input, even past a cache breakpoint, and
+        // implicit prefix caches reuse only an exact earlier request.
         if !matches!(format, CompactionReplayFormat::PlainText) {
             replay::project_append_only_plan_updates(
                 &mut projection.messages,
