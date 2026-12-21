@@ -421,6 +421,7 @@ async fn stream_response(
             .header("X-Title", "jcode");
     }
     req = apply_opencode_session_header(req, &api_base, conversation_id);
+    req = apply_session_affinity_header(req, &api_base, conversation_id);
     req = apply_grok_cli_turn_headers(req, &auth, &model, conversation_id);
 
     // Clone only headers and transport, before serializing the (possibly very
@@ -844,12 +845,14 @@ mod tests {
             auth,
             false,
             "fixture",
-            &serde_json::json!({"model":"fixture","messages":[],"stream":true}),
+            &mut serde_json::json!({"model":"fixture","messages":[],"stream":true}),
+            false,
             false,
             tx,
             Arc::new(Mutex::new(None)),
             "fixture".into(),
             false,
+            &mut AttemptUsage::default(),
         )
         .await
         .unwrap_err()

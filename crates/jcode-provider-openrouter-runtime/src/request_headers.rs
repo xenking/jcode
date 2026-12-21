@@ -75,3 +75,65 @@ pub(crate) fn apply_opencode_session_header(
 }
 
 pub(crate) const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// Hugging Face's router keeps a conversation on the upstream that holds its
+/// prompt cache only when it carries a stable UUID in this header.
+pub(crate) const HF_SESSION_HEADER: &str = "X-HF-Session-Id";
+/// OpenRouter's sticky routing key, honored from the first successful request.
+pub(crate) const OPENROUTER_SESSION_HEADER: &str = "x-session-id";
+
+fn session_affinity_header(api_base: &str) -> Option<&'static str> {
+    let url = reqwest::Url::parse(api_base).ok()?;
+    match url.host_str()? {
+        "router.huggingface.co" => Some(HF_SESSION_HEADER),
+        "openrouter.ai" => Some(OPENROUTER_SESSION_HEADER),
+        host if host.ends_with(".openrouter.ai") => Some(OPENROUTER_SESSION_HEADER),
+        _ => None,
+    }
+}
+
+/// Routers spread one model over many hosts and replicas, each with its own
+/// prompt cache. Without a conversation key, consecutive turns land on hosts
+/// that saw an older prefix and read back only part of it.
+pub(crate) fn apply_session_affinity_header(
+    req: reqwest::RequestBuilder,
+    api_base: &str,
+    conversation_id: &str,
+) -> reqwest::RequestBuilder {
+    match session_affinity_header(api_base) {
+        Some(header) => req.header(header, conversation_id),
+        None => req,
+    }
+}
+
+#[cfg(test)]
+mod session_affinity_tests {
+    use super::*;
+
+    #[test]
+    fn routers_with_per_host_caches_get_a_conversation_key() {
+        for (api_base, header) in [
+            ("https://router.huggingface.co/v1", Some(HF_SESSION_HEADER)),
+            ("https://openrouter.ai/api/v1", Some(OPENROUTER_SESSION_HEADER)),
+            ("https://eu.openrouter.ai/api/v1", Some(OPENROUTER_SESSION_HEADER)),
+            ("https://api.deepseek.com/v1", None),
+            ("https://opencode.ai/zen/go/v1", None),
+            ("not a url", None),
+        ] {
+            assert_eq!(session_affinity_header(api_base), header, "{api_base}");
+        }
+        let conversation_id = new_conversation_id();
+        let request = apply_session_affinity_header(
+            reqwest::Client::new().post("https://router.huggingface.co/v1/chat/completions"),
+            "https://router.huggingface.co/v1",
+            &conversation_id,
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            request.headers()[HF_SESSION_HEADER].to_str().unwrap(),
+            conversation_id
+        );
+        assert!(uuid::Uuid::parse_str(&conversation_id).is_ok());
+    }
+}

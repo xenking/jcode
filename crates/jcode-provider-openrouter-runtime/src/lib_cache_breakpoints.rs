@@ -3,7 +3,10 @@ use super::*;
 pub(super) fn add_cache_breakpoint(messages: &mut [Message]) -> bool {
     let mut cache_index = None;
     for (idx, msg) in messages.iter().enumerate().rev() {
+        // A request-only message is absent from the next request, so a
+        // breakpoint there writes a cache entry nothing can read back.
         if let Role::User = msg.role
+            && !msg.is_request_only()
             && msg
                 .content
                 .iter()

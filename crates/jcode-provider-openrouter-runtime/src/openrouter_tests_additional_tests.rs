@@ -58,6 +58,25 @@ fn cache_breakpoint_detaches_only_when_a_marker_is_missing() {
 }
 
 #[test]
+fn cache_breakpoint_skips_request_only_tail() {
+    let durable = Message::user("tool output reviewed");
+    let nudge = Message::user("Continue with the next step.").into_request_only();
+    let mut request = vec![durable, nudge];
+    assert!(add_cache_breakpoint(&mut request));
+    let marked = |message: &Message| {
+        matches!(
+            &message.content[0],
+            ContentBlock::Text {
+                cache_control: Some(_),
+                ..
+            }
+        )
+    };
+    assert!(marked(&request[0]));
+    assert!(!marked(&request[1]));
+}
+
+#[test]
 fn test_has_credentials() {
     let _has_creds = OpenRouterProvider::has_credentials();
 }

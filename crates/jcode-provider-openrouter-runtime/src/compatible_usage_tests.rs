@@ -32,7 +32,7 @@ pub(super) fn spawn_chat_server_with_body(body: &'static str) -> (String, mpsc::
 fn compatible_usage_captures_the_profile_not_the_global_slot() {
     use jcode_base::provider_activity::UsageDestination;
     let mut provider = make_custom_compatible_provider();
-    let auth = (provider.auth)().unwrap();
+    let auth = (provider.auth)(&provider.key_binding_snapshot()).unwrap();
     let key = |p: &OpenRouterProvider, auth: &ProviderAuth| match p.usage_destination(auth) {
         Some(UsageDestination::ApiKey(key)) => Some(key),
         None => None,
