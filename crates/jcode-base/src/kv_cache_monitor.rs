@@ -882,6 +882,15 @@ impl KvCacheMonitor {
         }
     }
 
+    /// Record the upstream that actually served the in-flight request. Routers
+    /// such as OpenRouter and Hugging Face report it only in the response, so
+    /// the route captured at request start still names the previous upstream.
+    pub fn note_upstream_provider(&mut self, upstream: &str) {
+        if let Some(pending) = self.pending.as_mut() {
+            pending.route.upstream_provider = Some(upstream.to_owned());
+        }
+    }
+
     pub fn observe_wire(&mut self, observation: jcode_message_types::cache::CacheObservation) {
         if let Some(pending) = &mut self.pending {
             pending

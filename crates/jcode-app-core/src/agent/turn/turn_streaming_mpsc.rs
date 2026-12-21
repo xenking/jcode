@@ -1426,6 +1426,7 @@ impl Agent {
                         attempt.resume();
                     }
                     StreamEvent::UpstreamProvider { provider } => {
+                        self.kv_cache_monitor.note_upstream_provider(&provider);
                         self.last_upstream_provider = Some(provider.clone());
                         publish_upstream(provider, None, None);
                     }

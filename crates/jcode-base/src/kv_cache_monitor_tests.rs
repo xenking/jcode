@@ -287,3 +287,42 @@ fn restored_checkpoint_does_not_claim_wire_comparison_without_capture() {
         miss.detail
     );
 }
+
+/// Hugging Face and OpenRouter name the serving upstream only in the response.
+/// The request starts with the previous upstream, so the response must update
+/// the pending route before classification or a host change reads as a
+/// harness prefix edit.
+#[test]
+fn upstream_reported_in_the_response_classifies_as_upstream_switch() {
+    let route = |upstream: &str| RequestRoute {
+        provider: "OpenRouter".into(),
+        model: "deepseek-ai/DeepSeek-V4.1-Flash-1214".into(),
+        upstream_provider: Some(upstream.into()),
+        ..RequestRoute::default()
+    };
+    let mut monitor = KvCacheMonitor::new();
+    monitor.begin_request(route("Pearl Research"), sig(&[10, 11]));
+    assert!(monitor.finish_request(139_409, Some(137_600)).is_none());
+
+    monitor.begin_request(route("Pearl Research"), sig(&[10, 12, 13]));
+    monitor.note_upstream_provider("Parasail");
+    let miss = monitor
+        .finish_request_with_prefix(142_152, Some(142_152), Some(0))
+        .expect("a cold upstream is a miss");
+    assert_eq!(miss.reason, MissReason::UpstreamSwitch);
+    assert!(!miss.reason.harness_caused());
+    assert!(
+        miss.detail.contains("Pearl Research -> Parasail"),
+        "{}",
+        miss.detail
+    );
+
+    monitor.begin_request(route("Pearl Research"), sig(&[10, 12, 13, 14]));
+    monitor.note_upstream_provider("Parasail");
+    assert!(
+        monitor
+            .finish_request_with_prefix(144_529, Some(144_529), Some(142_080))
+            .is_none(),
+        "the new upstream is now the baseline"
+    );
+}
