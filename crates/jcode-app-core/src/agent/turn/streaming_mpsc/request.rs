@@ -15,9 +15,27 @@ impl Agent {
             Some(jcode_provider_core::ActiveProvider::Claude)
         );
         // Claude receives the dynamic block after the transcript, so it
-        // belongs to the request-only tail of the cache signature.
-        let mut ephemeral_signature_messages: Vec<Message> =
-            send_messages[durable_message_count..].to_vec();
+        // belongs to the request-only tail of the cache signature. Request-only
+        // messages inside the durable range (the direct Claude trailing plan,
+        // followed by persisted memory) are absent from the next request too.
+        let durable_range = &send_messages[..durable_message_count];
+        let mut ephemeral_signature_messages: Vec<Message> = durable_range
+            .iter()
+            .filter(|message| message.is_request_only())
+            .chain(&send_messages[durable_message_count..])
+            .cloned()
+            .collect();
+        let durable: std::borrow::Cow<'_, [Message]> =
+            if durable_range.iter().any(Message::is_request_only) {
+                durable_range
+                    .iter()
+                    .filter(|message| !message.is_request_only())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into()
+            } else {
+                durable_range.into()
+            };
         if dynamic_is_tail && !split_prompt.dynamic_part.is_empty() {
             let mut dynamic = Message::user(&split_prompt.dynamic_part);
             dynamic.timestamp = None;
@@ -32,7 +50,7 @@ impl Agent {
             ))
         };
         kv_cache_request_event(
-            &send_messages[..durable_message_count],
+            &durable,
             tools,
             &system_signature_text,
             &ephemeral_signature_messages,
