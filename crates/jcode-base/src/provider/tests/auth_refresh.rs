@@ -294,7 +294,7 @@ fn test_startup_initializes_anthropic_from_saved_api_key_and_marks_routes_availa
 }
 
 #[test]
-fn test_anthropic_model_routes_keep_plain_4_6_available_without_extra_usage() {
+fn test_anthropic_model_routes_keep_native_1m_available_without_extra_usage() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
         let _enter = runtime.enter();
@@ -340,28 +340,14 @@ fn test_anthropic_model_routes_keep_plain_4_6_available_without_extra_usage() {
                     && route.api_method_kind() == ModelRouteApiMethod::ClaudeOAuth
                     && jcode_provider_core::oauth_account_label(&route.api_method)
                         == crate::auth::claude::active_account_label().as_deref()
-                    && route.model == "claude-opus-4-6"
+                    && route.model == "claude-opus-5-6"
             })
             .expect("plain opus route");
         assert!(plain_opus.available);
         let label = crate::auth::claude::active_account_label().expect("saved Claude account");
         assert_eq!(plain_opus.detail, format!("account {label}"));
 
-        let opus_1m = routes
-            .iter()
-            .find(|route| {
-                route.provider == "Anthropic"
-                    && route.api_method_kind() == ModelRouteApiMethod::ClaudeOAuth
-                    && jcode_provider_core::oauth_account_label(&route.api_method)
-                        == crate::auth::claude::active_account_label().as_deref()
-                    && route.model == "claude-opus-4-6[1m]"
-            })
-            .expect("1m opus route");
-        assert!(!opus_1m.available);
-        assert_eq!(
-            opus_1m.detail,
-            format!("account {label} · requires extra usage")
-        );
+        assert!(!routes.iter().any(|r| r.model == "claude-opus-5-6[1m]"));
     });
 }
 

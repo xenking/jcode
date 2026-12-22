@@ -265,12 +265,34 @@ fn test_openai_service_tiers_scoped_disk_cache() {
 }
 
 #[test]
+fn anthropic_live_catalog_keeps_future_versions_and_skips_legacy_models() {
+    with_clean_provider_test_env(|| {
+        let scope = "oauth::claude-versions";
+        populate_anthropic_models_for_scope(
+            scope,
+            vec![
+                "claude-sonnet-5-5".into(),
+                "claude-opus-4-6".into(),
+                "claude-opus-9-1".into(),
+            ],
+        );
+        assert_eq!(
+            cached_anthropic_model_ids_for_scope(scope).unwrap(),
+            ["claude-opus-9-1"]
+        );
+    });
+}
+
+#[test]
 fn test_anthropic_model_catalog_hydrates_from_disk_cache() {
     with_clean_provider_test_env(|| {
         crate::env::remove_var("ANTHROPIC_API_KEY");
         crate::auth::claude::set_active_account_override(Some("disk-claude".to_string()));
         persist_anthropic_model_catalog(&AnthropicModelCatalog {
-            available_models: vec!["claude-nebula-preview".to_string()],
+            available_models: vec![
+                "claude-nebula-preview".to_string(),
+                "claude-opus-5-5".into(),
+            ],
             context_limits: [("claude-nebula-preview".to_string(), 1_048_576)]
                 .into_iter()
                 .collect(),
@@ -326,27 +348,23 @@ fn test_same_provider_account_candidates_include_other_openai_accounts() {
 #[test]
 fn test_normalize_copilot_model_name_claude() {
     assert_eq!(
-        normalize_copilot_model_name("claude-opus-4.6"),
-        Some("claude-opus-4-6")
+        normalize_copilot_model_name("claude-opus-5.6"),
+        Some("claude-opus-5-6")
     );
     assert_eq!(
-        normalize_copilot_model_name("claude-sonnet-4.6"),
-        Some("claude-sonnet-4-6")
+        normalize_copilot_model_name("claude-sonnet-5.6"),
+        Some("claude-sonnet-5-6")
     );
     assert_eq!(
-        normalize_copilot_model_name("claude-sonnet-4.5"),
-        Some("claude-sonnet-4-5")
-    );
-    assert_eq!(
-        normalize_copilot_model_name("claude-haiku-4.5"),
-        Some("claude-haiku-4-5")
+        normalize_copilot_model_name("claude-haiku-5.5"),
+        Some("claude-haiku-5-5")
     );
 }
 
 #[test]
 fn test_normalize_copilot_model_name_already_canonical() {
-    assert_eq!(normalize_copilot_model_name("claude-opus-4-6"), None);
-    assert_eq!(normalize_copilot_model_name("claude-sonnet-4-6"), None);
+    assert_eq!(normalize_copilot_model_name("claude-opus-5-6"), None);
+    assert_eq!(normalize_copilot_model_name("claude-sonnet-5-6"), None);
     assert_eq!(normalize_copilot_model_name("gpt-5.3-codex"), None);
 }
 
@@ -358,14 +376,11 @@ fn test_normalize_copilot_model_name_unknown() {
 
 #[test]
 fn test_provider_for_model_copilot_dot_notation() {
-    assert_eq!(provider_for_model("claude-opus-4.6"), Some("claude"));
-    assert_eq!(provider_for_model("claude-sonnet-4.6"), Some("claude"));
-    assert_eq!(provider_for_model("claude-haiku-4.5"), Some("claude"));
+    assert_eq!(provider_for_model("claude-opus-5.6"), Some("claude"));
+    assert_eq!(provider_for_model("claude-sonnet-5.6"), Some("claude"));
+    assert_eq!(provider_for_model("claude-haiku-5.5"), Some("claude"));
     assert_eq!(provider_for_model("gpt-4.1"), Some("openai"));
 }
-
-
-
 
 #[test]
 fn test_remote_jcode_subscription_fallback_keeps_managed_route_identity() {
@@ -398,7 +413,6 @@ fn test_remote_jcode_subscription_fallback_keeps_managed_route_identity() {
             && route.available
     }));
 }
-
 
 #[test]
 fn test_anthropic_catalog_scopes_isolate_routes_accounts_and_api_keys() {
@@ -550,7 +564,7 @@ fn test_anthropic_simplified_routes_are_api_first_and_scope_aware() {
 fn test_anthropic_api_long_context_not_gated_by_oauth_extra_usage() {
     with_clean_provider_test_env(|| {
         assert_eq!(
-            anthropic_api_key_route_availability("claude-opus-4-6[1m]"),
+            anthropic_api_key_route_availability("claude-opus-5-6"),
             (true, String::new())
         );
     });
@@ -614,7 +628,7 @@ fn configure_catalog_pro_account() {
 fn test_anthropic_pro_explicit_oauth_catalog_wins_in_both_pickers() {
     with_clean_provider_test_env(|| {
         configure_catalog_pro_account();
-        let model = "claude-opus-5-5";
+        let model = "claude-opus-5-6";
         populate_anthropic_models_for_scope(
             &anthropic_catalog_scope_for_route(true),
             vec![model.into()],
@@ -643,7 +657,7 @@ fn test_anthropic_pro_explicit_oauth_catalog_wins_in_both_pickers() {
 fn test_anthropic_pro_api_catalog_cannot_override_oauth_absence() {
     with_clean_provider_test_env(|| {
         configure_catalog_pro_account();
-        let model = "claude-opus-5-5";
+        let model = "claude-opus-5-6";
         populate_anthropic_models_for_scope(
             &anthropic_catalog_scope_for_route(false),
             vec![model.into()],
@@ -655,7 +669,7 @@ fn test_anthropic_pro_api_catalog_cannot_override_oauth_absence() {
         );
         populate_anthropic_models_for_scope(
             &anthropic_catalog_scope_for_route(true),
-            vec!["claude-sonnet-4-6".into()],
+            vec!["claude-sonnet-5-6".into()],
         );
         assert_eq!(
             anthropic_oauth_route_availability(model),
@@ -691,7 +705,7 @@ fn test_anthropic_pro_api_catalog_cannot_override_oauth_absence() {
 #[test]
 fn test_anthropic_discovered_oauth_model_still_requires_login_in_both_pickers() {
     with_clean_provider_test_env(|| {
-        let model = "claude-opus-5-5";
+        let model = "claude-opus-5-6";
         populate_anthropic_models_for_scope(
             &anthropic_catalog_scope_for_route(true),
             vec![model.into()],
@@ -727,11 +741,12 @@ fn test_anthropic_pro_no_catalog_and_explicit_long_context_keep_legacy_gates() {
         let scope = anthropic_catalog_scope_for_route(true);
         assert!(cached_anthropic_model_ids_for_scope(&scope).is_none());
         assert_eq!(
-            anthropic_oauth_route_availability("claude-opus-5-5"),
+            anthropic_oauth_route_availability("claude-opus-5-6"),
             (false, "requires Max subscription".into())
         );
-        let model = "claude-opus-4-6[1m]";
-        populate_anthropic_models_for_scope(&scope, vec![model.into()]);
+        let model = "claude-future[1m]";
+        populate_context_limits([("claude-future".into(), 1_000_000)].into_iter().collect());
+        populate_anthropic_models_for_scope(&scope, vec!["claude-future".into()]);
         let expected = if crate::usage::has_extra_usage() {
             (true, String::new())
         } else {

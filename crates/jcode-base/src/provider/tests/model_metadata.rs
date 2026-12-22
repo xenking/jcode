@@ -97,24 +97,24 @@ fn test_merge_openai_model_ids_appends_dynamic_oauth_models() {
 #[test]
 fn test_merge_anthropic_model_ids_appends_dynamic_models() {
     let models = models::merge_anthropic_model_ids(vec![
-        "claude-opus-4-6".to_string(),
-        "claude-sonnet-5-preview".to_string(),
-        "claude-sonnet-5-preview".to_string(),
+        "claude-opus-5-6".to_string(),
+        "claude-sonnet-6-preview".to_string(),
+        "claude-sonnet-6-preview".to_string(),
         " claude-haiku-5-beta ".to_string(),
     ]);
 
-    assert!(models.iter().any(|model| model == "claude-opus-4-6"));
-    assert!(models.iter().any(|model| model == "claude-opus-4-6[1m]"));
+    assert!(models.iter().any(|model| model == "claude-opus-5-6"));
+    assert!(!models.iter().any(|model| model.ends_with("[1m]")));
     assert!(
         models
             .iter()
-            .any(|model| model == "claude-sonnet-5-preview")
+            .any(|model| model == "claude-sonnet-6-preview")
     );
     assert!(models.iter().any(|model| model == "claude-haiku-5-beta"));
     assert_eq!(
         models
             .iter()
-            .filter(|model| model.as_str() == "claude-sonnet-5-preview")
+            .filter(|model| model.as_str() == "claude-sonnet-6-preview")
             .count(),
         1
     );

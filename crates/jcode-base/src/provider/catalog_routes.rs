@@ -1,6 +1,5 @@
 use crate::auth::{AuthState, AuthStatus};
 use crate::routing_availability::provider_unavailability_detail_for_account_label as account_cooldown;
-use chrono::Datelike;
 
 use super::pricing::cheapness_for_route;
 use super::{
@@ -320,8 +319,6 @@ fn expand_saved_account_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
     let oauth_capabilities = super::models::openai_oauth_route_capabilities();
     let native_api = super::openai::native_speed_api_endpoint(&super::openai::resolve_api_base());
     let native_anthropic_api = super::anthropic::native_fast_api_configured();
-    let today = chrono::Utc::now().date_naive();
-    let today = (today.year(), today.month(), today.day());
     for route in &mut routes {
         use jcode_provider_core::RuntimeKey;
         if !route.available {
@@ -360,12 +357,7 @@ fn expand_saved_account_routes(mut routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
                 );
                 let native = oauth || native_anthropic_api;
                 if native
-                    && jcode_provider_core::service_tier::anthropic_fast_mode(
-                        &route.model,
-                        oauth,
-                        today,
-                    )
-                    .is_some()
+                    && jcode_provider_core::service_tier::anthropic_fast_mode(&route.model, oauth)
                 {
                     route.speed_options = vec![
                         jcode_provider_core::SpeedOption::standard(),

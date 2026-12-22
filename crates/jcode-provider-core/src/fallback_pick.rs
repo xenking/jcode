@@ -47,8 +47,8 @@ pub fn model_generation_rank(model: &str) -> usize {
                 .eq_ignore_ascii_case(normalized)
         })
     };
-    if let Some(position) =
-        position(crate::ALL_CLAUDE_MODELS).or_else(|| position(crate::ALL_OPENAI_MODELS))
+    if let Some(position) = position(crate::models::PROXIED_CLAUDE_MODELS)
+        .or_else(|| position(crate::ALL_OPENAI_MODELS))
     {
         return CURATED_BASE + position;
     }
@@ -479,12 +479,12 @@ mod generation_tests {
     #[test]
     fn prefers_latest_generation_over_catalog_order() {
         let routes = vec![
-            route("claude-fable-5", "Anthropic", "claude-oauth"),
-            route("claude-opus-5-5", "Anthropic", "claude-oauth"),
+            route("claude-fable-5-2", "Anthropic", "claude-oauth"),
+            route("claude-opus-5-6", "Anthropic", "claude-oauth"),
         ];
         let pick = pick_next_fallback_route(&routes, "gpt-6-astra", "OpenAI", "openai-oauth")
             .expect("fallback");
-        assert_eq!(routes[pick].model, "claude-opus-5-5");
+        assert_eq!(routes[pick].model, "claude-opus-5-6");
     }
 }
 
@@ -763,9 +763,9 @@ mod unified_rank_tests {
     fn pool_order_then_newest_generation() {
         let routes = vec![
             route("gpt-6.1-sol", "openai-api"),
-            route("claude-fable-5", "claude-oauth@claude-fox"),
-            route("claude-opus-5-5", "claude-oauth@claude-fox"),
-            route("claude-opus-5-5", "claude-oauth@claude-otter"),
+            route("claude-fable-5-2", "claude-oauth@claude-fox"),
+            route("claude-opus-5-6", "claude-oauth@claude-fox"),
+            route("claude-opus-5-6", "claude-oauth@claude-otter"),
         ];
         let pool: Vec<String> = ["claude:claude-fox", "claude:claude-otter", "openai-api"]
             .map(String::from)

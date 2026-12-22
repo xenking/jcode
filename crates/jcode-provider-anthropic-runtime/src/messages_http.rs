@@ -31,13 +31,9 @@ pub(super) async fn stream_response(
 ) -> Result<Option<fast_mode::ServedSpeed>> {
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
-    let fast = (!direct_transport.tenant)
-        .then(|| {
-            request
-                .speed
-                .and_then(|_| fast_mode::capability(model_name, is_oauth))
-        })
-        .flatten();
+    let fast = !direct_transport.tenant
+        && request.speed.is_some()
+        && fast_mode::capability(model_name, is_oauth);
     if !direct_transport.tenant
         && jcode_env::var("JCODE_ANTHROPIC_DEBUG")
             .map(|v| v == "1")
@@ -104,11 +100,10 @@ pub(super) async fn stream_response(
             request.thinking.is_some(),
         );
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
-        let mut beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
+        let beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
             &beta_header,
             &request.messages,
         );
-        fast_mode::append_beta(&mut beta_header, fast);
         req = apply_oauth_attribution_headers(
             req.header("Authorization", format!("Bearer {}", token))
                 .header("User-Agent", CLAUDE_CLI_USER_AGENT)
@@ -126,11 +121,10 @@ pub(super) async fn stream_response(
         let beta_header =
             anthropic_beta_header_with_thinking(beta_header, request.thinking.is_some());
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
-        let mut beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
+        let beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
             &beta_header,
             &request.messages,
         );
-        fast_mode::append_beta(&mut beta_header, fast);
         req = match direct_transport.auth_mode.as_str() {
             "none" => req,
             "bearer" => req.header("Authorization", format!("Bearer {token}")),
@@ -184,7 +178,7 @@ pub(super) async fn stream_response(
 
     if !direct_transport.tenant
         && is_oauth
-        && (response.status().is_success() || (response.status().as_u16() == 429 && fast.is_none()))
+        && (response.status().is_success() || (response.status().as_u16() == 429 && !fast))
     {
         // Model responses already return real subscription limits, including
         // quota walls. Keep those visible even when usage lookups are throttled.
@@ -204,7 +198,7 @@ pub(super) async fn stream_response(
     if !response.status().is_success() {
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
-        let fast_headers = fast.map(|_| response.headers().clone());
+        let fast_headers = fast.then(|| response.headers().clone());
         let error_text = jcode_base::util::http_error_body(response, "HTTP error").await;
         let retry_after =
             retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&error_text));
@@ -238,7 +232,7 @@ pub(super) async fn stream_response(
     let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
     let mut sse_state = SseStreamState {
         requested_model_base,
-        fast_requested: fast.is_some(),
+        fast_requested: fast,
         ..SseStreamState::default()
     };
     let mut touched_at = None;

@@ -591,9 +591,6 @@ pub enum ApiThinking {
         #[serde(skip_serializing_if = "Option::is_none")]
         block_binding: Option<ApiThinkingBlockBinding>,
     },
-    Enabled {
-        budget_tokens: u32,
-    },
 }
 
 /// Permit the API to discard stale signed reasoning after compaction or a

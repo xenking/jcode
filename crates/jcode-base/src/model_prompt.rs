@@ -13,6 +13,14 @@ pub(crate) struct FamilyPrompt {
     pub(crate) use_standard_workflow: bool,
 }
 
+pub(crate) const CLAUDE_56: FamilyPrompt = FamilyPrompt {
+    key: "claude-5-6",
+    tools: "For substantial work, briefly share your plan before the first tool call. Update the user when the plan changes or a slow step starts.
+Keep the final report concise. Include what changed, what you verified, failures, and important assumptions or untested parts.
+<!-- tools: bash -->Run independent slow checks together when resources allow. Keep the same test coverage.",
+    use_standard_workflow: false,
+};
+
 const BUILTIN_FAMILY_PROMPTS: [(TokenFamily, FamilyPrompt); 3] = [
     // GPT-6.2-Sol and GPT-6.1-Sol workers use exec for 11.0% and 13.7%
     // of calls. Across families apply_patch errors are 1.2% vs edit's 4.5%.
@@ -113,6 +121,9 @@ pub fn resolve(agents: &AgentsConfig, provider: &str, model: &str) -> ModelPromp
         prompt.family = BUILTIN_FAMILY_PROMPTS
             .iter()
             .find_map(|(candidate, delta)| (*candidate == family).then_some(delta));
+        if jcode_provider_core::anthropic::is_native_claude_56(provider, model) {
+            prompt.family = Some(&CLAUDE_56);
+        }
         if let Some(delta) = prompt.family {
             matched.insert(0, delta.key.to_string());
         }

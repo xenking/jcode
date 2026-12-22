@@ -76,7 +76,7 @@ impl AuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderConfig {
-    /// Default model to use (e.g. "claude-opus-4-8", "copilot:claude-opus-4.6")
+    /// Default model to use (e.g. "claude-opus-5-6", "copilot:claude-opus-5.6")
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
     pub default_provider: Option<String>,
@@ -84,7 +84,7 @@ pub struct ProviderConfig {
     pub hidden_providers: Vec<String>,
     /// Explicit OpenAI effort override. Unset selects persistent where supported, otherwise low if available.
     pub openai_reasoning_effort: Option<String>,
-    /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
+    /// Explicit Anthropic effort override. Unset uses the selected model’s default.
     pub anthropic_reasoning_effort: Option<String>,
     /// Request one-hour Anthropic prompt caching instead of five minutes.
     pub anthropic_cache_ttl_1h: bool,
@@ -179,7 +179,7 @@ impl Default for ProviderConfig {
             default_provider: None,
             hidden_providers: Vec::new(),
             openai_reasoning_effort: None,
-            anthropic_reasoning_effort: Some("low".to_string()),
+            anthropic_reasoning_effort: None,
             anthropic_cache_ttl_1h: true,
             openai_transport: None,
             openai_service_tier: Some("priority".to_string()),

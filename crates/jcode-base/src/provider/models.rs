@@ -932,7 +932,7 @@ mod catalog_ownership_tests {
     fn anthropic_snapshot_records_model_specific_reasoning_efforts() {
         let _home = CatalogTestHome::new();
         let catalog = AnthropicModelCatalog {
-            available_models: ["claude-sonnet-4-6", "claude-opus-4-7", "claude-haiku-4-5"]
+            available_models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"]
                 .map(str::to_owned)
                 .to_vec(),
             ..Default::default()
@@ -940,15 +940,14 @@ mod catalog_ownership_tests {
         persist_anthropic_model_catalog_for_scope("oauth::test", &catalog);
         let store = load_persisted_model_catalog_store(ANTHROPIC_MODEL_CATALOG_CACHE_FILE).unwrap();
         let efforts = &store.scopes["oauth::test"].reasoning_efforts;
-        assert_eq!(
-            efforts["claude-sonnet-4-6"],
-            ["none", "low", "medium", "high", "max"]
+        for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+            assert_eq!(efforts[model], ["low", "medium", "high", "xhigh", "max"]);
+        }
+        assert!(
+            efforts["claude-haiku-5-5"]
+                .iter()
+                .any(|level| level == "none")
         );
-        assert_eq!(
-            efforts["claude-opus-4-7"],
-            ["none", "low", "medium", "high", "xhigh", "max"]
-        );
-        assert!(!efforts.contains_key("claude-haiku-4-5"));
     }
 
     #[test]

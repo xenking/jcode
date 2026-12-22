@@ -1,7 +1,7 @@
 //! Replay only first-party Messages requests with a measured cache breakpoint.
 
 use super::*;
-use jcode_provider_anthropic::{ApiContentBlock, ApiThinking};
+use jcode_provider_anthropic::ApiContentBlock;
 use jcode_provider_core::cache_keepalive::{Cache, Capture, Rates, Replay, Tier, Usage};
 use std::time::{Duration, SystemTime};
 
@@ -20,7 +20,6 @@ pub(super) fn prepare(
     let capture = Capture::current()?;
     if !first_party
         || request.speed.is_some()
-        || matches!(request.thinking, Some(ApiThinking::Enabled { .. }))
         || request.messages.last()?.role != "user"
         // The currently shared price table does not express its >100k tier.
         || request.model == "claude-haiku-5-5"

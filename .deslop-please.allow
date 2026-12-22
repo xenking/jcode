@@ -156,7 +156,6 @@ field-leak jcode_provider_anthropic_runtime::AnthropicProvider::credentials
 field-leak jcode_provider_anthropic_runtime::AnthropicProvider::model
 field-leak jcode_provider_anthropic_runtime::AnthropicProvider::oauth_preflight_done
 field-leak jcode_provider_anthropic_runtime::AnthropicProvider::request_credential
-field-leak jcode_provider_anthropic_runtime::AnthropicProvider::service_tier
 field-leak jcode_provider_anthropic_runtime::fast_mode::Request::block
 field-leak jcode_provider_cursor_runtime::CursorCliProvider::fast
 field-leak jcode_provider_cursor_runtime::CursorCliProvider::fetched_models
@@ -292,7 +291,6 @@ long-file crates/jcode-base/src/live_tests.rs
 long-file crates/jcode-base/src/provider/mod.rs
 long-file crates/jcode-base/src/session_tests/cases.rs
 long-file crates/jcode-compaction-core/src/snapcompact/renderer/snapcompact_render.rs
-long-file crates/jcode-provider-anthropic-runtime/src/lib.rs
 long-file crates/jcode-provider-doctor/src/provider_e2e.rs
 long-file crates/jcode-provider-openai-runtime/src/openai_stream_runtime.rs
 long-file crates/jcode-provider-openrouter-runtime/src/lib.rs

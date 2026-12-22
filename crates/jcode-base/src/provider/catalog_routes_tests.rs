@@ -50,11 +50,11 @@ fn saved_account_catalogs_keep_work_personal_and_named_accounts_separate() {
     })
     .unwrap();
     let routes = expand_saved_account_routes(vec![
-        build_anthropic_oauth_route("claude-sonnet-4-6", true, ""),
+        build_anthropic_oauth_route("claude-sonnet-5-6", true, ""),
         ModelRoute {
             speed_options: Vec::new(),
             reasoning_efforts: None,
-            model: "claude-sonnet-4-6".into(),
+            model: "claude-sonnet-5-6".into(),
             provider: "Anthropic".into(),
             api_method: "claude-api".into(),
             available: true,
@@ -75,7 +75,7 @@ fn saved_account_catalogs_keep_work_personal_and_named_accounts_separate() {
         let route = routes
             .iter()
             .find(|r| {
-                r.model == "claude-sonnet-4-6" && r.api_method == format!("claude-oauth@{label}")
+                r.model == "claude-sonnet-5-6" && r.api_method == format!("claude-oauth@{label}")
             })
             .unwrap();
         assert!(route.detail.contains(&format!("account {label}")));
@@ -104,8 +104,8 @@ fn saved_account_catalogs_keep_work_personal_and_named_accounts_separate() {
     }
     let fast = simplified_model_routes_for_picker(
         "Anthropic",
-        "claude-sonnet-4-6",
-        ["claude-sonnet-4-6".into()],
+        "claude-sonnet-5-6",
+        ["claude-sonnet-5-6".into()],
     );
     for label in ["work", "personal", "research"] {
         assert!(
@@ -178,7 +178,7 @@ fn a_provider_with_one_saved_login_has_no_route_icon() {
     )
     .unwrap();
     let routes = expand_saved_account_routes(vec![build_anthropic_oauth_route(
-        "claude-sonnet-4-6",
+        "claude-sonnet-5-6",
         true,
         "",
     )]);
@@ -209,7 +209,7 @@ fn a_saved_logins_route_detail_never_carries_its_full_email() {
     )
     .unwrap();
     let routes = expand_saved_account_routes(vec![build_anthropic_oauth_route(
-        "claude-sonnet-4-6",
+        "claude-sonnet-5-6",
         false,
         "requires extra usage",
     )]);
@@ -238,7 +238,7 @@ fn saved_account_expiry_requires_login_only_without_refresh_credentials() {
     apply_saved_account_status(&mut refreshable, "openai", "refresh-test", true, true, true);
     assert!(refreshable.available);
     assert!(refreshable.detail.contains("refresh on selection"));
-    let mut missing = build_anthropic_oauth_route("claude-sonnet-4-6", true, "");
+    let mut missing = build_anthropic_oauth_route("claude-sonnet-5-6", true, "");
     apply_saved_account_status(&mut missing, "claude", "missing-test", false, false, false);
     assert!(!missing.available);
 }
@@ -489,7 +489,7 @@ fn simplified_anthropic_routes_preserve_oauth_vs_api_key_state_space() {
             &mut routes,
             // Test credential state independently of Opus subscription
             // policy and optional long-context extra-usage requirements.
-            "claude-sonnet-4-6".to_string(),
+            "claude-sonnet-5-6".to_string(),
             &auth,
         );
 

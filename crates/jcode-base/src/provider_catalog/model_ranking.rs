@@ -310,9 +310,10 @@ pub(crate) fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     if normalized == claude_default {
         return (2, 0);
     }
-    if let Some(position) = normalized_preference_order(jcode_provider_core::ALL_CLAUDE_MODELS)
-        .iter()
-        .position(|candidate| *candidate == normalized)
+    if let Some(position) =
+        normalized_preference_order(jcode_provider_core::models::PROXIED_CLAUDE_MODELS)
+            .iter()
+            .position(|candidate| *candidate == normalized)
     {
         return (3, position);
     }
@@ -335,6 +336,17 @@ pub(crate) fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -
     } else {
         fallback = provider_id.trim().to_ascii_lowercase();
         Some(fallback.as_str())
+    };
+    let selectable;
+    let models = if provider_id == Some("copilot") {
+        selectable = models
+            .iter()
+            .copied()
+            .filter(|id| is_selectable_copilot_model_id(id))
+            .collect::<Vec<_>>();
+        &selectable[..]
+    } else {
+        models
     };
     newest_frontier_release(provider_id, models).or_else(|| {
         let orders = provider_preferred_model_orders(provider_id);
@@ -423,7 +435,7 @@ pub(crate) fn provider_preferred_model_orders(
         // OpenRouter also proxies both families (`anthropic/claude-opus-5.5`,
         // `openai/gpt-6-astra`); the vendor prefix is stripped before ranking.
         Some("copilot") | Some("cursor") | Some("openrouter") => &[
-            jcode_provider_core::ALL_CLAUDE_MODELS,
+            jcode_provider_core::models::PROXIED_CLAUDE_MODELS,
             jcode_provider_core::ALL_OPENAI_MODELS,
         ],
         Some("grok-build") => &[ALL_GROK_MODELS],
@@ -951,4 +963,16 @@ mod flagship_tests {
         );
         assert_eq!(normalize_model_for_preference("gpt-5.5"), "gpt-5.5");
     }
+}
+
+#[test]
+fn shared_rankings_preserve_proxy_quality_order() {
+    let opus = "claude-opus-5-5";
+    let haiku = "claude-haiku-5-5";
+    assert!(globally_preferred_model_rank(opus) < globally_preferred_model_rank(haiku));
+    assert!(
+        jcode_provider_core::model_generation_rank(opus)
+            < jcode_provider_core::model_generation_rank(haiku)
+    );
+    assert!(!jcode_provider_core::ALL_CLAUDE_MODELS.contains(&opus));
 }

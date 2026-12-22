@@ -1105,11 +1105,14 @@ fn new_session_fork_reloads_changed_config_provider_and_model() {
             crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test");
             crate::env::set_var("OPENAI_API_KEY", "sk-openai-test");
 
-            crate::config::Config::set_default_model(Some("claude-fable-5"), Some("anthropic-api"))
-                .expect("save initial Claude default");
+            crate::config::Config::set_default_model(
+                Some("claude-fable-5-2"),
+                Some("anthropic-api"),
+            )
+            .expect("save initial Claude default");
             let template = MultiProvider::new_fast();
             assert_eq!(template.name(), "Claude");
-            assert_eq!(template.model(), "claude-fable-5");
+            assert_eq!(template.model(), "claude-fable-5-2");
 
             crate::config::Config::set_default_model(Some("gpt-5.5"), Some("openai-api"))
                 .expect("save changed OpenAI default");
@@ -1124,7 +1127,7 @@ fn new_session_fork_reloads_changed_config_provider_and_model() {
 
             let preserved = template.fork();
             assert_eq!(preserved.name(), "Claude");
-            assert_eq!(preserved.model(), "claude-fable-5");
+            assert_eq!(preserved.model(), "claude-fable-5-2");
         });
     });
 }

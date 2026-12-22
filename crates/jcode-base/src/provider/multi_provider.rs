@@ -554,7 +554,7 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         })
         .unwrap();
         assert_eq!(
-            saved_account_can_serve_model("claude", "claude-otter", "claude-sonnet-4-6"),
+            saved_account_can_serve_model("claude", "claude-otter", "claude-sonnet-5-6"),
             expected
         );
     }

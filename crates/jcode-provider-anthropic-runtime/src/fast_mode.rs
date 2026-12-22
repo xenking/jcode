@@ -1,29 +1,7 @@
 use super::*;
-use chrono::Datelike;
-pub(super) use jcode_provider_core::service_tier::AnthropicFastMode as FastMode;
+pub(super) use jcode_provider_core::service_tier::anthropic_fast_mode as capability;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-const BETA: &str = "fast-mode-2026-02-01";
-
-pub(super) fn capability(model: &str, oauth: bool) -> Option<FastMode> {
-    capability_on(model, oauth, chrono::Utc::now().date_naive())
-}
-
-fn capability_on(model: &str, oauth: bool, today: chrono::NaiveDate) -> Option<FastMode> {
-    jcode_provider_core::service_tier::anthropic_fast_mode(
-        model,
-        oauth,
-        (today.year(), today.month(), today.day()),
-    )
-}
-
-pub(super) fn append_beta(headers: &mut String, fast: Option<FastMode>) {
-    if fast == Some(FastMode::Beta) && !headers.split(',').any(|item| item.trim() == BETA) {
-        headers.push(',');
-        headers.push_str(BETA);
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ServedSpeed {
@@ -197,7 +175,7 @@ impl FastState {
             .is_some_and(|selected| selected.target.model == model)
     }
 
-    pub(super) fn request(&self, target: Target, mode: FastMode) -> Option<Request> {
+    pub(super) fn request(&self, target: Target) -> Option<Request> {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let selected = state
             .as_mut()
@@ -209,7 +187,6 @@ impl FastState {
         Some(Request {
             state: self.clone(),
             generation: Arc::clone(&selected.generation),
-            mode,
             block: selected.block.clone(),
         })
     }
@@ -224,15 +201,10 @@ impl FastState {
 pub(super) struct Request {
     state: FastState,
     generation: Arc<()>,
-    mode: FastMode,
     block: Option<FastBlock>,
 }
 
 impl Request {
-    pub(super) fn mode(&self) -> Option<FastMode> {
-        self.block.is_none().then_some(self.mode)
-    }
-
     pub(super) fn block(&self) -> Option<&FastBlock> {
         self.block.as_ref()
     }
@@ -260,26 +232,92 @@ impl Request {
     }
 }
 
+impl AnthropicProvider {
+    fn first_party_fast_api(&self) -> bool {
+        self.first_party_api()
+            && self.direct_transport.auth_mode == "header"
+            && self
+                .direct_transport
+                .auth_header
+                .eq_ignore_ascii_case("x-api-key")
+    }
+
+    pub(super) fn fast_credential(&self) -> Option<Credential> {
+        use jcode_provider_core::ResolvedCredential;
+        match self.active_resolved_credential().or_else(|| {
+            if self.load_oauth_credentials().is_ok() {
+                Some(ResolvedCredential::Oauth)
+            } else if self.direct_api_key().is_ok() {
+                Some(ResolvedCredential::ApiKey)
+            } else {
+                None
+            }
+        })? {
+            ResolvedCredential::Oauth => Some(Credential::OAuth(
+                self.oauth_refresh_label()
+                    .unwrap_or_else(|| "default".into()),
+            )),
+            ResolvedCredential::ApiKey if self.first_party_fast_api() => Some(Credential::ApiKey(
+                Self::fast_api_identity(&self.direct_api_key().ok()?),
+            )),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fast_target(&self, model: &str) -> Option<Target> {
+        if !capability(model, false) {
+            return None;
+        }
+        let credential = self.fast_credential()?;
+        if !capability(model, matches!(credential, Credential::OAuth(_))) {
+            return None;
+        }
+        Some(Target {
+            model: model.to_string(),
+            credential,
+        })
+    }
+
+    fn fast_api_identity(token: &str) -> String {
+        jcode_base::provider::openai_catalog_scope_for_credential(false, token)
+    }
+
+    pub(super) fn fast_request(
+        &self,
+        model: &str,
+        token: &str,
+        is_oauth: bool,
+    ) -> Result<Option<Request>> {
+        if !self.fast.requested_for(model) {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            is_oauth || self.first_party_fast_api(),
+            "Anthropic Fast requires the selected native credential route"
+        );
+        let credential = if is_oauth {
+            Credential::OAuth(
+                usage_recording::credential_label(true, token)
+                    .context("Cannot identify the selected Anthropic Fast account")?,
+            )
+        } else {
+            Credential::ApiKey(Self::fast_api_identity(token))
+        };
+        let target = Target {
+            model: model.to_string(),
+            credential,
+        };
+        anyhow::ensure!(
+            capability(model, is_oauth),
+            "The selected model no longer supports Anthropic Fast"
+        );
+        self.fast.request(target).map(Some).context("The Anthropic credential route changed after selecting Fast; choose a speed before retrying")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn opus_48_beta_ends_on_the_documented_date_without_switching_models() {
-        let before = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
-        let after = before.succ_opt().unwrap();
-        for oauth in [false, true] {
-            assert_eq!(
-                capability_on("claude-opus-4-8", oauth, before),
-                Some(FastMode::Beta)
-            );
-            assert_eq!(capability_on("claude-opus-4-8", oauth, after), None);
-            assert_eq!(
-                capability_on("claude-opus-5", oauth, after),
-                Some(FastMode::Beta)
-            );
-        }
-    }
 
     #[test]
     fn overload_cooldown_is_not_the_ordinary_sixty_second_retry_cap() {

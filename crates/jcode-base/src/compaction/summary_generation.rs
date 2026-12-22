@@ -1,5 +1,15 @@
 use super::*;
 
+fn summary_system(provider: &dyn Provider) -> &'static str {
+    if jcode_provider_core::anthropic::is_native_route(provider.name())
+        && jcode_provider_core::anthropic::is_native_claude_56(provider.name(), &provider.model())
+    {
+        "Summarize the conversation. Keep paths verbatim with what was inspected, changed or ruled out for each. Include test results and pending checks."
+    } else {
+        "You are a helpful assistant that summarizes conversations."
+    }
+}
+
 pub(super) async fn generate_local_snapcompact(
     input: ManualCompactionInput,
     options: jcode_compaction_core::snapcompact::CompactOptions,
@@ -336,10 +346,7 @@ pub(super) async fn generate_compaction_artifact_indexed(
             let prompt = build_compaction_prompt(&messages, prior.as_ref(), max_chars);
             if let Ok(Ok((text, usage))) = tokio::time::timeout(
                 Duration::from_secs(60),
-                provider.complete_simple_with_usage(
-                    &prompt,
-                    "You are a helpful assistant that summarizes conversations.",
-                ),
+                provider.complete_simple_with_usage(&prompt, summary_system(&*provider)),
             )
             .await
             {
@@ -392,10 +399,7 @@ pub(super) async fn generate_compaction_artifact_indexed(
     let prompt = build_compaction_prompt(&messages, existing_summary.as_ref(), max_prompt_chars);
 
     let (summary, usage) = provider
-        .complete_simple_with_usage(
-            &prompt,
-            "You are a helpful assistant that summarizes conversations.",
-        )
+        .complete_simple_with_usage(&prompt, summary_system(&*provider))
         .await
         .inspect_err(|error| {
             crate::telemetry::record_simple_completion_failure_usage(

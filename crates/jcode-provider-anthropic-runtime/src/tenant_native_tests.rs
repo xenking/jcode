@@ -214,7 +214,7 @@ fn tenant_native_messages_reject_invalid_snapshots() {
 }
 
 const EFFORT_REJECTED: &str = r#"{"error":{"type":"invalid_request_error","message":"This model does not support the effort parameter. tenant-secret"}}"#;
-const MODEL_REJECTED: &str = r#"{"error":{"type":"not_found_error","message":"Claude Fable 5 is not available. Please use Opus 4.8."}}"#;
+const MODEL_REJECTED: &str = r#"{"error":{"type":"not_found_error","message":"Claude Fable 5 is not available. Please use Opus 5.6."}}"#;
 const FABLE_LIMIT: &str =
     r#"{"error":{"type":"rate_limit_error","message":"Fable weekly usage limit reached"}}"#;
 const DONE: &str = concat!(
@@ -234,7 +234,7 @@ async fn tenant_pinned_model_repairs_reasoning_and_search_history_before_accepta
         ("200 OK", DONE),
     ]);
     let mut injected = spec("tenant-secret", true, Some(endpoint));
-    injected.model = "claude-opus-5-5".into();
+    injected.model = "claude-opus-5-6".into();
     let provider = AnthropicProvider::new_tenant(injected).unwrap();
     provider.set_reasoning_effort("swarm").unwrap();
     let native = |item| ContentBlock::ProviderNative {
@@ -282,7 +282,7 @@ async fn tenant_pinned_model_repairs_reasoning_and_search_history_before_accepta
     let wires = server.join().unwrap();
     for (headers, request) in &wires {
         assert!(headers.contains("authorization: bearer tenant-secret"));
-        assert_eq!(request["model"], "claude-opus-5-5");
+        assert_eq!(request["model"], "claude-opus-5-6");
         assert_eq!(
             request["thinking"]["block_binding"]["prefix_mismatch_behavior"],
             "drop_block"
@@ -307,12 +307,12 @@ async fn tenant_pinned_model_repairs_reasoning_and_search_history_before_accepta
 #[tokio::test]
 async fn tenant_implicit_model_replacement_reshapes_split_request_on_same_credential() {
     for (oauth, status, body, expected) in [
-        (false, "404 Not Found", MODEL_REJECTED, "claude-opus-4-8"),
+        (false, "404 Not Found", MODEL_REJECTED, "claude-opus-5-6"),
         (
             true,
             "429 Too Many Requests",
             FABLE_LIMIT,
-            "claude-opus-5-5",
+            "claude-opus-5-6",
         ),
     ] {
         let (endpoint, server) = mock([(status, body), ("200 OK", DONE)]);
@@ -321,7 +321,7 @@ async fn tenant_implicit_model_replacement_reshapes_split_request_on_same_creden
         injected.allow_model_fallback = true;
         let provider = AnthropicProvider::new_tenant(injected).unwrap();
         let fork = provider.fork();
-        fork.set_model("claude-sonnet-4-6").unwrap();
+        fork.set_model("claude-sonnet-5-6").unwrap();
         let events: Vec<_> = provider
             .complete_split(&[Message::user("hello")], &[], "static", "dynamic", None)
             .await
@@ -346,12 +346,9 @@ async fn tenant_implicit_model_replacement_reshapes_split_request_on_same_creden
         assert_eq!(replacement["model"], expected);
         assert_eq!(replacement["messages"], initial["messages"]);
         assert_eq!(replacement["system"], initial["system"]);
-        assert_eq!(
-            replacement["output_config"]["effort"],
-            AnthropicProvider::default_reasoning_effort_for_model(expected).unwrap()
-        );
+        assert_eq!(replacement["output_config"]["effort"], "medium");
         assert_eq!(provider.model(), expected);
-        assert_eq!(fork.model(), "claude-sonnet-4-6");
+        assert_eq!(fork.model(), "claude-sonnet-5-6");
     }
 }
 
@@ -464,7 +461,7 @@ async fn terminal_stream_failure_does_not_commit_the_fallback_model() {
         "{events:?}"
     );
     assert_eq!(provider.model(), "claude-fable-5");
-    assert_eq!(server.join().unwrap()[1].1["model"], "claude-opus-4-8");
+    assert_eq!(server.join().unwrap()[1].1["model"], "claude-opus-5-6");
 }
 
 #[tokio::test]

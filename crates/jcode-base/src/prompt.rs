@@ -88,10 +88,16 @@ fn base_system_prompt_parts_composed(
         composition.tool_allowed(name) && (name != "codemode" || capabilities.codemode)
     };
     let stock = base == DEFAULT_SYSTEM_PROMPT;
+    let family = composition.model_prompt.and_then(|model| model.family);
     let mut parts = vec![];
+    let base = if stock && family == Some(&crate::model_prompt::CLAUDE_56) {
+        base.replace("Keep response summaries under five lines.\n", "")
+            .replace("<!-- tools: todo -->Use the todo tool frequently.\n", "")
+    } else {
+        base
+    };
     push_tool_gated(&mut parts, &base, &gate);
     if stock {
-        let family = composition.model_prompt.and_then(|model| model.family);
         let mut workflow = vec![];
         push_tool_gated(&mut workflow, PARALLEL_TOOL_CALLS, &gate);
         if family.is_none_or(|delta| delta.use_standard_workflow) {
