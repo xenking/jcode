@@ -791,7 +791,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let _guard = runtime.enter();
         let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
         for label in ["claude-otter", "claude-fox", "claude-panda"] {
-            auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            let saved = auth::claude::upsert_account(auth::claude::AnthropicAccount {
                 label: label.into(),
                 access: "access".into(),
                 refresh: "refresh".into(),
@@ -801,6 +801,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
                 scopes: vec![],
             })
             .unwrap();
+            assert_eq!(saved, label);
             crate::routing_availability::clear_claude_provider_unavailability_for_account_label(
                 Some(label),
             );
@@ -813,7 +814,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         };
         pool.save().unwrap();
         let original = Arc::new(BoundAccountRoutingProvider {
-            model: "claude-sonnet-4-6",
+            model: "claude-sonnet-5-6",
             attempts,
             failures: HashMap::new(),
             label: Mutex::new("unbound".into()),
@@ -856,7 +857,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             provider
                 .selected_account_for_provider(ActiveProvider::Claude)
                 .as_deref(),
-            Some("claude-2")
+            Some("claude-fox")
         );
         assert_eq!(original.oauth_account_label(), None);
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
@@ -1014,6 +1015,11 @@ fn context_failover_never_offers_known_too_small_routes() {
 
 #[test]
 fn pinned_account_prompts_use_session_identity_and_apply_without_global_override() {
+    if crate::usage::run_remote_account_test_in_subprocess(
+        "provider::tests::pinned_account_prompts_use_session_identity_and_apply_without_global_override",
+    ) {
+        return;
+    }
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             use futures::StreamExt;
@@ -1040,7 +1046,7 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 let error = result.err().unwrap();
                 let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
                 let route = prompt.target_route.unwrap();
-                assert_eq!(route, "openai-oauth@openai-otter:gpt-5.4");
+                assert_eq!(route, "openai-oauth@openai-panda:gpt-5.4");
                 assert_eq!(*attempts.lock().unwrap(), ["openai-fox"]);
                 assert_eq!(
                     provider.oauth_account_label().as_deref(),
@@ -1065,10 +1071,10 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 provider.set_model(&route).unwrap();
                 let mut stream = provider.complete(&[], &[], "system", None).await.unwrap();
                 assert!(stream.next().await.unwrap().is_ok());
-                assert_eq!(*attempts.lock().unwrap(), ["openai-fox", "openai-otter"]);
+                assert_eq!(*attempts.lock().unwrap(), ["openai-fox", "openai-panda"]);
                 assert_eq!(
                     provider.oauth_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-panda")
                 );
                 assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-fox"));
                 assert_eq!(

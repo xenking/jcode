@@ -23,7 +23,7 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
         Ok(role @ ("spent" | "healthy")) => {
             let spent = role == "spent";
             usage::store_openai_usage(
-                "label:openai-1".into(),
+                "label:openai-otter".into(),
                 OpenAIUsageData {
                     five_hour: Some(OpenAIUsageWindow {
                         name: "5-hour window".into(),
@@ -44,38 +44,38 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
             let runtime = enter_test_runtime();
             let _guard = runtime.enter();
             let pool = crate::auth::account_pool::AccountPool::load();
-            assert!(!usage::account_known_exhausted(OpenAI, "openai-1"));
+            assert!(!usage::account_known_exhausted(OpenAI, "openai-otter"));
             let before = usage::routing_usage_generation();
             let router = MultiProvider::new_fast();
-            assert_eq!(router.oauth_account_label().as_deref(), Some("openai-2"));
-            assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
-            assert!(!usage::account_known_exhausted(OpenAI, "openai-2"));
-            assert!(usage::cached_account_usage_snapshot(OpenAI, "openai-1").is_none());
+            assert_eq!(router.oauth_account_label().as_deref(), Some("openai-fox"));
+            assert!(usage::account_known_exhausted(OpenAI, "openai-otter"));
+            assert!(!usage::account_known_exhausted(OpenAI, "openai-fox"));
+            assert!(usage::cached_account_usage_snapshot(OpenAI, "openai-otter").is_none());
             let hydrated = usage::routing_usage_generation();
             assert_ne!(before, hydrated);
             usage::hydrate_persisted_account_usage();
             assert_eq!(hydrated, usage::routing_usage_generation());
-            assert!(usage::request_account_exhausted(OpenAI, "openai-1"));
+            assert!(usage::request_account_exhausted(OpenAI, "openai-otter"));
             run("healthy");
-            assert!(usage::account_known_exhausted(OpenAI, "openai-1"));
-            assert!(!usage::request_account_exhausted(OpenAI, "openai-1"));
+            assert!(usage::account_known_exhausted(OpenAI, "openai-otter"));
+            assert!(!usage::request_account_exhausted(OpenAI, "openai-otter"));
             assert_ne!(hydrated, usage::routing_usage_generation());
             assert_eq!(
                 router
                     .fork_for_new_session()
                     .oauth_account_label()
                     .as_deref(),
-                Some("openai-1")
+                Some("openai-otter")
             );
             assert_eq!(
                 auth::codex::active_account_label().as_deref(),
-                Some("openai-1")
+                Some("openai-otter")
             );
             assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         }
         _ => with_clean_provider_test_env(|| {
-            for label in ["openai-1", "openai-2"] {
-                auth::codex::upsert_account_from_tokens(
+            for label in ["openai-otter", "openai-fox"] {
+                let saved = auth::codex::upsert_account_from_tokens(
                     label,
                     "fixture-access",
                     "fixture-refresh",
@@ -83,11 +83,12 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
                     None,
                 )
                 .unwrap();
+                assert_eq!(saved, label);
             }
-            auth::codex::set_active_account("openai-1").unwrap();
+            auth::codex::set_active_account("openai-otter").unwrap();
             crate::config::Config::set_default_model(None, None).unwrap();
             crate::auth::account_pool::AccountPool {
-                members: vec!["openai:openai-1".into(), "openai:openai-2".into()],
+                members: vec!["openai:openai-otter".into(), "openai:openai-fox".into()],
                 ..Default::default()
             }
             .save()
