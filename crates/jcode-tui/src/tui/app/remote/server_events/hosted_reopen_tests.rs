@@ -58,7 +58,7 @@ fn refresh() -> ServerEvent {
     notice(format!("hosted-history/{SID}/{WITNESS}"))
 }
 
-// Unlike dispatch, loading History always requests one read-only context summary.
+// History and a completed turn each request one read-only context summary.
 async fn expect_context_meter<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) {
     let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
         .await
@@ -72,7 +72,7 @@ async fn expect_context_meter<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut to
                 session_id: Some(session), summary_only: true, include_snapcompact: false, ..
             } if session == SID
         ),
-        "unexpected request after History: {line}"
+        "unexpected request instead of context meter: {line}"
     );
 }
 
@@ -278,12 +278,14 @@ fn only_a_live_plain_enter_can_acknowledge_the_exact_local_challenge() {
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         app.input = "/acknowledge-turn ffffffffffff".into();
         handle_remote_key_event(&mut app, enter, &mut remote).await.unwrap();
+        assert_eq!(app.input, "/acknowledge-turn ffffffffffff", "wrong code must stay in the draft");
         app.input = command.clone();
         super::super::handle_disconnected_key_event(&mut app, enter).unwrap();
         assert_eq!(app.input, command, "a disconnected Enter must keep the command in the draft");
         assert!(app.queued_messages.is_empty());
         app.is_replay = true;
         handle_remote_key_event(&mut app, enter, &mut remote).await.unwrap();
+        assert_eq!(app.input, command, "replay must keep the draft");
         app.is_replay = false;
         app.submit_input_on_startup = true;
         handle_remote_key_event(&mut app, enter, &mut remote).await.unwrap();

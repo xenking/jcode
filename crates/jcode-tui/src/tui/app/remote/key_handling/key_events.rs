@@ -573,6 +573,33 @@ async fn handle_key_with_origin(
         }
     }
 
+    // Check the exact command before fuzzy completion can replace it with
+    // /account. A synthetic Enter or replay must leave the draft untouched.
+    if (code == KeyCode::Enter || input::is_alternate_enter(code, modifiers))
+        && app.input.split_whitespace().next() == Some("/acknowledge-turn")
+    {
+        let session = remote.session_id().unwrap_or_default().to_owned();
+        if terminal_enter
+            && code == KeyCode::Enter
+            && modifiers.is_empty()
+            && crate::tui::app::remote::server_events::hosted_viewer(app, remote, &session)
+            && app.pending_images.is_empty()
+            && !app.submit_input_on_startup
+            && let Some(challenge) = crate::serverless_client::unknown_turn_code(&session)
+            && app.input.trim() == format!("/acknowledge-turn {challenge}")
+        {
+            remote
+                .runtime_command("acknowledge_turn", vec![session, challenge])
+                .await?;
+            app.input.clear();
+            app.cursor_pos = 0;
+            app.set_status_notice("Checking the original serverless turn. Nothing was resent.");
+        } else {
+            app.set_status_notice("Check the workspace, then enter the exact acknowledgement in the original idle chat.");
+        }
+        return Ok(());
+    }
+
     if app.handle_command_suggestion_key(code, modifiers) {
         return Ok(());
     }
@@ -805,32 +832,6 @@ async fn handle_key_with_origin(
         }
     }
 
-    // Never let a queued command, replay, key repeat, or synthetic Enter
-    // acknowledge a tool effect, nor send the acknowledgement as a prompt.
-    if (code == KeyCode::Enter || input::is_alternate_enter(code, modifiers))
-        && app.input.split_whitespace().next() == Some("/acknowledge-turn")
-    {
-        let session = remote.session_id().unwrap_or_default().to_owned();
-        if terminal_enter
-            && code == KeyCode::Enter
-            && modifiers.is_empty()
-            && crate::tui::app::remote::server_events::hosted_viewer(app, remote, &session)
-            && app.pending_images.is_empty()
-            && !app.submit_input_on_startup
-            && let Some(challenge) = crate::serverless_client::unknown_turn_code(&session)
-            && app.input.trim() == format!("/acknowledge-turn {challenge}")
-        {
-            remote
-                .runtime_command("acknowledge_turn", vec![session, challenge])
-                .await?;
-            app.input.clear();
-            app.cursor_pos = 0;
-            app.set_status_notice("Checking the original serverless turn. Nothing was resent.");
-        } else {
-            app.set_status_notice("Check the workspace, then enter the exact acknowledgement in the original idle chat.");
-        }
-        return Ok(());
-    }
     if input::is_alternate_enter(code, modifiers) && app.queued_prompt_edit_active() {
         app.save_queued_prompt_edit(remote).await;
         return Ok(());

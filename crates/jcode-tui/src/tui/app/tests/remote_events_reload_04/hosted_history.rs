@@ -4,6 +4,7 @@ const QUOTA: &str = "turn failed (429 Too Many Requests): turn execution or pers
 const COMMITTED: &str = "turn failed (409 Conflict): turn execution or persistence failed: hosted turn not replayable: selected serverless account has exhausted its usage quota";
 
 fn restore(rows: &[(&str, &str)]) -> App {
+    let _home = TempJcodeHome::new();
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

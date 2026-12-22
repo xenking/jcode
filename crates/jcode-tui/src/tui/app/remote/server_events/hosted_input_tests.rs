@@ -104,6 +104,9 @@ fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
                     },
                     &mut remote,
                 );
+                // The overlapping turn's Done refreshes the context meter
+                // independently of the following History.
+                expect_context_meter(&mut lines).await;
             }
             handle_server_event(&mut app, history(), &mut remote);
             expect_context_meter(&mut lines).await;
