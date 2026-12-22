@@ -730,6 +730,15 @@ impl Agent {
             Some(selection) => candidate.set_route_selection(selection)?,
             None => crate::provider::set_model_with_auth_refresh(candidate.as_ref(), model)?,
         }
+        // Selecting a qualified relay route looks like a manual pin. Carry
+        // the opt-in to the exact retry route without changing the saved one.
+        if selected.name() == "serverless"
+            && selected.automatic_account_failover()
+            && let Some((method, target)) = model.split_once(':')
+            && jcode_provider_core::oauth_account_label(method).is_some()
+        {
+            candidate.set_account_failover_for(target, method, true);
+        }
         candidate.set_speed_mode(jcode_provider_core::SpeedMode::Standard)?;
         let (provider_key, route_api_method) = match selection {
             Some(selection) => (
@@ -925,7 +934,9 @@ impl Agent {
         method: &str,
     ) -> Result<()> {
         self.set_model(spec)?;
-        self.provider.set_automatic_account_failover(true);
+        if let Some((_, target)) = spec.split_once(':') {
+            self.provider.set_account_failover_for(target, method, true);
+        }
         self.session.apply_route(crate::session::Route {
             route_api_method: Some(method.to_owned()),
             ..self.session.route()

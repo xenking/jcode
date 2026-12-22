@@ -241,6 +241,7 @@ mod tests {
                     &route.routed_model_spec(),
                     &route.api_method,
                 )?;
+                assert!(agent.session_for_split().allow_account_failover);
             }
             if case == "stale" {
                 agent.append_user_context_message("newer request", vec![], None)?;
