@@ -295,7 +295,7 @@ fn provider_native_web_search_history_keeps_tool_inputs_and_status() {
     let mut session = jcode_base::session::Session::create(None, None);
     // Also accept imported history with timing snapshots. These must neither
     // replace a final query nor create an extra tool result.
-    session.messages = serde_json::from_value(json!([
+    session.replace_messages(serde_json::from_value(json!([
         {"id":"response","role":"assistant","content":[
             {"type":"provider_native","provider":"openai","item":{
                 "type":"web_search_call","status":"in_progress","id":"ws_a",
@@ -314,7 +314,7 @@ fn provider_native_web_search_history_keeps_tool_inputs_and_status() {
             }}
         ]}
     ]))
-    .unwrap();
+    .unwrap());
     let rows: Vec<_> = jcode_base::session::render_messages(&session)
         .into_iter()
         .map(|row| jcode_base::protocol::HistoryMessage {
@@ -323,6 +323,7 @@ fn provider_native_web_search_history_keeps_tool_inputs_and_status() {
             tool_calls: None,
             tool_data: row.tool_data,
             response_stats: row.response_stats,
+            ..Default::default()
         })
         .collect();
     let mut state = state_with_session();
