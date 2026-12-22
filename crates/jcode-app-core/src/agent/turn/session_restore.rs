@@ -9,6 +9,24 @@ enum RestoreMode {
 }
 
 impl Agent {
+    pub(crate) fn apply_serverless_check(
+        &mut self,
+        recovery: &mut crate::serverless_client::continuity::Recovery,
+        check: crate::serverless_client::continuity::Check,
+    ) -> Result<crate::serverless_client::continuity::Outcome> {
+        let _lease = self.claim_runtime_mutation()?;
+        anyhow::ensure!(
+            self.provider.name() == "serverless",
+            "session route changed"
+        );
+        let outcome = recovery.apply(&mut self.session, check)?;
+        if outcome.changed {
+            self.reset_mobile_receipts();
+            self.seed_compaction_from_session();
+        }
+        Ok(outcome)
+    }
+
     /// Restore a session by ID (loads from disk)
     pub fn restore_session(&mut self, session_id: &str) -> Result<SessionStatus> {
         self.restore_session_with_working_dir(session_id, None)
@@ -57,6 +75,12 @@ impl Agent {
 
     /// Persist state recorded by [`Self::restore_session_deferring_save`].
     pub(crate) fn persist_restored_session(&mut self) {
+        if self.provider.name() == "serverless"
+            && (self.session.relay_storage_changed()
+                || crate::server::another_daemon_owns_session(self.session.id()))
+        {
+            return;
+        }
         let start = Instant::now();
         if let Err(err) = self.session.save() {
             logging::error(&format!(

@@ -36,6 +36,8 @@ mod inline_tail;
 mod interrupts;
 #[path = "agent/context/messages.rs"]
 mod messages;
+mod mobile_receipts;
+pub(crate) use mobile_receipts::MobileReceipts;
 #[cfg(test)]
 #[path = "agent/session/model_usage_tests.rs"]
 mod model_usage_tests;
@@ -83,6 +85,9 @@ mod streaming;
 #[cfg(test)]
 #[path = "agent/session/swarm_reminder_tests.rs"]
 mod swarm_reminder_tests;
+mod tool_snapshot;
+use tool_snapshot::ToolSnapshot;
+pub use tool_snapshot::enable_daemon_tool_sharing;
 #[path = "agent/tools/tool_handoff.rs"]
 mod tool_handoff;
 #[cfg(test)]
@@ -313,6 +318,7 @@ pub struct Agent {
     last_usage: TokenUsage,
     sent_tool_surface: Option<tool_replay::ToolSurface>,
     compaction_persist_pending: bool,
+    mobile_receipts: std::sync::OnceLock<MobileReceipts>,
     /// Before/after token counts from the last context-limit auto-recovery,
     /// consumed when the turn loop announces the compaction to clients.
     last_recovery_compaction: Option<(u64, u64, usize)>,
@@ -371,7 +377,11 @@ impl Agent {
     }
 
     pub(crate) fn claim_server_turn(&self) -> Result<TurnLease> {
-        self.turn_ownership.claim(self.session.id())
+        let hosted =
+            crate::serverless_client::continuity::admit(&self.session, self.provider.name())?;
+        let mut lease = self.turn_ownership.claim(self.session.id())?;
+        lease.hosted = hosted;
+        Ok(lease)
     }
 
     pub(crate) fn validate_server_turn(&self, lease: &TurnLease) -> Result<()> {
@@ -475,6 +485,7 @@ impl Agent {
             last_usage: TokenUsage::default(),
             sent_tool_surface: None,
             compaction_persist_pending: false,
+            mobile_receipts: Default::default(),
             last_recovery_compaction: None,
             prompt,
             memory_enabled: crate::config::config().features.memory,
@@ -622,6 +633,7 @@ impl Agent {
     }
 
     fn reset_runtime_state_for_session_change(&mut self) {
+        self.reset_mobile_receipts();
         self.attached_for_view = false;
         self.refresh_tool_call_snapshot();
         self.restore_pinned_skill();

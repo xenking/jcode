@@ -222,6 +222,29 @@ fn websocket_delta_removes_only_matched_previous_response_output() {
 }
 
 #[test]
+fn websocket_delta_matches_visible_citations_without_rewriting_provider_output() {
+    let marker = "\u{e200}cite\u{e202}turn0view0\u{e201}";
+    let annotation = serde_json::json!({"type":"url_citation", "start_index":6,
+        "end_index":6+marker.chars().count(), "url":"https://example.org", "title":"Source"});
+    for (annotations, visible) in [
+        (vec![annotation], "Read. [Source](<https://example.org>)"),
+        (vec![], "Read."),
+    ] {
+        let raw = serde_json::json!({"type":"message","role":"assistant", "content":[{"type":"output_text", "text":format!("Read. {marker}"), "annotations":annotations}]});
+        let mut output = WsResponseOutput::default();
+        output.observe(&serde_json::json!({"type":"response.output_item.done", "item":raw}));
+        let output = output.into_items();
+        let replay = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":visible}]});
+        let input = [replay.clone(), replay.clone()];
+        let positions = persistent_ws_replay_positions(&input, 0, &output).unwrap();
+        let (delta, skipped) = persistent_ws_incremental_items(&input, 0, positions);
+        assert_eq!(skipped, 1);
+        assert_eq!(delta, vec![replay]);
+        assert_eq!(output, vec![raw]);
+    }
+}
+
+#[test]
 fn websocket_delta_preserves_unmatched_nontext_assistant_content() {
     let previous = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"previous"}]});
     let injected = serde_json::json!({"type":"message", "role":"assistant", "content":[{"type":"refusal", "refusal":"different"}]});

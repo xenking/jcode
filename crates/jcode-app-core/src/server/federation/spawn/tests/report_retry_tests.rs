@@ -93,10 +93,7 @@ async fn send_once(
     sender.finish(store, attempt.seat, attempt, id, current, accepted)
 }
 
-fn count_wakes(
-    bus: &mut tokio::sync::broadcast::Receiver<crate::bus::BusEvent>,
-    session: &str,
-) -> usize {
+fn count_wakes(bus: &mut crate::bus::BusReceiver, session: &str) -> usize {
     let mut count = 0;
     while let Ok(event) = bus.try_recv() {
         if let crate::bus::BusEvent::SwarmWorkerReported(report) = event

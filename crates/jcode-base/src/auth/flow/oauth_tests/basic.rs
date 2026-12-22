@@ -177,7 +177,7 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
-    let (otter_label, fox_label) = ("claude-1", "claude-2");
+    let (otter_label, fox_label) = ("claude-otter", "claude-fox");
     for (label, email) in [
         (otter_label, "otter@example.invalid"),
         (fox_label, "fox@example.invalid"),

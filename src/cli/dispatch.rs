@@ -20,6 +20,7 @@ use super::{
     account, acp, commands, debug, hot_exec, login, output, provider_init, selfdev, terminal,
     tui_launch,
 };
+use crate::serverless_client::daemon_pool;
 use provider_init::ProviderChoice;
 
 #[path = "dispatch_debug_parent.rs"]
@@ -58,7 +59,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
-        return super::ssh::run(args).await;
+        // Keep the large SSH, replay and ambient UI futures out of the
+        // dispatcher frame retained by every terminal and daemon.
+        return Box::pin(super::ssh::run(args)).await;
     }
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
@@ -116,8 +119,23 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if let Some(mcp_tools) = args.mcp_tools.as_deref() {
         crate::env::set_var("JCODE_MCP_TOOLS", mcp_tools);
     }
+    if let Some(threshold) = args.mcp_tools_token_threshold {
+        crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
+    }
+    if args.tool_profile.is_some()
+        || args.tools.is_some()
+        || args.disabled_tools.is_some()
+        || args.disable_base_tools
+        || args.mcp_tools.is_some()
+        || args.mcp_tools_token_threshold.is_some()
+    {
+        crate::config::invalidate_config_cache();
+    }
 
     if args.force_local_runtime() {
+        if !args.has_socket_override() && daemon_pool::is_pool_path(&server::socket_path()) {
+            crate::env::remove_var("JCODE_SOCKET");
+        }
         crate::serverless_client::clear_serverless_env();
     }
     if let Some(owner) = hot_exec::take_local_resume(
@@ -144,22 +162,11 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     }
     let target = args.serverless_target(serverless_default_enabled);
     let use_serverless = target.is_some();
-    if let Some(target) = target {
-        prepare_serverless_transport(target, &args).await?;
-    }
-    if let Some(threshold) = args.mcp_tools_token_threshold {
-        crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", threshold.to_string());
-    }
-    if args.tool_profile.is_some()
-        || args.tools.is_some()
-        || args.disabled_tools.is_some()
-        || args.disable_base_tools
-        || args.mcp_tools.is_some()
-        || args.mcp_tools_token_threshold.is_some()
-    {
-        crate::config::invalidate_config_cache();
-    }
-
+    let serverless_pending = if let Some(target) = target {
+        prepare_serverless_transport(target, &args).await?
+    } else {
+        false
+    };
     #[cfg(unix)]
     let explicit_serverless = args.explicit_serverless();
     match args.command {
@@ -178,7 +185,19 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             server_name,
         }) => {
             let serve_start = Instant::now();
+            let socket = server::socket_path();
+            if daemon_pool::is_pool_path(&socket) {
+                anyhow::ensure!(
+                    temporary_server
+                        && owner_pid.is_none()
+                        && daemon_pool::selected(&socket)
+                        && jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+                            .is_ok_and(|v| !v.trim().is_empty()),
+                    "Reserved serverless daemon socket. Start a serverless client instead."
+                );
+            }
             crate::session::enable_daemon_snapshot_sharing();
+            crate::agent::enable_daemon_tool_sharing();
             crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
             if persistent_server {
                 server::configure_persistent_server();
@@ -598,7 +617,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Routing { action }) => super::routing::run(action)?,
         Some(Command::Telemetry(action)) => super::telemetry::run(action)?,
         Some(Command::SelfDev { build }) => {
-            selfdev::run_self_dev(build, args.resume).await?;
+            selfdev::run_self_dev(build, args.resume, serverless_pending, args.model).await?;
         }
         Some(Command::Debug {
             command,
@@ -680,7 +699,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } => commands::run_session_rename_command(&session, name.as_deref(), clear, json)?,
         },
         Some(Command::Ambient(subcmd)) => {
-            commands::run_ambient_command(map_ambient_subcommand(subcmd)).await?;
+            Box::pin(commands::run_ambient_command(map_ambient_subcommand(
+                subcmd,
+            )))
+            .await?;
         }
         Some(Command::Cloud(CloudCommand::Sessions { action })) => {
             commands::run_cloud_command(commands::CloudSubcommand::Sessions(
@@ -778,7 +800,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else {
                 None
             };
-            tui_launch::run_replay_command(
+            Box::pin(tui_launch::run_replay_command(
                 &session,
                 swarm,
                 export,
@@ -790,7 +812,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 rows,
                 fps,
                 centered_override,
-            )
+            ))
             .await?;
         }
         Some(Command::Model(subcmd)) => match subcmd {
@@ -914,7 +936,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             }
         }
         None => {
-            run_default_command(args, use_serverless).await?;
+            run_default_command(args, use_serverless, serverless_pending).await?;
         }
     }
 
@@ -1039,7 +1061,11 @@ use resume::{ResumeResolutionFailureAction, resolve_resume_id, resume_resolution
 mod subcommand_mapping;
 use subcommand_mapping::*;
 
-async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
+async fn run_default_command(
+    args: Args,
+    use_serverless: bool,
+    serverless_pending: bool,
+) -> Result<()> {
     startup_profile::mark("run_main_none_branch");
     // The TUI's first frame reads the auth snapshot (welcome/onboarding gate).
     // Probe it now on a side thread so it overlaps the setup work below.
@@ -1107,7 +1133,6 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
     }
 
     startup_profile::mark("client_mode_start");
-    let serverless_pending = SERVERLESS_SERVER_PENDING.load(std::sync::atomic::Ordering::SeqCst);
     let mut server_running = if args.fresh_spawn {
         true
     } else if serverless_pending {
@@ -1121,7 +1146,7 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
         server_running = wait_for_existing_reload_server("client startup").await;
     }
 
-    if !server_running && jcode_env::var("JCODE_RESUMING").is_ok() {
+    if !server_running && !serverless_pending && jcode_env::var("JCODE_RESUMING").is_ok() {
         server_running = wait_for_resuming_server(
             "client startup without reload marker",
             std::time::Duration::from_secs(5),
@@ -1129,7 +1154,11 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
         .await;
     }
 
-    let initial_model_spec = if server_running {
+    let initial_model_spec = if serverless_pending {
+        // The same model spec the gateway would have consumed at serve
+        // startup now goes to this session's provider fork only.
+        args.model.clone()
+    } else if server_running {
         client_initial_model_spec(
             &args.provider,
             args.model.as_deref(),
@@ -1278,8 +1307,3 @@ fn should_default_to_serverless(
         default_enabled,
     )
 }
-
-/// Set when a `--serverless` launch is starting its owned server in the
-/// background, so client startup neither waits for nor spawns a daemon.
-static SERVERLESS_SERVER_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);

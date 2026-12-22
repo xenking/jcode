@@ -188,7 +188,18 @@ fn match_replay_order<'a>(
     for (output_index, previous) in output {
         let identity = replay_identity(previous);
         let current = input.get(index);
-        if !current.is_some_and(|item| replay_identity(item) == identity) {
+        if !current.is_some_and(|item| {
+            let actual = replay_identity(item);
+            actual == identity
+                || (identity["role"] == "assistant"
+                    && actual["role"] == "assistant"
+                    && actual["type"] == "message"
+                    && identity["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains('\u{e200}'))
+                    && actual["text"]
+                        == jcode_provider_openai::stream::ResponseText::rendered_message(previous))
+        }) {
             if replay_item_type(Some(previous)) == "reasoning"
                 && identity["summary"].as_array().is_some_and(Vec::is_empty)
                 && identity["encrypted_content"].is_null()

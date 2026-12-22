@@ -104,6 +104,10 @@ impl App {
             .unwrap_or(false);
         crate::env::remove_var("JCODE_RELOAD_FAST_START");
 
+        // Bind legacy input to the requested session before restoring it.
+        // A missing startup stub leaves a temporary, unrelated session ID.
+        app.resume_session_id = resume_session.clone();
+        // Load session to get canary status (for "client self-dev" badge)
         if let Some(ref session_id) = resume_session {
             if reload_fast_start {
                 crate::logging::info(&format!(
@@ -185,7 +189,6 @@ impl App {
             mark("input_apply", &mut laps);
         }
 
-        app.resume_session_id = resume_session;
         // Paint persisted todos with the first frame, not a throttled tick after
         // the server has finished loading the resumed conversation.
         app.refresh_pinned_todos_now();

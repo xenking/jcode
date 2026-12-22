@@ -35,12 +35,14 @@ impl CopyViewportSnapshot {
         }
     }
 
-    pub(super) fn wrapped_plain_line(&self, abs_line: usize) -> Option<&str> {
+    pub(super) fn wrapped_plain_line(&self, abs_line: usize) -> Option<Cow<'_, str>> {
         match &self.data {
             CopyViewportData::Dense {
                 wrapped_plain_lines,
                 ..
-            } => wrapped_plain_lines.get(abs_line).map(String::as_str),
+            } => wrapped_plain_lines
+                .get(abs_line)
+                .map(|s| Cow::Borrowed(s.as_str())),
             CopyViewportData::ChatFrame { prepared } => prepared.wrapped_plain_line(abs_line),
         }
     }

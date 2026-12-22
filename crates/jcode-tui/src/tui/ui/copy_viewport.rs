@@ -504,7 +504,7 @@ pub(super) fn copy_pane_line_text(
 ) -> Option<String> {
     copy_snapshot_for_pane(pane)?
         .wrapped_plain_line(abs_line)
-        .map(str::to_owned)
+        .map(Cow::into_owned)
 }
 
 pub(crate) fn copy_viewport_line_text(abs_line: usize) -> Option<String> {
@@ -652,7 +652,7 @@ pub(crate) fn oauth_login_link_message_from_screen(column: u16, row: u16) -> Opt
     }
     let snapshot = copy_snapshot_for_pane(point.pane)?;
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
-    let (start, end) = find_oauth_sign_in_label_span(text)?;
+    let (start, end) = find_oauth_sign_in_label_span(&text)?;
     if point.column < start || point.column >= end {
         return None;
     }
@@ -788,7 +788,7 @@ pub(crate) fn debug_chat_image_regions_json() -> String {
         .iter()
         .map(|region| {
             let label_line = region.abs_line_idx.saturating_sub(1);
-            let label_text = snapshot.wrapped_plain_line(label_line).unwrap_or("");
+            let label_text = snapshot.wrapped_plain_line(label_line).unwrap_or_default();
             let label_visible = label_line >= snapshot.scroll && label_line < snapshot.visible_end;
             let badge_screen = label_visible.then(|| {
                 let rel_row = label_line - snapshot.scroll;

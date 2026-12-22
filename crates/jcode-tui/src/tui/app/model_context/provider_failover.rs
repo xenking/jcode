@@ -30,6 +30,9 @@ impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if crate::network_retry::committed_hosted_quota_error(reason) {
+            return Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
+        }
         if hosted_result_unconfirmed(reason) {
             return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
         }

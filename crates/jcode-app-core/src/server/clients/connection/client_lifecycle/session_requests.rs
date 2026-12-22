@@ -97,6 +97,7 @@ impl ClientConnection {
                             &self.env.server_name,
                             &self.env.server_icon,
                             None,
+                            HistoryPayloadMode::Full,
                             self.supports_pdf_panels,
                             self.supports_turn_identity,
                             None,
@@ -164,6 +165,7 @@ impl ClientConnection {
                             &self.env.server_name,
                             &self.env.server_icon,
                             None,
+                            HistoryPayloadMode::Full,
                             self.supports_pdf_panels,
                             self.supports_turn_identity,
                             None,
@@ -443,7 +445,11 @@ impl ClientConnection {
             *self.env.global_session_id.write().await = new_id.clone();
             self.session_control = session_control;
             self.agent = agent;
-            self.client_session_id = new_id.clone();
+            super::super::client_session::switch_client_session(
+                &mut self.client_session_id,
+                &self.client_connection_id,
+                &new_id,
+            );
             self.friendly_name = friendly_name;
             self.provisional_session = true;
             let mut connections = self.env.client_connections.write().await;

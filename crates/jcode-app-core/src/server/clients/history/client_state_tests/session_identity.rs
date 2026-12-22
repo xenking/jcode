@@ -150,6 +150,7 @@ async fn answers(
         "s",
         "x",
         None,
+        crate::server::client_state::HistoryPayloadMode::Full,
         false,
         false,
         None,

@@ -112,6 +112,8 @@ impl Agent {
         stored_len: usize,
         message_count: usize,
     ) -> Result<(), String> {
+        crate::serverless_client::continuity::check_rewind(&self.session, stored_len)
+            .map_err(|error| error.to_string())?;
         let compaction = self.registry.compaction();
         let mut manager = compaction
             .try_write()
@@ -227,6 +229,7 @@ impl Agent {
     }
 
     fn invalidate_rewind_usage(&mut self) {
+        self.reset_mobile_receipts();
         crate::session_telemetry::clear_context(self.session.id());
         crate::session_metrics::invalidate_context(self.session.id());
         self.last_usage = TokenUsage {

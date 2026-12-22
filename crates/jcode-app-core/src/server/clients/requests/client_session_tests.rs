@@ -28,6 +28,32 @@ mod concurrency;
 
 struct MockProvider;
 
+#[test]
+fn switching_sessions_retires_only_the_departing_sdk_owner() -> Result<()> {
+    use crate::tool::sdk;
+
+    let source = "sdk_switch_source";
+    let owner = "sdk_switch_owner";
+    let mut current = source.to_owned();
+    let (tx, rx) = mpsc::unbounded_channel();
+    sdk::configure(
+        source,
+        owner,
+        crate::protocol::SessionToolConfig {
+            system_prompt_append: Some("Session-only instructions".into()),
+            ..Default::default()
+        },
+        tx,
+    )?;
+    super::switch_client_session(&mut current, owner, source);
+    assert!(!rx.is_closed());
+    super::switch_client_session(&mut current, owner, "sdk_switch_target");
+    assert_eq!(current, "sdk_switch_target");
+    assert!(rx.is_closed());
+    assert!(sdk::config(source).is_none());
+    Ok(())
+}
+
 struct IdlePrewarmProvider(Arc<tokio::sync::Notify>, bool);
 
 #[async_trait]

@@ -13,6 +13,7 @@ struct Entry {
     count: usize,
     source: u64,
     wire: std::collections::hash_map::DefaultHasher,
+    tail: turn_notice::Tail,
 }
 
 #[derive(Clone, Default)]
@@ -156,7 +157,14 @@ impl SourceHasher {
                         content.as_bytes()[..end].hash(self);
                         is_error.hash(self);
                     }
-                    ContentBlock::Video { .. } => 5u8.hash(self),
+                    ContentBlock::Video { media_type, data } => {
+                        5u8.hash(self);
+                        media_type.hash(self);
+                        // Larger clips can only contribute the [Video] marker.
+                        (data.len() <= wire_payload::MAX_VIDEO_BASE64)
+                            .then_some(data)
+                            .hash(self);
+                    }
                     ContentBlock::Image { media_type, data } => {
                         4u8.hash(self);
                         media_type.hash(self);
@@ -184,6 +192,7 @@ pub(super) struct PrefixCache(VecDeque<Entry>);
 pub(super) struct Rendered {
     pub messages: Vec<WireMessage>,
     pub wire: DefaultHasher,
+    pub tail: turn_notice::Tail,
     // Generated images can change without a snapshot or journal rewrite.
     pub external_images: bool,
 }
@@ -200,6 +209,7 @@ impl PrefixCache {
         session: &Session,
         source: Option<SourceHasher>,
         wire: std::collections::hash_map::DefaultHasher,
+        tail: turn_notice::Tail,
     ) {
         self.0.retain(|entry| entry.id != session.id());
         // Retain only bounded IDs, a digest, count, and opaque hasher state.
@@ -216,6 +226,7 @@ impl PrefixCache {
                 count: session.message_count(),
                 source: source.digest(),
                 wire,
+                tail,
             });
         }
     }
@@ -249,18 +260,24 @@ impl PrefixCache {
             {
                 let messages = wire_messages(session, progress.uploaded);
                 let mut wire = entry.wire;
+                let mut tail = entry.tail;
                 for message in &messages {
                     message.hash(&mut wire);
+                    tail.observe(
+                        message,
+                        session.message_at(message.seq).and_then(|m| m.timestamp),
+                    );
                 }
                 let cacheable = source.extend(
                     session.iter_messages_from(progress.uploaded),
                     progress.uploaded,
                 );
-                self.remember(session, cacheable.then_some(source), wire.clone());
+                self.remember(session, cacheable.then_some(source), wire.clone(), tail);
                 return Rendered {
                     external_images: external_images(&messages),
                     messages,
                     wire,
+                    tail,
                 };
             }
         }
@@ -268,6 +285,7 @@ impl PrefixCache {
         // prefix. Hash it one message at a time instead of allocating a second
         // copy of a potentially huge transcript just to drain it immediately.
         let mut wire = DefaultHasher::new();
+        let mut tail = turn_notice::Tail::default();
         let mut external = false;
         let mut start = 0;
         if progress.wire_version == WIRE_VERSION
@@ -278,26 +296,36 @@ impl PrefixCache {
                 wire_payload::wire_range(session.iter_messages_before(progress.uploaded), 0)
             {
                 message.hash(&mut wire);
+                tail.observe(
+                    &message,
+                    session.message_at(message.seq).and_then(|m| m.timestamp),
+                );
                 external |= external_images(std::slice::from_ref(&message));
             }
             if progress.fingerprint == Some(wire.finish()) {
                 start = progress.uploaded;
             } else {
                 wire = DefaultHasher::new();
+                tail = turn_notice::Tail::default();
                 external = false;
             }
         }
         let messages = wire_messages(session, start);
         for message in &messages {
             message.hash(&mut wire);
+            tail.observe(
+                message,
+                session.message_at(message.seq).and_then(|m| m.timestamp),
+            );
         }
         let mut source = SourceHasher::default();
         let cacheable = source.extend(session.iter_messages(), 0);
-        self.remember(session, cacheable.then_some(source), wire.clone());
+        self.remember(session, cacheable.then_some(source), wire.clone(), tail);
         Rendered {
             external_images: external || external_images(&messages),
             messages,
             wire,
+            tail,
         }
     }
 }

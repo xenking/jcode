@@ -136,7 +136,11 @@ pub(super) fn handle_history_event(
         .as_ref()
         .is_some_and(|snapshot| snapshot.is_processing);
 
+    // Only defer history while a reload can actually be dispatched. A
+    // notice alone cannot release a prompt held during attach.
     if !app.awaiting_local_history()
+        && app.auto_server_reload
+        && app.server_auto_reload_attempts < MAX_AUTO_SERVER_RELOADS
         && !crate::tui::is_ssh_remote()
         && should_defer_history_for_runtime_identity(server_has_update, server_version.as_deref())
     {
@@ -229,6 +233,9 @@ pub(super) fn handle_history_event(
     let hosted = provider_name
         .as_deref()
         .map_or_else(|| app.is_serverless_session(), |name| name == "serverless");
+    if std::mem::take(&mut app.legacy_reload_unclassified) && hosted {
+        app.hold_legacy_hosted_reload();
+    }
     let busy_hosted = hosted && (local_busy || app.remote_turn_fence.has_active_turn());
     if busy_hosted && session_changed {
         app.clear_hosted_account();
@@ -254,18 +261,15 @@ pub(super) fn handle_history_event(
         app.note_client_session_only();
     }
     if session_changed {
-        // Drop the previous session's snapshot and polling deadlines.
-        // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
-        // A resume sends its authoritative todo snapshot before the
-        // large History frame. Keep that snapshot, never the old one.
+        // Keep this attach's early TODO snapshot and its poll deadline.
         if app
             .remote_todos_payload
             .as_ref()
-            .is_some_and(|(id, _)| id != &session_id)
+            .is_none_or(|(id, _)| id != &session_id)
         {
             app.remote_todos_payload = None;
+            app.remote_todos_requested_at = None;
         }
-        app.remote_todos_requested_at = None;
         app.pinned_todos_checked_at = None;
         app.remote_available_service_tiers = None;
         app.usage_reset.openai_quota_rejected = false;
@@ -773,7 +777,7 @@ pub(super) fn handle_history_event(
     let reload_recovery = reload_recovery.or_else(|| {
         ReloadContext::recovery_directive(None, was_interrupted == Some(true), "", None)
     });
-    if let Some(reload_recovery) = reload_recovery {
+    if !hosted && let Some(reload_recovery) = reload_recovery {
         crate::logging::info(&format!(
             "History payload requested reload recovery continuation: session={} was_interrupted={:?}",
             session_id, was_interrupted
@@ -813,6 +817,10 @@ pub(super) fn handle_history_event(
         app.set_status_notice(message);
     }
 
+    if should_apply_history_payload && hosted_viewer(app, remote, &session_id) {
+        app.show_hosted_drafts();
+        show_unknown_turn(app, &session_id);
+    }
     // History is the completion signal for a session attach/resume and
     // can replace the entire visible transcript. Request a frame now so
     // the new session does not appear stuck until another event arrives.

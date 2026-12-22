@@ -117,6 +117,8 @@ impl Host for RegistryHost {
                 }
                 other => return Err(format!("arguments must be an object, got {other}").into()),
             };
+            super::env::check_subcall(&sub_ctx.session_id, &name, &args)
+                .map_err(|error| error.to_string())?;
             match super::mcp_approval::HUMAN_WAIT
                 .scope(
                     human_wait,

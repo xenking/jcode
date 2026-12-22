@@ -197,13 +197,14 @@ async fn spawn_tracked_live_turn(
     .await
 }
 
+#[cfg(test)]
 pub(super) async fn spawn_tracked_live_turn_with_images(
     session_id: &str,
     agent: OwnedMutexGuard<Agent>,
     input: LiveTurnInput,
     swarm: LiveTurnSwarmContext,
 ) -> bool {
-    spawn_live_turn(session_id, agent, input, swarm, None).await
+    spawn_live_turn(session_id, agent, input, swarm, None, false).await
 }
 
 pub(super) async fn spawn_live_turn(
@@ -212,6 +213,7 @@ pub(super) async fn spawn_live_turn(
     mut input: LiveTurnInput,
     swarm: LiveTurnSwarmContext,
     delivery_id: Option<String>,
+    inline_html: bool,
 ) -> bool {
     let Ok(_admission) = crate::runtime_activity::global().try_enter_session(session_id) else {
         return false;
@@ -262,13 +264,17 @@ pub(super) async fn spawn_live_turn(
         let pending_queue = agent.soft_interrupt_queue();
         let outcome = futures::future::Abortable::new(catch_live_turn_panic(async {
             if input.display_role.is_none() && delivery_id.is_none() {
-                return super::turn_failover::process_reserved_locked_message_with_server_failover(
+                return crate::tool::inline_html::ISSUER
+                    .scope(
+                        inline_html.then(|| session_id.clone()),
+                        super::turn_failover::process_reserved_locked_message_with_server_failover(
                     &mut agent,
                     &turn_lease,
                     &input.message,
                     input.images,
                     input.system_reminder,
                     event_tx.clone(),
+                        ),
                 )
                 .await;
             };
@@ -538,6 +544,7 @@ pub(super) async fn queue_wake_with_follow_up(
                         input.clone(),
                         swarm.clone(),
                         Some(delivery_id.clone()),
+                        false,
                     )
                     .await
                 {
@@ -786,6 +793,7 @@ mod durable_error_tests {
                 input,
                 swarm,
                 with_image.then(|| DELIVERY_ID.to_owned()),
+                false,
             )
             .await
         );

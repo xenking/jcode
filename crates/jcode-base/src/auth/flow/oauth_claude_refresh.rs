@@ -70,11 +70,6 @@ struct ClaudeRefreshTokenResponse {
     scope: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct ClaudeOAuthError {
-    error: String,
-}
-
 #[derive(Debug)]
 struct ClaudeTokenEndpointError {
     status: reqwest::StatusCode,
@@ -96,13 +91,6 @@ impl fmt::Display for ClaudeTokenEndpointError {
 
 impl std::error::Error for ClaudeTokenEndpointError {}
 
-pub(super) fn claude_refresh_error_is_invalid_scope(error_body: &str) -> bool {
-    let text = error_body.to_ascii_lowercase();
-    text.contains("invalid_scope")
-        || text.contains("requested scope is invalid")
-        || text.contains("scope is invalid")
-}
-
 async fn send_refresh(
     client: &reqwest::Client,
     url: &str,
@@ -121,28 +109,35 @@ async fn send_refresh(
         .timeout(Duration::from_secs(CLAUDE_TOKEN_TIMEOUT_SECS))
         .json(&payload)
         .send()
-        .await?;
+        .await
+        .map_err(reqwest::Error::without_url)?;
     let status = resp.status();
+    let body = resp.bytes().await.map_err(reqwest::Error::without_url)?;
+    decode_claude_refresh_response(status, &body)
+}
+
+fn decode_claude_refresh_response(
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> Result<ClaudeRefreshTokenResponse> {
     if !status.is_success() {
-        let body = resp.text().await?;
-        let rejected = matches!(
-            status,
-            reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNAUTHORIZED
-        ) && serde_json::from_str::<ClaudeOAuthError>(&body).is_ok_and(|response| {
-            matches!(
-                response.error.as_str(),
-                "invalid_grant" | "refresh_token_invalidated"
-            )
-        });
+        let rejected =
+            jcode_provider_core::transport::oauth_refresh_rejection(status.as_u16(), body)
+                .is_some();
+        let scope_rejected = !rejected
+            && matches!(status.as_u16(), 400 | 401 | 403)
+            && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|value| {
+                value["error"] == "invalid_scope" || value["error"]["code"] == "invalid_scope"
+            });
         return Err(ClaudeTokenEndpointError {
             status,
-            scope_rejected: status.is_client_error()
-                && claude_refresh_error_is_invalid_scope(&body),
+            scope_rejected,
             rejected,
         }
         .into());
     }
-    Ok(resp.json().await?)
+    serde_json::from_slice(body)
+        .map_err(|_| anyhow::anyhow!("Claude token refresh returned malformed JSON"))
 }
 
 async fn exchange(refresh_token: String, label: String) -> Result<OAuthTokens> {

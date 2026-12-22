@@ -29,7 +29,7 @@ pub(in crate::agent) struct ToolLock {
     /// Once the first API request is sent, the tool list is frozen to avoid
     /// cache invalidation when MCP tools arrive asynchronously. Cleared on
     /// compaction/reset.
-    locked: Option<Vec<ToolDefinition>>,
+    locked: Option<super::ToolSnapshot>,
     /// Whether `locked` was built for provider-native deferred MCP loading.
     /// A mid-session provider switch can change that capability, and the
     /// snapshot must then be rebuilt.
@@ -107,16 +107,17 @@ impl ToolLock {
     pub(in crate::agent) fn locked_for(&self, native: bool) -> Option<&[ToolDefinition]> {
         self.locked
             .as_deref()
+            .map(Vec::as_slice)
             .filter(|_| self.native_deferred == native)
     }
 
     /// The locked list whatever it was built for.
-    pub(in crate::agent) fn request_snapshot(&self) -> Option<Vec<ToolDefinition>> {
+    pub(in crate::agent) fn request_snapshot(&self) -> Option<super::ToolSnapshot> {
         self.locked.clone()
     }
 
     pub(in crate::agent) fn memory_metrics(&self) -> (usize, usize) {
-        tool_memory_metrics(self.locked.as_deref())
+        tool_memory_metrics(self.locked.as_deref().map(Vec::as_slice))
     }
 
     /// Whether a lock exists that was built for a different MCP loading
@@ -147,8 +148,12 @@ impl ToolLock {
     /// Lock `tools` as the eager snapshot. Per-server definitions in the
     /// snapshot itself are already described to the model, so they are never
     /// announced again.
-    pub(in crate::agent) fn lock_snapshot(&mut self, tools: &[ToolDefinition]) {
-        self.locked = Some(tools.to_vec());
+    pub(in crate::agent) fn lock_snapshot(
+        &mut self,
+        tools: Vec<ToolDefinition>,
+    ) -> super::ToolSnapshot {
+        let tools = super::tool_snapshot::freeze(tools);
+        self.locked = Some(tools.clone());
         self.native_deferred = false;
         self.announced_mcp.extend(
             tools
@@ -156,12 +161,18 @@ impl ToolLock {
                 .filter(|tool| tool.name.starts_with("mcp__"))
                 .map(|tool| tool.name.clone()),
         );
+        tools
     }
 
     /// Lock the eager part of a native deferred-loading list.
-    pub(in crate::agent) fn lock_native(&mut self, eager: &[ToolDefinition]) {
-        self.locked = Some(eager.to_vec());
+    pub(in crate::agent) fn lock_native(
+        &mut self,
+        eager: Vec<ToolDefinition>,
+    ) -> super::ToolSnapshot {
+        let eager = super::tool_snapshot::freeze(eager);
+        self.locked = Some(eager.clone());
         self.native_deferred = true;
+        eager
     }
 
     /// Restore a persisted snapshot after a session restart.
@@ -171,7 +182,7 @@ impl ToolLock {
         native_deferred: bool,
         late_register_resolved: bool,
     ) {
-        self.locked = Some(ToolDefinition::eager(saved));
+        self.locked = Some(super::tool_snapshot::freeze(ToolDefinition::eager(saved)));
         self.offers_user_response = saved.iter().any(|def| def.name == USER_RESPONSE);
         self.native_deferred = native_deferred;
         self.late_register_resolved = late_register_resolved;

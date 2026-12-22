@@ -55,9 +55,11 @@ impl ClientConnection {
                 id,
                 selection,
                 automatic_failover,
+                retry_failed_input,
             } => {
                 let turn_running = self.turn_running();
-                self.account_retry.select(&selection, automatic_failover);
+                self.account_retry
+                    .select(&selection, automatic_failover || retry_failed_input);
                 handle_set_route(
                     id,
                     selection,

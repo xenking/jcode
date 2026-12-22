@@ -40,14 +40,6 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     {
         crate::logging::warn(&format!("Failed to request daemon account usage: {error}"));
     }
-    if app.model_catalog_after_history && remote.has_loaded_history() {
-        app.model_catalog_after_history = false;
-        if let Err(error) = remote.request_model_catalog().await {
-            crate::logging::warn(&format!(
-                "Failed to hydrate model routes after History: {error}"
-            ));
-        }
-    }
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.poll_usage_reset();
     needs_redraw |= app.poll_cloud_job();
@@ -98,14 +90,30 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
-    if std::mem::take(&mut app.idle_hibernation.history_reload_needed) {
-        match remote.request_history().await {
-            Ok(_) => app.set_status_notice("Reloading transcript after hibernation…"),
-            Err(err) => {
-                crate::logging::warn(&format!("hibernation wake: history request failed: {err}"))
+    let hosted_refresh = server_events::take_hosted_refresh(app, remote);
+    if std::mem::take(&mut app.idle_hibernation.history_reload_needed) || hosted_refresh {
+        // A discarded transcript or unusable delta needs a full replay. The
+        // ordinary request leaves history loaded, so the reply gets discarded.
+        match remote.refresh_ssh_history().await {
+            Ok(_) => {
+                app.begin_remote_history_wait();
+                app.set_status_notice("Reloading transcript…");
             }
+            Err(err) => crate::logging::warn(&format!("Transcript reload failed: {err}")),
         }
         needs_redraw = true;
+    } else {
+        // Run before any queue/turn gate can return on missing history.
+        needs_redraw |= recover_stuck_remote_history(app, remote).await;
+    }
+    // Catalog replies also use History. Never queue one ahead of a replay.
+    if app.model_catalog_after_history && remote.has_loaded_history() {
+        app.model_catalog_after_history = false;
+        if let Err(error) = remote.request_model_catalog().await {
+            crate::logging::warn(&format!(
+                "Failed to hydrate model routes after History: {error}"
+            ));
+        }
     }
     needs_redraw |= app.maybe_push_idle_cold_cache_warning();
     needs_redraw |= app.progress_copy_selection_edge_autoscroll();
@@ -397,7 +405,6 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     }
 
     detect_and_cancel_stall(app, remote).await;
-    needs_redraw |= recover_stuck_remote_history(app, remote).await;
     needs_redraw |= detect_starved_queued_followup(app);
     needs_redraw |= app.maybe_finish_background_client_reload();
     needs_redraw |= app.maybe_hot_reload_onto_new_binary();
@@ -496,6 +503,10 @@ pub(in super::super) async fn dispatch_due_remote_retry(
             "RECOVERY_RETRY_SEND_FAILED",
             "transport_write_failed",
         );
+        if app.hosted_input_guard() {
+            app.hold_hosted_sends(true);
+            return true;
+        }
         if let Some(pending) = app.rate_limit_pending_message.as_mut() {
             pending.auto_retry = true;
         }

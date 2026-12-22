@@ -32,6 +32,9 @@ static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 #[path = "remote_exec/hostname.rs"]
 mod hostname;
+#[path = "remote_exec/receipt_images.rs"]
+mod receipt_images;
+pub(crate) use receipt_images::ReceiptImages;
 
 /// Shell command that starts the execution worker.
 pub const WORKER_ENV: &str = "JCODE_EXEC_WORKER";
@@ -169,6 +172,9 @@ enum Frame {
     ProbeEnv {
         id: u64,
         working_dir: Option<PathBuf>,
+        // Older probe-capable peers ignore this field and send normal EnvInfo.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        health_only: bool,
     },
     EnvInfo {
         id: u64,
@@ -246,6 +252,51 @@ pub fn register_session_worker(
     );
 }
 
+struct EnvSlot {
+    config: SessionWorkerConfig,
+    client: Option<Arc<Client>>,
+    connected_at: Option<std::time::SystemTime>,
+}
+
+impl EnvSlot {
+    fn online(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.online())
+    }
+}
+
+#[derive(Default)]
+struct SessionEnvs {
+    envs: std::collections::BTreeMap<String, EnvSlot>,
+    active: Option<String>,
+    sandbox_turn: std::sync::Weak<sandbox::Permit>,
+}
+
+/// Named execution environments per session.
+static SESSION_ENVS: std::sync::LazyLock<StdMutex<HashMap<String, SessionEnvs>>> =
+    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Update display-only transport liveness without selecting or visiting a slot.
+pub(crate) fn refresh_activity(session: &str) {
+    use jcode_serverless::gateway::EnvironmentActivity;
+    if sandbox::managed(session) {
+        // Direct chats have account- and chat-scoped presence, not native slots.
+        return EnvironmentActivity::refresh(session);
+    }
+    let live = {
+        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        envs.get(session)
+            .into_iter()
+            .flat_map(|entry| entry.envs.values())
+            .filter(|slot| slot.online())
+            .filter_map(|slot| {
+                let client = slot.client.as_ref()?;
+                Some((client.activity_target()?, Arc::downgrade(&client.alive)))
+            })
+            .collect()
+    };
+    EnvironmentActivity::refresh_native(session, &live);
+}
+
 #[path = "remote_exec/environments.rs"]
 mod environments;
 use environments::env_hint;
@@ -257,7 +308,9 @@ pub use environments::{
 
 #[path = "remote_exec/policy.rs"]
 mod policy;
-pub(crate) use environments::sandbox;
+#[path = "remote_exec/sandbox.rs"]
+pub(crate) mod sandbox;
+pub(crate) use environments::attach_gateway_worker_stream;
 pub(crate) use policy::scoped as reserved_worker_scope;
 
 #[path = "remote_exec/dispatch.rs"]
@@ -308,7 +361,11 @@ pub(crate) async fn selected_worker_usage(
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
     let client = if sandbox::managed(session_id) {
-        sandbox::client(session_id).map(|(client, _)| client)
+        sandbox::current(session_id).ok().map(|(client, _)| client)
+    } else if dispatch::native(session_id) {
+        dispatch::native_client(session_id)
+            .ok()
+            .map(|(client, _)| client)
     } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
             Ok(target) => swarm_worker(&target),
@@ -353,8 +410,13 @@ pub(crate) fn merge_worker_usage(
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
-    if sandbox::managed(session_id) {
-        return sandbox::client(session_id).context(sandbox::NO_ENV);
+    if dispatch::native(session_id) {
+        // A known offline slot should return a definite not-run result now.
+        // Waiting or switching is a separate, explicit decision by the agent.
+        return dispatch::native_client(session_id);
+    }
+    if sandbox::selected(session_id) {
+        return sandbox::current(session_id);
     }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
         return swarm_client(session_id).await;
@@ -374,6 +436,9 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
 }
 
 async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    if dispatch::native(session_id) {
+        return dispatch::native_client(session_id);
+    }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
         let target = swarm_target(session_id)?;
         return swarm_worker(&target).context("swarm worker is offline");
@@ -472,17 +537,16 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
     }
-    let handle =
-        if sandbox::managed(&ctx.session_id) || ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
-            // Never report a background task, or let it follow a later binding,
-            // if there was no worker when the model actually requested Bash.
-            let request = submit_call("bash", input, ctx, false).await?;
-            let session = ctx.session_id.clone();
-            tokio::spawn(async move { receive_call(request, &session).await })
-        } else {
-            let task_ctx = ctx.clone();
-            tokio::spawn(async move { call("bash", input, &task_ctx).await })
-        };
+    let handle = if reserved_worker_scope(&ctx.session_id) {
+        // Never report a background task, or let it follow a later binding,
+        // if there was no worker when the model actually requested Bash.
+        let request = submit_call("bash", input, ctx, false).await?;
+        let session = ctx.session_id.clone();
+        tokio::spawn(async move { receive_call(request, &session).await })
+    } else {
+        let task_ctx = ctx.clone();
+        tokio::spawn(async move { call("bash", input, &task_ctx).await })
+    };
     let info = crate::background::global()
         .adopt_with_options(
             "bash",
@@ -576,10 +640,8 @@ async fn submit_call(
     ctx: &ToolContext,
     supervised_bash: bool,
 ) -> Result<transport::Request> {
-    let (client, configured_dir) = client_for(&ctx.session_id).await?;
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    client.submit(Frame::Call {
-        id,
+    let call = |configured_dir: Option<PathBuf>| Frame::Call {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         name: name.into(),
         input,
         session_id: ctx.session_id.clone(),
@@ -588,17 +650,31 @@ async fn submit_call(
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
         read_only_checkout: super::session_policy::read_only_checkout(&ctx.session_id),
         supervised_bash,
-    })
+    };
+    let (client, mut request) = if dispatch::native(&ctx.session_id) {
+        dispatch::submit_native(&ctx.session_id, call).await?
+    } else {
+        if sandbox::managed(&ctx.session_id) {
+            anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+        }
+        let (client, configured_dir) = client_for(&ctx.session_id).await?;
+        let request = client.submit(call(configured_dir))?;
+        (client, request)
+    };
+    request.activity = client.observe(&ctx.session_id, true);
+    Ok(request)
 }
 
 async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
-        anyhow::Error::new(UnknownToolOutcome::new(format!(
-            "{err}.{}",
+        let hint = if policy::scoped(session_id) {
+            " A dispatched tool may have run. Do not replay it.".to_owned()
+        } else {
             env_hint(session_id)
-        )))
+        };
+        anyhow::Error::new(UnknownToolOutcome::new(format!("{err}.{hint}")))
     })?;
     let Frame::Result {
         output,
@@ -638,6 +714,7 @@ pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result
     let mut request = client.submit(Frame::ProbeEnv {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: configured_dir.or(working_dir),
+        health_only: false,
     })?;
     let Frame::EnvInfo { info, .. } = request.recv(std::time::Duration::from_secs(15)).await?
     else {

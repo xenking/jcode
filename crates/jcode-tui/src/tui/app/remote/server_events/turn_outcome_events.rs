@@ -92,7 +92,8 @@ pub(super) fn handle_error_event(
     // Account rotation already ran on the server. A structured offer
     // to switch providers must not become another retry of the spent
     // account just because its reason includes quota/reset timing.
-    let is_failover_prompt = crate::provider::parse_failover_prompt_message(&message).is_some();
+    let failover_prompt = crate::provider::parse_failover_prompt_message(&message);
+    let is_failover_prompt = failover_prompt.is_some();
     let is_permanent_refresh_rejection =
         crate::auth::refresh_state::error_is_permanent_rejection(&message);
     let is_definitive_exhaustion = jcode_provider_core::is_definitive_usage_exhaustion(&message);
@@ -114,7 +115,16 @@ pub(super) fn handle_error_event(
     let rejected = (!is_failover_prompt && !uncertain && hosted_stop.is_none())
         .then(|| super::event_dispatch::hosted_route_rejection(&message))
         .flatten();
+    let request_rejection = (hosted_stop.is_none()
+        && rejected.is_none()
+        && !is_failover_prompt
+        && !is_permanent_refresh_rejection
+        && !uncertain
+        && !cancelled)
+        .then(|| super::event_dispatch::hosted_request_rejection(&message))
+        .flatten();
     let reset_duration = if pin_stopped
+        || request_rejection.is_some()
         || hosted_stop.is_some()
         || uncertain
         || cancelled
@@ -187,14 +197,15 @@ pub(super) fn handle_error_event(
                 raw_input: app.last_submitted_input.clone(),
             });
     if !pin_stopped && !is_failover_prompt {
+        let reason = request_rejection.unwrap_or(&message);
         app.push_display_message(DisplayMessage {
             role: "error".to_string(),
-            content: match (rejected, app.quota_cause(&message)) {
+            content: match (rejected, app.quota_cause(reason)) {
                 (Some(rejected), _) => rejected.to_owned(),
                 (None, Some(detail)) => {
-                    format!("{} ({detail})", App::compact_provider_failure(&message))
+                    format!("{} ({detail})", App::compact_provider_failure(reason))
                 }
-                (None, None) => App::compact_provider_failure(&message),
+                (None, None) => App::compact_provider_failure(reason),
             },
             tool_calls: vec![],
             duration_secs: None,
@@ -225,6 +236,7 @@ pub(super) fn handle_error_event(
         return false;
     }
     if hosted_stop.is_some() || missing_login {
+        hold_unknown_hosted_send(app, hosted_stop);
         app.stop_hosted_resend(hosted_stop, &message);
         return false;
     }
@@ -238,6 +250,11 @@ pub(super) fn handle_error_event(
                 "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically.".to_string(),
             ));
         }
+        return false;
+    }
+    if request_rejection.is_some() {
+        app.stop_turn_resend();
+        app.set_status_notice("The request was rejected. Not retrying.");
         return false;
     }
     // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
@@ -271,7 +288,21 @@ pub(super) fn handle_error_event(
         );
         return false;
     }
-    if crate::provider::parse_failover_prompt_message(&message).is_some() {
+    if let Some(prompt) = failover_prompt {
+        if app.is_serverless_session()
+            && prompt.from_provider == "serverless"
+            && prompt.to_provider == "serverless"
+            && prompt.target_route.is_none()
+            && crate::mobile_sync::is_account_quota_rejection(&prompt.reason)
+            && jcode_provider_core::oauth_account_label(&prompt.from_label).is_some()
+        {
+            app.offer_pinned_quota_retry(
+                &prompt.from_label,
+                &prompt.reason,
+                failed_fallback_payload,
+            );
+            return true;
+        }
         // The server already exhausted the same-provider account pool.
         // Decode the control payload instead of printing its JSON, and
         // leave any cross-provider resend behind explicit user consent.

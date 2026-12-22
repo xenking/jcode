@@ -3,7 +3,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 struct Fixture {
-    root: tempfile::TempDir,
+    root: Arc<tempfile::TempDir>,
     gateway: ServerlessGateway,
     client: reqwest::Client,
     grant: SecretString,
@@ -48,7 +48,10 @@ fn measured_usage(prompt: &str, resumed: bool) -> TurnUsage {
 
 impl Fixture {
     async fn new(ttl: u64) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::on_volume(ttl, Arc::new(tempfile::tempdir().unwrap())).await
+    }
+
+    async fn on_volume(ttl: u64, root: Arc<tempfile::TempDir>) -> Self {
         let tenant = TenantId::remote("rolling").unwrap();
         let signer = TenantGrantSigner::new(SecretString::new("test-key"));
         let grant = signer.issue(&tenant, "openai", ttl);
@@ -61,6 +64,14 @@ impl Fixture {
                 let context = request.context.unwrap();
                 let resume = take_resume();
                 let usage = measured_usage(&request.prompt, resume.is_some());
+                let cost = live_api_cost_reporter().unwrap();
+                if request.prompt == "metered" {
+                    cost(jcode_provider_core::SessionApiCost {
+                        nanos: 7,
+                        partial: true,
+                    });
+                }
+                let resumed = resume.is_some();
                 let response = if let Some(state) = resume {
                     assert_eq!(state, json!({"completed": 1}));
                     if request.prompt == "missing after handoff" {
@@ -78,6 +89,12 @@ impl Fixture {
                     assert_eq!(requested(), yield_state(json!({"completed": 1})));
                     "finished here".into()
                 };
+                if request.prompt == "metered" {
+                    cost(jcode_provider_core::SessionApiCost {
+                        nanos: if resumed { 23 } else { 19 },
+                        partial: false,
+                    });
+                }
                 Ok(TurnResult {
                     response,
                     usage: Some(usage),
@@ -114,7 +131,12 @@ impl Fixture {
     }
 
     fn post_turn(&self, turn: &str, token: Option<&str>, body: &Value) -> reqwest::RequestBuilder {
-        let path = if token.is_some() { "resume" } else { "turn" };
+        let path = match (token.is_some(), !body["context"]["tool_scope"].is_null()) {
+            (false, false) => "turn",
+            (true, false) => "resume",
+            (false, true) => "scoped-turn",
+            (true, true) => "scoped-resume",
+        };
         let post = self
             .client
             .post(format!(
@@ -209,6 +231,85 @@ fn native_request() -> Value {
         "submitting_client_env":"laptop", "route":{"model":"original"},
         "history":[{"role":"user","content":[{"type":"text","text":"prior"}]}]
     }})
+}
+
+#[tokio::test]
+async fn session_cost_only_progress_and_strict_receipt_are_full_snapshots() {
+    let f = Fixture::new(600).await;
+    let request = json!({"provider":"openai", "prompt":"metered", "context":{},
+        "session_api_cost":{"nanos":"99999","partial":false}});
+    let mut stream = f.start_round(&request).await;
+    let mut wire = Vec::new();
+    // Hold the executor open. A progress frame flushed only at turn end fails.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !wire.ends_with(b"\n\n") {
+            wire.extend_from_slice(&stream.chunk().await.unwrap().unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    let frame: Value = serde_json::from_slice(wire.strip_prefix(b"data: ").unwrap()).unwrap();
+    let first = json!({"nanos":"7", "partial":true});
+    assert_eq!(frame["type"], "progress");
+    assert_eq!(frame["session_api_cost"], first);
+    assert!(frame["seq"].as_u64().unwrap() > 0);
+    let poll = f.lookup("same-turn", "result").await;
+    assert_eq!(poll.status(), 202);
+    let pending = poll.json::<LiveTurnProgress>().await.unwrap();
+    assert!(!pending.observed_work());
+    assert_eq!(serde_json::json!(pending.session_api_cost), first);
+
+    f.finish_round.notify_one();
+    let expected = json!({"nanos":"19", "partial":false});
+    assert_eq!(terminal_body(stream).await["session_api_cost"], expected);
+    let read = || f.read("same-turn", "result");
+    for old in [
+        read(),
+        read().header(SESSION_API_COST_HEADER, "true"),
+        read()
+            .header(SESSION_API_COST_HEADER, "1")
+            .header(SESSION_API_COST_HEADER, "1"),
+    ] {
+        assert!(response_json(old).await.get("session_api_cost").is_none());
+    }
+    assert_eq!(
+        response_json(read().header(SESSION_API_COST_HEADER, "1")).await["session_api_cost"],
+        expected
+    );
+    assert_eq!(f.lookup("wrong-turn", "result").await.status(), 404);
+    f.finish_round.notify_one();
+    let another = response_json(f.post_turn("next", None, &request)).await;
+    assert_eq!(
+        another["session_api_cost"],
+        json!({"nanos":"38", "partial":false})
+    );
+    assert_eq!(f.lookup("same-turn", "result").await.status(), 404);
+}
+
+#[tokio::test]
+async fn session_cost_survives_handoff_once_without_equivalent_usage_or_resend() {
+    let f = Fixture::new(600).await;
+    let request = json!({"provider":"openai","prompt":"metered","context":{}});
+    let first = f.drain_during_round(&request).await;
+    let token = first["handoff"].as_str().unwrap();
+    assert_eq!(first, json!({"handoff":token}));
+    let post = response_json(f.post(Some(token), &request)).await;
+    let get = response_json(
+        f.read("same-turn", "result")
+            .header(SESSION_API_COST_HEADER, "1"),
+    )
+    .await;
+    assert_eq!(
+        post["session_api_cost"],
+        json!({"nanos":"42", "partial":false})
+    );
+    assert_eq!(get["session_api_cost"], post["session_api_cost"]);
+    assert_eq!(
+        f.post(Some(token), &request).send().await.unwrap().status(),
+        409
+    );
+    let rows = session_usage::UsageRecords::load(f.root.path()).snapshot(true);
+    assert_eq!(rows[0].api_cost_usd, Some(0.5));
 }
 
 #[tokio::test]
@@ -370,6 +471,87 @@ async fn handoff_merges_totals_but_never_replays_earlier_response_usage() {
 }
 
 #[tokio::test]
+async fn rolling_receiver_keeps_submission_metadata_and_both_legs_only_once() {
+    let sender = Fixture::new(600).await;
+    // The replacement starts before cutover, so its initial inventory is empty.
+    let receiver = Fixture::on_volume(600, sender.root.clone()).await;
+    let mut body = native_request();
+    body["plan_title"] = json!("original plan");
+    body["context"]["tool_scope"] = json!({"only":["read"]});
+    let stream = sender
+        .post(None, &body)
+        .header(STREAM_TURN_HEADER, "1")
+        .header("x-jcode-client-version", "1.2.3")
+        .header("x-jcode-client-os", "linux")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    sender.drain().await;
+    sender.finish_round.notify_one();
+    let receipt = terminal_body(stream).await;
+    let token = receipt["handoff"].as_str().unwrap();
+    let resume = || {
+        receiver
+            .post(Some(token), &body)
+            .header("x-jcode-client-version", "4.5.6")
+    };
+    response_json(resume()).await;
+    let load = || {
+        session_usage::UsageRecords::load(sender.root.path())
+            .snapshot(true)
+            .remove(0)
+    };
+    let row = load();
+    assert_eq!(row.prompt_count, Some(1));
+    assert_eq!(row.last_prompt.as_deref(), Some("continue"));
+    assert_eq!(row.plan_title.as_deref(), Some("original plan"));
+    assert_eq!(row.client_version.as_deref(), Some("1.2.3"));
+    assert_eq!(row.client_os.as_deref(), Some("linux"));
+    assert_eq!((row.tokens, row.api_cost_usd), (Some(200), Some(0.5)));
+    assert_eq!(resume().send().await.unwrap().status(), 409);
+    // An existing connection can still reach the first process, whose local
+    // cache only saw the submission, never the completion or the refusal.
+    sender.finish_round.notify_one();
+    response_json(sender.post_turn("next", None, &body)).await;
+    let row = load();
+    assert_eq!(row.prompt_count, Some(2));
+    assert_eq!((row.tokens, row.api_cost_usd), (Some(300), Some(0.75)));
+    assert!(row.last_error.unwrap().message.starts_with("409:"));
+}
+
+#[tokio::test]
+async fn rolling_rejection_does_not_restore_a_stale_usage_snapshot() {
+    let first = Fixture::new(600).await;
+    let body = native_request();
+    first.finish_round.notify_one();
+    response_json(first.post_turn("first", None, &body)).await;
+    let next = Fixture::on_volume(600, first.root.clone()).await;
+    let pending = next.start_round(&body).await;
+    let reject = || {
+        first
+            .post(None, &body)
+            .header(CAPABILITIES_HEADER, "other")
+            .send()
+    };
+    let load = || {
+        session_usage::UsageRecords::load(first.root.path())
+            .snapshot(true)
+            .remove(0)
+    };
+    assert_eq!(reject().await.unwrap().status(), 426);
+    assert_eq!(load().prompt_count, Some(2));
+    next.finish_round.notify_one();
+    terminal_body(pending).await;
+    assert_eq!(reject().await.unwrap().status(), 426);
+    let row = load();
+    assert_eq!(row.prompt_count, Some(2));
+    assert_eq!((row.tokens, row.api_cost_usd), (Some(200), Some(0.5)));
+    assert!(row.last_error.unwrap().message.starts_with("426:"));
+}
+
+#[tokio::test]
 async fn another_window_cannot_supersede_a_live_turn_by_default() {
     let f = Fixture::new(600).await;
     let body = native_request();
@@ -469,6 +651,36 @@ async fn legacy_handoff_keeps_original_policy_and_tool_state() {
         "resumed:false:false"
     );
     assert_eq!(resume(&request).await.unwrap().status(), 409);
+}
+
+#[tokio::test]
+async fn scoped_handoff_needs_the_original_saved_policy_before_consumption() {
+    let f = Fixture::new(600).await;
+    let mut original = native_request();
+    original["context"]["tool_scope"] = json!({"only":["read"]});
+    let first = f.drain_during_round(&original).await;
+    let receipt = first["handoff"].as_str().unwrap();
+    let resume = |body: &Value| f.post(Some(receipt), body).send();
+    let mut wider = original.clone();
+    wider["context"]["tool_scope"] = json!({"only":["read","write"]});
+    assert_eq!(resume(&wider).await.unwrap().status(), 409);
+    assert_eq!(resume(&native_request()).await.unwrap().status(), 409);
+
+    // Simulate an older writer retaining the digest but dropping the scope.
+    let bytes = f.store.read_scoped(SNAPSHOT).unwrap();
+    let mut legacy: Value = serde_json::from_slice(&bytes).unwrap();
+    legacy["request"]["context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tool_scope");
+    f.store
+        .replace_scoped(SNAPSHOT, &serde_json::to_vec(&legacy).unwrap())
+        .unwrap();
+    assert_eq!(resume(&original).await.unwrap().status(), 409);
+    assert!(f.store.read_optional(SNAPSHOT).unwrap().is_some());
+    f.store.replace_scoped(SNAPSHOT, &bytes).unwrap();
+    assert_eq!(resume(&original).await.unwrap().status(), 200);
+    assert_eq!(resume(&original).await.unwrap().status(), 409);
 }
 
 #[tokio::test]

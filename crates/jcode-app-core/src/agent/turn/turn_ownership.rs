@@ -120,6 +120,7 @@ pub(crate) struct RuntimeMutationLease {
 
 /// Non-cloneable execution capability for exactly one runtime and turn.
 pub(crate) struct TurnLease {
+    pub(super) hosted: Option<crate::serverless_client::continuity::Permit>,
     interrupt_baseline: OnceLock<InterruptBaseline>,
     pub(crate) swarm_nudge: super::interrupts::SwarmNudge,
     reservation: Arc<Reservation>,
@@ -236,6 +237,7 @@ impl TurnOwnership {
         };
         state.active = Some(identity.clone());
         Ok(TurnLease {
+            hosted: None,
             interrupt_baseline: OnceLock::new(),
             swarm_nudge: Default::default(),
             reservation: Arc::new(Reservation {

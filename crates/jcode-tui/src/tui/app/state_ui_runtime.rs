@@ -480,6 +480,13 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
+        if self.recall_hosted_draft() {
+            return;
+        }
+        if self.input.is_empty() && !self.pending_images.is_empty() && self.has_hosted_draft() {
+            self.set_status_notice("Clear attachments before reviewing held input");
+            return;
+        }
         let stash = !self.input.is_empty() || !self.pending_images.is_empty();
         let (mut draft, notice) = match (self.stashed_input.take(), stash) {
             (None, false) => return,

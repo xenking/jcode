@@ -260,18 +260,36 @@ pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
     if provider.name() != "serverless" {
         return true;
     }
-    let family = |method: &str| {
-        let prefix = method.split(['@', ':']).next()?;
-        jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
-    };
-    let Some(source) = agent.session_route_api_method().as_deref().and_then(family) else {
+    let Some(method) = agent.session_route_api_method() else {
         return false;
     };
-    family(spec).is_some_and(|target| target != source)
-        || (provider.automatic_account_failover()
-            && crate::config::Config::load()
-                .provider
-                .same_provider_account_failover)
+    let Some((target, _)) = spec.split_once(':') else {
+        return false;
+    };
+    let family = |method: &str| {
+        jcode_provider_core::AuthRoute::parse(method.split('@').next()?).map(|route| route.provider)
+    };
+    let (Some(source), Some(destination)) = (family(&method), family(target)) else {
+        return false;
+    };
+    if destination != source {
+        return true;
+    }
+    // Never rotate back to the same billing identity under a different label.
+    if let Some(current) = jcode_provider_core::route_pool_key(&method)
+        && jcode_provider_core::route_pool_key(target).as_ref() == Some(&current)
+    {
+        return false;
+    }
+    // An unnamed OAuth default may rotate to an approved login. A named pin
+    // requires explicit opt-in, and the default never authorizes metered keys.
+    let unnamed_subscription = matches!(method.as_str(), "openai-oauth" | "claude-oauth")
+        && provider.oauth_account_label().is_none()
+        && jcode_provider_core::oauth_account_label(target).is_some();
+    (provider.automatic_account_failover() || unnamed_subscription)
+        && crate::config::Config::load()
+            .provider
+            .same_provider_account_failover
 }
 
 pub(super) fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
@@ -306,7 +324,25 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
     let Some(route) = AuthRoute::parse_explicit_credential_prefix(base) else {
         return false;
     };
-    if provider.active_resolved_credential() != Some(route.resolved_credential()) {
+    let bound = provider.oauth_account_label();
+    // A quota rejection can arrive before the gateway identifies any serving
+    // account. In that case the selected subscription is still the source of
+    // the request, but is NOT evidence of who served it. Keep this fallback
+    // local to the consent check and never infer a login from the local CLI.
+    let credential = provider.active_resolved_credential().or_else(|| {
+        if route.mode.is_subscription()
+            && (label.is_none() || provider.automatic_account_failover())
+            && label == bound.as_deref()
+            && provider.active_route_api_method().as_deref() == Some(method)
+            && provider.serving_account_key().is_none()
+            && provider.serving_auth_method().is_none()
+        {
+            provider.active_explicit_credential()
+        } else {
+            None
+        }
+    });
+    if credential != Some(route.resolved_credential()) {
         return false;
     }
     let pool = AccountPool::load();
@@ -315,7 +351,6 @@ fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
             .is_some_and(|key| pool.is_member(&key, false));
     }
     let family = route.provider.bare_model_prefix();
-    let bound = provider.oauth_account_label();
     if label.zip(bound.as_deref()).is_some_and(|(a, b)| a != b) {
         return false;
     }

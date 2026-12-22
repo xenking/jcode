@@ -730,6 +730,15 @@ impl Agent {
             Some(selection) => candidate.set_route_selection(selection)?,
             None => crate::provider::set_model_with_auth_refresh(candidate.as_ref(), model)?,
         }
+        // Selecting a qualified relay route looks like a manual pin. Carry
+        // the opt-in to the exact retry route without changing the saved one.
+        if selected.name() == "serverless"
+            && selected.automatic_account_failover()
+            && let Some((method, target)) = model.split_once(':')
+            && jcode_provider_core::oauth_account_label(method).is_some()
+        {
+            candidate.set_account_failover_for(target, method, true);
+        }
         candidate.set_speed_mode(jcode_provider_core::SpeedMode::Standard)?;
         let (provider_key, route_api_method) = match selection {
             Some(selection) => (
@@ -749,6 +758,12 @@ impl Agent {
             route_api_method,
             super::TurnProviderSession::Reset,
         )
+    }
+
+    pub(crate) fn enable_account_failover_from_phone(&mut self) -> Result<()> {
+        self.ensure_session_lease()?;
+        self.session
+            .enable_account_failover_from_phone(self.provider.as_ref())
     }
 
     pub(crate) fn pinned_provider(
@@ -919,7 +934,9 @@ impl Agent {
         method: &str,
     ) -> Result<()> {
         self.set_model(spec)?;
-        self.provider.set_automatic_account_failover(true);
+        if let Some((_, target)) = spec.split_once(':') {
+            self.provider.set_account_failover_for(target, method, true);
+        }
         self.session.apply_route(crate::session::Route {
             route_api_method: Some(method.to_owned()),
             ..self.session.route()
@@ -953,6 +970,9 @@ impl Agent {
             self.provider.set_onboarding_route(selection)?;
         } else {
             self.provider.set_route_selection(selection)?;
+        }
+        if let Some(receipts) = self.mobile_receipts.get() {
+            receipts.clear_model();
         }
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
@@ -993,6 +1013,9 @@ impl Agent {
         let previous_effort = self.provider.reasoning_effort();
         crate::cache_keepalive::invalidate(self.session.id());
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
+        if let Some(receipts) = self.mobile_receipts.get() {
+            receipts.clear_model();
+        }
         self.reset_speed_after_route_change()?;
         if self.unresolved_relay_route() {
             // A successful manual choice replaces the unavailable relay pin,

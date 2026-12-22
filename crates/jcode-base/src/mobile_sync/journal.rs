@@ -91,6 +91,7 @@ pub(super) struct Cursor {
     meta: Box<Metadata>,
     ids: Vec<u64>,
     wire: DefaultHasher,
+    tail: turn_notice::Tail,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +99,8 @@ struct Entry {
     meta: Metadata,
     #[serde(default)]
     append_messages: Vec<crate::session::StoredMessage>,
+    #[serde(default)]
+    append_replay_events: Vec<crate::session::StoredReplayEvent>,
 }
 
 #[cfg_attr(test, derive(Clone))]
@@ -107,6 +110,11 @@ struct Metadata {
     custom_title: Option<String>,
     updated_at: DateTime<Utc>,
     model: Option<String>,
+    provider_key: Option<String>,
+    runtime: Option<String>,
+    route_api_method: Option<String>,
+    #[serde(default)]
+    allow_account_failover: bool,
     working_dir: Option<String>,
     #[serde(rename = "is_canary")]
     _is_canary: bool,
@@ -125,6 +133,10 @@ impl Metadata {
             custom_title: session.custom_title().map(str::trim).map(field),
             updated_at: session.updated_at(),
             model: session.model().map(field),
+            provider_key: None,
+            runtime: None,
+            route_api_method: None,
+            allow_account_failover: false,
             working_dir: session.working_dir().map(field),
             _is_canary: session.is_canary(),
             _status: Default::default(),
@@ -160,6 +172,7 @@ impl Metadata {
 pub(super) struct Prepared {
     pub session: Session,
     pub messages: Vec<WireMessage>,
+    pub tail: turn_notice::Tail,
     pub loaded_snapshot: bool,
     pub uploaded: usize,
     pub fingerprint: u64,
@@ -221,6 +234,7 @@ impl Cursor {
         Some(Prepared {
             session,
             messages,
+            tail: self.tail,
             loaded_snapshot: false,
             uploaded: self.ids.len(),
             fingerprint: self.wire.finish(),
@@ -243,6 +257,7 @@ impl Cursor {
                 return None;
             }
             *self.meta = entry.meta;
+            self.tail.replay(&entry.append_replay_events);
             for message in entry.append_messages {
                 if self.ids.len() == MAX_MESSAGES
                     || message
@@ -263,6 +278,15 @@ impl Cursor {
             }
         }
         let mut session = self.meta.session(id, self.created_at);
+        session.apply_route(crate::session::Route {
+            model: self.meta.model.take(),
+            provider_key: self.meta.provider_key.take(),
+            route_api_method: self.meta.route_api_method.take(),
+            ..Default::default()
+        });
+        session.restore_runtime(self.meta.runtime.take());
+        session.allow_account_failover = self.meta.allow_account_failover;
+        self.tail.pinned = pinned_hosted_subscription(&session);
         *self.meta = Metadata::from_session(&session)?;
         let messages: Vec<_> = wire_payload::wire_range(appended.iter(), offset).collect();
         session.replace_messages(appended);
@@ -271,6 +295,12 @@ impl Cursor {
         }
         for message in &messages {
             message.hash(&mut self.wire);
+            self.tail.observe(
+                message,
+                session
+                    .message_at(message.seq - offset)
+                    .and_then(|m| m.timestamp),
+            );
         }
         Some((session, messages))
     }
@@ -316,6 +346,11 @@ pub(super) fn prepare(
     {
         return Ok(None);
     }
+    // Replay events can change without modifying any source message. Resolve
+    // them after prefix verification, even on a warm wire-cache hit.
+    let mut tail = rendered.tail;
+    tail.pinned = pinned_hosted_subscription(&session);
+    tail.replay(session.replay_event_slice());
     let cursor = prior.and_then(|stamp| {
         if session.id() != id || uploaded > MAX_MESSAGES || rendered.external_images {
             return None;
@@ -334,11 +369,13 @@ pub(super) fn prepare(
             meta: Box::new(Metadata::from_session(&session)?),
             ids,
             wire: rendered.wire,
+            tail,
         })
     });
     Ok(Some(Prepared {
         session,
         messages: rendered.messages,
+        tail,
         loaded_snapshot: true,
         uploaded,
         fingerprint,

@@ -269,6 +269,33 @@ async fn batch_executes_through_surviving_registry_clone() {
 }
 
 #[tokio::test]
+async fn batch_limits_each_subcall_and_the_combined_result() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let registry = registry_with_batch_and_echo().await;
+    let limit = crate::tool::result_artifact::INLINE_BYTES;
+    let calls = |size| {
+        json!({"tool_calls": [
+            {"tool":"echo", "parameters":{"text":"a".repeat(size)}},
+            {"tool":"echo", "parameters":{"text":"b".repeat(size)}}
+        ]})
+    };
+    // Each over-limit child should leave its own recoverable handle.
+    let children = registry
+        .execute("batch", calls(limit + 1), test_context())
+        .await
+        .unwrap();
+    assert_eq!(children.output.matches("Result stored").count(), 2);
+    assert!(children.output.contains("Completed: 2 succeeded"));
+    // Two inline children can still overflow the parent budget.
+    let aggregate = registry
+        .execute("batch", calls(limit / 2 + 1), test_context())
+        .await
+        .unwrap();
+    assert!(aggregate.output.starts_with("Result stored"));
+    assert!(aggregate.structured.unwrap()["handle"].is_string());
+}
+
+#[tokio::test]
 async fn batch_receipts_follow_invocation_order_and_preserve_child_failure() {
     use jcode_session_types::CodemodeCallStatus::{Error, Success};
 
@@ -467,6 +494,7 @@ fn test_normalize_arguments_aliases_to_parameters() {
 #[test]
 fn test_schema_exposes_optional_child_parameters() {
     let registry = Registry {
+        turn_scope: None,
         mcp_policy: Arc::default(),
         validators: Arc::default(),
         mcp_manager: Default::default(),

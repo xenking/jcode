@@ -24,13 +24,166 @@ fn seed() -> Result<()> {
     save_claude_tokens_for_account(&tokens("expired-access", OLD, false), LABEL)
 }
 
+#[test]
+fn claude_refresh_invalid_scope_detection_matches_anthropic_error() {
+    let err = claude_refresh_error(
+        400,
+        r#"{"error":"invalid_scope","error_description":"The requested scope is invalid, unknown, or malformed."}"#,
+    );
+    assert!(
+        err.downcast_ref::<ClaudeTokenEndpointError>()
+            .unwrap()
+            .scope_rejected
+    );
+    assert!(!err.to_string().contains("requested scope"));
+    let nested = claude_refresh_error(400, r#"{"error":{"code":"invalid_scope"}}"#);
+    assert!(
+        nested
+            .downcast_ref::<ClaudeTokenEndpointError>()
+            .unwrap()
+            .scope_rejected
+    );
+    let scope = claude_refresh_error(
+        400,
+        r#"{"error":"invalid_scope","error_description":"Invalid scope, not an invalid refresh token"}"#,
+    );
+    assert!(
+        scope
+            .downcast_ref::<ClaudeTokenEndpointError>()
+            .unwrap()
+            .scope_rejected
+    );
+}
+
+fn claude_refresh_error(status: u16, body: &str) -> anyhow::Error {
+    let status = reqwest::StatusCode::from_u16(status).unwrap();
+    decode_claude_refresh_response(status, body.as_bytes())
+        .err()
+        .expect("expected refresh failure")
+}
+
+#[test]
+fn claude_refresh_transient_or_quoted_errors_do_not_poison_cache() -> Result<()> {
+    let _sandbox = AuthTestSandbox::new()?;
+    for (status, body) in [
+        (503, r#"{"error":"invalid_grant"}"#),
+        (503, r#"{"error":"invalid_scope"}"#),
+        (429, r#"{"error":"invalid_scope"}"#),
+        (401, "<html>private invalid_grant invalid_scope</html>"),
+        (400, r#"{"error":{"message":"quoted invalid_grant"}}"#),
+        (
+            400,
+            r#"{"error":{"code":"temporarily_unavailable","message":"private: failed to check whether token has been revoked"}}"#,
+        ),
+        (400, r#"{"error":"invalid_scope""#),
+        (
+            403,
+            r#"{"error":"access_denied","error_description":"private invalid_scope: scope is invalid"}"#,
+        ),
+        (200, r#"{"expires_in":"private invalid_grant"}"#),
+    ] {
+        let err = claude_refresh_error(status, body);
+        let endpoint = err.downcast_ref::<ClaudeTokenEndpointError>();
+        assert!(!endpoint.is_some_and(|e| e.scope_rejected || e.rejected));
+        let message = format!("{err:#}");
+        refresh_state::record_claude_refresh_failure("fake-refresh", &err, false)?;
+        assert!(
+            !refresh_state::refresh_token_is_known_rejected("claude", "fake-refresh"),
+            "status {status}"
+        );
+        for text in [
+            message,
+            std::fs::read_to_string(refresh_state::status_path()?)?,
+        ] {
+            assert!(!text.contains("private") && !text.contains("fake-refresh"));
+            assert!(!text.contains("invalid_grant") && !text.contains("invalid_scope"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_refresh_guard_does_not_reject_stale_caller() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    seed()?;
+    refresh_state::record_permanent_rejection("claude", OLD, "invalid_grant")?;
+    let before = std::fs::read(refresh_state::status_path()?)?;
+    let err = refresh_claude_tokens_for_account("unsent-cached-token", LABEL)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("previously rejected"));
+    assert!(refresh_state::refresh_token_is_known_rejected(
+        "claude", OLD
+    ));
+    assert!(!refresh_state::refresh_token_is_known_rejected(
+        "claude",
+        "unsent-cached-token"
+    ));
+    assert_eq!(std::fs::read(refresh_state::status_path()?)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_refresh_cache_hit_is_not_a_successful_exchange() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    save_claude_tokens_for_account(&tokens("new-access", NEW, true), LABEL)?;
+    let cached = refresh_claude_tokens_for_account(OLD, LABEL).await?;
+    assert_eq!(cached.refresh_token, NEW);
+    assert!(refresh_state::get("claude").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_refresh_mock_server_receives_json() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    seed()?;
+    let (port, handle) = super::super::tests::mock_token_server(
+        200,
+        r#"{"access_token":"at_refreshed","refresh_token":"rt_refreshed","expires_in":7200}"#,
+    )
+    .await;
+    let result = refresh_with(OLD, LABEL, move |token, _| async move {
+        exchange_at(
+            &reqwest::Client::builder().no_proxy().build()?,
+            &format!("http://127.0.0.1:{port}/v1/oauth/token"),
+            &token,
+        )
+        .await
+    })
+    .await?;
+    assert_eq!(result.access_token, "at_refreshed");
+    assert_eq!(result.refresh_token, "rt_refreshed");
+    assert_eq!(
+        load_claude_tokens_for_account(LABEL)?.refresh_token,
+        "rt_refreshed"
+    );
+    assert!(
+        refresh_state::get("claude")
+            .unwrap()
+            .last_success_ms
+            .is_some()
+    );
+    let (method, _, headers, body) = handle.await?;
+    assert_eq!(method, "POST");
+    assert_eq!(
+        headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    let body: serde_json::Value = serde_json::from_str(&body)?;
+    assert_eq!(body["grant_type"], "refresh_token");
+    assert_eq!(body["refresh_token"], OLD);
+    assert_eq!(body["client_id"], claude::CLIENT_ID);
+    assert_eq!(body["scope"], claude::REFRESH_SCOPES);
+    Ok(())
+}
+
 #[tokio::test]
 async fn claude_wire_rejection_fingerprints_only_the_grant_sent_to_anthropic() -> Result<()> {
     let _home = AuthTestSandbox::new()?;
     seed()?;
     let (port, endpoint) = super::super::tests::mock_token_server(
         400,
-        r#"{"error":"invalid_grant","error_description":"Refresh token not found or invalid"}"#,
+        r#"{"error":"invalid_grant","error_description":"private invalid_scope: synthetic-old-grant"}"#,
     )
     .await;
     let error = refresh_with("unsent-cached-token", LABEL, move |token, _| async move {
@@ -44,6 +197,13 @@ async fn claude_wire_rejection_fingerprints_only_the_grant_sent_to_anthropic() -
     .await
     .unwrap_err();
     assert!(error.to_string().contains("invalid_grant"));
+    for text in [
+        format!("{error:#}"),
+        std::fs::read_to_string(refresh_state::status_path()?)?,
+    ] {
+        assert!(!text.contains("invalid_scope") && !text.contains("fallback"));
+        assert!(!text.contains("private") && !text.contains(OLD));
+    }
     let (method, _, _, body) = endpoint.await?;
     assert_eq!(method, "POST");
     let grant: serde_json::Value = serde_json::from_str(&body)?;

@@ -306,6 +306,11 @@ impl ClientConnection {
                     &self.env.server_name,
                     &self.env.server_icon,
                     None,
+                    if self.supports_video_attachments {
+                        HistoryPayloadMode::FullWithVideos
+                    } else {
+                        HistoryPayloadMode::Full
+                    },
                     self.supports_pdf_panels,
                     self.supports_turn_identity,
                     self.recent_history_messages

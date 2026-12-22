@@ -126,11 +126,7 @@ impl Agent {
             self.ensure_session_speed()?;
             self.bind_provider_workspace();
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
-                (
-                    Vec::new(),
-                    self.native_agent_system_prompt(),
-                    self.native_agent_messages().await,
-                )
+                self.native_agent_request().await
             } else {
                 // Start provider transport setup before deriving and potentially
                 // compacting the request history. This is the first point where the
@@ -169,7 +165,7 @@ impl Agent {
             };
 
             let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
-                Vec::new()
+                ToolSnapshot::default()
             } else {
                 tools
             };
@@ -298,7 +294,12 @@ impl Agent {
             self.provider.set_session_id(self.session.id());
             self.provider
                 .set_soft_interrupt_queue(self.soft_interrupt_queue());
-            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
+            let mut usage = AttemptUsage::for_agent(self);
+            let hosted = crate::serverless_client::continuity::Tracking::new(
+                &self.session,
+                self.provider.name(),
+                lease.hosted.as_ref(),
+            )?;
             let cache_capture = cache_turn
                 .as_ref()
                 .map(crate::cache_keepalive::Turn::request);
@@ -310,13 +311,13 @@ impl Agent {
                         self.routing_fail_fast_limits,
                         jcode_provider_core::with_tools_forbidden(
                             tools_forbidden,
-                            self.provider.complete_split(
+                            hosted.bind(self.provider.complete_split(
                                 send_messages,
                                 &tools,
                                 &split_prompt.static_part,
                                 &split_prompt.dynamic_part,
                                 self.provider_session_id.as_deref(),
-                            ),
+                            )),
                         ),
                     ),
                 ),
@@ -439,6 +440,7 @@ impl Agent {
                     &mut text_content,
                     &mut tool_calls,
                     &mut sdk_tool_results,
+                    None,
                 ) {
                     Ok(event) => event,
                     Err(e)
@@ -696,6 +698,7 @@ impl Agent {
                             &mut text_content,
                             &mut tool_calls,
                             &mut sdk_tool_results,
+                            None,
                         )?;
                     }
                     StreamEvent::GeneratedImage {
@@ -789,9 +792,15 @@ impl Agent {
                         content,
                         display_role,
                         client_ids,
+                        local_attachments,
                     } => {
-                        let event =
-                            self.record_relayed_soft_interrupt(content, display_role, client_ids);
+                        let event = self.record_relayed_soft_interrupt(
+                            &hosted,
+                            content,
+                            display_role,
+                            client_ids,
+                            local_attachments.0,
+                        );
                         if print_output
                             && let ServerEvent::SoftInterruptInjected {
                                 content,
@@ -833,15 +842,20 @@ impl Agent {
                     // non-interactive loop has no attached header to refresh.
                     StreamEvent::CacheObservation(_)
                     | StreamEvent::CacheWriteTtls(_)
-                    | StreamEvent::ServingAccount { .. }
-                    | StreamEvent::ServingRoute { .. } => {}
+                    | StreamEvent::ServingAccount { .. } => {}
+                    StreamEvent::ServingRoute { model, auth_method } => {
+                        usage.observe_mobile_model(&model, Some(auth_method));
+                    }
                     StreamEvent::ServiceTier { tier, .. } => {
                         usage_recorder.observe_tier(&tier);
                         if trace {
                             eprintln!("[trace] provider_service_tier={tier}");
                         }
                     }
-                    StreamEvent::ResolvedModel { model } => usage_recorder.resolve_model(model),
+                    StreamEvent::ResolvedModel { model } => {
+                        usage.observe_mobile_model(&model, None);
+                        usage_recorder.resolve_model(model);
+                    }
                     StreamEvent::RetryRollback { attempt, max } => {
                         self.rollback_attempt(&mut usage_recorder, &mut worker_budget)
                             .await?;
@@ -1124,7 +1138,12 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
-            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            self.checkpoint_receipts(
+                &mut text_content,
+                &mut tool_calls,
+                &mut sdk_tool_results,
+                None,
+            )?;
             if self.is_graceful_shutdown() {
                 break 'turn_loop;
             }
@@ -1210,6 +1229,7 @@ impl Agent {
                 content_blocks.push(tc.to_tool_use_block());
             }
 
+            let hosted_reply = hosted.reply_id(&self.session)?;
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
                 let token_usage = self.stored_token_usage(
@@ -1219,6 +1239,7 @@ impl Agent {
                 );
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
+                let message_id = hosted.bind_reply(&mut self.session, message_id, hosted_reply);
                 self.push_embedding_snapshot_if_semantic(&text_content);
                 self.session.save()?;
                 self.record_model_turn_usage(&usage_turn_id);
@@ -1227,6 +1248,7 @@ impl Agent {
                 self.session.record_omitted_response()?;
                 None
             };
+            hosted.delivered(&self.session);
 
             let cache_breaker_invalidated =
                 tools_forbidden || !saw_message_end || openai_native_compaction.is_some();

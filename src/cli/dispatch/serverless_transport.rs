@@ -1,11 +1,9 @@
 use super::{
-    Args, Command, SERVERLESS_SERVER_PENDING, ServerlessTarget, await_serverless_startup,
-    ensure_serverless_runtime_tunnel, optional_env,
-    server_lifecycle::spawn_owned_server_with_announce,
+    Args, Command, ServerlessTarget, await_serverless_startup, ensure_serverless_runtime_tunnel,
+    optional_env, server_lifecycle::spawn_owned_server_with_announce,
 };
 use crate::server;
 use anyhow::{Context, Result};
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// How long an interactive launch waits on the gateway before falling back to
@@ -31,10 +29,11 @@ pub(super) fn serverless_default_enabled(has_cli_url: bool) -> bool {
     }
 }
 
+/// Return whether the terminal must wait for background startup before connecting.
 pub(super) async fn prepare_serverless_transport(
     target: ServerlessTarget<'_>,
     args: &Args,
-) -> Result<()> {
+) -> Result<bool> {
     crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
     match target {
         ServerlessTarget::ExistingSocket => {}
@@ -66,6 +65,15 @@ pub(super) async fn prepare_serverless_transport(
                     "No Jcode account token found. Sign in with `jcode login jcode` or set JCODE_API_KEY."
                 );
             }
+            // Until the exchange identifies the tenant, keep a private address
+            // for offline fallback. Bridges and headless runs stay private.
+            let pool = !args.has_socket_override()
+                && matches!(args.command, None | Some(Command::SelfDev { build: false }));
+            let pool_selfdev = pool
+                && (super::selfdev::client_selfdev_requested()
+                    || args.command.is_some()
+                    || (!args.no_selfdev
+                        && crate::build::is_jcode_repo(&std::env::current_dir()?)));
             if !args.has_socket_override() {
                 server::use_per_run_socket();
             }
@@ -74,7 +82,7 @@ pub(super) async fn prepare_serverless_transport(
             let model = args.model.clone();
             let profile = args.provider_profile.clone();
             let url = url.to_owned();
-            let interactive_background_boot = args.command.is_none();
+            let interactive_background_boot = pool;
             let startup = async move {
                 let exchange = tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
                     let provider = provider.as_arg_value();
@@ -106,7 +114,24 @@ pub(super) async fn prepare_serverless_transport(
                     .context("local fallback server failed to start")?;
                     return Ok(());
                 }
-                if !headless {
+                if pool {
+                    if pool_selfdev {
+                        crate::env::set_var("JCODE_DEBUG_CONTROL", "1");
+                    }
+                    // The TUI confirms --model on the actual session fork,
+                    // which may have a different saved route on resume.
+                    crate::serverless_client::daemon_pool::select(provider.as_arg_value())?;
+                    super::server_lifecycle::spawn_server_with_lifetime(
+                        &provider,
+                        None,
+                        profile.as_deref(),
+                        None,
+                        super::server_lifecycle::ServerLifetime::ServerlessPool,
+                        false,
+                    )
+                    .await
+                    .context("shared serverless daemon failed to start")?;
+                } else if !headless {
                     spawn_owned_server_with_announce(
                         &provider,
                         model.as_deref(),
@@ -118,21 +143,22 @@ pub(super) async fn prepare_serverless_transport(
                 }
                 Ok(())
             };
-            if args.command.is_some() {
+            if !interactive_background_boot {
                 await_serverless_startup(startup).await?;
             } else {
-                SERVERLESS_SERVER_PENDING.store(true, Ordering::SeqCst);
                 crate::startup_profile::mark("serverless_exchange_spawned");
                 crate::server_spawn::BACKGROUND_STARTUP.begin();
+                let startup = Box::pin(startup);
                 tokio::spawn(async move {
-                    let result = await_serverless_startup(startup).await;
+                    let result = super::server_lifecycle::terminal_startup(pool, startup).await;
                     if let Err(error) = &result {
                         crate::logging::warn(&format!("serverless startup failed: {error:#}"));
                     }
                     crate::server_spawn::BACKGROUND_STARTUP.finish(result);
                 });
+                return Ok(true);
             }
         }
     }
-    Ok(())
+    Ok(false)
 }

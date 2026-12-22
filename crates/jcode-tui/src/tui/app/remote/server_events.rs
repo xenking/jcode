@@ -50,6 +50,120 @@ use history_fingerprint::{
 #[cfg(test)]
 #[path = "server_events/history_dedup_tests.rs"]
 mod history_dedup_tests;
+#[cfg(test)]
+#[path = "server_events/hosted_reopen_tests.rs"]
+mod hosted_reopen_tests;
+
+pub(super) fn hosted_viewer(app: &App, remote: &impl RemoteEventState, session: &str) -> bool {
+    app.is_remote
+        && !app.is_replay
+        && !crate::tui::is_ssh_remote()
+        && app.is_serverless_session()
+        && remote.has_loaded_history()
+        && app.remote_session_id.as_deref() == Some(session)
+        && remote.connected_session_id() == Some(session)
+        && !app.is_processing
+        && app.current_message_id.is_none()
+        && !app.remote_turn_fence.has_active_turn()
+        && !app.pending_turn
+}
+
+pub(super) fn take_hosted_refresh(app: &mut App, remote: &RemoteConnection) -> bool {
+    let Some((session, witness)) = app.idle_hibernation.hosted_refresh.take() else {
+        return false;
+    };
+    if !hosted_viewer(app, remote, &session)
+        || !crate::serverless_client::verified_history_refresh(&session, &witness)
+    {
+        return false;
+    }
+    app.idle_hibernation.last_hosted_refresh = Some(witness);
+    true
+}
+
+fn show_unknown_turn(app: &mut App, session: &str) {
+    // The warning and its code come from the local, account-bound receipt,
+    // never from the text of a notification or a saved chat message.
+    let Some(warning) = crate::serverless_client::unknown_turn_warning(session) else {
+        return;
+    };
+    app.expire_local_resume_offer();
+    if app
+        .display_messages()
+        .last()
+        .is_none_or(|row| row.content != warning)
+    {
+        app.push_display_message(DisplayMessage::system(warning));
+    }
+}
+
+// A daemon admission error can be unscoped while another window owns the
+// active stream. In either case, an unknown result is not a busy rejection.
+fn hold_unknown_hosted_send(
+    app: &mut App,
+    stop: Option<crate::network_retry::HostedTurnStop>,
+) -> bool {
+    if !matches!(stop, Some(crate::network_retry::HostedTurnStop::Unknown))
+        || !app.hosted_input_guard()
+    {
+        return false;
+    }
+    app.expire_local_resume_offer();
+    app.hold_hosted_sends(app.rate_limit_pending_message.is_some());
+    true
+}
+
+fn hosted_notice(
+    app: &mut App,
+    remote: &impl RemoteEventState,
+    event: &ServerEvent,
+) -> Option<bool> {
+    let ServerEvent::Notification {
+        from_session,
+        from_name,
+        message,
+        notification_type:
+            crate::protocol::NotificationType::Message {
+                scope,
+                channel: Some(channel),
+                ..
+            },
+    } = event
+    else {
+        return None;
+    };
+    let (kind, target) = channel.split_once('/')?;
+    if !matches!(kind, "hosted-history" | "hosted-status") {
+        return None;
+    }
+    if from_session != "jcode"
+        || from_name.as_deref() != Some("Serverless")
+        || scope.as_deref() != Some("background_activity")
+    {
+        return Some(false);
+    }
+    if kind == "hosted-status" {
+        if !hosted_viewer(app, remote, target) {
+            return Some(false);
+        }
+        let Some(status) = crate::serverless_client::known_reopen_status(message) else {
+            return Some(false);
+        };
+        app.set_status_notice(status);
+        return Some(true);
+    }
+    let Some((session, witness)) = target.split_once('/') else {
+        return Some(false);
+    };
+    if !hosted_viewer(app, remote, session)
+        || app.idle_hibernation.last_hosted_refresh.as_deref() == Some(witness)
+        || !crate::serverless_client::verified_history_refresh(session, witness)
+    {
+        return Some(false);
+    }
+    app.idle_hibernation.hosted_refresh = Some((session.to_owned(), witness.to_owned()));
+    Some(true)
+}
 
 #[path = "server_events/session_events.rs"]
 mod session_events;
@@ -68,6 +182,10 @@ fn handle_server_event_inner(
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
+    // Invalid control events must not even trigger the transcript-on-wake path.
+    if let Some(redraw) = hosted_notice(app, remote, &event) {
+        return redraw;
+    }
     if let Some(reason) = event_dispatch::wake_reason(&event) {
         app.wake_idle_hibernation_for(reason);
     }

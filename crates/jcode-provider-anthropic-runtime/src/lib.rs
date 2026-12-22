@@ -1208,6 +1208,25 @@ impl Provider for AnthropicProvider {
             .clone()
     }
 
+    fn implicit_oauth_account_label(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
+        // Requests reload the effective credential on every turn. The
+        // cached identity still describes the last response for display.
+        let loaded = self.load_oauth_credentials().ok()?;
+        let (access, refresh) = (&loaded.access_token, &loaded.refresh_token);
+        let mut matches = auth::claude::list_accounts()
+            .ok()?
+            .into_iter()
+            .filter(|account| {
+                (!access.is_empty() && *access == account.access)
+                    || (!refresh.is_empty() && *refresh == account.refresh)
+            });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first.label)
+    }
+
     fn active_oauth_account_email(&self) -> Option<String> {
         if self.tenant.is_some() {
             return None;

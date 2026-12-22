@@ -9,7 +9,7 @@ impl App {
         let filter = slash_command_preview_filter(input, &["/model", "/models"])?;
         // `/model cancel` withdraws a queued switch. A picker preview would
         // swallow its Enter and pick a model instead.
-        (filter.trim() != "cancel").then_some(filter)
+        (!matches!(filter.trim(), "cancel" | "auto-account")).then_some(filter)
     }
 
     pub(crate) fn subagent_model_picker_preview_filter(input: &str) -> Option<String> {

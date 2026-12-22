@@ -228,9 +228,16 @@ async fn apply_terminal_event<B: Backend>(
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
                     app.pending_model_switch = None;
-                    match remote.set_route_selection(selection.clone()).await {
+                    let retry_failed_input = app.pending_fallback_resend.is_some();
+                    match remote
+                        .set_route_selection_with_retry(selection.clone(), retry_failed_input)
+                        .await
+                    {
                         Ok(id) => {
-                            if app.pending_fallback_resend.is_some() {
+                            // Manual fallback offers use unrestricted SetRoute,
+                            // but need the same exact acknowledgement fence as
+                            // automatic failover before releasing their resend.
+                            if retry_failed_input {
                                 app.pending_automatic_failover_route = Some(selection);
                                 app.pending_automatic_failover_request_id = Some(id);
                                 app.pending_automatic_failover_started = Some(Instant::now());
@@ -776,9 +783,11 @@ pub(super) fn handle_disconnect(
     app.soft_interrupt_recovery = None;
     state.last_disconnect_reason = Some(detail.clone());
 
-    let scheduled_retry =
-        app.schedule_pending_remote_retry(&format!("⚡ Connection lost ({detail})."));
-    if !scheduled_retry {
+    if app.hosted_input_guard() {
+        // Losing the daemon socket says nothing about admission at the
+        // gateway. Idle history after reconnect is not proof of rejection.
+        app.hold_hosted_sends(app.hosted_send_in_flight());
+    } else if !app.schedule_pending_remote_retry(&format!("⚡ Connection lost ({detail}).")) {
         // A queued follow-up that was already dispatched (dequeued into an
         // in-flight send) has no auto-retry path. Dropping it here would lose
         // the user's queued message when a reload/disconnect races the
@@ -1188,7 +1197,12 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
                 }
             }
             let stall_desc = format_stall_duration(stall_timeout);
-            if !app.schedule_pending_remote_retry(&format!(
+            if app.hosted_input_guard() {
+                app.hold_hosted_sends(app.rate_limit_pending_message.is_some());
+                app.push_display_message(DisplayMessage::system(format!(
+                    "Stream stalled (no response for {stall_desc}). Cancellation requested. Reopen the chat to check the result. Nothing was resent."
+                )));
+            } else if !app.schedule_pending_remote_retry(&format!(
                 "⚠ Stream stalled (no response for {stall_desc}). Processing cancelled.",
             )) {
                 // Keep a dispatched-but-unfinished queued follow-up on the
@@ -1368,6 +1382,12 @@ fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
 }
 
 fn queue_message_for_reconnect(app: &mut App) {
+    if app.input.split_whitespace().next() == Some("/acknowledge-turn") {
+        app.set_status_notice(
+            "Check the original chat after reconnecting before acknowledging this turn.",
+        );
+        return;
+    }
     if app.intercept_login_or_chat_key() {
         return;
     }

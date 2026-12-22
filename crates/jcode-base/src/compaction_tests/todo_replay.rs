@@ -328,7 +328,10 @@ fn deepseek_tool_rounds_after_compaction_only_append_to_the_wire_prefix() {
         let wire = jcode_provider_openrouter::request::build_chat_messages(
             &messages, "system", true, false, false,
         );
-        (crate::message::cache_relevant_message_hashes(&messages), wire)
+        (
+            crate::message::cache_relevant_message_hashes(&messages),
+            wire,
+        )
     };
     let add_round = |session: &mut crate::session::Session, round: usize| {
         let id = format!("call_{round}");

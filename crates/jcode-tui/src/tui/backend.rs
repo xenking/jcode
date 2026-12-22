@@ -104,6 +104,8 @@ pub struct RemoteConnection {
     /// `next_event` calls so a future cancelled by a `tokio::select!` peer
     /// branch never loses partially-read bytes.
     read_buffer: Vec<u8>,
+    /// History and other bootstrap events read while confirming a CLI pin.
+    bootstrap_events: std::collections::VecDeque<Box<ServerEvent>>,
     /// First byte in `read_buffer` that has not yet been checked for a newline.
     ///
     /// Large History events can be tens of megabytes and arrive over thousands
@@ -178,6 +180,11 @@ pub(crate) enum SessionPolicyChange<'a> {
 }
 
 pub(crate) trait RemoteEventState {
+    /// Replayed events have no live connection and cannot request a refresh.
+    fn connected_session_id(&self) -> Option<&str> {
+        None
+    }
+
     fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> Option<bool> {
         None
     }
@@ -273,6 +280,7 @@ impl RemoteConnection {
             request_timings: Default::default(),
             tool_diff: RemoteDiffTracker::live(),
             read_buffer: Vec::new(),
+            bootstrap_events: Default::default(),
             read_buffer_scan_start: 0,
             #[cfg(test)]
             protocol_bytes_scanned: 0,
@@ -945,16 +953,67 @@ impl RemoteConnection {
             .await?;
         Ok(id)
     }
+    /// A successful write does not imply the session accepted --model. The
+    /// server may even defer that mutation while a resumed agent is busy.
+    /// Fail closed before dispatching any startup work on a different route.
+    pub(crate) async fn confirm_initial_model(&mut self, model: &str) -> Result<()> {
+        let request = self.set_model(model).await?;
+        let mut events = std::collections::VecDeque::new();
+        loop {
+            let event = match self.next_event().await {
+                RemoteRead::Event(event) => event,
+                RemoteRead::Disconnected(reason) => {
+                    anyhow::bail!("Disconnected before confirming --model '{model}': {reason:?}")
+                }
+            };
+            let confirmed = match &event {
+                ServerEvent::ModelChanged {
+                    id,
+                    error: Some(error),
+                    ..
+                }
+                | ServerEvent::Error {
+                    id, message: error, ..
+                } if *id == request => {
+                    anyhow::bail!("Failed to select --model '{model}': {error}")
+                }
+                ServerEvent::ModelChanged {
+                    id, error: None, ..
+                } => *id == request,
+                _ => false,
+            };
+            // Replay through normal event handling, including the matching
+            // ModelChanged, rather than dropping history or unscoped updates.
+            events.push_back(Box::new(event));
+            if confirmed {
+                self.bootstrap_events = events;
+                return Ok(());
+            }
+            anyhow::ensure!(
+                events.len() < 1024,
+                "Too many events before confirming --model '{model}'"
+            );
+        }
+    }
 
     pub async fn set_route_selection(
         &mut self,
         selection: crate::provider::RouteSelection,
+    ) -> Result<u64> {
+        self.set_route_selection_with_retry(selection, false).await
+    }
+
+    pub(super) async fn set_route_selection_with_retry(
+        &mut self,
+        selection: crate::provider::RouteSelection,
+        retry_failed_input: bool,
     ) -> Result<u64> {
         let id = self.next_request_id;
         let request = Request::SetRoute {
             id,
             selection,
             automatic_failover: false,
+            retry_failed_input,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -972,6 +1031,7 @@ impl RemoteConnection {
             id,
             selection,
             automatic_failover: true,
+            retry_failed_input: false,
         })
         .await?;
         Ok(id)
@@ -1443,6 +1503,7 @@ impl RemoteConnection {
             request_timings: Default::default(),
             tool_diff: RemoteDiffTracker::live(),
             read_buffer: Vec::new(),
+            bootstrap_events: Default::default(),
             read_buffer_scan_start: 0,
             #[cfg(test)]
             protocol_bytes_scanned: 0,

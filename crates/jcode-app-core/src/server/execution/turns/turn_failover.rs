@@ -1228,7 +1228,10 @@ pub(super) async fn retry_turn_with_server_failover(
         }
         let Some(target) = pick_fresh_failover_target(agent, &message, &mut attempted_accounts)
         else {
-            if crate::provider::parse_failover_prompt_message(&message).is_none()
+            // The phone can offer an explicit account switch only for the exact
+            // pre-execution rejection. Keep it intact in the persisted error.
+            if !crate::mobile_sync::is_account_quota_rejection(&message)
+                && crate::provider::parse_failover_prompt_message(&message).is_none()
                 && error_wants_failover(&message)
                 && crate::config::Config::load()
                     .provider

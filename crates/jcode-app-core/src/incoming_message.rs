@@ -53,6 +53,7 @@ pub(crate) fn bound_queue(session_id: &str) -> Option<SoftInterruptQueue> {
 
 /// A user message was queued for `session_id`: wake its blocking waits.
 pub fn notify(session_id: &str) {
+    crate::wait_registry::notify_user_input(session_id);
     let entry = entry(session_id);
     entry.seq.fetch_add(1, Ordering::SeqCst);
     entry.notify.notify_waiters();
@@ -65,7 +66,6 @@ pub fn notify_if_user(session_id: &str, source: SoftInterruptSource) {
         source,
         SoftInterruptSource::User | SoftInterruptSource::JarvisUser
     ) {
-        crate::wait_registry::notify_user_input(session_id);
         notify(session_id);
     }
 }

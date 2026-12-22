@@ -123,7 +123,7 @@ pub(super) fn prepare_history_preview_bounded(
         }
         Some(wrap_lines_with_map(
             acc.lines,
-            &acc.raw_plain_lines,
+            acc.raw_plain_lines,
             &acc.line_raw_overrides,
             &acc.line_copy_offsets,
             &acc.user_line_indices,
@@ -147,7 +147,7 @@ pub(super) struct BodyAcc {
     pub(super) line_raw_overrides: Vec<Option<WrappedLineMap>>,
     pub(super) line_copy_offsets: Vec<usize>,
     pub(super) user_line_indices: Vec<usize>,
-    pub(super) user_prompt_texts: Vec<String>,
+    pub(super) user_prompt_texts: Vec<Arc<str>>,
     pub(super) edit_tool_line_ranges: Vec<(usize, String, usize, usize, bool)>,
     pub(super) copy_targets: Vec<RawCopyTarget>,
     /// One entry per rendered message, in order: `(msg_hash, lines_len_after,
@@ -172,7 +172,7 @@ impl BodyAcc {
     pub(super) fn wrap(self, width: u16) -> PreparedMessages {
         wrap_lines_with_map(
             self.lines,
-            &self.raw_plain_lines,
+            self.raw_plain_lines,
             &self.line_raw_overrides,
             &self.line_copy_offsets,
             &self.user_line_indices,
@@ -276,7 +276,7 @@ pub(in super::super) fn prepare_body_incremental(
 
     let new_wrapped = wrap_lines_with_map(
         acc.lines,
-        &acc.raw_plain_lines,
+        acc.raw_plain_lines,
         &acc.line_raw_overrides,
         &acc.line_copy_offsets,
         &acc.user_line_indices,
@@ -303,8 +303,6 @@ pub(in super::super) fn prepare_body_incremental(
     let edit_index_base = prepared.edit_tool_ranges.len();
 
     prepared.wrapped_lines.extend(new_wrapped.wrapped_lines);
-    Arc::make_mut(&mut prepared.wrapped_plain_lines)
-        .extend(new_wrapped.wrapped_plain_lines.iter().cloned());
     Arc::make_mut(&mut prepared.wrapped_copy_offsets)
         .extend(new_wrapped.wrapped_copy_offsets.iter().copied());
     Arc::make_mut(&mut prepared.raw_plain_lines)
@@ -421,7 +419,6 @@ pub(in super::super) fn truncate_prepared_to_boundary(
     };
 
     prepared.wrapped_lines.truncate(wrapped_len);
-    Arc::make_mut(&mut prepared.wrapped_plain_lines).truncate(wrapped_len);
     Arc::make_mut(&mut prepared.wrapped_copy_offsets).truncate(wrapped_len);
     Arc::make_mut(&mut prepared.wrapped_line_map).truncate(wrapped_len);
     Arc::make_mut(&mut prepared.raw_plain_lines).truncate(raw_len);
@@ -580,7 +577,6 @@ pub(in super::super) fn prepare_body_prepended(
     // are guaranteed by the shared body renderer, but a synthetic/legacy base
     // could violate it; bail instead of stitching garbage).
     if cut_wrapped > prev.wrapped_lines.len()
-        || cut_wrapped > prev.wrapped_plain_lines.len()
         || cut_wrapped > prev.wrapped_copy_offsets.len()
         || cut_wrapped > prev.wrapped_line_map.len()
         || cut_raw > prev.raw_plain_lines.len()
@@ -619,7 +615,7 @@ pub(in super::super) fn prepare_body_prepended(
 
     let head = wrap_lines_with_map(
         acc.lines,
-        &acc.raw_plain_lines,
+        acc.raw_plain_lines,
         &acc.line_raw_overrides,
         &acc.line_copy_offsets,
         &acc.user_line_indices,
@@ -646,10 +642,6 @@ pub(in super::super) fn prepare_body_prepended(
     prepared
         .wrapped_lines
         .splice(0..cut_wrapped, head.wrapped_lines);
-    Arc::make_mut(&mut prepared.wrapped_plain_lines).splice(
-        0..cut_wrapped,
-        Arc::try_unwrap(head.wrapped_plain_lines).unwrap_or_else(|arc| (*arc).clone()),
-    );
     Arc::make_mut(&mut prepared.wrapped_copy_offsets).splice(
         0..cut_wrapped,
         Arc::try_unwrap(head.wrapped_copy_offsets).unwrap_or_else(|arc| (*arc).clone()),
@@ -873,7 +865,7 @@ pub(super) fn prepare_streaming_cached(
             };
             CopyTarget {
                 kind: target.kind,
-                content: target.content,
+                content: target.content.into(),
                 start_line: wrapped_row(target.start_raw_line),
                 end_line: wrapped_row(target.end_raw_line),
                 badge_line: wrapped_row(target.badge_raw_line),
@@ -913,10 +905,6 @@ pub(super) fn append_wrapped_tail(
     wrapped_lines.extend(head.wrapped_lines.iter().cloned());
     wrapped_lines.extend(tail.wrapped_lines);
 
-    let mut wrapped_plain_lines = Vec::with_capacity(wrapped_lines.len());
-    wrapped_plain_lines.extend(head.wrapped_plain_lines.iter().cloned());
-    wrapped_plain_lines.extend(tail.wrapped_plain_lines.iter().cloned());
-
     let mut wrapped_copy_offsets = Vec::with_capacity(wrapped_lines.len());
     wrapped_copy_offsets.extend(head.wrapped_copy_offsets.iter().copied());
     wrapped_copy_offsets.extend(tail.wrapped_copy_offsets.iter().copied());
@@ -942,7 +930,6 @@ pub(super) fn append_wrapped_tail(
 
     PreparedMessages {
         wrapped_lines,
-        wrapped_plain_lines: Arc::new(wrapped_plain_lines),
         wrapped_copy_offsets: Arc::new(wrapped_copy_offsets),
         raw_plain_lines: Arc::new(raw_plain_lines),
         wrapped_line_map: Arc::new(wrapped_line_map),

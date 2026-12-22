@@ -273,8 +273,10 @@ impl App {
                 let discarded_oversized_native =
                     manager.discard_oversized_openai_native_compaction();
                 let model = self.provider.model();
-                let replay_format =
-                    crate::compaction::CompactionReplayFormat::for_route(self.provider.name(), &model);
+                let replay_format = crate::compaction::CompactionReplayFormat::for_route(
+                    self.provider.name(),
+                    &model,
+                );
                 let accepts_native = replay_format.accepts_native_summary();
                 let recovered_native = manager.recover_native_text(&base_messages, accepts_native);
                 if self.provider.uses_jcode_compaction() {

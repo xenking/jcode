@@ -58,7 +58,7 @@ async fn cancelled_detached_background_task_publishes_one_silent_completion() ->
 }
 
 async fn next_completion(
-    events: &mut tokio::sync::broadcast::Receiver<BusEvent>,
+    events: &mut crate::bus::BusReceiver,
     task_id: &str,
 ) -> BackgroundTaskCompleted {
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -75,7 +75,7 @@ async fn next_completion(
 }
 
 async fn assert_silent_cancel(
-    events: &mut tokio::sync::broadcast::Receiver<BusEvent>,
+    events: &mut crate::bus::BusReceiver,
     task_id: &str,
     session_id: &str,
 ) {

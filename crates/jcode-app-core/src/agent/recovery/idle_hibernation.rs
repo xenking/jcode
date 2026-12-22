@@ -214,7 +214,7 @@ mod tests {
             input_schema: serde_json::json!({"type": "object"}),
             defer_loading: false,
         }];
-        agent.tool_lock.lock_snapshot(&frozen_tools);
+        agent.tool_lock.lock_snapshot(frozen_tools);
         agent
             .prompt
             .set_agents_md_text(Some("Frozen instructions, not recaptured on wake".into()));

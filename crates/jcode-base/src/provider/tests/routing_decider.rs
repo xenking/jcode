@@ -24,11 +24,6 @@ fn route_by_service(accounts: &[&str]) {
 
 #[test]
 fn routing_in_auto_is_the_only_decider_before_a_request() {
-    if crate::usage::run_remote_account_test_in_subprocess(
-        "provider::tests::routing_in_auto_is_the_only_decider_before_a_request",
-    ) {
-        return;
-    }
     with_clean_provider_test_env(|| {
         enter_test_runtime().block_on(async {
             for routed in [false, true] {
@@ -39,13 +34,10 @@ fn routing_in_auto_is_the_only_decider_before_a_request() {
                     .unwrap()
                     .set_credential_mode(CredentialMode::Auto)
                     .unwrap();
-                crate::usage::set_remote_account_usage(
-                    vec![],
-                    vec![
-                        exhausted_account_snapshot("openai-otter"),
-                        exhausted_account_snapshot("openai-fox"),
-                    ],
-                );
+                let _quota = [
+                    exhausted_login("openai-otter"),
+                    exhausted_login("openai-fox"),
+                ];
                 if routed {
                     route_by_service(&[
                         "openai:openai-otter",
