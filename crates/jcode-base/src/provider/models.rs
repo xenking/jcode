@@ -237,6 +237,8 @@ use model_catalog_state::{
 pub fn reset_model_catalog_services_for_tests() {
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
+    // Scoped catalog hydration also seeds the unscoped context fallback.
+    crate::context_limits::with_cache(|cache| cache.clear());
 }
 
 #[cfg(test)]

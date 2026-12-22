@@ -76,6 +76,7 @@ async fn assert_busy_attach_identity() {
         "server-name",
         "x",
         None,
+        crate::server::client_state::HistoryPayloadMode::Full,
         false,
         false,
         None,

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HistoryPayloadMode {
     Full,
+    FullWithVideos,
 }
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, RwLock};
@@ -117,6 +118,7 @@ pub(super) async fn handle_get_history(
     server_name: &str,
     server_icon: &str,
     was_interrupted: Option<bool>,
+    payload_mode: HistoryPayloadMode,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -147,6 +149,7 @@ pub(super) async fn handle_get_history(
             server_icon,
             was_interrupted,
             activity,
+            payload_mode,
             supports_pdf_panels,
             supports_turn_identity,
             history_base,
@@ -174,7 +177,7 @@ pub(super) async fn handle_get_history(
         server_icon,
         was_interrupted,
         activity,
-        HistoryPayloadMode::Full,
+        payload_mode,
         true,
         supports_pdf_panels,
         supports_turn_identity,
@@ -620,6 +623,7 @@ async fn send_history_from_persisted_session(
     server_icon: &str,
     was_interrupted: Option<bool>,
     activity: Option<SessionActivitySnapshot>,
+    payload_mode: HistoryPayloadMode,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -653,7 +657,10 @@ async fn send_history_from_persisted_session(
     timing.stage("render");
     let token_usage_totals = session.token_usage_totals();
     let context_occupancy = session.context_occupancy_tokens();
-    let (rendered_messages, images) = crate::session::render_messages_and_images(&session);
+    let (rendered_messages, images) = crate::session::render_messages_and_media(
+        &session,
+        payload_mode == HistoryPayloadMode::FullWithVideos,
+    );
     // Extract the small metadata fields we need, then drop the full Session
     // (including its message transcript) before building and serializing the
     // large History event, so we do not hold Session + rendered payload +
@@ -679,6 +686,8 @@ async fn send_history_from_persisted_session(
         .map(str::to_owned)
         .or_else(|| provider.reasoning_effort());
     let agent_model_overrides = session.agent_model_overrides();
+    let hosted = session.has_serverless_route() || provider.name() == "serverless";
+    let was_interrupted = was_interrupted.map(|value| value && !hosted);
     drop(session);
 
     let messages: Vec<HistoryMessage> = rendered_messages
@@ -743,7 +752,11 @@ async fn send_history_from_persisted_session(
         server_icon: Some(server_icon.to_string()),
         server_has_update: Some(advertise_reload()),
         was_interrupted,
-        reload_recovery: history_reload_recovery_snapshot(session_id),
+        reload_recovery: if hosted {
+            None
+        } else {
+            history_reload_recovery_snapshot(session_id)
+        },
         connection_type: None,
         status_detail: None,
         upstream_provider: None,
@@ -900,7 +913,11 @@ async fn send_history_with_guard(
         let provider = agent_guard.provider_handle();
 
         let history_snapshot_start = Instant::now();
-        let (messages, images) = agent_guard.get_history_and_rendered_images();
+        let (messages, images) = crate::session::render_messages_and_media(
+            agent_guard.session_for_history(),
+            payload_mode == HistoryPayloadMode::FullWithVideos,
+        );
+        let messages: Vec<_> = messages.into_iter().map(HistoryMessage::from).collect();
         let history_snapshot_ms = history_snapshot_start.elapsed().as_millis();
         let image_render_ms = 0;
 
@@ -987,6 +1004,9 @@ async fn send_history_with_guard(
         session_provider.as_ref(),
         provider_oauth_account_label.as_deref(),
     );
+    let hosted = Agent::read_session(&agent_guard, |session| session.has_serverless_route())
+        || session_provider.name() == "serverless";
+    let was_interrupted = was_interrupted.map(|value| value && !hosted);
 
     drop(agent_guard);
 
@@ -1057,7 +1077,11 @@ async fn send_history_with_guard(
             let has_update = advertise_reload();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let recovery = history_reload_recovery_snapshot(session_id);
+            let recovery = if hosted {
+                None
+            } else {
+                history_reload_recovery_snapshot(session_id)
+            };
             let recovery_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let applets = crate::applets::snapshot_for_session(session_id).unwrap_or_default();

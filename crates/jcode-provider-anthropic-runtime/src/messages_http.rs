@@ -198,6 +198,11 @@ pub(super) async fn stream_response(
     if !response.status().is_success() {
         let status = response.status();
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
+        let reset = if is_oauth && status.as_u16() == 429 {
+            jcode_base::usage::anthropic_response_quota_reset_unix_ms(response.headers())
+        } else {
+            None
+        };
         let fast_headers = fast.then(|| response.headers().clone());
         let error_text = jcode_base::util::http_error_body(response, "HTTP error").await;
         let retry_after =
@@ -205,9 +210,10 @@ pub(super) async fn stream_response(
         let fast_block = fast_headers.as_ref().and_then(|headers| {
             fast_mode::FastBlock::classify(status, headers, &error_text, is_oauth)
         });
-        let error = jcode_provider_core::retry_after::error_with_retry_after(
+        let error = jcode_provider_core::retry_after::error_with_provider_timing(
             format!("Anthropic API error ({}): {}", status, error_text),
             retry_after,
+            reset,
         );
         return Err(match fast_block {
             Some(block) => error.context(block),

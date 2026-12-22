@@ -323,7 +323,10 @@ impl Agent {
             let disabled = config.disabled.iter().cloned().collect();
             tools.retain(|tool| !self.registry.tool_is_disabled(&disabled, &tool.name));
         }
-        tools.retain(|tool| crate::tool::creation_allows(self.session.id(), &tool.name));
+        tools.retain(|tool| {
+            self.registry.turn_allows(&tool.name)
+                && crate::tool::creation_allows(self.session.id(), &tool.name)
+        });
         // Rarely used built-ins ride the same native deferred path as MCP
         // tools, so the snapshot rebuild on a provider change covers them too.
         // An SDK tool that reuses a built-in name is the caller's own and stays.
@@ -332,7 +335,8 @@ impl Agent {
             .iter()
             .flat_map(|config| config.disabled.iter().cloned())
             .collect();
-        let loader_allowed = allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
+        let loader_allowed = self.registry.turn_allows(loader)
+            && allowed.is_none_or(|set| self.registry.tool_is_allowed(set, loader))
             && crate::tool::creation_allows(self.session.id(), loader)
             && !self.registry.tool_is_disabled(&self.disabled_tools, loader)
             && !self.registry.tool_is_disabled(&sdk_disabled, loader);
@@ -393,32 +397,33 @@ impl Agent {
     /// definitions are appended as deferred on every turn from the live
     /// registry. They never enter the cached prefix, so adding, removing, or
     /// reconnecting servers costs no prompt-cache miss.
-    pub(super) async fn native_deferred_tool_definitions(&mut self) -> Vec<ToolDefinition> {
-        let current = self.build_filtered_tool_definitions().await;
-        let eager = match self.tool_lock.request_snapshot() {
-            // A snapshot locked before switching to the native path may still
-            // carry eager MCP definitions; keep them eager for cache stability
-            // (they are still callable) but never duplicate them as deferred.
-            Some(locked) => locked,
+    pub(super) async fn native_deferred_tool_definitions(&mut self) -> ToolSnapshot {
+        let mut current = self.build_filtered_tool_definitions().await;
+        let mut eager = match self.tool_lock.request_snapshot() {
+            Some(locked) => {
+                current.retain(|tool| tool.defer_loading);
+                locked
+            }
             None => {
-                let eager = ToolDefinition::eager(&current);
+                let (deferred, eager): (Vec<_>, Vec<_>) =
+                    current.into_iter().partition(|tool| tool.defer_loading);
+                current = deferred;
                 logging::info(&format!(
                     "Locking eager tool list at {} tools for cache stability (MCP tools deferred)",
                     eager.len()
                 ));
-                self.tool_lock.lock_native(&eager);
-                eager
+                self.tool_lock.lock_native(eager)
             }
         };
         self.tool_lock.resolve_late_register();
-        let mut tools = eager;
-        let eager_names: HashSet<String> = tools.iter().map(|t| t.name.clone()).collect();
-        tools.extend(
-            current
-                .into_iter()
-                .filter(|t| t.defer_loading && !eager_names.contains(&t.name)),
-        );
-        tools
+        if !current.is_empty() {
+            let eager_names: HashSet<&str> = eager.iter().map(|t| t.name.as_str()).collect();
+            current.retain(|tool| !eager_names.contains(tool.name.as_str()));
+            if !current.is_empty() {
+                Arc::make_mut(&mut eager).extend(current);
+            }
+        }
+        eager
     }
 
     /// Returns true if the registry contains `mcp__*` tools (subject to the
@@ -429,6 +434,7 @@ impl Agent {
         let allowed = self.allowed_tools.as_ref();
         registry_names.iter().any(|name| {
             name.starts_with("mcp__")
+                && self.registry.turn_allows(name)
                 && crate::tool::creation_allows(self.session.id(), name)
                 && allowed
                     .map(|set| self.registry.tool_is_allowed(set, name))
@@ -459,17 +465,22 @@ impl Agent {
             });
     }
 
-    pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+    pub(super) fn add_inline_html(&self, tools: &mut ToolSnapshot) {
         use crate::tool::Tool;
-
-        let mut tools = self.canonical_tool_definitions().await;
         use crate::tool::inline_html;
         if inline_html::enabled(self.session.id())
             && self.validate_tool_allowed(inline_html::NAME).is_ok()
             && !tools.iter().any(|tool| tool.name == inline_html::NAME)
         {
-            tools.push(inline_html::InlineHtml.to_definition());
+            Arc::make_mut(tools).push(inline_html::InlineHtml.to_definition());
         }
+    }
+
+    pub(super) async fn tool_definitions(&mut self) -> ToolSnapshot {
+        use crate::tool::Tool;
+
+        let mut tools = self.canonical_tool_definitions().await;
+        self.add_inline_html(&mut tools);
         // After encrypted compaction, API resumes need a local clock because
         // the provider cannot add a hosted clock to that replay window.
         if self.provider.reasoning_effort().as_deref() == Some("persistent")
@@ -477,17 +488,18 @@ impl Agent {
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {
-            tools.push(crate::tool::clock::Clock.to_definition());
+            Arc::make_mut(&mut tools).push(crate::tool::clock::Clock.to_definition());
         }
         self.adapt_codemode_tool(tools)
     }
 
-    fn adapt_codemode_tool(&self, mut tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+    fn adapt_codemode_tool(&self, mut tools: ToolSnapshot) -> ToolSnapshot {
         if uses_codex_runner(self.provider.name(), &self.provider.model())
             && !tools.iter().any(|tool| tool.name == "exec")
             && !crate::tool::sdk::custom(self.session.id(), "codemode")
-            && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "codemode")
+            && let Some(index) = tools.iter().position(|tool| tool.name == "codemode")
         {
+            let tool = &mut Arc::make_mut(&mut tools)[index];
             tool.name = "exec".into();
             crate::provider::openai_request::use_raw_exec_input(tool);
             tool.description.insert_str(0, "Send raw JavaScript source, not a JSON wrapper. Use text(value) for output and ALL_TOOLS to discover nested tools. ");
@@ -495,7 +507,7 @@ impl Agent {
         tools
     }
 
-    async fn canonical_tool_definitions(&mut self) -> Vec<ToolDefinition> {
+    async fn canonical_tool_definitions(&mut self) -> ToolSnapshot {
         if self.session.is_canary() {
             self.registry.register_selfdev_tools().await;
         }
@@ -580,8 +592,7 @@ impl Agent {
             "Locking tool list at {} tools for cache stability",
             tools.len()
         ));
-        self.tool_lock.lock_snapshot(&tools);
-        tools
+        self.tool_lock.lock_snapshot(tools)
     }
 
     /// Get full tool definitions for debug introspection (bypasses lock)
@@ -635,12 +646,8 @@ impl Agent {
     }
 
     pub(super) fn validate_tool_allowed(&self, name: &str) -> Result<()> {
-        let unqualified_name = name.strip_prefix("functions.").unwrap_or(name);
-        let name = if crate::tool::sdk::custom(self.session.id(), unqualified_name) {
-            unqualified_name
-        } else {
-            Registry::resolve_tool_name(unqualified_name)
-        };
+        let name = Registry::resolve_tool_name_for_session(self.session.id(), name);
+        self.registry.check_turn_scope(name)?;
         anyhow::ensure!(
             crate::tool::creation_allows(self.session.id(), name),
             "Tool '{name}' is not allowed by session creation policy"

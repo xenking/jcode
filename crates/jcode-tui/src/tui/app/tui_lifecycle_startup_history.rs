@@ -35,7 +35,6 @@ impl App {
         let totals = session.token_usage_totals();
         self.apply_history_usage(totals.has_history().then_some(totals), None, true, false);
         session.strip_transcript_for_remote_client();
-        session.shrink_transcript_buffers();
         self.active_skill = session.pinned_skill().map(str::to_owned);
         self.session = session;
         // The full deserialized transcript (raw file + Session structs) was a

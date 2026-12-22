@@ -189,6 +189,9 @@ def inspect(checkout, repo, tree, retired):
         else:
             problems.append("ci-prune: live CI workflow is missing")
         reject("ci-prune", WORKFLOWS + "release.yml", r"^  (?:recovery-preflight|build-freebsd):")
+        reject("server-share", "src/cli/args.rs", r"^\s*Share\s*[{(]")
+        reject("server-share", "crates/jcode-serverless/src/gateway.rs", r"\bmobile_device\b|/v1/mobile/device")
+        reject("server-share", "crates/jcode-serverless/src/gateway/capabilities.rs", r"mobile\.device\.v1")
         reject("sponsored-discovery", "crates/jcode-app-core/src/tool/mod.rs", r'"integration_tools"')
         reject("sponsored-discovery", "crates/jcode-config-types/src/lib.rs", r"\bstruct SponsorsConfig\b")
 

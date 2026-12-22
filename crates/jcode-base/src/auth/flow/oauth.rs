@@ -93,10 +93,9 @@ fn ensure_claude_inference_scope(scopes: &[String], action: &str) -> Result<()> 
         return Ok(());
     }
 
+    // Scope strings are provider input, not safe error text for the refresh recorder.
     anyhow::bail!(
-        "Claude OAuth {} returned a token without the required user:inference scope (scopes: {}). Re-run `jcode login --provider claude` so jcode opens the Claude.ai OAuth flow, or import/use a fresh Claude Code login.",
-        action,
-        scopes.join(" ")
+        "Claude OAuth {action} returned a token without the required user:inference scope. Re-run `jcode login --provider claude` so jcode opens the Claude.ai OAuth flow, or import/use a fresh Claude Code login."
     )
 }
 
@@ -734,8 +733,6 @@ pub fn load_claude_tokens_for_account(label: &str) -> Result<OAuthTokens> {
 
 #[path = "oauth_claude_refresh.rs"]
 mod claude_refresh;
-#[cfg(test)]
-use claude_refresh::claude_refresh_error_is_invalid_scope;
 pub use claude_refresh::{
     ClaudeRefreshDeferred, claim_claude_daemon_refresh, refresh_claude_login_for_client,
     refresh_claude_tokens, refresh_claude_tokens_for_account,
@@ -1143,49 +1140,6 @@ async fn exchange_code_at_url(
         refresh_token: tokens.refresh_token,
         expires_at,
         id_token: tokens.id_token,
-        scopes: Vec::new(),
-    })
-}
-
-/// Refresh tokens against a configurable URL.
-/// Used by tests with a mock server.
-#[cfg(test)]
-async fn refresh_tokens_at_url(token_url: &str, refresh_token: &str) -> Result<OAuthTokens> {
-    let payload = serde_json::json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-        "client_id": claude::CLIENT_ID,
-        "scope": claude::REFRESH_SCOPES,
-    });
-
-    let client = jcode_provider_core::shared_http_client();
-    let resp = client
-        .post(token_url)
-        .header("Content-Type", "application/json")
-        .json(&payload)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        let text = resp.text().await?;
-        anyhow::bail!("Token refresh failed: {}", text);
-    }
-
-    #[derive(Deserialize)]
-    struct TokenResponse {
-        access_token: String,
-        refresh_token: String,
-        expires_in: i64,
-    }
-
-    let tokens: TokenResponse = resp.json().await?;
-    let expires_at = chrono::Utc::now().timestamp_millis() + (tokens.expires_in * 1000);
-
-    Ok(OAuthTokens {
-        access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token,
-        expires_at,
-        id_token: None,
         scopes: Vec::new(),
     })
 }

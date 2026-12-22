@@ -62,7 +62,7 @@ pub(in super::super) fn render_message_into(
             } else {
                 msg.user_row_text(config.show_raw_requests)
             };
-            acc.user_prompt_texts.push(visible.to_string());
+            acc.user_prompt_texts.push(Arc::from(visible.as_ref()));
             let distance = ctx.total_prompts + ctx.pending_count + 1 - acc.prompt_num;
             let num_color = rainbow_prompt_color(distance);
             let displayed_prompt_num = acc.prompt_num + ctx.prompt_number_offset;
@@ -111,8 +111,17 @@ pub(in super::super) fn render_message_into(
                 raw_base,
             );
             if let Some(maps) = content_maps {
-                acc.raw_plain_lines
-                    .extend(logical_plain_lines.iter().cloned());
+                // Content lines map back into the logical markdown lines for
+                // text selection; seed those raws contiguously. Trailing
+                // tool-summary lines (idx >= content_line_count) and any line
+                // the mapping could not cover fall back to self-raws via
+                // `push_auto`, keeping `raw_plain_lines` message-contiguous.
+                match Arc::try_unwrap(aux) {
+                    Ok(data) => acc.raw_plain_lines.extend(data.logical_plain_lines),
+                    Err(shared) => acc
+                        .raw_plain_lines
+                        .extend(shared.logical_plain_lines.iter().cloned()),
+                }
                 for (idx, line) in cached.into_iter().enumerate() {
                     let line = align_if_unset(line, align);
                     if let Some(map) = maps.get(idx).copied() {
@@ -180,7 +189,7 @@ pub(in super::super) fn render_message_into(
             });
             if msg.is_answered_ask() {
                 acc.prompt_num += 1;
-                acc.user_prompt_texts.push(msg.content.clone());
+                acc.user_prompt_texts.push(Arc::from(msg.content.as_str()));
                 acc.user_line_indices.push(tool_start_line);
                 let distance =
                     (ctx.total_prompts + ctx.pending_count + 1).saturating_sub(acc.prompt_num);

@@ -38,6 +38,7 @@ use super::{DisplayMessage, DisplayMessageRoleExt, ProcessingStatus, TuiState};
 use crate::message::ToolCall;
 use ratatui::{prelude::*, widgets::Paragraph};
 use serde::Serialize;
+use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque, hash_map::DefaultHasher};
@@ -645,7 +646,7 @@ pub(crate) struct VisibleCopyTarget {
     pub key: char,
     pub kind_label: String,
     pub copied_notice: String,
-    pub content: String,
+    pub content: Arc<str>,
     /// Screen cells occupied by the rendered shortcut badge in the latest frame.
     pub badge_rect: Option<Rect>,
 }
@@ -1251,6 +1252,7 @@ pub(super) fn release_frame_refs_to_body(base: &Arc<PreparedMessages>) {
 /// terminal frame so idle repaints cannot immediately recreate these caches.
 pub(crate) fn release_idle_render_caches() {
     messages::clear_todo_payload_cache();
+    prepare::clear_assistant_aux_cache();
     jcode_tui_messages::clear_message_cache();
     jcode_tui_markdown::clear_highlight_cache();
     if let Ok(mut cache) = body_cache().lock() {

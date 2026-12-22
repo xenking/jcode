@@ -229,6 +229,9 @@ pub(super) fn handle_history_event(
     let hosted = provider_name
         .as_deref()
         .map_or_else(|| app.is_serverless_session(), |name| name == "serverless");
+    if std::mem::take(&mut app.legacy_reload_unclassified) && hosted {
+        app.hold_legacy_hosted_reload();
+    }
     let busy_hosted = hosted && (local_busy || app.remote_turn_fence.has_active_turn());
     if busy_hosted && session_changed {
         app.clear_hosted_account();
@@ -773,7 +776,7 @@ pub(super) fn handle_history_event(
     let reload_recovery = reload_recovery.or_else(|| {
         ReloadContext::recovery_directive(None, was_interrupted == Some(true), "", None)
     });
-    if let Some(reload_recovery) = reload_recovery {
+    if !hosted && let Some(reload_recovery) = reload_recovery {
         crate::logging::info(&format!(
             "History payload requested reload recovery continuation: session={} was_interrupted={:?}",
             session_id, was_interrupted
@@ -813,6 +816,10 @@ pub(super) fn handle_history_event(
         app.set_status_notice(message);
     }
 
+    if should_apply_history_payload && hosted_viewer(app, remote, &session_id) {
+        app.show_hosted_drafts();
+        show_unknown_turn(app, &session_id);
+    }
     // History is the completion signal for a session attach/resume and
     // can replace the entire visible transcript. Request a frame now so
     // the new session does not appear stuck until another event arrives.

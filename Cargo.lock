@@ -1914,6 +1914,7 @@ checksum = "829d955a0bb380ef178a640b91779e3987da38c9aea133b20614cfed8cdea9c6"
 dependencies = [
  "bitflags 2.13.2",
  "crossterm_winapi",
+ "futures-core",
  "mio",
  "parking_lot",
  "rustix 0.38.44",
@@ -5146,6 +5147,7 @@ dependencies = [
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
+ "pulldown-cmark",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -5349,6 +5351,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crossterm 0.28.1",
+ "futures-core",
  "jcode-env",
  "jcode-provider-metadata",
  "jcode-serverless",
@@ -5356,6 +5359,7 @@ dependencies = [
  "semver",
  "serde_json",
  "unicode-width 0.2.0",
+ "ureq",
 ]
 
 [[package]]
@@ -11664,6 +11668,7 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "ureq-proto",

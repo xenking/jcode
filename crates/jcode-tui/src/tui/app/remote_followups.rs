@@ -317,6 +317,9 @@ pub(in super::super) async fn process_remote_followups(
                 .await
             {
                 Err(e) => {
+                    if app.hosted_input_guard() {
+                        app.hold_hosted_input(msg_clone, images_clone);
+                    }
                     app.push_display_message(DisplayMessage::error(format!(
                         "Failed to queue soft interrupt: {}",
                         e
@@ -360,6 +363,9 @@ pub(in super::super) async fn process_remote_followups(
                 codemode: None,
                 ask: None,
             });
+            let review = app
+                .hosted_input_guard()
+                .then(|| (interleave_msg.clone(), interleave_images.clone()));
             if let Err(e) = begin_remote_send(
                 app,
                 remote,
@@ -372,6 +378,9 @@ pub(in super::super) async fn process_remote_followups(
             )
             .await
             {
+                if let Some((text, images)) = review {
+                    app.hold_hosted_input(text, images);
+                }
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to send message: {}",
                     e
@@ -417,6 +426,12 @@ pub(in super::super) async fn process_remote_followups(
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                app.hold_hosted_input(combined, images);
+                app.cloud_recovery
+                    .cancel_diagnosis(&super::super::commands::active_session_id(app));
+                return;
+            }
             // Do not drop a dequeued follow-up whose send never reached the
             // server (issue #391); restore it for redispatch after reconnect.
             crate::logging::error(
@@ -449,6 +464,12 @@ pub(in super::super) async fn process_remote_followups(
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                app.cloud_recovery
+                    .cancel_diagnosis(&super::super::commands::active_session_id(app));
+                app.set_status_notice("Continuation delivery unconfirmed. Not retrying.");
+                return;
+            }
             crate::logging::error(
                 "Failed to send hidden continuation reminder; restoring it to the queue",
             );

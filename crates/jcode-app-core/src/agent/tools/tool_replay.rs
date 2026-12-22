@@ -20,7 +20,7 @@ struct Scope {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct ToolSurface {
     scope: Scope,
-    tools: Vec<ToolDefinition>,
+    tools: ToolSnapshot,
     mcp_late_register_resolved: bool,
 }
 
@@ -70,9 +70,9 @@ impl Agent {
 
     pub(super) fn prepare_tools_for_request(
         &mut self,
-        mut tools: Vec<ToolDefinition>,
+        mut tools: ToolSnapshot,
         messages: &[Message],
-    ) -> Result<Vec<ToolDefinition>> {
+    ) -> Result<ToolSnapshot> {
         let Some(scope) = self.tool_surface_scope() else {
             return Ok(tools);
         };
@@ -82,7 +82,7 @@ impl Agent {
             .filter(|saved| saved.scope == scope)
         {
             if scope.native_deferred && saved.tools != tools {
-                retain_revealed_deferred(&mut tools, &saved.tools, messages);
+                retain_revealed_deferred(Arc::make_mut(&mut tools), &saved.tools, messages);
             }
             if saved.tools == tools
                 && saved.mcp_late_register_resolved == self.tool_lock.late_register_resolved()
@@ -124,7 +124,7 @@ pub(super) fn saved_context_tools(session: &Session) -> Option<Vec<ToolDefinitio
     let saved = crate::storage::read_json_sidecar::<ToolSurface>(&path).ok()?;
     (saved.scope.working_dir == session.working_dir().map(str::to_owned)
         && saved.scope.canary == session.is_canary())
-    .then_some(saved.tools)
+    .then(|| Arc::unwrap_or_clone(saved.tools))
 }
 
 fn tool_surface_path(session_id: &str) -> Result<std::path::PathBuf> {

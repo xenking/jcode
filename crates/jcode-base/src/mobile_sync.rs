@@ -11,8 +11,10 @@
 //! Only user-visible text is uploaded: user/assistant text, tool calls as a
 //! one-line summary, and tool results truncated. Assistant markdown images in
 //! the generated-image store and visible image attachments become bounded
-//! thumbnails. Hidden reasoning, arbitrary local files and provider-native
-//! blobs are never sent.
+//! thumbnails. Small validated MP4, MOV and WebM attachments can share that
+//! budget intact. Hidden reasoning, arbitrary local files and provider-native
+//! blobs are never sent. A local turn that stopped can also show a fixed
+//! system notice. The original replay error never goes on the wire.
 
 use crate::session::Session;
 #[cfg(test)]
@@ -72,7 +74,13 @@ impl Drop for SyncTiming {
 }
 
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
+/// Exact, display-only acknowledgement of an explicit session opt-in. No
+/// other replayed system text is eligible for mobile publication.
+pub const AUTO_ACCOUNT_ENABLED: &str = "Automatic account switching enabled.\nSend your next message to continue. No previous message was resent.";
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
+// A new phone fork waits for every chunk before its first presence hint.
+// Use the API's full row allowance there, keeping the same byte budget.
+const MAX_INITIAL_PHONE_MESSAGES_PER_UPLOAD: usize = 500;
 const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 const MAX_METADATA_FIELD_BYTES: usize = 16 * 1024;
 const MAX_TOOL_RESULT_CHARS: usize = 4_000;
@@ -85,6 +93,9 @@ const WIRE_VERSION: u32 = 3;
 /// Only sessions touched within this window are synced on enable.
 const BACKFILL_WINDOW: Duration = Duration::from_secs(14 * 24 * 3600);
 const SYNC_DEBOUNCE: Duration = Duration::from_millis(150);
+// One buffered hint covers all new rows, including uploads during a claim.
+pub(crate) static LOCAL_PHONE_SESSION_UPLOADED: tokio::sync::Notify =
+    tokio::sync::Notify::const_new();
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SYNC_MEMORY: Mutex<Option<SyncMemory>> = Mutex::new(None);
 
@@ -184,6 +195,10 @@ pub struct SessionProgress {
     /// high-water mark must be replayed, not mistaken for metadata-only saves.
     #[serde(default)]
     pub fingerprint: Option<u64>,
+    /// Provisional turn notice (sequence, digest of sanitized wire fields).
+    /// Not part of `uploaded` or `fingerprint`, even across a hidden append.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_notice: Option<(usize, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Hash)]
@@ -642,6 +657,7 @@ fn structured_tools(
     let mut has_prose = false;
     let mut calls = Vec::new();
     let mut results = Vec::new();
+    let mut preview_budget = MAX_STRUCTURED_BYTES;
     for block in blocks {
         match block {
             ContentBlock::Text { text, .. } if visible_wire_prose(text) => {
@@ -664,7 +680,22 @@ fn structured_tools(
                 calls.push(WireToolCall {
                     id: id.clone(),
                     name: name.chars().take(128).collect(),
-                    input: bounded_tool_input(input),
+                    // Generic tools keep their small textual previews. A document
+                    // must reach the phone intact or stay inert. Only copy the two
+                    // public fields and cap the aggregate before allocating.
+                    input: if name == "inline_html" {
+                        let title = input.get("title")?.as_str()?;
+                        let html = input.get("html")?.as_str()?;
+                        if title.trim().is_empty() || html.trim().is_empty() {
+                            return None;
+                        }
+                        preview_budget = preview_budget
+                            .checked_sub(title.len())?
+                            .checked_sub(html.len())?;
+                        serde_json::json!({"title":title, "html":html})
+                    } else {
+                        bounded_tool_input(input)
+                    },
                 });
             }
             ContentBlock::ToolResult {
@@ -726,6 +757,8 @@ fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
 #[path = "mobile_sync_incremental_cache.rs"]
 mod incremental_cache;
 mod journal;
+mod turn_notice;
+pub use turn_notice::{is_account_quota_rejection, pinned_hosted_subscription};
 
 #[cfg(test)]
 fn incremental_messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {

@@ -154,6 +154,7 @@ use crate::provider::Provider;
 use crate::skill::SkillRegistry;
 use anyhow::Result;
 use jcode_message_types::ToolDefinition;
+use jcode_serverless::gateway::ToolScope;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -167,7 +168,7 @@ mod name_policy;
 #[path = "registry/spawn_tool_policy.rs"]
 mod spawn_tool_policy;
 use name_policy::is_fixed_mcp_tool;
-pub(crate) use name_policy::{tool_name_is_allowed, tool_name_is_disabled};
+pub(crate) use name_policy::{hosted_tool_scope, tool_name_is_allowed, tool_name_is_disabled};
 pub(crate) use spawn_tool_policy::{
     can_delegate_tool, intersect_tool_allowlists, tool_selector_covers,
 };
@@ -391,6 +392,8 @@ impl Drop for SettledOnDrop {
 /// message history tracking. Tools and skills are shared via Arc.
 pub struct Registry {
     tools: Arc<RwLock<HashMap<String, Arc<dyn Tool>>>>,
+    // Independent of session policy: detached calls can outlive their Agent.
+    turn_scope: Option<Arc<ToolScope>>,
     mcp_policy: Arc<StdRwLock<McpPolicyIndex>>,
     mcp_manager: session_mcp::ManagerSlot,
     skills: Arc<RwLock<SkillRegistry>>,
@@ -402,6 +405,7 @@ impl Clone for Registry {
     fn clone(&self) -> Self {
         Self {
             tools: self.tools.clone(),
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: self.mcp_manager.clone(),
             skills: self.skills.clone(),
@@ -470,6 +474,7 @@ impl Registry {
     fn for_tool_subcall(&self) -> Self {
         Self {
             tools: self.tools.clone(),
+            turn_scope: self.turn_scope.clone(),
             mcp_policy: Arc::clone(&self.mcp_policy),
             mcp_manager: self.mcp_manager.clone(),
             skills: Arc::clone(&self.skills),
@@ -481,6 +486,7 @@ impl Registry {
     /// A non-owning handle for the tools stored inside this registry.
     pub fn downgrade(&self) -> WeakHost {
         let tools = Arc::downgrade(&self.tools);
+        let turn_scope = self.turn_scope.clone();
         let mcp_policy = Arc::clone(&self.mcp_policy);
         let mcp_manager = self.mcp_manager.clone();
         let skills = Arc::clone(&self.skills);
@@ -489,6 +495,7 @@ impl Registry {
         WeakHost::new(move || {
             let registry = Registry {
                 tools: tools.upgrade()?,
+                turn_scope: turn_scope.clone(),
                 mcp_policy: Arc::clone(&mcp_policy),
                 mcp_manager: mcp_manager.clone(),
                 skills: Arc::clone(&skills),
@@ -504,6 +511,7 @@ impl Registry {
     pub fn empty() -> Self {
         Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
+            turn_scope: None,
             mcp_policy: Arc::default(),
             mcp_manager: Default::default(),
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
@@ -520,6 +528,7 @@ impl Registry {
         let tools = self.tools.read().await;
         let mut defs: Vec<ToolDefinition> = tools
             .iter()
+            .filter(|(name, _)| self.turn_allows(name))
             .filter(|(_, tool)| tool.model_visible())
             .filter(|(name, _)| allowed_tools.is_none_or(|set| self.tool_is_allowed(set, name)))
             .map(|(name, tool)| {
@@ -541,7 +550,11 @@ impl Registry {
 
     pub async fn tool_names(&self) -> Vec<String> {
         let tools = self.tools.read().await;
-        tools.keys().cloned().collect()
+        tools
+            .keys()
+            .filter(|name| self.turn_allows(name))
+            .cloned()
+            .collect()
     }
 
     /// Whether `name` is registered, without waiting. `None` while the map is
@@ -804,7 +817,7 @@ impl Registry {
         let name = Self::resolve_tool_name_for_session(session, name);
         name == "batch"
             || (name == "codemode" && remote_exec::reserved_worker_scope(session))
-            || (name == "env" && remote_exec::sandbox::managed(session))
+            || (name == "env" && remote_exec::reserved_worker_scope(session))
             || sdk::custom(session, name)
             || remote_exec::routes(name, session)
     }
@@ -906,6 +919,7 @@ impl Registry {
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        self.check_turn_scope(resolved_name)?;
         remote_exec::sandbox::check(&ctx.session_id, resolved_name)?;
         let _turn_activity = crate::turn_activity::global().in_tool_call(
             &ctx.session_id,
@@ -978,7 +992,11 @@ impl Registry {
                 None => {
                     // List available tools so the model can recover instead of
                     // spiraling through hallucinated names like "ToolSearch" (#104).
-                    let mut available: Vec<&str> = tools.keys().map(|k| k.as_str()).collect();
+                    let mut available: Vec<&str> = tools
+                        .keys()
+                        .filter(|k| self.turn_allows(k))
+                        .map(|k| k.as_str())
+                        .collect();
                     available.sort_unstable();
                     let suggestions = Self::closest_tool_names(name, &available);
                     let mut msg = format!("Unknown tool: {name}.");

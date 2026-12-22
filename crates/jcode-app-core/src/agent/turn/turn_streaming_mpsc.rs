@@ -149,7 +149,7 @@ impl Agent {
                 break;
             }
             let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
-                Vec::new()
+                ToolSnapshot::default()
             } else {
                 tools
             };
@@ -319,8 +319,13 @@ impl Agent {
             if let Err(error) = event_tx.send(kv_request) {
                 logging::debug(&format!("KV request event receiver disconnected: {error}"));
             }
-            let mut usage = AttemptUsage::for_provider(provider.as_ref());
+            let mut usage = AttemptUsage::for_agent(self);
             let mut keepalive = stream_keepalive_ticker();
+            let hosted = crate::serverless_client::continuity::Tracking::new(
+                &self.session,
+                provider.name(),
+                lease.hosted.as_ref(),
+            )?;
             let cache_capture = cache_turn
                 .as_ref()
                 .map(crate::cache_keepalive::Turn::request);
@@ -341,14 +346,14 @@ impl Agent {
                                         tools_forbidden,
                                         async {
                                             request_polled.store(true, Relaxed);
-                                            provider
-                                                .complete_split(
+                                            hosted
+                                                .bind(provider.complete_split(
                                                     send_messages,
                                                     &tools,
                                                     &split_prompt.static_part,
                                                     &split_prompt.dynamic_part,
                                                     resume_session_id.as_deref(),
-                                                )
+                                                ))
                                                 .await
                                         }
                                     ),
@@ -632,6 +637,7 @@ impl Agent {
                     &mut text_content,
                     &mut tool_calls,
                     &mut sdk_tool_results,
+                    Some(&event_tx),
                 ) {
                     Ok(event) => event,
                     Err(e)
@@ -848,75 +854,55 @@ impl Agent {
                                 duration_secs: None,
                             });
                         }
-                        use jcode_message_types::provider_native::ProviderNativeToolEvent;
-                        let already_open =
-                            jcode_message_types::provider_native::provider_native_display(
-                                &provider, &item,
-                            )
-                            .is_some_and(|display| provider_native_tracker.is_started(&display.id));
-                        match provider_native_tracker.observe(&provider, &item) {
-                            Some(ProviderNativeToolEvent::Started { id, name, input }) => {
+                        use jcode_message_types::provider_native::{
+                            PROVIDER_NATIVE_OPENAI, provider_native_display,
+                        };
+                        if let Some(display) = provider_native_display(&provider, &item) {
+                            let already_open = provider_native_tracker.is_started(&display.id);
+                            let display = provider_native_tracker.track_display(display);
+                            if !already_open {
                                 let _ = event_tx.send(ServerEvent::ToolStart {
-                                    id: id.clone(),
-                                    name: name.clone(),
+                                    id: display.id.clone(),
+                                    name: display.name.clone(),
                                 });
-                                let _ = event_tx.send(ServerEvent::ToolInput {
-                                    id: Some(id.clone()),
-                                    delta: input.to_string(),
-                                });
-                                let _ = event_tx.send(ServerEvent::ToolExec { id, name });
+                                tool_id_to_name.insert(display.id.clone(), display.name.clone());
                             }
-                            Some(ProviderNativeToolEvent::Completed {
-                                id,
-                                name,
-                                input,
-                                output,
-                                is_error,
-                            }) => {
-                                if already_open
-                                    && provider == jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI
+                            // ToolInput is append-only and ToolExec closes the argument
+                            // stream. OpenAI's added snapshot is a timing signal, not
+                            // the authoritative input. Anthropic sends input at start.
+                            let input_ready = if provider == PROVIDER_NATIVE_OPENAI {
+                                display.output.is_some()
+                            } else {
+                                !already_open
+                            };
+                            if input_ready {
+                                if let Some(input) = display.input
+                                    && !input.is_null()
+                                    && !input.as_object().is_some_and(|o| o.is_empty())
                                 {
-                                    // OpenAI only supplies action/query metadata in
-                                    // the final snapshot, after execution started.
                                     let _ = event_tx.send(ServerEvent::ToolInput {
-                                        id: Some(id.clone()),
+                                        id: Some(display.id.clone()),
                                         delta: input.to_string(),
                                     });
                                 }
-                                if !already_open {
-                                    // Result without a start (e.g. OpenAI items
-                                    // arrive whole): open the row first.
-                                    let _ = event_tx.send(ServerEvent::ToolStart {
-                                        id: id.clone(),
-                                        name: name.clone(),
-                                    });
-                                    let _ = event_tx.send(ServerEvent::ToolInput {
-                                        id: Some(id.clone()),
-                                        delta: input.to_string(),
-                                    });
-                                    let _ = event_tx.send(ServerEvent::ToolExec {
-                                        id: id.clone(),
-                                        name: name.clone(),
-                                    });
-                                }
+                                let _ = event_tx.send(ServerEvent::ToolExec {
+                                    id: display.id.clone(),
+                                    name: display.name.clone(),
+                                });
+                            }
+                            if let Some(output) = display.output {
                                 let _ = event_tx.send(ServerEvent::ToolDone {
                                     memory: None,
                                     codemode: None,
                                     ask: None,
-                                    id,
-                                    name,
+                                    id: display.id,
+                                    name: display.name,
                                     output,
-                                    error: is_error.then(|| "Provider tool error".to_string()),
+                                    error: display
+                                        .is_error
+                                        .then(|| "Provider tool error".to_string()),
                                 });
                             }
-                            None => {}
-                        }
-                        if let Some(display) =
-                            jcode_message_types::provider_native::provider_native_display(
-                                &provider, &item,
-                            )
-                        {
-                            tool_id_to_name.insert(display.id, display.name);
                         }
                         provider_native_items.push(text_content.len(), provider, item);
                     }
@@ -1076,6 +1062,7 @@ impl Agent {
                             &mut text_content,
                             &mut tool_calls,
                             &mut sdk_tool_results,
+                            Some(&event_tx),
                         )?;
                     }
                     StreamEvent::GeneratedImage {
@@ -1187,9 +1174,14 @@ impl Agent {
                         content,
                         display_role,
                         client_ids,
+                        local_attachments,
                     } => {
-                        let event =
-                            self.record_relayed_soft_interrupt(content, display_role, client_ids);
+                        let event = self.record_relayed_soft_interrupt(
+                            content,
+                            display_role,
+                            client_ids,
+                            local_attachments.0,
+                        );
                         let _ = event_tx.send(event);
                     }
                     StreamEvent::ConnectionPhase { phase } => {
@@ -1240,6 +1232,7 @@ impl Agent {
                         if let StreamEvent::ServingRoute { auth_method, .. } = event {
                             serving_auth = Some(auth_method);
                         }
+                        usage.observe_mobile_model(model, serving_auth);
                         // Only a provider's response model can refine usage.
                         // The accepted request is for display, never a pin.
                         if let Some(model) = jcode_provider_core::display_response_model(model) {
@@ -1602,7 +1595,12 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
-            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            self.checkpoint_receipts(
+                &mut text_content,
+                &mut tool_calls,
+                &mut sdk_tool_results,
+                Some(&event_tx),
+            )?;
             if !self.is_graceful_shutdown() {
                 receipts.finish_attempt(
                     self.provider.as_ref(),
@@ -1743,6 +1741,7 @@ impl Agent {
                 content_blocks.push(tc.to_tool_use_block());
             }
 
+            let hosted_reply = hosted.reply_id(&self.session)?;
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
                 let token_usage = self.stored_token_usage(
@@ -1752,6 +1751,7 @@ impl Agent {
                 );
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
+                let message_id = hosted.bind_reply(&mut self.session, message_id, hosted_reply);
                 self.push_embedding_snapshot_if_semantic(&text_content);
                 self.session.save()?;
                 self.record_model_turn_usage(&usage_turn_id);
@@ -1760,6 +1760,7 @@ impl Agent {
                 self.session.record_omitted_response()?;
                 None
             };
+            hosted.delivered(&self.session);
 
             if let Some((encrypted_content, compacted_count, native_pre_tokens, native_trigger)) =
                 openai_native_compaction.take()

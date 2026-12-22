@@ -1208,6 +1208,35 @@ impl Provider for AnthropicProvider {
             .clone()
     }
 
+    fn implicit_oauth_account_label(&self) -> Option<String> {
+        if self.tenant.is_some() {
+            return None;
+        }
+        // Match get_oauth_access_token's five-minute refresh margin and
+        // external source precedence. A global switch does not evict a live
+        // cached bearer, and an imported token need not be a saved account.
+        let cached = self.credentials.try_read().ok()?;
+        let loaded;
+        let (access, refresh) = match cached.as_ref() {
+            Some(creds) if creds.expires_at > chrono::Utc::now().timestamp_millis() + 300_000 => {
+                (&creds.access_token, &creds.refresh_token)
+            }
+            _ => {
+                loaded = self.load_oauth_credentials().ok()?;
+                (&loaded.access_token, &loaded.refresh_token)
+            }
+        };
+        let mut matches = auth::claude::list_accounts()
+            .ok()?
+            .into_iter()
+            .filter(|account| {
+                (!access.is_empty() && *access == account.access)
+                    || (!refresh.is_empty() && *refresh == account.refresh)
+            });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first.label)
+    }
+
     fn active_oauth_account_email(&self) -> Option<String> {
         if self.tenant.is_some() {
             return None;

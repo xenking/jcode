@@ -39,6 +39,9 @@ pub(in crate::server) use detached_source::*;
 #[path = "client_session/resume_membership.rs"]
 mod resume_membership;
 use resume_membership::{ResumeMembership, bookkeep_resume_membership};
+#[path = "hosted_reopen.rs"]
+mod hosted_reopen;
+pub(in crate::server) use hosted_reopen::acknowledge_hosted_turn;
 
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 
@@ -59,6 +62,16 @@ pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
         super::run_blocking_io(|| agent.persist_session_now())?;
     }
     Ok(())
+}
+
+// Retire the old SDK owner before publishing the new session to this client.
+// Once History or Done is visible, a peer can immediately start a turn on
+// the old session. It must not enqueue callbacks to the switched connection.
+pub(super) fn switch_client_session(current: &mut String, connection: &str, target: &str) {
+    if current != target {
+        crate::tool::sdk::release_other_sessions(connection, target);
+        target.clone_into(current);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,7 +285,7 @@ pub(super) async fn handle_clear_session(
     )
     .await;
 
-    *client_session_id = new_id.clone();
+    switch_client_session(client_session_id, client_connection_id, &new_id);
     {
         let mut connections = client_connections.write().await;
         if let Some(info) = connections.get_mut(client_connection_id) {
@@ -1256,8 +1269,9 @@ pub(super) async fn handle_resume_session(
             registry.register_selfdev_tools().await;
         }
 
-        *client_session_id = session_id.clone();
+        switch_client_session(client_session_id, client_connection_id, &session_id);
 
+        let hosted = hosted_reopen::Reopen::start(live_target_agent, false).await;
         send_resume_todos(&session_id, writer).await?;
         handle_get_history(
             id,
@@ -1272,11 +1286,19 @@ pub(super) async fn handle_resume_session(
             server_name,
             server_icon,
             None,
+            super::client_state::HistoryPayloadMode::Full,
             supports_pdf_panels,
             supports_turn_identity,
             history_base,
         )
         .await?;
+        hosted.after_history(
+            &session_id,
+            live_target_agent,
+            sessions,
+            swarm_members,
+            client_event_tx,
+        );
         let _ = client_event_tx.send(ServerEvent::Done { id });
         // Resolve project-local MCP config against the resumed session's
         // working dir, not the server process cwd (issue #420).
@@ -1500,10 +1522,7 @@ pub(super) async fn handle_resume_session(
                 )
             };
             let old_session_id = client_session_id.clone();
-            if old_session_id != session_id {
-                crate::tool::sdk::release_other_sessions(client_connection_id, &session_id);
-            }
-            *client_session_id = session_id.clone();
+            switch_client_session(client_session_id, client_connection_id, &session_id);
             let attach_start = Instant::now();
             let mut attach_laps: Vec<(&'static str, u128)> = Vec::new();
             let mut attach_lap = Instant::now();
@@ -1621,6 +1640,15 @@ pub(super) async fn handle_resume_session(
                 ));
             }
             let pre_history_ms = resume_start.elapsed().as_millis();
+            let hosted = hosted_reopen::Reopen::start(
+                agent,
+                matches!(
+                    _prev_status,
+                    crate::session::SessionStatus::Active
+                        | crate::session::SessionStatus::Crashed { .. }
+                ),
+            )
+            .await;
             let history_result = async {
                 send_resume_todos(&session_id, writer).await?;
                 handle_get_history(
@@ -1636,6 +1664,7 @@ pub(super) async fn handle_resume_session(
                     server_name,
                     server_icon,
                     None,
+                    super::client_state::HistoryPayloadMode::Full,
                     supports_pdf_panels,
                     supports_turn_identity,
                     history_base,
@@ -1644,6 +1673,7 @@ pub(super) async fn handle_resume_session(
             }
             .await;
             history_result?;
+            hosted.after_history(&session_id, agent, sessions, swarm_members, client_event_tx);
             let history_sent_ms = resume_start.elapsed().as_millis();
             let _ = client_event_tx.send(ServerEvent::Done { id });
             // Re-send the swarm plan AFTER the History payload: the client

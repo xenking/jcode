@@ -925,7 +925,7 @@ impl Agent {
         }
         let tools = match self.tool_lock.request_snapshot() {
             Some(tools) => tools,
-            None => self.build_filtered_tool_definitions().await,
+            None => Arc::new(self.build_filtered_tool_definitions().await),
         };
         let prompt = self.build_system_prompt_split(None);
         self.provider.prewarm(&tools, &prompt.static_part).await;

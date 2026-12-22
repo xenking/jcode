@@ -1,7 +1,7 @@
 //! Non-network Cloud session operations. A verified grant identifies a tenant
 //! and a default provider. Only `prepare_turn` constructs an executor request.
 
-mod history;
+pub(super) mod history;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -103,6 +103,16 @@ pub(super) fn request(
     use ApiRequest as A;
     ensure!(!ctx.tenant_id().is_local(), "Hosted tenant required");
     check_provider(provider)?;
+    // The HTTP dispatcher deliberately doesn't discover routes for Info.
+    // Passive refresh must not acquire a device, consult the vault or send a turn.
+    let (input, routes) = match input {
+        A::RuntimeCommand {
+            session_id,
+            command: RuntimeCommand::Info,
+            args,
+        } if args.is_empty() => (A::GetRuntimeInfo { session_id }, vec![]),
+        other => (other, routes),
+    };
     let plain = |event| reply(provider, event, None);
     let id = match &input {
         A::Hello {
@@ -139,10 +149,12 @@ pub(super) fn request(
                 "Unsupported Cloud session options"
             );
             check_dir(working_dir.as_deref())?;
-            return plain(ApiEvent::Attached {
+            let mut created = plain(ApiEvent::Attached {
                 pending_ask_ids: None,
                 session: Settings::new(provider, working_dir.clone()).create(ctx, None)?,
-            });
+            })?;
+            created["execution_environments"] = serde_json::json!([]);
+            return Ok(created);
         }
         A::ListSessions { limit, .. } => {
             return plain(ApiEvent::Sessions {
@@ -185,6 +197,11 @@ pub(super) fn request(
     let active_id = matches!(input, A::AttachSession { .. } | A::GetHistory { .. })
         .then(|| active.active_turn_id(ctx.tenant_id().as_key(), &id))
         .flatten();
+    let environment_id = matches!(
+        input,
+        A::AttachSession { .. } | A::GetHistory { .. } | A::GetRuntimeInfo { .. } | A::Clear { .. }
+    )
+    .then(|| id.clone());
     let event = match input {
         A::AttachSession { .. } => ApiEvent::Attached {
             pending_ask_ids: None,
@@ -203,7 +220,7 @@ pub(super) fn request(
         A::GetRuntimeInfo { .. } => ApiEvent::RuntimeInfo {
             session_id: id,
             provider: Some("serverless".into()),
-            model: settings.model,
+            model: settings.model.clone(),
             reasoning_effort: settings.reasoning_effort,
             auth_method: None,
             account_label: None,
@@ -215,7 +232,7 @@ pub(super) fn request(
         A::ListModels { .. } => ApiEvent::Models {
             session_id: id,
             models: routes.iter().filter_map(route_spec).collect(),
-            current: settings.model,
+            current: settings.model.clone(),
         },
         A::SetModel { model, .. } => {
             // Only the server-discovered Cloud default account can be selected.
@@ -282,7 +299,20 @@ pub(super) fn request(
         },
         _ => bail!("Unsupported Cloud request"),
     };
-    reply(&settings.provider, event, active_id)
+    let mut output = reply(&settings.provider, event, active_id)?;
+    if let Some(id) = environment_id {
+        output["execution_environments"] =
+            serde_json::json!(super::environments::mobile_snapshot(ctx, &id));
+        super::session_cost::mobile_snapshot(
+            ctx,
+            &id,
+            active,
+            &settings.provider,
+            settings.model.as_deref(),
+            &mut output,
+        );
+    }
+    Ok(output)
 }
 
 // Match the mobile photo/video envelope, including standard (not URL) base64.
@@ -311,10 +341,12 @@ fn valid_media(kind: &str, data: &str) -> bool {
     }
 }
 
-fn turn_context() -> TurnContext {
+pub(super) fn turn_context() -> TurnContext {
     TurnContext {
+        tool_scope: None,
         jarvis: None,
         feedback_enabled: false,
+        supports_inline_html: false,
         inference_binding: None,
         worker_owns_loop: false,
         worker_handles_tools: false,

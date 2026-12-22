@@ -1,8 +1,5 @@
 use super::*;
 
-#[path = "sandbox.rs"]
-pub(crate) mod sandbox;
-
 /// Name used for a worker that did not announce one.
 pub const DEFAULT_ENV_NAME: &str = "worker";
 /// Name of the in-runtime environment for sessions with no remote worker.
@@ -16,33 +13,7 @@ pub(super) fn sanitize_env_name(name: &str) -> String {
         .collect()
 }
 
-struct EnvSlot {
-    config: SessionWorkerConfig,
-    client: Option<Arc<Client>>,
-    connected_at: Option<std::time::SystemTime>,
-}
-
-impl EnvSlot {
-    fn online(&self) -> bool {
-        self.client
-            .as_ref()
-            .is_some_and(|c| c.alive.load(Ordering::Acquire) && !c.frames.is_closed())
-    }
-}
-
-#[derive(Default)]
-struct SessionEnvs {
-    envs: std::collections::BTreeMap<String, EnvSlot>,
-    active: Option<String>,
-}
-
-/// Named execution environments per session.
-static SESSION_ENVS: std::sync::LazyLock<StdMutex<HashMap<String, SessionEnvs>>> =
-    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
-
-/// Attach a reverse-connected stream (for example, an upgraded TCP/WebSocket
-/// connection from a local machine behind NAT) as the execution worker for
-/// `session_id`.
+/// Attach an unnamed execution worker to a session.
 pub async fn attach_session_worker_stream<R, W>(
     session_id: impl Into<String>,
     reader: R,
@@ -74,19 +45,59 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    attach_gateway_worker_stream(
+        session_id,
+        env_name,
+        client_env,
+        reader,
+        writer,
+        working_dir,
+        false,
+    )
+    .await
+}
+
+/// Only a worker that explicitly negotiated `probe_env.v1` on this stream
+/// can be sent a liveness probe. Legacy and anonymous peers opt out.
+pub(crate) async fn attach_gateway_worker_stream<R, W>(
+    session_id: impl Into<String>,
+    env_name: Option<String>,
+    client_env: Option<String>,
+    reader: R,
+    writer: W,
+    working_dir: Option<PathBuf>,
+    probe_env: bool,
+) -> tokio::sync::oneshot::Receiver<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let session_id = session_id.into();
     if sandbox::managed(&session_id) || session_id.starts_with(SWARM_CHILD_PREFIX) {
+        // The Cloud scope accepts only verified broker connections.
         return oneshot::channel().1;
     }
     let announced = env_name
         .map(|n| sanitize_env_name(&n))
-        .filter(|n| !n.is_empty());
+        .filter(|n| !n.is_empty())
+        // Keep an actual machine named sandbox addressable without letting it
+        // impersonate the broker's public or internal slot.
+        .map(|n| {
+            if n == sandbox::NAME {
+                "device:sandbox".into()
+            } else {
+                n
+            }
+        });
     let name = announced
         .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
     let mut pool = CLIENTS.lock().await;
     let (client, disconnected) =
         spawn_client_io(reader, writer, None, String::new(), announced, client_env);
+    if probe_env {
+        client.enable_probes();
+    }
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -102,24 +113,26 @@ where
                 connected_at: Some(std::time::SystemTime::now()),
             },
         );
-        // Become active when nothing is active, when this is the active env
-        // reconnecting, or when the active env is offline (failover only
-        // happens to an environment that is actually reachable).
+        // A different machine coming online does not own a hosted turn's
+        // checkout. Reconnect the same slot or wait for an explicit switch.
         let take = match entry.active.as_deref() {
             None => true,
+            Some(sandbox::SLOT) => false,
             Some(active) if active == name => true,
+            Some(_) if policy::scoped(&session_id) => false,
             Some(active) => !entry.envs.get(active).is_some_and(EnvSlot::online),
         };
         if take {
             entry.active = Some(name.clone());
+            // Publish the selected slot and its registration atomically.
+            SESSION_WORKERS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(session_id.clone(), config);
         }
         take
     };
-    if make_active {
-        {
-            let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-            map.insert(session_id.clone(), config);
-        }
+    if make_active && !dispatch::native(&session_id) {
         pool.insert(Some(session_id), client);
     }
     ENV_CHANGED.notify_waiters();
@@ -129,15 +142,13 @@ where
 /// Remove a session's worker registration and tear down its live worker if any.
 pub async fn unregister_session_worker(session_id: &str) {
     let mut pool = CLIENTS.lock().await;
-    SESSION_ENVS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(session_id);
-    ENV_CHANGED.notify_waiters();
     {
+        let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        envs.remove(session_id);
         map.remove(session_id);
     }
+    ENV_CHANGED.notify_waiters();
     pool.remove(&Some(session_id.to_owned()));
 }
 
@@ -159,7 +170,7 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
         };
         return list_envs(&target.parent)
             .into_iter()
-            .filter(|env| env.name == target.name)
+            .filter(|env| env.name == sandbox::display_name(&target.name))
             .map(|env| EnvStatus {
                 active: true,
                 ..env
@@ -170,11 +181,16 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
     let Some(entry) = envs.get(session_id) else {
         return Vec::new();
     };
-    entry
+    let mut statuses = entry
         .envs
         .iter()
+        .filter(|(name, _)| {
+            name.as_str() != sandbox::SLOT
+                || sandbox::managed(session_id)
+                || entry.sandbox_turn.upgrade().is_some()
+        })
         .map(|(name, slot)| EnvStatus {
-            name: name.clone(),
+            name: sandbox::display_name(name).to_owned(),
             online: slot.online(),
             active: entry.active.as_deref() == Some(name),
             working_dir: slot.config.working_dir.clone(),
@@ -182,7 +198,17 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
                 .connected_at
                 .map(|t| t.elapsed().map_or(0, |d| d.as_secs())),
         })
-        .collect()
+        .collect::<Vec<_>>();
+    if entry.active.as_deref() == Some(sandbox::SLOT) && !statuses.iter().any(|slot| slot.active) {
+        statuses.push(EnvStatus {
+            name: sandbox::NAME.into(),
+            online: false,
+            active: true,
+            working_dir: None,
+            connected_secs_ago: None,
+        });
+    }
+    statuses
 }
 
 /// Make `name` the active execution environment for `session_id`.
@@ -191,8 +217,15 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
         !session_id.starts_with(SWARM_CHILD_PREFIX) && !sandbox::managed(session_id),
         "this session is pinned to its attached worker"
     );
+    if matches!(name, sandbox::SLOT | sandbox::NAME) {
+        anyhow::ensure!(
+            sandbox::native_recovery(session_id),
+            "Sandbox selection is unavailable on this turn."
+        );
+        anyhow::bail!("Use env action=sandbox to select a sandbox.");
+    }
     let mut pool = CLIENTS.lock().await;
-    let (config, client) = {
+    let client = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         let entry = envs.get_mut(session_id).with_context(|| {
             "no execution environments are registered for this session".to_string()
@@ -200,7 +233,13 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
         let slot = entry.envs.get(name).with_context(|| {
             format!(
                 "unknown execution environment `{name}`. Known: {}",
-                entry.envs.keys().cloned().collect::<Vec<_>>().join(", ")
+                entry
+                    .envs
+                    .keys()
+                    .filter(|key| key.as_str() != sandbox::SLOT)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })?;
         if !slot.online() {
@@ -208,16 +247,18 @@ pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
                 "execution environment `{name}` is offline. Use `env wait` with name=`{name}` to wait for it."
             );
         }
-        let out = (slot.config.clone(), slot.client.clone());
+        SESSION_WORKERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_owned(), slot.config.clone());
         entry.active = Some(name.to_string());
-        out
+        slot.client.clone()
     };
-    {
-        let mut map = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(session_id.to_string(), config);
-    }
     if let Some(client) = client {
-        pool.insert(Some(session_id.to_string()), client);
+        if !dispatch::native(session_id) {
+            pool.insert(Some(session_id.to_string()), client.clone());
+        }
+        client.observe(session_id, false);
     }
     ENV_CHANGED.notify_waiters();
     list_envs(session_id)
@@ -261,7 +302,10 @@ pub async fn wait_for_env(
 /// sensible next step instead of retrying blindly.
 pub(super) fn env_hint(session_id: &str) -> String {
     if sandbox::managed(session_id) {
-        return " Use the env tool with action=start to reconnect. Verify the previous outcome before retrying.".into();
+        return " Verify the previous outcome before retrying. Use env action=list to check sandbox availability.".into();
+    }
+    if sandbox::selected(session_id) {
+        return " Use the env tool with action=sandbox to reconnect. Verify the previous outcome before retrying.".into();
     }
     let envs = list_envs(session_id);
     if envs.is_empty() {
@@ -296,7 +340,7 @@ pub(super) fn env_hint(session_id: &str) -> String {
 pub(super) const SWARM_CHILD_PREFIX: &str = "gateway-swarm:::";
 
 pub(super) struct SwarmTarget {
-    parent: String,
+    pub(super) parent: String,
     name: String,
 }
 
@@ -315,8 +359,8 @@ impl Drop for SwarmBinding {
     }
 }
 
-/// Keep this guard for the child's lifetime. Only a live reverse-connected
-/// worker can be inherited, never a command, another alias or the global pool.
+/// Keep this guard for the child's lifetime. Only a live device or authorized
+/// sandbox can be inherited, never a command, another alias or the global pool.
 pub(crate) fn bind_swarm_child(
     parent: &str,
     child: &str,
@@ -336,14 +380,31 @@ pub(crate) fn bind_swarm_child(
         .get(parent)
         .and_then(|entry| {
             let name = entry.active.as_ref()?;
+            if name == sandbox::SLOT
+                && !sandbox::managed(parent)
+                && entry.sandbox_turn.upgrade().is_none()
+            {
+                return None;
+            }
             entry.envs.get(name)?.online().then_some(name)
         })
-        .context("swarm parent has no live attached worker")?;
+        .context(
+            if sandbox::managed(parent)
+                || envs
+                    .get(parent)
+                    .is_some_and(|entry| entry.active.as_deref() == Some(sandbox::SLOT))
+            {
+                sandbox::NO_ENV
+            } else {
+                "swarm parent has no live attached worker"
+            },
+        )?;
     let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     anyhow::ensure!(
-        workers
-            .get(parent)
-            .is_some_and(|cfg| cfg.command.is_empty()),
+        name == sandbox::SLOT
+            || workers
+                .get(parent)
+                .is_some_and(|cfg| cfg.command.is_empty()),
         "swarm parent is not using an attached worker"
     );
     let mut targets = SWARM_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,7 +416,8 @@ pub(crate) fn bind_swarm_child(
             name: name.clone(),
         }),
     );
-    Ok(SwarmBinding(child.to_owned()))
+    let activity = jcode_serverless::gateway::EnvironmentActivity::worker_lifetime(parent);
+    Ok((SwarmBinding(child.to_owned()), activity))
 }
 
 pub(super) fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
@@ -368,6 +430,11 @@ pub(super) fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
 }
 
 pub(super) fn swarm_worker(target: &SwarmTarget) -> Option<(Arc<Client>, Option<PathBuf>)> {
+    // A binding pins the slot, not permission to use a warm native channel
+    // after its turn has ended or a client has lost authorization.
+    if target.name == sandbox::SLOT {
+        return sandbox::client(&target.parent);
+    }
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let slot = envs.get(&target.parent)?.envs.get(&target.name)?;
     if !slot.online() {
@@ -392,6 +459,10 @@ pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<Pat
         if let Some(worker) = worker {
             return Ok(worker);
         }
+        anyhow::ensure!(
+            target.name != sandbox::SLOT,
+            "Sandbox is offline. Ask the coordinator to use the env tool with action=sandbox."
+        );
         tokio::time::timeout_at(deadline, notified)
             .await
             .context("swarm parent's attached worker is offline")?;

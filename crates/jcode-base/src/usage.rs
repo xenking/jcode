@@ -14,7 +14,9 @@ mod imported_banked;
 pub(crate) use anthropic_fable_reset::{auto_reset_fable_usage, auto_reset_fable_usage_with};
 mod anthropic_response;
 pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthropic_usage_auth_failure;
-pub use anthropic_response::record_anthropic_response_limits;
+pub use anthropic_response::{
+    anthropic_response_quota_reset_unix_ms, record_anthropic_response_limits,
+};
 mod antigravity;
 mod api_keys;
 pub(crate) use api_keys::refresh_routing_account;
@@ -36,6 +38,8 @@ mod openai_helpers;
 mod openai_response;
 mod openai_seat;
 pub use openai_response::{openai_response_generation, record_openai_response_limits};
+mod openai_quota;
+pub use openai_quota::record_openai_quota_denial;
 mod openai_reset;
 pub(crate) use openai_reset::{auto_reset_weekly_usage, auto_reset_weekly_usage_with};
 
@@ -80,12 +84,16 @@ pub use anthropic_saved_reset::{
     prepare_saved_claude_reset,
 };
 use api_keys::enqueue_api_key_usage_tasks;
+pub use cache::hydrate_persisted_account_usage;
+pub(crate) use cache::request_account_exhausted;
+#[cfg(test)]
+pub(crate) use cache::store_openai_usage;
 use cache::*;
 pub use cache::{
-    account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
-    cached_account_usage_windows, cached_anthropic_usage_for_label,
+    account_exhaustion_reset_unix_ms, account_known_exhausted, cached_account_usage_snapshot,
+    cached_account_usage_status_snapshot, cached_account_usage_windows,
+    cached_anthropic_usage_for_label, routing_usage_generation,
 };
-pub(crate) use cache::{hydrate_persisted_account_usage, request_account_exhausted};
 pub use credits::credits_line;
 pub use disk_cache::{
     export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,

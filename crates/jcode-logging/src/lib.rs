@@ -215,7 +215,7 @@ fn log_dir() -> Option<PathBuf> {
 
 impl Logger {
     fn new() -> Option<Self> {
-        let log_dir = log_dir()?;
+        let log_dir = std::path::absolute(log_dir()?).ok()?;
         jcode_storage::ensure_dir(&log_dir).ok()?;
 
         let file = log_file::LogFile::open(log_dir, Local::now().date_naive()).ok()?;

@@ -7,6 +7,7 @@ pub mod cache_keepalive;
 pub mod catalog_refresh;
 pub mod context_pricing;
 pub mod effort_variants;
+mod execution_environment;
 pub mod failover;
 pub mod fallback_pick;
 pub mod fingerprint;
@@ -24,6 +25,7 @@ pub mod request_scope;
 pub mod retry_after;
 pub mod selection;
 pub mod service_tier;
+mod session_api_cost;
 pub mod transport;
 pub mod ws_deflate;
 
@@ -58,6 +60,7 @@ pub use request_scope::{
 pub use jcode_message_types::ServingAuth;
 pub use jcode_message_types::cache::input_includes_cache;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
+pub use session_api_cost::{SessionApiCost, deserialize_session_api_cost, usd_nanos};
 pub use transport::is_transient_transport_error;
 
 pub use anthropic::{
@@ -72,6 +75,11 @@ pub use auth_mode::{
     runtime_env_pinned_mode,
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
+pub use execution_environment::{
+    ExecutionEnvironment, ExecutionEnvironmentKind, ExecutionEnvironmentState,
+    MAX_EXECUTION_ENVIRONMENTS, deserialize_execution_environments,
+    sanitize_execution_environments,
+};
 pub use failover::{
     AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
     classify_failover_error_message, is_definitive_usage_exhaustion, is_exhausted_account_limit,
@@ -181,10 +189,19 @@ pub trait Provider: Send + Sync {
     }
 
     /// Whether streamed reasoning and tool events only mirror a remote agent
-    /// loop for display. The remote side keeps the authoritative transcript,
-    /// so Jcode must render them but persist only the final assistant text.
+    /// loop. The remote side executes the calls, the client mirrors receipts.
     fn relays_remote_agent_activity(&self) -> bool {
         false
+    }
+
+    /// Consume images already returned by the submitting device for this
+    /// completed remote call. A text receipt alone never authorizes a file read.
+    fn take_relayed_tool_images(
+        &self,
+        _call: &jcode_message_types::ToolCall,
+        _receipt: &str,
+    ) -> Vec<jcode_tool_types::ToolImage> {
+        Vec::new()
     }
 
     /// Hand the agent's soft interrupt queue to a provider that owns the
@@ -290,6 +307,18 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// Display-only workspaces in gateway order. Return None for a stale
+    /// session binding or legacy gateway, and an empty list for none used.
+    fn execution_environments(&self, _session_id: &str) -> Option<Vec<ExecutionEnvironment>> {
+        None
+    }
+
+    /// Display-only session subtotal from a remote agent loop. Never settle it
+    /// as a per-response receipt or expose a previous session's observation.
+    fn session_api_cost(&self, _session_id: &str) -> Option<SessionApiCost> {
+        None
+    }
+
     /// Human-readable description of the auth method the active provider will
     /// actually use for the next request (e.g. "OAuth" or "API key"), or `None`
     /// when there is no meaningful OAuth-vs-API-key distinction. UI surfaces use
@@ -381,6 +410,13 @@ pub trait Provider: Send + Sync {
 
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
+        None
+    }
+
+    /// Identify the saved credential an unbound subscription request would
+    /// use, without refreshing it. Unknown and external tokens are not pins.
+    /// This may read local credentials and must not be called for rendering.
+    fn implicit_oauth_account_label(&self) -> Option<String> {
         None
     }
 

@@ -1,3 +1,5 @@
+mod video;
+pub use video::RenderedVideoBudget;
 #[cfg(test)]
 mod client_ask_tests;
 mod context_messages;
@@ -445,9 +447,19 @@ pub fn render_messages(session: &Session) -> Vec<RenderedMessage> {
 }
 
 pub fn render_messages_and_images(session: &Session) -> (Vec<RenderedMessage>, Vec<RenderedImage>) {
-    let (messages, images, _) = render_messages_and_images_with_compacted_history(
+    render_messages_and_media(session, false)
+}
+
+/// Only clients explicitly advertising video playback may receive video bytes.
+/// Terminal rendering and all other ordinary image callers remain image-only.
+pub fn render_messages_and_media(
+    session: &Session,
+    include_videos: bool,
+) -> (Vec<RenderedMessage>, Vec<RenderedImage>) {
+    let (messages, images, _, _) = render_messages_and_images_internal(
         session,
         DEFAULT_VISIBLE_COMPACTED_HISTORY_MESSAGES,
+        RenderTarget::Transcript { include_videos },
     );
     (messages, images)
 }
@@ -463,7 +475,9 @@ pub fn render_messages_and_images_with_compacted_history(
     let (messages, images, info, _) = render_messages_and_images_internal(
         session,
         compacted_history_visible,
-        RenderTarget::Transcript,
+        RenderTarget::Transcript {
+            include_videos: false,
+        },
     );
     (messages, images, info)
 }
@@ -483,7 +497,7 @@ pub fn render_messages_and_images_with_ids(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RenderTarget {
-    Transcript,
+    Transcript { include_videos: bool },
     History,
     Clean,
 }
@@ -507,7 +521,13 @@ fn render_messages_and_images_internal(
     Vec<String>,
 ) {
     let clean = target == RenderTarget::Clean;
-    let include_archived = target != RenderTarget::Transcript;
+    let include_archived = !matches!(target, RenderTarget::Transcript { .. });
+    let include_videos = matches!(
+        target,
+        RenderTarget::Transcript {
+            include_videos: true
+        }
+    );
     let mut rendered: Vec<RenderedMessage> = Vec::new();
     let mut image_ids = Vec::new();
     let image_index = session.image_index();
@@ -515,6 +535,9 @@ fn render_messages_and_images_internal(
     let mut tool_map: HashMap<String, ToolCall> = HashMap::new();
     let mut open_ask_history = None;
     let mut settled_opens = owner_prompts::SettledOpens::default();
+    let mut native_tools = jcode_message_types::provider_native::ProviderNativeTracker::default();
+    // 0-based ordinal of the next rendered user prompt, used to anchor pasted
+    // user images to their prompt in the transcript.
     let mut user_prompt_count = 0usize;
     let compacted_count = session
         .compaction
@@ -527,6 +550,7 @@ fn render_messages_and_images_internal(
         compacted_history_visible,
     );
     let compacted_info = (compacted_count > 0).then_some(compacted_info);
+    let videos = include_videos.then(|| video::recent_slots(session, render_start_idx));
 
     if !clean && compacted_count > 0 {
         let visible_compacted = compacted_info
@@ -996,31 +1020,51 @@ fn render_messages_and_images_internal(
                     }
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
-                ContentBlock::Video { .. } => {
-                    if !skip_attachment && current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
-                        text.push_str("[Video] ");
-                    }
-                }
-                ContentBlock::Image { media_type, data } => {
-                    let id = super::images::image_id(&session.id, &msg.id, image_ordinal);
-                    image_ordinal += 1;
+                ContentBlock::Video { media_type, data }
+                | ContentBlock::Image { media_type, data } => {
+                    let is_video = matches!(block, ContentBlock::Video { .. });
                     if skip_attachment {
+                        if !is_video {
+                            image_ordinal += 1;
+                        }
                         continue;
                     }
-                    let session_image = image_index.reference(&id);
-                    if session_image
-                        .as_ref()
-                        .is_some_and(|image| image.image_id != id)
-                    {
-                        last_image_idx = None;
-                        continue;
+                    if is_video {
+                        // Keep the same text even for a client that can play the clip.
+                        if current_tool.is_none() && !msg.content.iter().any(|b| {
+                            matches!(b, ContentBlock::Text { text, .. } if text.contains("[video "))
+                        }) {
+                            text.push_str("[Video] ");
+                        }
+                        if !videos
+                            .as_ref()
+                            .is_some_and(|slots| slots.contains(&(stored_index, block_index)))
+                        {
+                            continue;
+                        }
                     }
-                    let data = if clean {
-                        format!("jcode-lazy:{id}")
+                    let (session_image, data) = if is_video {
+                        (None, data.clone())
                     } else {
-                        data.clone()
+                        let id = super::images::image_id(&session.id, &msg.id, image_ordinal);
+                        image_ordinal += 1;
+
+                        let session_image = image_index.reference(&id);
+                        if session_image
+                            .as_ref()
+                            .is_some_and(|image| image.image_id != id)
+                        {
+                            last_image_idx = None;
+                            continue;
+                        }
+                        let data = if clean {
+                            format!("jcode-lazy:{id}")
+                        } else {
+                            data.clone()
+                        };
+                        image_ids.push(id);
+                        (session_image, data)
                     };
-                    image_ids.push(id);
                     let current_tool =
                         current_tool.and_then(|index| rendered[index].tool_data.as_ref());
                     let anchor = image_anchor_for_message(role, current_tool, user_prompt_count);
@@ -1036,31 +1080,26 @@ fn render_messages_and_images_internal(
                         source: image_source_for_message(message_role.clone(), current_tool),
                         anchor,
                     });
-                    last_image_idx = Some(images.len().saturating_sub(1));
+                    if !is_video {
+                        last_image_idx = Some(images.len() - 1);
+                    }
                     if is_pending_prompt_anchor {
                         pending_prompt_image_indices.push(images.len() - 1);
                     }
                 }
                 ContentBlock::ProviderNative { provider, item } => {
-                    use jcode_message_types::provider_native::provider_native_display;
                     if clean {
                         continue;
                     }
-                    let Some(display) = provider_native_display(provider, item) else {
-                        continue;
-                    };
-                    let Some(output) = display.output else {
-                        let input = display.input.unwrap_or(serde_json::Value::Null);
-                        tool_map.insert(
-                            display.id.clone(),
-                            ToolCall {
-                                intent: ToolCall::intent_from_input(&input),
-                                id: display.id,
-                                name: display.name,
-                                input,
-                                thought_signature: None,
-                            },
-                        );
+                    use jcode_message_types::provider_native::ProviderNativeToolEvent;
+                    let Some(ProviderNativeToolEvent::Completed {
+                        id,
+                        name,
+                        input,
+                        output,
+                        ..
+                    }) = native_tools.observe(provider, item)
+                    else {
                         continue;
                     };
                     let combined = format!("{}{}", reasoning, text);
@@ -1082,16 +1121,13 @@ fn render_messages_and_images_internal(
                             },
                         );
                     }
-                    let tool_data = tool_map.get(&display.id).cloned().unwrap_or_else(|| {
-                        let input = display.input.clone().unwrap_or(serde_json::Value::Null);
-                        ToolCall {
-                            intent: ToolCall::intent_from_input(&input),
-                            id: display.id.clone(),
-                            name: display.name.clone(),
-                            input,
-                            thought_signature: None,
-                        }
-                    });
+                    let tool_data = ToolCall {
+                        intent: ToolCall::intent_from_input(&input),
+                        id,
+                        name,
+                        input,
+                        thought_signature: None,
+                    };
                     rendered.push(RenderedMessage {
                         role: "tool".to_string(),
                         content: output,

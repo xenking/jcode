@@ -68,6 +68,12 @@ impl Server {
                     .await;
                 continue;
             };
+            if session.has_serverless_route() || self.handles.provider.name() == "serverless" {
+                recovery
+                    .finish_unstarted_headless(session_id, "waiting", None)
+                    .await;
+                continue;
+            }
             let (owner_live, headless) = {
                 let coordinators = self.handles.swarm_state.coordinators.read().await.clone();
                 let members = self.handles.swarm_state.members.read().await;

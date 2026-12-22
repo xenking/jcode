@@ -98,7 +98,8 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
-    if std::mem::take(&mut app.idle_hibernation.history_reload_needed) {
+    let hosted_refresh = server_events::take_hosted_refresh(app, remote);
+    if std::mem::take(&mut app.idle_hibernation.history_reload_needed) || hosted_refresh {
         match remote.request_history().await {
             Ok(_) => app.set_status_notice("Reloading transcript after hibernation…"),
             Err(err) => {
@@ -496,6 +497,10 @@ pub(in super::super) async fn dispatch_due_remote_retry(
             "RECOVERY_RETRY_SEND_FAILED",
             "transport_write_failed",
         );
+        if app.hosted_input_guard() {
+            app.hold_hosted_sends(true);
+            return true;
+        }
         if let Some(pending) = app.rate_limit_pending_message.as_mut() {
             pending.auto_retry = true;
         }

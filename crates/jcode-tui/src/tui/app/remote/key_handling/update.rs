@@ -113,15 +113,19 @@ async fn send_queued_prompt_with_attachments(
     };
     match remote.queue_prompt(prompt.clone()).await {
         Err(e) => {
-            app.restore_failover_payload(app_mod::FallbackResendPayload {
-                content: fallback_content,
-                images,
-                is_system: false,
-                system_reminder: None,
-                auto_retry: false,
-                retry_attempts: 0,
-                raw_input: None,
-            });
+            if app.hosted_input_guard() {
+                app.hold_hosted_input(fallback_content, images);
+            } else {
+                app.restore_failover_payload(app_mod::FallbackResendPayload {
+                    content: fallback_content,
+                    images,
+                    is_system: false,
+                    system_reminder: None,
+                    auto_retry: false,
+                    retry_attempts: 0,
+                    raw_input: None,
+                });
+            }
             app.push_display_message(DisplayMessage::error(format!(
                 "Failed to queue prompt: {}",
                 e

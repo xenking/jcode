@@ -21,6 +21,7 @@ pub fn take_relayed_round(
     text: &mut String,
     tool_calls: &mut Vec<ToolCall>,
     results: &mut std::collections::HashMap<String, (String, bool)>,
+    mut attach: impl FnMut(&ToolCall, &mut crate::tool::ToolOutput),
 ) -> Option<(Vec<ContentBlock>, Vec<ContentBlock>)> {
     if results.is_empty() || !tool_calls.iter().any(|tc| results.contains_key(&tc.id)) {
         return None;
@@ -41,11 +42,18 @@ pub fn take_relayed_round(
     for tc in &done {
         assistant.push(tc.to_tool_use_block());
         let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
-        user.push(ContentBlock::ToolResult {
-            tool_use_id: tc.id.clone(),
-            content: super::cap_sdk_tool_content_for_history(&tc.name, content),
-            is_error: is_error.then_some(true),
-        });
+        let content = super::cap_sdk_tool_content_for_history(&tc.name, content);
+        if is_error {
+            user.push(ContentBlock::ToolResult {
+                tool_use_id: tc.id.clone(),
+                content,
+                is_error: Some(true),
+            });
+        } else {
+            let mut output = crate::tool::ToolOutput::new(content);
+            attach(tc, &mut output);
+            user.extend(super::tool_output_to_content_blocks(tc.id.clone(), output));
+        }
     }
     Some((assistant, user))
 }
@@ -232,12 +240,26 @@ impl Agent {
         text: &mut String,
         calls: &mut Vec<ToolCall>,
         results: &mut std::collections::HashMap<String, (String, bool)>,
+        events: Option<&crate::stream_batching::BatchingSender>,
     ) -> anyhow::Result<()> {
         if results.is_empty() {
             return Ok(());
         }
         crate::network_retry::validate_tool_call_ids(calls)?;
-        if let Some((assistant, user)) = take_relayed_round(text, calls, results) {
+        let round = take_relayed_round(text, calls, results, |call, output| {
+            output.images = self.provider.take_relayed_tool_images(call, &output.output);
+            if let Some(tx) = events
+                && !output.images.is_empty()
+            {
+                let images =
+                    super::tool_output_side_pane_images(&call.id, &call.name, &call.input, output);
+                let _ = tx.send(ServerEvent::SidePaneImages {
+                    session_id: self.session.id().to_owned(),
+                    images,
+                });
+            }
+        });
+        if let Some((assistant, user)) = round {
             self.add_message(Role::Assistant, assistant);
             self.add_message(Role::User, user);
             self.session
@@ -256,11 +278,12 @@ impl Agent {
         text: &mut String,
         calls: &mut Vec<ToolCall>,
         results: &mut std::collections::HashMap<String, (String, bool)>,
+        events: Option<&crate::stream_batching::BatchingSender>,
     ) -> anyhow::Result<StreamEvent> {
         // A relay stream spans many individual inferences. A rollback only
         // replaces the latest, never any earlier completed tool work.
         if !results.is_empty() {
-            self.checkpoint_receipts(text, calls, results)?;
+            self.checkpoint_receipts(text, calls, results, events)?;
         }
         let item =
             if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() {

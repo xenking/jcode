@@ -312,6 +312,7 @@ fn simulate_reload_exec() {
 
 #[derive(Default, Clone)]
 pub(super) struct StreamingMockProvider {
+    html_offers: Arc<StdMutex<Vec<bool>>>,
     responses: Arc<StdMutex<Vec<Vec<StreamEvent>>>>,
 }
 
@@ -333,6 +334,10 @@ impl Provider for StreamingMockProvider {
         _system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        self.html_offers
+            .lock()
+            .unwrap()
+            .push(_tools.iter().any(|t| t.name == "inline_html"));
         let response = self
             .responses
             .lock()

@@ -28,6 +28,7 @@ pub(super) struct Handshake {
     pub(super) line: String,
     pub(super) peer: Peer,
     pub(super) supports_turn_identity: bool,
+    pub(super) supports_video_attachments: bool,
     pub(super) initial_working_dir: String,
     pub(super) initialization_activity: Option<crate::runtime_activity::ActivityReservation>,
     pub(super) active_terminal_env: Vec<(String, String)>,
@@ -41,6 +42,7 @@ pub(super) struct ClientConnection {
     pub(super) line: String,
     pub(super) peer: Peer,
     pub(super) supports_turn_identity: bool,
+    pub(super) supports_video_attachments: bool,
     pub(super) initial_working_dir: String,
     pub(super) initialization_activity: Option<crate::runtime_activity::ActivityReservation>,
     pub(super) active_terminal_env: Vec<(String, String)>,
@@ -77,7 +79,7 @@ pub(super) struct ClientConnection {
     pub(super) debug_cmd_rx: mpsc::UnboundedReceiver<(u64, String)>,
     pub(super) client_debug_id: String,
     pub(super) stdin_responses: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
-    pub(super) bus_rx: tokio::sync::broadcast::Receiver<BusEvent>,
+    pub(super) bus_rx: crate::bus::BusReceiver,
     pub(super) stdin_req_tx: mpsc::UnboundedSender<crate::tool::StdinInputRequest>,
     pub(super) stdin_forwarder: tokio::task::JoinHandle<()>,
     pub(super) client_subscribed: bool,
@@ -111,6 +113,7 @@ impl ClientConnection {
             line,
             peer,
             supports_turn_identity,
+            supports_video_attachments,
             initial_working_dir,
             initialization_activity,
             active_terminal_env,
@@ -290,16 +293,19 @@ impl ClientConnection {
                         update.apply(&mut info.is_processing, &mut info.current_tool_name);
                     }
                 }
-                let Some(event) = event_for_transport(event, supports_turn_identity) else {
+                let Some(event) =
+                    event_for_transport(event, supports_turn_identity, supports_video_attachments)
+                else {
                     continue;
                 };
                 encode_event_into(&event, &mut event_buffer);
                 let mut w = writer_clone.lock().await;
                 if let Err(error) = w.write_all(&event_buffer).await {
-                    let event_desc = crate::logging::truncate_for_log(&format!("{:?}", event), 200);
                     let message = format!(
-                        "event_forwarder write failed for connection {} while sending {}: {}",
-                        client_connection_id_for_events, event_desc, error
+                        "event_forwarder write failed for connection {} while sending {} bytes: {}",
+                        client_connection_id_for_events,
+                        event_buffer.len(),
+                        error
                     );
                     if is_client_disconnect(&error) {
                         crate::logging::debug(&message);
@@ -414,6 +420,7 @@ impl ClientConnection {
             line,
             peer,
             supports_turn_identity,
+            supports_video_attachments,
             initial_working_dir,
             initialization_activity,
             active_terminal_env,

@@ -751,6 +751,12 @@ impl Agent {
         )
     }
 
+    pub(crate) fn enable_account_failover_from_phone(&mut self) -> Result<()> {
+        self.ensure_session_lease()?;
+        self.session
+            .enable_account_failover_from_phone(self.provider.as_ref())
+    }
+
     pub(crate) fn pinned_provider(
         &mut self,
         pin: &jcode_session_types::routing::RoutingRoutePin,
@@ -954,6 +960,9 @@ impl Agent {
         } else {
             self.provider.set_route_selection(selection)?;
         }
+        if let Some(receipts) = self.mobile_receipts.get() {
+            receipts.clear_model();
+        }
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
         self.session.apply_route(crate::session::Route {
@@ -993,6 +1002,9 @@ impl Agent {
         let previous_effort = self.provider.reasoning_effort();
         crate::cache_keepalive::invalidate(self.session.id());
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
+        if let Some(receipts) = self.mobile_receipts.get() {
+            receipts.clear_model();
+        }
         self.reset_speed_after_route_change()?;
         if self.unresolved_relay_route() {
             // A successful manual choice replaces the unavailable relay pin,

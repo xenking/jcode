@@ -22,8 +22,9 @@ use super::client_session::{
     handle_subscribe, may_take_over_unshared_owner,
 };
 use super::client_state::{
-    handle_get_compacted_history, handle_get_history, handle_get_model_catalog, handle_get_state,
-    handle_history_image_chunk, handle_history_page, handle_prompt_previews, handle_session_images,
+    HistoryPayloadMode, handle_get_compacted_history, handle_get_history, handle_get_model_catalog,
+    handle_get_state, handle_history_image_chunk, handle_history_page, handle_prompt_previews,
+    handle_session_images,
 };
 use super::client_writer::{
     event_for_transport, send_client_event_best_effort, write_direct_event,
@@ -504,6 +505,12 @@ pub(super) async fn handle_client_with_peer(
             ..
         }
     );
+    let supports_video_attachments = matches!(
+        &initial_request,
+        Request::Subscribe { client_name: Some(name), .. }
+            | Request::ResumeSession { client_name: Some(name), .. }
+            if super::client_writer::video_attachments_advertised(name)
+    );
     let initialization_activity = Some(crate::runtime_activity::global().try_enter()?);
     let first_resume_slot = match &initial_request {
         Request::Subscribe {
@@ -574,6 +581,7 @@ pub(super) async fn handle_client_with_peer(
         line,
         peer,
         supports_turn_identity,
+        supports_video_attachments,
         initial_working_dir,
         initialization_activity,
         active_terminal_env,

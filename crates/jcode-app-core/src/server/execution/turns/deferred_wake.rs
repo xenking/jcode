@@ -69,6 +69,7 @@ pub(super) async fn run_or_defer_wake(
                     input.clone(),
                     swarm.clone(),
                     delivery_id.clone(),
+                    false,
                 )
                 .await
             {
@@ -288,6 +289,7 @@ async fn deliver(
                     input,
                     swarm.clone(),
                     Some(delivery_id.to_owned()),
+                    false,
                 )
                 .await;
                 queued = true;

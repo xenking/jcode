@@ -109,6 +109,11 @@ impl ClientConnection {
             Request::RuntimeCommand { id, command, args } => {
                 let mut queued_skill_run = false;
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    if command == "acknowledge_turn" {
+                        anyhow::ensure!(self.supports_turn_identity && self.current_client_instance_id.is_some() && !self.client_is_processing,
+                            "Use the original idle desktop window to acknowledge the tool outcome.");
+                        return super::super::client_session::acknowledge_hosted_turn(&self.agent, &self.client_session_id, &args).await;
+                    }
                     let loop_busy = super::super::runtime_ssh_loops::handles(&command)
                         && (self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id));
                     if let Some(result) = super::super::runtime_ssh_loops::control_for_turn(&self.client_session_id, &command, &args, loop_busy)? {
@@ -137,6 +142,9 @@ impl ClientConnection {
                         return super::super::runtime_ssh_host::execute(&mut guard, &command, &args).await;
                     }
                     let parsed: jcode_harness_api::RuntimeCommand = serde_json::from_value(serde_json::json!(command))?;
+                    if parsed == jcode_harness_api::RuntimeCommand::Info && args == ["mobile_session"] {
+                        return super::super::mobile_local::mobile_session_info(&self.env.sessions, &self.client_session_id).await;
+                    }
                     if parsed == jcode_harness_api::RuntimeCommand::WorkerBudget {
                         anyhow::ensure!(self.peer.has_same_user_credentials(), "worker_budget requires an authenticated owner connection");
                         return crate::server::comm_session::worker_budget_control::owner_command(&self.client_session_id, &args);

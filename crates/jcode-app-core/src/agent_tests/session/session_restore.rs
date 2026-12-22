@@ -25,7 +25,7 @@ fn seed_transient_session_state(agent: &mut Agent) {
         prompt_tokens: Some(19),
         pricing: Some(crate::protocol::UsagePricingStatus::Metered { nanos: 7 }),
     };
-    agent.tool_lock.lock_snapshot(&[ToolDefinition {
+    agent.tool_lock.lock_snapshot(vec![ToolDefinition {
         name: "test_tool".to_string(),
         description: "test tool".to_string(),
         input_schema: serde_json::json!({"type": "object"}),

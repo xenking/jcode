@@ -825,7 +825,6 @@ impl ClientConnection {
                 );
                 continue;
             }
-            let sdk_session_before_request = self.client_session_id.clone();
             if let Request::Subscribe {
                 client_name: Some(name),
                 ..
@@ -864,11 +863,6 @@ impl ClientConnection {
             }
             if let Some(name) = self.connection_client_name.as_deref() {
                 crate::mobile_push::note_client_attached(&self.client_session_id, name);
-            }
-            if sdk_session_before_request != self.client_session_id {
-                drop(crate::tool::sdk::ConnectionGuard(
-                    self.client_connection_id.clone(),
-                ));
             }
             if request_lifecycle_logged {
                 log_request_lifecycle_handled(

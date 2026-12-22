@@ -17,7 +17,11 @@ use input::BatchInput;
 use input::normalize_batch_input;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_PARALLEL: usize = 10;
+pub(super) const MAX_PARALLEL: usize = 10;
+
+pub(super) fn subcall_label(index: usize, tool: &str) -> String {
+    format!("batch-{}-{tool}", index + 1)
+}
 
 const BATCH_DESCRIPTION: &str = "Run independent tool calls (1-10). Read-only calls can run in parallel. Use tool, intent, and parameters for child input. Flat calls still work. Do not batch dependent calls or nest batch. For dependent chains, loops over results, or 10+ calls use `codemode`.";
 
@@ -62,7 +66,7 @@ fn ordered_batch_subcalls(
         .iter()
         .map(|(i, tool_name, parameters)| {
             let tool_call = running.get(i).cloned().unwrap_or_else(|| ToolCall {
-                id: format!("batch-{}-{}", i + 1, tool_name),
+                id: subcall_label(*i, tool_name),
                 name: tool_name.clone(),
                 input: parameters.clone(),
                 intent: ToolCall::intent_from_input(parameters),
@@ -150,13 +154,17 @@ impl Tool for BatchTool {
             })
             .collect();
 
+        // Validate the entire group before a sibling can run on the old worker.
+        for (_, name, input) in &subcalls {
+            super::env::check_subcall(&ctx.session_id, name, input)?;
+        }
         let mut running: HashMap<usize, ToolCall> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
                 (
                     *i,
                     ToolCall {
-                        id: format!("batch-{}-{}", i + 1, tool_name),
+                        id: subcall_label(*i, tool_name),
                         name: tool_name.clone(),
                         input: parameters.clone(),
                         intent: ToolCall::intent_from_input(parameters),
@@ -181,7 +189,7 @@ impl Tool for BatchTool {
         let mut approvals = HashMap::new();
         if subcalls.len() > 1 {
             for (index, name, input) in &subcalls {
-                let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", index + 1, name));
+                let sub_ctx = ctx.for_subcall(subcall_label(*index, name));
                 if let Some(approval) = registry.prepare_mcp_approval(name, input, sub_ctx).await {
                     approvals.insert(*index, approval);
                 }
@@ -202,7 +210,7 @@ impl Tool for BatchTool {
                 let i = *i;
                 let prepared = approvals.remove(&i);
                 let tool_name = tool_name.clone();
-                let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
+                let sub_ctx = ctx.for_subcall(subcall_label(i, &tool_name));
                 let stopped = &stopped;
                 async move {
                     if stopped.load(Ordering::Acquire) {

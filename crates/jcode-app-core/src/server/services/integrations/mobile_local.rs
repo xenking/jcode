@@ -6,9 +6,7 @@
 //! prompt typed in the session's own window: it starts a turn when the
 //! session is idle and is queued behind the current turn when it is busy.
 
-use super::live_turn::{
-    LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_tracked_live_turn_with_images,
-};
+use super::live_turn::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
 use super::session_control::queue_soft_interrupt_with_images_for_session;
 use super::state::fanout_live_client_event;
 use super::{SessionAgents, SessionInterruptQueues};
@@ -16,7 +14,7 @@ use crate::mobile_runner::{
     LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionActions, LocalSessionHost,
 };
 use crate::protocol::ServerEvent;
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use jcode_agent_runtime::SoftInterruptSource;
 use std::collections::HashMap;
 use std::future::Future;
@@ -28,6 +26,7 @@ use std::time::Duration;
 mod actions;
 #[path = "../../mobile_context.rs"]
 mod context;
+pub(super) use context::mobile_session_info;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.
@@ -50,6 +49,31 @@ impl DaemonSessions {
         let drivable =
             member.is_headless || !member.event_txs.is_empty() || !member.event_tx.is_closed();
         drivable.then(|| member.status == "running")
+    }
+
+    fn enable_account_failover(&self, session_id: &str) -> Result<()> {
+        let _activity = crate::runtime_activity::global().try_enter_session(session_id)?;
+        // Unlike a prompt, consent must never wait behind a turn or revive a
+        // session. Pin the published owner and member through the single save.
+        let sessions = self.sessions.try_freeze().context("session index busy")?;
+        let owner = sessions.get(session_id).context("session closed")?;
+        let mut agent = owner.try_lock()?;
+        let _mutation = agent.claim_runtime_mutation()?;
+        let members = self.swarm.members.try_read()?;
+        let member = members.get(session_id).context("session detached")?;
+        let drivable = member.is_headless
+            || !member.event_tx.is_closed()
+            || member.event_txs.values().any(|tx| !tx.is_closed());
+        ensure!(
+            agent.session_id() == session_id
+                && member.session_id == session_id
+                && drivable
+                && matches!(member.status.as_str(), "ready" | "idle" | "failed")
+                && crate::mobile_runner::local_commands_enabled()
+                && !super::session_manager::another_daemon_owns_session(session_id),
+            "session not available for account switching"
+        );
+        agent.enable_account_failover_from_phone()
     }
 
     async fn live(&self) -> Vec<LiveSession> {
@@ -83,7 +107,21 @@ impl DaemonSessions {
         session_id: &str,
         text: &str,
         images: Vec<(String, String)>,
+        inline_html: bool,
     ) -> Result<()> {
+        if text.trim() == "/model auto-account" {
+            ensure!(images.is_empty(), "send this command without attachments");
+            // Neither the command nor an underlying provider/storage error
+            // belongs in the transcript or the phone's delivery receipt.
+            return super::run_blocking_io(|| self.enable_account_failover(session_id)).map_err(
+                |error| {
+                    crate::logging::warn(&format!("Phone account switching refused: {error:#}"));
+                    anyhow::anyhow!(
+                        "Could not enable account switching. Wait for the session to be idle or check /model on the computer."
+                    )
+                },
+            );
+        }
         if !self.sessions.contains(session_id).await {
             anyhow::bail!("that session is no longer running on this computer");
         }
@@ -95,7 +133,7 @@ impl DaemonSessions {
             let started = if let Some(agent) =
                 idle_live_agent(session_id, &self.sessions, &self.swarm.members).await
             {
-                spawn_tracked_live_turn_with_images(
+                spawn_live_turn(
                     session_id,
                     agent,
                     LiveTurnInput {
@@ -107,6 +145,8 @@ impl DaemonSessions {
                         report: None,
                     },
                     self.swarm.clone(),
+                    None,
+                    inline_html,
                 )
                 .await
             } else {
@@ -138,6 +178,8 @@ impl DaemonSessions {
         if self.member_state(session_id).await != Some(true) {
             anyhow::bail!("that session cannot take a message right now; try again in a moment");
         }
+        // A soft interrupt joins an already issued turn. Never change the
+        // active issuer or leak this phone's opt-in to a later turn.
         if queue_soft_interrupt_with_images_for_session(
             session_id,
             text.to_string(),
@@ -180,7 +222,17 @@ impl LocalSessionHost for DaemonSessions {
     }
 
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, Vec::new()))
+        Box::pin(self.deliver_message(session_id, text, Vec::new(), false))
+    }
+
+    fn deliver_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.deliver_message(session_id, text, images, inline_html))
     }
 
     fn deliver_images<'a>(
@@ -189,7 +241,7 @@ impl LocalSessionHost for DaemonSessions {
         text: &'a str,
         images: Vec<(String, String)>,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, images))
+        Box::pin(self.deliver_message(session_id, text, images, false))
     }
 }
 

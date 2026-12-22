@@ -436,10 +436,11 @@ pub(super) async fn fetch_openai_usage_at(
         account: None,
         credits,
     };
-    store_openai_usage_for_generation(
+    store_openai_probe(
         generation,
         cache_key,
         openai_usage_data_from_provider_report(&report),
+        probe_started,
     );
     report
 }

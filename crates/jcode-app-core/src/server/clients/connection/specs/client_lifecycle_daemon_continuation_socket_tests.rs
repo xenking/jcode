@@ -298,61 +298,12 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     };
     let sessions: SessionAgents =
         Arc::new(crate::server::SessionManager::from_agents(HashMap::new()));
-    let global_session_id = Arc::new(RwLock::new(String::new()));
-    let client_count = Arc::new(RwLock::new(0usize));
-    let client_connections = Arc::new(RwLock::new(HashMap::new()));
-    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
-    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
-    let shared_context = Arc::new(RwLock::new(HashMap::new()));
-    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
-    let swarm_coordinators = Arc::new(RwLock::new(HashMap::new()));
-    let file_touch = FileTouchService::new();
-    let channel_subscriptions = Arc::new(RwLock::new(HashMap::new()));
-    let channel_subscriptions_by_session = Arc::new(RwLock::new(HashMap::new()));
-    let client_debug_state = Arc::new(RwLock::new(ClientDebugState::default()));
-    let (debug_response_tx, _) = broadcast::channel(8);
-    let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
-    let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let (swarm_event_tx, _) = broadcast::channel(8);
-    let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
-    let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
-    let mcp_pool = Arc::new(crate::mcp::SharedMcpPool::from_default_config());
-    let connect = || {
-        let (server, client) = crate::transport::Stream::pair().unwrap();
-        let task = tokio::spawn(handle_client(
-            server,
-            ClientEnv {
-                sessions: sessions.clone(),
-                provider_template: Arc::new(provider.clone()),
-                global_session_id: global_session_id.clone(),
-                client_count: client_count.clone(),
-                client_connections: client_connections.clone(),
-                swarm_members: swarm_members.clone(),
-                swarms_by_id: swarms_by_id.clone(),
-                shared_context: shared_context.clone(),
-                swarm_plans: swarm_plans.clone(),
-                swarm_coordinators: swarm_coordinators.clone(),
-                file_touch: file_touch.clone(),
-                channel_subscriptions: channel_subscriptions.clone(),
-                channel_subscriptions_by_session: channel_subscriptions_by_session.clone(),
-                client_debug_state: client_debug_state.clone(),
-                client_debug_response_tx: debug_response_tx.clone(),
-                event_history: event_history.clone(),
-                event_counter: event_counter.clone(),
-                swarm_event_tx: swarm_event_tx.clone(),
-                server_name: "jcode-test".into(),
-                server_icon: "test".into(),
-                mcp_pool: mcp_pool.clone(),
-                shutdown_signals: shutdown_signals.clone(),
-                soft_interrupt_queues: soft_interrupt_queues.clone(),
-                await_members_runtime: AwaitMembersRuntime::default(),
-                swarm_mutation_runtime: SwarmMutationRuntime::default(),
-            },
-            None,
-        ));
-        let (reader, writer) = client.into_split();
-        (task, BufReader::new(reader), writer)
-    };
+    let (connect, context) = daemon_connections_with_state(
+        provider.clone(),
+        sessions.clone(),
+        Default::default(),
+        Default::default(),
+    );
     let (task, mut reader, mut writer) = connect();
     send(
         &mut writer,
@@ -400,15 +351,8 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         1,
         "normal response finishes before the reminder"
     );
-    use crate::server::{live_turn::LiveTurnSwarmContext, reminders};
+    use crate::server::reminders;
     let due = reminders::deadline(&session_id).expect("todo reminder persisted");
-    let context = LiveTurnSwarmContext::new(
-        &swarm_members,
-        &swarms_by_id,
-        &event_history,
-        &event_counter,
-        &swarm_event_tx,
-    );
     assert!(!reminders::flush_at(&session_id, &sessions, &context, due - 1).await);
     assert!(reminders::flush_at(&session_id, &sessions, &context, due).await);
     tokio::time::timeout(
@@ -489,3 +433,96 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         let _ = task.await;
     }
 }
+
+use crate::server::live_turn::LiveTurnSwarmContext;
+
+type TestConnection = (
+    tokio::task::JoinHandle<Result<()>>,
+    BufReader<crate::transport::ReadHalf>,
+    crate::transport::WriteHalf,
+);
+
+fn daemon_connections_with_state(
+    provider: impl Provider + Clone + 'static,
+    sessions: SessionAgents,
+    client_connections: Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
+    swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> (impl Fn() -> TestConnection, LiveTurnSwarmContext) {
+    let global_session_id = Arc::new(RwLock::new(String::new()));
+    let client_count = Arc::new(RwLock::new(0usize));
+    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
+    let shared_context = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
+    let swarm_coordinators = Arc::new(RwLock::new(HashMap::new()));
+    let file_touch = FileTouchService::new();
+    let channel_subscriptions = Arc::new(RwLock::new(HashMap::new()));
+    let channel_subscriptions_by_session = Arc::new(RwLock::new(HashMap::new()));
+    let client_debug_state = Arc::new(RwLock::new(ClientDebugState::default()));
+    let (debug_response_tx, _) = broadcast::channel(8);
+    let event_history = Arc::new(RwLock::new(std::collections::VecDeque::new()));
+    let event_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (swarm_event_tx, _) = broadcast::channel(8);
+    let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
+    let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
+    let mcp_pool = Arc::new(crate::mcp::SharedMcpPool::from_default_config());
+    let context = LiveTurnSwarmContext::new(
+        &swarm_members,
+        &swarms_by_id,
+        &event_history,
+        &event_counter,
+        &swarm_event_tx,
+    );
+    let connect = move || {
+        let (server, client) = crate::transport::Stream::pair().unwrap();
+        let task = tokio::spawn(handle_client(
+            server,
+            ClientEnv {
+                sessions: sessions.clone(),
+                provider_template: Arc::new(provider.clone()),
+                global_session_id: global_session_id.clone(),
+                client_count: client_count.clone(),
+                client_connections: client_connections.clone(),
+                swarm_members: swarm_members.clone(),
+                swarms_by_id: swarms_by_id.clone(),
+                shared_context: shared_context.clone(),
+                swarm_plans: swarm_plans.clone(),
+                swarm_coordinators: swarm_coordinators.clone(),
+                file_touch: file_touch.clone(),
+                channel_subscriptions: channel_subscriptions.clone(),
+                channel_subscriptions_by_session: channel_subscriptions_by_session.clone(),
+                client_debug_state: client_debug_state.clone(),
+                client_debug_response_tx: debug_response_tx.clone(),
+                event_history: event_history.clone(),
+                event_counter: event_counter.clone(),
+                swarm_event_tx: swarm_event_tx.clone(),
+                server_name: "jcode-test".into(),
+                server_icon: "test".into(),
+                mcp_pool: mcp_pool.clone(),
+                shutdown_signals: shutdown_signals.clone(),
+                soft_interrupt_queues: soft_interrupt_queues.clone(),
+                await_members_runtime: AwaitMembersRuntime::default(),
+                swarm_mutation_runtime: SwarmMutationRuntime::default(),
+            },
+            None,
+        ));
+        let (reader, writer) = client.into_split();
+        (task, BufReader::new(reader), writer)
+    };
+    (connect, context)
+}
+
+async fn receive_session_id(reader: &mut BufReader<crate::transport::ReadHalf>) -> String {
+    loop {
+        match receive(reader).await {
+            ServerEvent::SessionId { session_id } => return session_id,
+            ServerEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    }
+}
+
+#[path = "client_lifecycle_tests/hosted_reopen.rs"]
+mod hosted_reopen;
+
+#[path = "client_lifecycle_tests/video_delivery.rs"]
+mod video_delivery;

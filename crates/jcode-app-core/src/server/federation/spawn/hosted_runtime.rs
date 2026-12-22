@@ -221,7 +221,7 @@ impl WorkerRuntime for RealRuntime {
                     &handles.swarm_event_tx,
                 );
                 let input = wake_input(&prompt, None);
-                if !spawn_live_turn(&session, agent, input, swarm, None).await {
+                if !spawn_live_turn(&session, agent, input, swarm, None, false).await {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }

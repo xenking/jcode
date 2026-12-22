@@ -120,7 +120,7 @@ async fn flush(
             Some(agent) => {
                 let mut input = wake_input(&message, None);
                 input.display_role = Some(StoredDisplayRole::AutomaticWake(kinds));
-                spawn_live_turn(session, agent, input, swarm.clone(), None).await
+                spawn_live_turn(session, agent, input, swarm.clone(), None, false).await
             }
         };
         if !delivered {

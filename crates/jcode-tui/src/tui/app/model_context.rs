@@ -171,18 +171,12 @@ impl App {
 
         let remote_resend = if self.is_remote { remote_resend } else { None };
 
-        let key_label = crate::tui::keybind::fallback_switch_key_label();
-        self.push_display_message(DisplayMessage::system(format!(
-            "↪ Press {} to switch to {} and resend.",
-            key_label, target_label,
-        )));
-        self.set_status_notice(format!("Press {} to switch to {}", key_label, route.model));
-        self.pending_fallback_offer = Some(super::PendingFallbackOffer {
-            selection: crate::provider::RouteSelection::from_model_route(&route),
+        self.offer_manual_fallback(
+            crate::provider::RouteSelection::from_model_route(&route),
             target_label,
             from_label,
             remote_resend,
-        });
+        );
         true
     }
 

@@ -189,6 +189,13 @@ impl Registry {
     }
 
     pub async fn new(provider: Arc<dyn Provider>) -> Self {
+        Self::new_with_turn_scope(provider, None).await
+    }
+
+    pub(crate) async fn new_with_turn_scope(
+        provider: Arc<dyn Provider>,
+        turn_scope: Option<Arc<ToolScope>>,
+    ) -> Self {
         let start = std::time::Instant::now();
         let skills_start = std::time::Instant::now();
         let skills = Self::shared_skills_registry();
@@ -199,6 +206,7 @@ impl Registry {
         let registry_struct_start = std::time::Instant::now();
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
+            turn_scope,
             mcp_policy: Arc::default(),
             mcp_manager: Default::default(),
             skills: skills.clone(),

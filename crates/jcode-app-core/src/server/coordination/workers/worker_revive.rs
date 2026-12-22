@@ -123,20 +123,13 @@ async fn revive_agent(
             .insert(session_id.to_string(), agent.graceful_shutdown_signal());
         register_background_tool_signal(session_id, agent.background_tool_signal());
         if is_headless_member {
-            let event_rx = {
-                let mut members = swarm_members.write().await;
-                members
-                    .get_mut(session_id)
-                    .filter(|member| member.event_tx.is_closed())
-                    .map(|member| {
-                        // Startup restore may leave a closed placeholder channel.
-                        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
-                        member.event_tx = event_tx;
-                        event_rx
-                    })
-            };
-            if let Some(mut event_rx) = event_rx {
-                tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
+            if let Some(member) = swarm_members
+                .write()
+                .await
+                .get_mut(session_id)
+                .filter(|member| member.event_tx.is_closed())
+            {
+                member.event_tx = sessions.headless_event_sink();
             }
             super::ask_chain::register(session_id, Arc::clone(swarm_members));
         }

@@ -260,6 +260,10 @@ impl Session {
         self.compaction.clone()
     }
 
+    pub(crate) fn replay_event_slice(&self) -> &[StoredReplayEvent] {
+        &self.replay_events
+    }
+
     pub fn replay_events(&self) -> Vec<StoredReplayEvent> {
         self.replay_events.clone()
     }
@@ -292,6 +296,10 @@ impl Session {
 
     pub fn set_model_usage_turn_id(&mut self, id: Option<String>) {
         self.model_usage_turn_id = id;
+    }
+
+    pub(crate) fn restore_runtime(&mut self, runtime: Option<String>) {
+        self.runtime = runtime;
     }
 
     pub fn clear_relay_runtime(&mut self) {

@@ -94,6 +94,20 @@ pub(super) enum InputImageOrigin {
     Forwarded,
 }
 
+fn soft_interrupt_blocks(content: &str, images: Vec<(String, String)>) -> Vec<ContentBlock> {
+    let mut blocks: Vec<_> = images
+        .into_iter()
+        .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
+        .collect();
+    if !content.is_empty() {
+        blocks.push(ContentBlock::Text {
+            text: content.to_owned(),
+            cache_control: None,
+        });
+    }
+    blocks
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct InjectedSoftInterrupt {
     pub(super) content: String,
@@ -590,19 +604,8 @@ impl Agent {
                 } else {
                     InputImageOrigin::Attached
                 };
-                let blocks = forwarded.unwrap_or_else(|| {
-                    let mut blocks: Vec<ContentBlock> = std::mem::take(images)
-                        .into_iter()
-                        .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
-                        .collect();
-                    if !content.is_empty() {
-                        blocks.push(ContentBlock::Text {
-                            text: content.clone(),
-                            cache_control: None,
-                        });
-                    }
-                    blocks
-                });
+                let blocks = forwarded
+                    .unwrap_or_else(|| soft_interrupt_blocks(&content, std::mem::take(images)));
                 if matches!(
                     source,
                     SoftInterruptSource::User | SoftInterruptSource::JarvisUser
@@ -839,6 +842,7 @@ impl Agent {
         content: String,
         display_role: Option<String>,
         client_ids: Vec<String>,
+        images: Vec<(String, String)>,
     ) -> ServerEvent {
         logging::info(&format!(
             "AGENT_SOFT_INTERRUPT_RELAYED session={} content_bytes={} client_ids={}",
@@ -852,10 +856,7 @@ impl Agent {
         }
         self.add_message_with_display_role(
             Role::User,
-            vec![ContentBlock::Text {
-                text: content.clone(),
-                cache_control: None,
-            }],
+            soft_interrupt_blocks(&content, images),
             role,
         );
         self.persist_session_best_effort("relayed soft interrupt");

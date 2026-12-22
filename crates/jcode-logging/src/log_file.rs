@@ -40,7 +40,6 @@ impl LogFile {
             let result = self.refresh(now, day != self.day, bytes.len() as u64);
             if let Err(err) = result {
                 eprintln!("jcode logger rotation failed: {err}");
-                self.day = day;
                 self.bytes_until_check = CHECK_BYTES;
                 self.next_check = Instant::now() + CHECK_INTERVAL;
             }
@@ -229,6 +228,32 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use std::io::Read;
+
+    #[test]
+    fn failed_rollover_keeps_writing_and_retries_on_the_next_line() {
+        let now = Local.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "jcode-log-retry-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap(),
+        ));
+        fs::create_dir(&dir).unwrap();
+        let tomorrow = now.checked_add_days(Days::new(1)).unwrap();
+        let next = daily_path(&dir, tomorrow.date_naive());
+        let mut file = LogFile::open(dir.clone(), now.date_naive()).unwrap();
+        fs::create_dir(&next).unwrap();
+        file.append(tomorrow, b"fallback\n").unwrap();
+        fs::remove_dir(&next).unwrap();
+        fs::write(&next, b"existing\n").unwrap();
+        file.append(tomorrow, b"after\n").unwrap();
+        drop(file);
+        assert_eq!(
+            fs::read(daily_path(&dir, now.date_naive())).unwrap(),
+            b"fallback\n"
+        );
+        assert_eq!(fs::read(next).unwrap(), b"existing\nafter\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn appends_rotate_full_segments_and_reopen_on_the_next_day() {

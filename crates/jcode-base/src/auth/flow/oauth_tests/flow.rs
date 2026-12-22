@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth::refresh_state;
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 
@@ -136,23 +137,20 @@ fn claude_refresh_request_can_omit_scope_for_legacy_fallback() -> Result<()> {
 }
 
 #[test]
-fn claude_refresh_invalid_scope_detection_matches_anthropic_error() {
-    let err = anyhow::anyhow!(
-        "Token refresh failed: {{\"error\": \"invalid_scope\", \"error_description\": \"The requested scope is invalid, unknown, or malformed.\"}}"
-    );
-    assert!(claude_refresh_error_is_invalid_scope(&err.to_string()));
-}
-
-#[test]
 fn claude_scope_validation_requires_inference_when_scope_is_reported() {
     let ok = vec!["user:profile".to_string(), "user:inference".to_string()];
     assert!(ensure_claude_inference_scope(&ok, "token refresh").is_ok());
 
-    let missing = vec!["org:create_api_key".to_string(), "user:profile".to_string()];
+    let missing = vec![
+        "org:create_api_key".to_string(),
+        "user:profile".to_string(),
+        "private-invalid_grant".to_string(),
+    ];
     let err = ensure_claude_inference_scope(&missing, "token refresh")
         .expect_err("reported scopes without inference should fail")
         .to_string();
     assert!(err.contains("user:inference"), "unexpected error: {err}");
+    assert!(!err.contains("private") && !refresh_state::error_is_permanent_rejection(&err));
 
     // Some mock/legacy token endpoints omit `scope`; absence should not be
     // treated as proof that the token is bad.
@@ -718,63 +716,6 @@ async fn claude_exchange_mock_server_error_propagates() -> Result<()> {
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(err_msg.contains("Token exchange failed"));
-    Ok(())
-}
-
-// ========================
-// Mock server integration: Claude refresh
-// ========================
-
-#[tokio::test]
-async fn claude_refresh_mock_server_receives_json() -> Result<()> {
-    let success_body = serde_json::json!({
-        "access_token": "at_refreshed",
-        "refresh_token": "rt_refreshed",
-        "expires_in": 7200
-    })
-    .to_string();
-    let (port, handle) = mock_token_server(200, &success_body).await;
-
-    let url = format!("http://127.0.0.1:{}/v1/oauth/token", port);
-    let result = refresh_tokens_at_url(&url, "old_refresh_token").await?;
-
-    assert_eq!(result.access_token, "at_refreshed");
-    assert_eq!(result.refresh_token, "rt_refreshed");
-
-    let (method, _path, headers, body) = handle.await.map_err(|e| anyhow!(e))?;
-    assert_eq!(method, "POST");
-    assert_eq!(
-        headers
-            .get("content-type")
-            .map(String::as_str)
-            .ok_or_else(|| anyhow!("missing content-type header"))?,
-        "application/json"
-    );
-    let body: serde_json::Value = serde_json::from_str(&body)?;
-    assert_eq!(require_json_str(&body, "grant_type")?, "refresh_token");
-    assert_eq!(
-        require_json_str(&body, "refresh_token")?,
-        "old_refresh_token"
-    );
-    assert_eq!(require_json_str(&body, "client_id")?, claude::CLIENT_ID);
-    assert_eq!(require_json_str(&body, "scope")?, claude::REFRESH_SCOPES);
-    Ok(())
-}
-
-#[tokio::test]
-async fn claude_refresh_mock_server_error_propagates() -> Result<()> {
-    let error_body = r#"{"error":"invalid_grant"}"#;
-    let (port, _handle) = mock_token_server(400, error_body).await;
-
-    let url = format!("http://127.0.0.1:{}/v1/oauth/token", port);
-    let result = refresh_tokens_at_url(&url, "expired_token").await;
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Token refresh failed")
-    );
     Ok(())
 }
 

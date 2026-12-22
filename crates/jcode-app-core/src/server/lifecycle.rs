@@ -1,3 +1,4 @@
+use crate::serverless_client::daemon_pool;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -234,6 +235,11 @@ fn legacy_exec_policy(
 /// packaged upgrades, rather than relying on exec inheriting the env overlay.
 pub(super) fn append_reexec_serve_args(cmd: &mut std::process::Command, socket: &Path) {
     cmd.arg("serve").arg("--socket").arg(socket);
+    if daemon_pool::selected(socket)
+        && let Ok(provider) = jcode_env::var(daemon_pool::PROVIDER_ENV)
+    {
+        cmd.arg("--provider").arg(provider);
+    }
     if let Some(policy) = temporary_server_policy_from_env() {
         cmd.arg("--temporary-server");
         if let Some(owner) = policy.owner_pid {
@@ -289,7 +295,13 @@ pub(crate) fn temporary_server_policy_from_env() -> Option<TemporaryServerPolicy
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_TEMP_IDLE_SECS);
+        .unwrap_or_else(|| {
+            if daemon_pool::selected(&super::socket_path()) {
+                super::IDLE_TIMEOUT_SECS
+            } else {
+                DEFAULT_TEMP_IDLE_SECS
+            }
+        });
 
     Some(TemporaryServerPolicy {
         owner_pid,
@@ -407,15 +419,22 @@ async fn pending_session_work(sessions: &super::SessionAgents) -> bool {
     .unwrap_or(true)
 }
 
+fn serves_interactive_clients(socket: &Path, policy: &TemporaryServerPolicy) -> bool {
+    match policy.owner_pid {
+        Some(pid) => matches_run_owner(socket, pid),
+        None => daemon_pool::selected(socket),
+    }
+}
+
 fn temporary_shutdown_due(
-    per_run: bool,
+    interactive: bool,
     owner_gone: bool,
     idle: Option<Duration>,
     timeout_secs: u64,
 ) -> bool {
     // One-shot `run --socket` workers end with the command by design. A
     // serverless TUI can have other clients and workers sharing its socket.
-    (owner_gone && !per_run)
+    (owner_gone && !interactive)
         || idle.is_some_and(|elapsed| owner_gone || elapsed.as_secs() >= timeout_secs)
 }
 
@@ -438,8 +457,8 @@ fn reserve_temporary_shutdown(
 pub(super) fn per_run_delivery_gate(
     gate: &crate::runtime_activity::ActivityGate,
 ) -> Option<&crate::runtime_activity::ActivityGate> {
-    let owner = temporary_server_policy_from_env()?.owner_pid?;
-    if !matches_run_owner(&super::socket_path(), owner) {
+    let policy = temporary_server_policy_from_env()?;
+    if !serves_interactive_clients(&super::socket_path(), &policy) {
         return None;
     }
     Some(gate)
@@ -455,10 +474,7 @@ pub(crate) fn spawn_temporary_lifecycle_monitor(
     policy: TemporaryServerPolicy,
 ) {
     tokio::spawn(async move {
-        let Some(owner) = policy
-            .owner_pid
-            .filter(|owner| matches_run_owner(&socket_path, *owner))
-        else {
+        if !serves_interactive_clients(&socket_path, &policy) {
             let idle_timeout = Duration::from_secs(policy.idle_timeout_secs);
             tokio::select! {
                 () = wait_for_temporary_idle(client_activity, &sessions, &swarm_state, idle_timeout) => {
@@ -476,7 +492,9 @@ pub(crate) fn spawn_temporary_lifecycle_monitor(
         checks.tick().await;
         loop {
             checks.tick().await;
-            let owner_gone = owner != std::process::id() && !process_alive(owner);
+            let owner_gone = policy
+                .owner_pid
+                .is_some_and(|owner| owner != std::process::id() && !process_alive(owner));
             if *client_activity.borrow_and_update()
                 || super::has_live_headless_worker(&sessions, &swarm_state).await
             {
@@ -875,6 +893,59 @@ mod tests {
                 "42"
             ]
         );
+    }
+
+    #[test]
+    fn pool_reexec_and_delivery_use_ownerless_interactive_lifetime() {
+        let _guard = EnvGuard::capture(&[
+            TEMP_SERVER_ENV,
+            SERVER_SCOPE_ENV,
+            OWNER_PID_ENV,
+            TEMP_IDLE_SECS_ENV,
+            "JCODE_SOCKET",
+            "JCODE_SERVERLESS_POOL_SOCKET",
+            daemon_pool::PROVIDER_ENV,
+        ]);
+        let socket = Path::new("/tmp/jcode-sl-0123456789abcdef0123456789abcdef.sock");
+        crate::env::set_var("JCODE_SOCKET", socket);
+        crate::env::set_var("JCODE_SERVERLESS_POOL_SOCKET", socket);
+        crate::env::set_var(daemon_pool::PROVIDER_ENV, "ollama");
+        crate::env::remove_var(OWNER_PID_ENV);
+        crate::env::remove_var(TEMP_IDLE_SECS_ENV);
+        configure_temporary_server(None, None);
+        let policy = temporary_server_policy_from_env().unwrap();
+        assert_eq!(policy.idle_timeout_secs, super::super::IDLE_TIMEOUT_SECS);
+        assert_eq!(policy.owner_pid, None);
+        assert!(serves_interactive_clients(socket, &policy));
+        assert!(!serves_interactive_clients(
+            Path::new("custom.sock"),
+            &policy
+        ));
+
+        let mut cmd = std::process::Command::new("jcode");
+        append_reexec_serve_args(&mut cmd, socket);
+        let args: Vec<_> = cmd.get_args().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--socket",
+                socket.to_str().unwrap(),
+                "--provider",
+                "ollama",
+                "--temporary-server",
+                "--temp-idle-timeout-secs",
+                "300"
+            ]
+        );
+        let gate = crate::runtime_activity::ActivityGate::default();
+        let delivery = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(per_run_delivery_gate(&gate).unwrap().enter_global());
+        assert!(reserve_temporary_shutdown(&gate, 0, false, false).is_none());
+        drop(delivery);
+        assert!(reserve_temporary_shutdown(&gate, 0, false, false).is_some());
     }
 
     #[test]
