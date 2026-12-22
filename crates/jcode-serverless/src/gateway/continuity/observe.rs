@@ -156,7 +156,9 @@ fn snapshot(
             "turn transitioning"
         );
         Some(token.as_str())
-    } else if cp.in_flight && pending.is_some() && other_owner(ctx, id)? {
+    } else if pending.is_some() && other_owner(ctx, id)? {
+        // Resumed handoffs clear in_flight to prevent boot replay. Their
+        // executor still owns the session lease for the pending turn.
         pending
     } else {
         None

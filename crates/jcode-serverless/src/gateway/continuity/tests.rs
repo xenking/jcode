@@ -397,6 +397,47 @@ async fn rejects_mixed_owners_wrong_provider_and_excess_phone_authority() -> Res
 }
 
 #[tokio::test]
+async fn resumed_turn_is_active_only_while_another_gateway_holds_the_lease() -> Result<()> {
+    let f = Fixture::start().await?;
+    let ctx = TenantContext::remote(
+        TenantId::remote("owner")?,
+        f._root.path(),
+        "unused",
+        f.grant("owner", "anthropic"),
+    )?;
+    let owner = handoff::Lease::acquire(&ctx, ID)?.unwrap();
+    let cp = TurnCheckpoint {
+        tenant_id: "owner".into(),
+        session_id: ID.into(),
+        prompt: "resume".into(),
+        provider: "anthropic".into(),
+        context: None,
+        in_flight: false,
+        pending_turn_id: Some(FIRST.into()),
+        pending_dispatch: None,
+        continuity: None,
+        updated_at_unix_s: 1,
+    };
+    ctx.store().replace_scoped(
+        format!("sessions/{ID}.checkpoint.json"),
+        &serde_json::to_vec(&cp)?,
+    )?;
+    let read = || {
+        f.read(ID)
+            .header(GRANT_HEADER, f.grant("owner", "anthropic").expose())
+    };
+    let live: Value = read().send().await?.error_for_status()?.json().await?;
+    assert_eq!(live["state"], "active");
+    assert_eq!(live["active_turn_id"], FIRST);
+    drop(owner);
+    let stopped: Value = read().send().await?.error_for_status()?.json().await?;
+    assert_eq!(stopped["state"], "blocked");
+    assert_eq!(stopped["reason"], "interrupted");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn overlapping_gateways_admit_only_one_mobile_followup_per_revision() -> Result<()> {
     let f = Fixture::start().await?;
     f.desktop(FIRST, "hello").send().await?.error_for_status()?;

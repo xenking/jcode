@@ -415,3 +415,34 @@ fn sequential_messages_apply_late_metadata_to_only_their_own_suffix() {
     ] if a == "Earlier commentary." && bc ==
         "B. [B](<https://www.apple.com/legal/sla/docs/macOSTahoe.pdf>)C. [C](<https://www.apple.com/legal/sla/docs/macOSTahoe.pdf>)"));
 }
+
+#[test]
+fn terminal_citation_on_plain_prose_precedes_text_done() {
+    let text = "A sourced claim. Next sentence.";
+    let item = done(vec![
+        json!({"type":"output_text","text":text,"annotations":[]}),
+    ]);
+    let mut annotated = item["item"].clone();
+    annotated["content"][0]["annotations"] = json!([{
+        "type":"url_citation", "start_index":0, "end_index":16,
+        "title":"Source", "url":"https://a.example"
+    }]);
+    let events = http_events(vec![
+        json!({"type":"response.output_text.delta","delta":text}),
+        item,
+        json!({"type":"response.completed","response":{"output":[annotated]}}),
+    ]);
+    assert!(matches!(
+        events.as_slice(),
+        [
+            StreamEvent::TextDelta(_),
+            StreamEvent::TextSuffixReplace { .. },
+            StreamEvent::TextDone,
+            StreamEvent::MessageEnd { .. }
+        ]
+    ));
+    assert_eq!(
+        presentation(&events),
+        "A sourced claim. [Source](<https://a.example>) Next sentence."
+    );
+}

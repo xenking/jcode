@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(credential["secret"], "routing-test-canary");
         assert_eq!(policy["routing"]["routes"][0]["account_key"], "claude:test");
         assert_eq!(
-            policy["routing"]["routes"][0]["quota_reset_unix_ms"],
+            policy["routing"]["routes"][0]["exhausted_until_unix_ms"],
             1900000000000_u64
         );
         assert_eq!(

@@ -604,6 +604,7 @@ fn parse_openai_response_event_inner(
                     return stream_tool_calls(streaming_tool_calls, completed_tool_items, pending);
                 }
                 let is_message = item.get("type").and_then(Value::as_str) == Some("message");
+                let commentary = item["phase"] == "commentary";
                 let phase = if metadata.persistent && is_message {
                     item["phase"]
                         .as_str()
@@ -615,10 +616,10 @@ fn parse_openai_response_event_inner(
                 let first =
                     handle_openai_output_item(item, response_text, saw_thinking_delta, pending);
                 if is_message {
-                    // Some endpoints only supply URLs on response.completed.
-                    // Keep the citation frame open for that snapshot, but do
-                    // not delay ordinary messages or their streamed text.
-                    let boundary = if response_text.has_markers() {
+                    // Terminal annotations can target ordinary prose too.
+                    // Stream the text immediately but close the final answer
+                    // after corrections. Commentary can precede a tool call.
+                    let boundary = if !commentary || response_text.has_markers() {
                         &mut response_text.boundary
                     } else {
                         &mut *pending

@@ -57,7 +57,8 @@ pub struct VaultAccountRoute {
     /// A runtime cooldown can be much shorter than a weekly limit. Legacy
     /// undated exhaustion stays binding until the next sync.
     #[serde(
-        alias = "exhausted_until_unix_ms",
+        rename = "exhausted_until_unix_ms",
+        alias = "quota_reset_unix_ms",
         skip_serializing_if = "Option::is_none"
     )]
     pub quota_reset_unix_ms: Option<u64>,
@@ -182,6 +183,20 @@ mod tests {
         assert!(!route.eligible_for_failover(100));
         assert!(route.eligible_for_failover(101));
     }
+
+    #[test]
+    fn v1_quota_deadline_accepts_upstream_and_preserves_the_original_wire_name() {
+        let route: VaultAccountRoute =
+            serde_json::from_str(r#"{"known_exhausted":true,"quota_reset_unix_ms":101}"#).unwrap();
+        let wire = serde_json::to_value(&route).unwrap();
+        assert_eq!(wire["exhausted_until_unix_ms"], 101);
+        assert!(wire.get("quota_reset_unix_ms").is_none());
+        assert_eq!(
+            serde_json::from_value::<VaultAccountRoute>(wire).unwrap(),
+            route
+        );
+    }
+
     #[test]
     fn quota_reset_is_independent_of_transport_cooldown_and_consent() {
         let mut route: VaultAccountRoute = serde_json::from_str(

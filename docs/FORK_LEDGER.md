@@ -140,7 +140,7 @@ Run the guards from the root of the candidate checkout. Rows group tests and fil
 
 ## Upstream sync on 2026-12-22
 
-Integrated upstream through `ef86205d9`. The fork keeps its own session accessors, routing decisions, prompt overrides, tool replay, artifact limits, image IDs and TUI rendering. The vault reads the old `exhausted_until_unix_ms` field as an alias for `quota_reset_unix_ms`. Transport cooldown and pool membership remain separate.
+Integrated upstream through `ef86205d9`. The fork keeps its own session accessors, routing decisions, prompt overrides, tool replay, artifact limits, image IDs and TUI rendering. Version 1 vault manifests write `exhausted_until_unix_ms` and also accept upstream’s `quota_reset_unix_ms` on input. Transport cooldown and pool membership remain separate.
 
 This fork disables `server share`. Direct phone turns may select an isolated sandbox. They cannot register a laptop or select a local shell. Native session workers and the existing mobile relay retain their own scope. Run `justrust test -p jcode-app-core --lib phone_turns_reject_device_streams` and `python3 scripts/check_fork_removals.py jcode . HEAD`.
 

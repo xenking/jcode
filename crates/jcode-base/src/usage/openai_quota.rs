@@ -160,17 +160,8 @@ pub fn record_openai_quota_denial(label: &str, reset_unix_ms: u64, request_start
         return;
     }
     let generation = cache::openai_usage_generation();
-    let denial = {
-        let Ok(cache) = cache::openai_usage_cache().lock() else {
-            return;
-        };
-        let previous = cache.observations.get(&key);
-        let merged = denial.merge(previous);
-        if previous == Some(&merged) {
-            return;
-        }
-        merged
-    };
+    // Merge the individual denial under the file lock first. A newer shared
+    // reset may have cleared a longer deadline still in this process's cache.
     let shared = persist(key.clone(), denial, Some(generation));
     if let Ok(mut cache) = cache::openai_usage_cache().lock()
         && generation == cache::openai_usage_generation()

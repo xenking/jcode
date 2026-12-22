@@ -69,30 +69,60 @@ fn only_enforced_ordinary_windows_supply_a_deadline() {
     }
 }
 
+const CHILD: &str = "JCODE_TEST_OPENAI_QUOTA_EVIDENCE";
+
+fn run_child(test: &str, home: &Path, role: &str) {
+    let output = jcode_env::command(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("usage::openai_quota::tests::{test}"),
+            "--nocapture",
+        ])
+        .env(CHILD, role)
+        .env("JCODE_HOME", home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn isolated(test: &str) -> bool {
     // The TUI-only remote mirror, generations and quota caches are global.
-    const CHILD: &str = "JCODE_TEST_OPENAI_QUOTA_EVIDENCE";
     if jcode_env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
-        let output = jcode_env::command(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                &format!("usage::openai_quota::tests::{test}"),
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("JCODE_HOME", home.path())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        run_child(test, home.path(), "1");
         return false;
     }
     true
+}
+
+#[test]
+fn new_denial_does_not_revive_a_deadline_reset_by_another_process() {
+    const TEST: &str = "new_denial_does_not_revive_a_deadline_reset_by_another_process";
+    if !isolated(TEST) {
+        return;
+    }
+    let label = "openai-otter";
+    let key = "label:openai-otter";
+    if jcode_env::var(CHILD).as_deref() == Ok("reset") {
+        assert_eq!(load()[key].deadline(), Some(ms(WEEK)));
+        cache::invalidate_openai_usage_after_reset("", Some(label));
+        return;
+    }
+
+    let local = || usage::account_exhaustion_reset_unix_ms(OpenAI, label);
+    record_openai_quota_denial(label, ms(WEEK), Instant::now() - Duration::from_secs(60));
+    run_child(TEST, &crate::storage::jcode_dir().unwrap(), "reset");
+    assert_eq!(load()[key].deadline(), None);
+    assert_eq!(local(), Some(ms(WEEK)));
+
+    record_openai_quota_denial(label, ms(SHORT), Instant::now());
+    assert_eq!(load()[key].deadline(), Some(ms(SHORT)));
+    assert_eq!(local(), Some(ms(SHORT)));
 }
 
 #[test]
