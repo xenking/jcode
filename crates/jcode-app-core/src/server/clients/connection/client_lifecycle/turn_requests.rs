@@ -86,7 +86,7 @@ impl ClientConnection {
         attachments: Vec<jcode_session_types::Attachment>,
     ) -> bool {
         use jcode_agent_runtime::QueuedMessageMode::AfterYield;
-        if !crate::turn_activity::global().new_turns_held(&self.client_session_id) {
+        if !crate::turn_activity::global().new_turns_paused(&self.client_session_id) {
             return false;
         }
         let client_id = client_id.unwrap_or_else(|| crate::id::new_id("held"));
@@ -192,7 +192,7 @@ impl ClientConnection {
                 if !no_reply
                     && !self.client_is_processing
                     && !attachments.is_empty()
-                    && crate::turn_activity::global().new_turns_held(&self.client_session_id)
+                    && crate::turn_activity::global().new_turns_paused(&self.client_session_id)
                 {
                     let queued = match super::super::attachment::normalize(attachments.clone()) {
                         Ok(queued) => queued,

@@ -323,7 +323,7 @@ impl State {
     }
 
     fn defer(&mut self, session_id: &str, queued: usize) -> Option<bool> {
-        self.is_held_for(session_id).then(|| {
+        (self.fence.is_some() || self.is_held_for(session_id)).then(|| {
             let told = self.deferred.entry(session_id.to_owned()).or_default();
             let grew = queued > *told;
             *told = queued;
@@ -481,6 +481,11 @@ impl ActivityRegistry {
 
     pub(crate) fn new_turns_held(&self, session_id: &str) -> bool {
         self.lock().is_held_for(session_id)
+    }
+
+    pub(crate) fn new_turns_paused(&self, session_id: &str) -> bool {
+        let state = self.lock();
+        state.fence.is_some() || state.is_held_for(session_id)
     }
 
     pub(crate) fn rollout_hold(&self) -> Option<RolloutAdmissionHold> {
@@ -1164,18 +1169,30 @@ impl AdmissionFence {
 
 impl Drop for AdmissionFence {
     fn drop(&mut self) {
-        let mut state = self.registry.lock();
-        if state.fence == Some(self.token) {
-            state.fence = None;
-            state.parked_asks_fenced = false;
-            for session in state.sessions.values_mut() {
-                session.checkpoint_requested = false;
-                session.checkpointed = false;
-                session.checkpoint_error = None;
+        let deferred = {
+            let mut state = self.registry.lock();
+            if state.fence == Some(self.token) {
+                state.fence = None;
+                state.parked_asks_fenced = false;
+                for session in state.sessions.values_mut() {
+                    session.checkpoint_requested = false;
+                    session.checkpointed = false;
+                    session.checkpoint_error = None;
+                }
+                state.next();
+                state
+                    .hold
+                    .is_none()
+                    .then(|| std::mem::take(&mut state.deferred))
+            } else {
+                None
             }
-            state.next();
-        }
+        };
         self.registry.changed.notify_waiters();
+        for session_id in deferred.into_iter().flat_map(BTreeMap::into_keys) {
+            crate::bus::Bus::global()
+                .publish(crate::bus::BusEvent::RolloutAdmissionReleased(session_id));
+        }
     }
 }
 

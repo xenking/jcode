@@ -262,6 +262,79 @@ async fn sdk_socket_cancel_workflow(
             matches!(event, ServerEvent::Done { id: 1 })
         })
         .await;
+        if queued_test == Some("fence_release") {
+            let fence = crate::turn_activity::global().close_admission().unwrap();
+            let no_error = |event: &ServerEvent| {
+                assert!(
+                    !matches!(event, ServerEvent::Error { .. }),
+                    "a message sent while admission is fenced must not fail: {event:?}"
+                );
+            };
+            send(
+                &mut client_writer,
+                json!({"type":"message","id":2,"content":"plain during reload"}),
+            )
+            .await;
+            until(&mut client_reader, |event| {
+                no_error(event);
+                rollout::is_held_notice(event, false)
+            })
+            .await;
+            let snapshot = until(&mut client_reader, |event| {
+                no_error(event);
+                matches!(event, ServerEvent::QueuedPrompts { .. })
+            })
+            .await;
+            assert!(
+                matches!(snapshot, ServerEvent::QueuedPrompts { prompts, .. }
+                if prompts.len() == 1 && prompts[0].content == "plain during reload")
+            );
+            until(&mut client_reader, |event| {
+                no_error(event);
+                matches!(event, ServerEvent::Done { id: 2 })
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                terminal_provider.calls.load(Ordering::SeqCst),
+                0,
+                "no turn may start while admission is fenced"
+            );
+            drop(fence);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                terminal_provider.first_started.notified(),
+            )
+            .await
+            .expect("a message parked behind the fence must start once it lifts");
+            terminal_provider.finish_first.notify_one();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while terminal_provider.calls.load(Ordering::SeqCst) < 1
+                    || crate::turn_cancel_registry::has_active_turn(&session_id)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the released turn must finish");
+            let per_turn = terminal_provider.messages.lock().unwrap().clone();
+            assert_eq!(per_turn.len(), 1, "exactly one turn: {per_turn:?}");
+            assert_eq!(
+                per_turn[0]
+                    .iter()
+                    .filter(|part| part.contains("plain during reload"))
+                    .count(),
+                1,
+                "{per_turn:?}"
+            );
+            drop(client_writer);
+            drop(client_reader);
+            drop(legacy_writer);
+            drop(legacy_reader);
+            server_task.abort();
+            legacy_task.abort();
+            return;
+        }
         if matches!(
             queued_test,
             Some("hold_complete" | "hold_rollback" | "hold_reattach" | "hold_cancel")
