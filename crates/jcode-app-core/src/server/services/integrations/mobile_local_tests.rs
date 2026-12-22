@@ -12,7 +12,7 @@ mod actions;
 mod quota;
 
 struct Fixture<P = StreamingMockProvider> {
-    _env: std::sync::MutexGuard<'static, ()>,
+    _env: Option<std::sync::MutexGuard<'static, ()>>,
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,
     session_id: String,
@@ -21,18 +21,18 @@ struct Fixture<P = StreamingMockProvider> {
 }
 
 async fn fixture() -> Fixture {
-    fixture_with(Arc::new(StreamingMockProvider::default())).await
+    let env = crate::storage::lock_test_env();
+    let mut fixture = fixture_with(Arc::new(StreamingMockProvider::default())).await;
+    fixture.agent.lock().await.set_debug(true);
+    fixture._env = Some(env);
+    fixture
 }
 
+// Callers already hold the environment lock, directly or via AuthTestSandbox.
+// Quota and migration tests also need durable, non-debug sessions.
 async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
-    let env = crate::storage::lock_test_env();
-    let provider_dyn: Arc<dyn Provider> = provider.clone();
-    let agent = test_agent(provider_dyn).await;
-    let session_id = {
-        let mut agent = agent.lock().await;
-        agent.set_debug(true);
-        agent.session_id().to_string()
-    };
+    let agent = test_agent(provider.fork_for_new_session()).await;
+    let session_id = agent.lock().await.session_id().to_owned();
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
     ));
@@ -55,7 +55,7 @@ async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
         ),
     };
     Fixture {
-        _env: env,
+        _env: None,
         host,
         agent,
         session_id,

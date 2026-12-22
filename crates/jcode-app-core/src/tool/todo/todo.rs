@@ -1065,7 +1065,7 @@ impl Tool for TodoTool {
                 "intent": super::intent_schema_property(),
                 "future_work": {
                     "type": "array",
-                    "description": "Required at last todo ([] if none). Non-optional steps auto-add. Related: authorized, in-scope only.",
+                    "description": future::GUIDANCE,
                     "items": {"type":"object", "required":["name","relevance"], "additionalProperties":false,
                         "properties": {"name":{"type":"string","minLength":1}, "relevance":{"type":"string","enum":["requested","necessary","related","optional"]}}}
                 },

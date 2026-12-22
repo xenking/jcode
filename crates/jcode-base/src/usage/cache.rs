@@ -338,6 +338,7 @@ fn anthropic_known_exhausted(data: &UsageData) -> bool {
 
 pub(super) fn openai_limit_enforced(data: &OpenAIUsageData) -> bool {
     data.hard_limit_reached
+        && !data.credit_overage
         && data.last_error.is_none()
         && !data
             .openai_reset_credits
@@ -451,6 +452,12 @@ mod account_snapshot_tests {
             ..openai.clone()
         };
         assert!(!openai_known_exhausted(&soft));
+        let funded = OpenAIUsageData {
+            credit_overage: true,
+            ..openai.clone()
+        };
+        assert!(!openai_known_exhausted(&funded));
+        assert_eq!(openai_exhaustion_reset(&funded), None);
         let headroom = OpenAIUsageData {
             seven_day: Some(window(0.4, &future)),
             ..openai

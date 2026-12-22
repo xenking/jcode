@@ -258,11 +258,12 @@ expect_conflicting_readme_preserved jcode jcode master "$cli_header"
 expect_rejected desktop jcode-desktop main
 expect_conflicting_readme_preserved desktop jcode-desktop main "$desktop_header"
 ledger="$tmp/sync-jcode/jcode/docs/FORK_LEDGER.md"
-python3 - "$ledger" <<'PY'
+local_only=$(git -C "$tmp/sync-jcode/jcode" rev-parse HEAD)
+python3 - "$ledger" "$local_only" <<'PY'
 from pathlib import Path
 import sys
 path = Path(sys.argv[1])
-path.write_text(path.read_text().replace('CLI fixture | `c7614da09`', 'CLI fixture | `8252d68f5`'))
+path.write_text(path.read_text().replace('CLI fixture | `c7614da09`', f'CLI fixture | `{sys.argv[2]}`'))
 PY
 git -C "$tmp/sync-jcode/jcode" add docs/FORK_LEDGER.md
 git -C "$tmp/sync-jcode/jcode" commit -qm 'Fixture ledger cites an orphaned commit'
@@ -271,7 +272,7 @@ output=$(XK_FORKS_DIR="$forks" XK_SYNC_DIR="$tmp/sync-jcode" "$here/xk-upstream-
   --repo jcode --continue --skip-checks --no-push 2>&1) || code=$?
 printf '%s\n' "$output"
 [ "$code" -eq 4 ]
-[[ "$output" == *'8252d68f5 (CLI fixture) is not an ancestor of origin/master'* ]]
+[[ "$output" == *"$local_only (CLI fixture) is not an ancestor of origin/master"* ]]
 git -C "$tmp/sync-jcode/jcode" revert --no-edit HEAD >/dev/null
 expect_late_origin_rejected
 expect_cargo_pin_bump_rejected
