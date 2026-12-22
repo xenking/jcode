@@ -53,7 +53,7 @@ impl Provider for OpusOnlyProvider {
         vec![ModelRoute {
             speed_options: Vec::new(),
             reasoning_efforts: None,
-            model: "claude-opus-5-5".into(),
+            model: "claude-opus-5-6".into(),
             provider: "Claude".into(),
             api_method: "anthropic-api".into(),
             available: true,
@@ -100,7 +100,7 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
                 from_label: "OpenAI".into(),
                 to_provider: "claude".into(),
                 to_label: "Claude".into(),
-                target_route: Some("anthropic-api:claude-opus-5-5".into()),
+                target_route: Some("anthropic-api:claude-opus-5-6".into()),
                 reason: "usage limit".into(),
                 estimated_input_chars: 0,
                 estimated_input_tokens: 0,
@@ -123,7 +123,7 @@ fn server_router_rejects_excluded_prompt_and_ranked_route() {
             );
             assert!(
                 crate::provider::MultiProvider::is_failover_route_pool_approved(
-                    "anthropic-api:claude-opus-5-5"
+                    "anthropic-api:claude-opus-5-6"
                 ),
                 "target not approved"
             );
