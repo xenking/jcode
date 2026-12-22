@@ -1736,6 +1736,21 @@ async fn messages_sent_during_a_drain_wait_and_run_once_after_completion() {
 }
 
 #[tokio::test]
+async fn messages_sent_while_admission_is_fenced_wait_and_run_once_after_it_lifts() {
+    sdk_socket_cancel_workflow(
+        false,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        Some("fence_release"),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn messages_sent_during_a_drain_wait_and_run_once_after_rollback() {
     sdk_socket_cancel_workflow(
         false,

@@ -323,7 +323,7 @@ impl State {
     }
 
     fn defer(&mut self, session_id: &str, queued: usize) -> Option<bool> {
-        self.is_held_for(session_id).then(|| {
+        (self.fence.is_some() || self.is_held_for(session_id)).then(|| {
             let told = self.deferred.entry(session_id.to_owned()).or_default();
             let grew = queued > *told;
             *told = queued;
@@ -483,13 +483,22 @@ impl ActivityRegistry {
         self.lock().is_held_for(session_id)
     }
 
+    /// A user message cannot start a turn now and must wait in the durable
+    /// queue: a hold keeps new turns out while an update drains, and a fence
+    /// refuses them. A plain reload closes admission without taking a hold.
+    pub(crate) fn new_turns_paused(&self, session_id: &str) -> bool {
+        let state = self.lock();
+        state.fence.is_some() || state.is_held_for(session_id)
+    }
+
     pub(crate) fn rollout_hold(&self) -> Option<RolloutAdmissionHold> {
         self.lock().rollout_hold()
     }
 
-    /// Whether a start for `session_id` must wait. A waiting session is
-    /// remembered so the release re-triggers its queued work. The flag is true
-    /// when `queued` prompts exceed what the session was last told about.
+    /// Whether a start for `session_id` must wait, for a hold or a fence. A
+    /// waiting session is remembered so the release re-triggers its queued
+    /// work. The flag is true when `queued` prompts exceed what the session
+    /// was last told about.
     pub(crate) fn defer_if_held(&self, session_id: &str, queued: usize) -> Option<bool> {
         self.lock().defer(session_id, queued)
     }
@@ -1164,18 +1173,32 @@ impl AdmissionFence {
 
 impl Drop for AdmissionFence {
     fn drop(&mut self) {
-        let mut state = self.registry.lock();
-        if state.fence == Some(self.token) {
-            state.fence = None;
-            state.parked_asks_fenced = false;
-            for session in state.sessions.values_mut() {
-                session.checkpoint_requested = false;
-                session.checkpointed = false;
-                session.checkpoint_error = None;
+        let deferred = {
+            let mut state = self.registry.lock();
+            if state.fence == Some(self.token) {
+                state.fence = None;
+                state.parked_asks_fenced = false;
+                for session in state.sessions.values_mut() {
+                    session.checkpoint_requested = false;
+                    session.checkpointed = false;
+                    session.checkpoint_error = None;
+                }
+                state.next();
+                // Prompts parked behind a deferred replacement start again, unless
+                // a hold still keeps them out: its release re-triggers them.
+                state
+                    .hold
+                    .is_none()
+                    .then(|| std::mem::take(&mut state.deferred))
+            } else {
+                None
             }
-            state.next();
-        }
+        };
         self.registry.changed.notify_waiters();
+        for session_id in deferred.into_iter().flat_map(BTreeMap::into_keys) {
+            crate::bus::Bus::global()
+                .publish(crate::bus::BusEvent::RolloutAdmissionReleased(session_id));
+        }
     }
 }
 
