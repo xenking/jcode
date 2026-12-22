@@ -409,6 +409,45 @@ async fn session_followup_policy_controls_model_visible_todo_reminder() {
     }
 }
 
+#[test]
+fn session_followup_policy_snapshot_never_writes_loop_state() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+
+    let id = "session_readonly_policy";
+    let path = state_path(id).unwrap();
+    let defaults = &crate::config::config().features;
+    assert_eq!(
+        followup_policy_snapshot(id).unwrap(),
+        SessionFollowupPolicy {
+            todo_reminders: defaults.todo_reminders,
+            auto_poke: defaults.auto_poke,
+            todo_gate_digest: defaults.todo_gate_digest,
+        }
+    );
+    assert!(!path.exists());
+
+    let policy = SessionFollowupPolicy {
+        todo_reminders: false,
+        auto_poke: true,
+        todo_gate_digest: true,
+    };
+    set_followup_policy(id, policy).unwrap();
+    std::fs::rename(&path, path.with_extension("bak")).unwrap();
+    std::fs::write(&path, "invalid json").unwrap();
+    let observed = followup_policy_snapshot(id).unwrap();
+    assert!(observed.auto_poke && observed.todo_gate_digest && !observed.todo_reminders);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid json");
+
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(read_state(&path).is_err());
+    assert!(followup_policy_snapshot(id).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), [0xff]);
+}
+
 struct RestoreRuntime(Option<std::ffi::OsString>);
 impl Drop for RestoreRuntime {
     fn drop(&mut self) {

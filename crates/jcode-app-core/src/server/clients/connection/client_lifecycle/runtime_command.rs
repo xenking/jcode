@@ -145,6 +145,11 @@ impl ClientConnection {
                     if parsed == jcode_harness_api::RuntimeCommand::Info && args == ["mobile_session"] {
                         return super::super::mobile_local::mobile_session_info(&self.env.sessions, &self.client_session_id).await;
                     }
+                    if parsed == jcode_harness_api::RuntimeCommand::FollowupPolicy && args.is_empty() {
+                        return super::super::run_blocking_io(|| {
+                            super::super::runtime_ssh_loops::read_followup_policy_command(&self.client_session_id)
+                        });
+                    }
                     if parsed == jcode_harness_api::RuntimeCommand::WorkerBudget {
                         anyhow::ensure!(self.peer.has_same_user_credentials(), "worker_budget requires an authenticated owner connection");
                         return crate::server::comm_session::worker_budget_control::owner_command(&self.client_session_id, &args);
