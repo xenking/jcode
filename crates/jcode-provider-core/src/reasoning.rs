@@ -76,9 +76,7 @@ pub fn default_reasoning_effort(
         return None;
     }
 
-    if crate::AuthRoute::parse(provider.split('@').next().unwrap_or_default())
-        .is_some_and(|route| route.provider == crate::DualAuthProvider::Anthropic)
-    {
+    if crate::anthropic::is_native_route(&provider) {
         return crate::anthropic::anthropic_default_effort(bare_model);
     }
 
@@ -360,9 +358,8 @@ pub fn inferred_reasoning_efforts(
         };
     }
 
-    let is_anthropic = provider.contains("anthropic")
-        || provider.contains("claude")
-        || model.starts_with("claude-");
+    let is_anthropic = crate::anthropic::is_native_route(&provider)
+        || (provider.is_empty() && model.starts_with("claude-"));
     if is_anthropic {
         return anthropic_selectable_efforts(&model);
     }
@@ -441,6 +438,33 @@ mod tests {
         assert_eq!(
             inferred_reasoning_efforts(Some("openai-compatible:zai"), Some("glm-5.3-flash")),
             OPENAI_SELECTABLE_EFFORTS
+        );
+    }
+
+    #[test]
+    fn claude_names_do_not_override_a_gateway() {
+        let model = Some("claude-opus-5-6");
+        for provider in [
+            "openrouter",
+            "copilot",
+            "bedrock",
+            "cursor",
+            "openai-compatible:claude",
+        ] {
+            assert_eq!(
+                default_reasoning_effort(Some(provider), model),
+                default_reasoning_effort(Some(provider), Some("other-model")),
+                "{provider}"
+            );
+            let levels = inferred_reasoning_efforts(Some(provider), model);
+            assert!(!levels.contains(&"max"), "{provider}");
+            if provider == "openrouter" {
+                assert_eq!(levels, OPENROUTER_SELECTABLE_EFFORTS);
+            }
+        }
+        assert_eq!(
+            default_reasoning_effort(Some("claude-oauth@work"), model),
+            Some("medium")
         );
     }
 

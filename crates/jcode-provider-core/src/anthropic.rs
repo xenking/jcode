@@ -177,6 +177,19 @@ pub fn is_legacy_claude(model: &str) -> bool {
     }
 }
 
+pub fn is_native_route(provider: &str) -> bool {
+    crate::AuthRoute::parse(provider.split('@').next().unwrap_or_default())
+        .is_some_and(|route| route.provider == crate::DualAuthProvider::Anthropic)
+}
+
+pub fn is_native_claude_56(provider: &str, model: &str) -> bool {
+    is_native_route(provider)
+        && matches!(
+            normalized_claude_caps_key(model).as_str(),
+            "claude-opus-5-6" | "claude-sonnet-5-6"
+        )
+}
+
 pub fn anthropic_default_effort(model: &str) -> Option<&'static str> {
     let base = normalized_claude_caps_key(model);
     if !base.starts_with("claude-") {

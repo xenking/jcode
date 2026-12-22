@@ -587,12 +587,10 @@ mod real_catalog_tests {
     #[test]
     fn real_openrouter_catalog_ranks_to_claude_opus_flagship() {
         let ids: Vec<String> = serde_json::from_str(OPENROUTER_IDS).expect("snapshot");
-        let mut refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        // Supplement the October snapshot with the current flagship.
-        refs.push("anthropic/claude-opus-5.6");
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         assert_eq!(
             super::ranked_flagship_for_provider("openrouter", &refs).as_deref(),
-            Some("anthropic/claude-opus-5.6")
+            Some("anthropic/claude-opus-5.5")
         );
     }
 }

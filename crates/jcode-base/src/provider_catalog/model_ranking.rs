@@ -336,6 +336,17 @@ pub(crate) fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -
         fallback = provider_id.trim().to_ascii_lowercase();
         Some(fallback.as_str())
     };
+    let selectable;
+    let models = if provider_id == Some("copilot") {
+        selectable = models
+            .iter()
+            .copied()
+            .filter(|id| is_selectable_copilot_model_id(id))
+            .collect::<Vec<_>>();
+        &selectable[..]
+    } else {
+        models
+    };
     newest_frontier_release(provider_id, models).or_else(|| {
         let orders = provider_preferred_model_orders(provider_id);
         models
@@ -423,7 +434,7 @@ pub(crate) fn provider_preferred_model_orders(
         // OpenRouter also proxies both families (`anthropic/claude-opus-5.5`,
         // `openai/gpt-6-astra`); the vendor prefix is stripped before ranking.
         Some("copilot") | Some("cursor") | Some("openrouter") => &[
-            jcode_provider_core::ALL_CLAUDE_MODELS,
+            jcode_provider_core::models::PROXIED_CLAUDE_MODELS,
             jcode_provider_core::ALL_OPENAI_MODELS,
         ],
         Some("grok-build") => &[ALL_GROK_MODELS],

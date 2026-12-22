@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn copilot_retirement_is_scoped_to_copilot_across_automatic_selection_paths() {
     let mut activation = activation_for_provider_id("copilot");
-    let preferred = "claude-sonnet-5.6";
+    let preferred = crate::provider::copilot::DEFAULT_MODEL;
     for retired in ["claude-opus-4.6", "claude-opus-4.6-fast", "claude-opus-4-6"] {
         activation.activated_model = Some(retired.to_owned());
         let routes = [
@@ -561,8 +561,8 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             "copilot",
             "copilot",
             "Copilot",
-            &["claude-haiku-4-5", "gpt-5.5", "claude-opus-5-6"],
-            "claude-opus-5-6",
+            &["claude-haiku-4-5", "gpt-5.5", "claude-opus-4-8"],
+            "claude-opus-4-8",
         ),
         (
             // Cursor likewise: an all-OpenAI catalog still picks the flagship.
@@ -621,9 +621,9 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             &[
                 "anthropic/claude-sonnet-4",
                 "anthropic/claude-haiku-4.5",
-                "anthropic/claude-opus-5.6",
+                "anthropic/claude-opus-4.8",
             ],
-            "anthropic/claude-opus-5.6",
+            "anthropic/claude-opus-4.8",
         ),
         (
             // Grok Build: the code-specialized model must not win.
@@ -677,9 +677,9 @@ fn preferred_model_for_provider_picks_newest_flagship_for_every_provider() {
                 "claude-haiku-4.5",
                 "claude-opus-4.6",
                 "claude-opus-4.6-fast",
-                "claude-opus-5.6",
+                "claude-opus-5.5",
             ],
-            "claude-opus-5.6",
+            "claude-opus-5.5",
         ),
         (
             "claude",
@@ -705,10 +705,10 @@ fn preferred_model_for_provider_picks_newest_flagship_for_every_provider() {
             &[
                 "anthropic/claude-sonnet-4",
                 "anthropic/claude-opus-4.6",
-                "anthropic/claude-opus-5.6",
+                "anthropic/claude-opus-5.5",
                 "openai/gpt-5.5",
             ],
-            "anthropic/claude-opus-5.6",
+            "anthropic/claude-opus-5.5",
         ),
         (
             "bedrock",
@@ -812,11 +812,11 @@ fn post_auth_model_selection_copilot_prefers_claude_family_over_openai() {
     let activation = activation_for_provider_id("copilot");
     let routes = vec![
         route("gpt-5.5", "Copilot", "copilot", true),
-        route("claude-opus-5-6", "Copilot", "copilot", true),
+        route("claude-opus-4-8", "Copilot", "copilot", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-5-6"),
+        Some("claude-opus-4-8"),
         "copilot tie-break should prefer the Claude flagship family first"
     );
 }

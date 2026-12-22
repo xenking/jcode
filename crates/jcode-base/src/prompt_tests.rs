@@ -1118,3 +1118,37 @@ fn model_prompt_replaces_base_and_appends_with_tool_gating() {
     let append_at = replaced.find("Appended after").unwrap();
     assert!(replacement_at < append_at);
 }
+
+#[test]
+fn progress_guidance_only_changes_the_native_claude_56_stock_prompt() {
+    let model = "claude-opus-5-6";
+    let render = |provider: &str, base: &str| {
+        let resolved = crate::model_prompt::resolve(&Default::default(), provider, model);
+        base_system_prompt_parts_composed(
+            Default::default(),
+            base.into(),
+            &PromptComposition {
+                model_prompt: Some(&resolved),
+                ..Default::default()
+            },
+        )
+        .join("\n")
+    };
+    for provider in ["Claude", "anthropic-api", "claude-oauth@work"] {
+        let text = render(provider, DEFAULT_SYSTEM_PROMPT);
+        assert!(text.contains("briefly share your plan"));
+        assert!(!text.contains("five lines"));
+        assert!(!render(provider, "owner instructions").contains("briefly share your plan"));
+    }
+    for provider in [
+        "OpenRouter",
+        "Copilot",
+        "Cursor",
+        "Bedrock",
+        "openai-compatible:claude",
+    ] {
+        let text = render(provider, DEFAULT_SYSTEM_PROMPT);
+        assert!(text.contains("five lines"));
+        assert!(!text.contains("briefly share your plan"));
+    }
+}

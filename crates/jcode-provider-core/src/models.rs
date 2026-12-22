@@ -28,6 +28,30 @@ pub const ALL_CLAUDE_MODELS: &[&str] = &[
     "claude-haiku-5-5",
 ];
 
+/// Ranking and spelling for models served by other providers. Never advertise
+/// these as native Anthropic routes.
+pub const PROXIED_CLAUDE_MODELS: &[&str] = &[
+    DEFAULT_CLAUDE_MODEL,
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-fable-5",
+    "claude-opus-4-8",
+    "claude-opus-4-6",
+    "claude-opus-4-6[1m]",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-4-6[1m]",
+    "claude-haiku-5-5",
+    "claude-haiku-4-5",
+    "claude-opus-4-5",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-20250514",
+];
+
 /// Available OpenAI models used by model lists and provider routing.
 /// The list is curated best-first; position 0 is the quality-first default.
 pub const CHATGPT_WEB_MODEL: &str = "gpt-5.6-pro[web]";
@@ -607,13 +631,13 @@ pub fn context_limit_for_model(model: &str) -> Option<usize> {
 /// `claude-opus-4.6`) while canonical lists use hyphens (`claude-opus-4-6`).
 /// Returns None if no normalization is needed (model already canonical or unknown).
 pub fn normalize_copilot_model_name(model: &str) -> Option<&'static str> {
-    for canonical in ALL_CLAUDE_MODELS.iter().chain(ALL_OPENAI_MODELS.iter()) {
+    for canonical in PROXIED_CLAUDE_MODELS.iter().chain(ALL_OPENAI_MODELS.iter()) {
         if *canonical == model {
             return None;
         }
     }
     let normalized = model.replace('.', "-");
-    ALL_CLAUDE_MODELS
+    PROXIED_CLAUDE_MODELS
         .iter()
         .chain(ALL_OPENAI_MODELS.iter())
         .find(|canonical| **canonical == normalized)

@@ -126,7 +126,7 @@ pub const SUMMARY_PROMPT: &str = r#"Summarize our conversation so you can contin
 
 Write in natural language with these sections:
 - **Context:** What we're working on and why (1-2 sentences)
-- **What we did:** Keep file and directory paths verbatim, with what you inspected, changed or ruled out for each. Include test results and checks still pending.
+- **What we did:** Key actions taken, files changed, problems solved
 - **Current state:** What works, what's broken, what's next
 - **Approved plan:** Carry forward every original approved step verbatim with its current status. Keep unfinished steps and don't promote suggestions into approved work. Do not shorten this section for concision.
 - **User preferences:** Specific requirements or decisions they made
