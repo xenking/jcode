@@ -25,9 +25,16 @@ const REVISION: &str = "X-Jcode-Continuity-Revision";
 struct Anchor {
     turn_id: String,
     message_id: String,
+    // Only progress confirmed by this turn may sit between its prompt and reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    interleaves: Vec<[u8; 32]>,
 }
 
 impl Anchor {
+    fn fingerprint(&self, row: &crate::session::StoredMessage) -> Result<[u8; 32]> {
+        Ok(Sha256::digest(serde_json::to_vec(&(&self.turn_id, row))?).into())
+    }
+
     fn position(&self, session: &Session) -> Result<usize> {
         let mut rows = session
             .iter_messages()
@@ -156,8 +163,13 @@ impl Cursor {
         };
         // Do not automatically restore a backup: its pending turn or revision
         // can predate a newer accepted turn.
-        let cursor: Self = serde_json::from_slice(&contents)?;
+        let mut cursor: Self = serde_json::from_slice(&contents)?;
         ensure!(cursor.scope == expected && cursor.valid(), UNVERIFIED);
+        // Earlier clients recorded conflicts even before the first commit.
+        // Without a local revision there is no remote suffix to reconcile.
+        if cursor.head.is_none() && cursor.pending.is_none() && cursor.fence.is_none() {
+            cursor.declined = None;
+        }
         Ok(cursor)
     }
 
@@ -177,6 +189,7 @@ impl Cursor {
             pending: Some(Anchor {
                 turn_id: turn_id.to_owned(),
                 message_id: message_id.to_owned(),
+                interleaves: Vec::new(),
             }),
             ..self.clone()
         })
@@ -251,6 +264,25 @@ fn local_cursor(session: &str) -> Option<Cursor> {
     serde_json::from_slice(&std::fs::read(path(session).ok()?).ok()?)
         .ok()
         .filter(Cursor::valid)
+}
+
+// Hosted history has no operation that rolls the gateway revision back.
+pub(crate) fn check_rewind(session: &Session, keep: usize) -> Result<()> {
+    if keep < session.message_count()
+        && let Some(cursor) = local_cursor(session.id())
+    {
+        ensure!(
+            cursor.pending.is_none() && (cursor.head.is_none() || cursor.declined.is_none()),
+            "Reopen the original chat to resolve its pending hosted turn before rewinding."
+        );
+        if let Some(head) = cursor.head {
+            ensure!(
+                head.position(session)? < keep,
+                "Cannot rewind past the last confirmed hosted reply. Use /fork and rewind the new chat."
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Never accept a notification as transcript data or as a session selector.
@@ -329,6 +361,23 @@ impl Tracking {
         INPUT.try_with(|input| input.0.clone()).ok().flatten()
     }
 
+    pub(crate) fn record_interleave(&self, session: &Session) -> Result<()> {
+        let Some(input) = &self.0 else { return Ok(()) };
+        ensure!(
+            session.id() == input.session && writable(session),
+            UNVERIFIED
+        );
+        let mut cursor = input.pending_cursor()?;
+        let pending = cursor.pending.as_mut().context(UNVERIFIED)?;
+        let row = session.last_message().context(UNVERIFIED)?;
+        ensure!(
+            row.role == crate::message::Role::User && row.id != input.message,
+            UNVERIFIED
+        );
+        pending.interleaves.push(pending.fingerprint(row)?);
+        cursor.save(session.id())
+    }
+
     pub(crate) fn reply_id(&self, session: &Session) -> Result<Option<String>> {
         let Some(input) = &self.0 else {
             return Ok(None);
@@ -386,6 +435,7 @@ impl Tracking {
             head: received.revision_supported.then(|| Anchor {
                 turn_id: received.turn,
                 message_id: last.id.clone(),
+                interleaves: Vec::new(),
             }),
             pending: None,
             declined: None,
@@ -405,15 +455,27 @@ impl LocalInput {
         self.owner.duplicate().context(UNVERIFIED)
     }
 
+    fn pending_cursor(&self) -> Result<Cursor> {
+        ensure!(self.before.in_current_scope(&self.session), UNVERIFIED);
+        let cursor = Cursor::load(&self.session, self.before.scope)?;
+        let pending = cursor.pending.as_ref().context(UNVERIFIED)?;
+        let mut expected = self.before.submitting(&self.message, &pending.turn_id)?;
+        expected
+            .pending
+            .as_mut()
+            .context(UNVERIFIED)?
+            .interleaves
+            .clone_from(&pending.interleaves);
+        ensure!(cursor == expected, UNVERIFIED);
+        Ok(cursor)
+    }
+
     fn pending(&self, turn: &str) -> bool {
-        self.before.in_current_scope(&self.session)
-            && self
-                .before
-                .submitting(&self.message, turn)
-                .is_ok_and(|pending| {
-                    Cursor::load(&self.session, self.before.scope)
-                        .is_ok_and(|current| current == pending)
-                })
+        self.pending_cursor().is_ok_and(|cursor| {
+            cursor
+                .pending
+                .is_some_and(|pending| pending.turn_id == turn)
+        })
     }
 
     pub(super) fn require_revision_support(&self, supported: bool) -> Result<()> {
@@ -457,7 +519,7 @@ impl LocalInput {
             return;
         }
         let mut cursor = self.before.clone();
-        if conflict {
+        if conflict && cursor.head.is_some() {
             cursor.declined = Some(self.message.clone());
             cursor.refresh = None;
         }

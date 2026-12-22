@@ -136,7 +136,11 @@ pub(super) fn handle_history_event(
         .as_ref()
         .is_some_and(|snapshot| snapshot.is_processing);
 
+    // Only defer history while a reload can actually be dispatched. A
+    // notice alone cannot release a prompt held during attach.
     if !app.awaiting_local_history()
+        && app.auto_server_reload
+        && app.server_auto_reload_attempts < MAX_AUTO_SERVER_RELOADS
         && !crate::tui::is_ssh_remote()
         && should_defer_history_for_runtime_identity(server_has_update, server_version.as_deref())
     {
@@ -257,18 +261,15 @@ pub(super) fn handle_history_event(
         app.note_client_session_only();
     }
     if session_changed {
-        // Drop the previous session's snapshot and polling deadlines.
-        // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
-        // A resume sends its authoritative todo snapshot before the
-        // large History frame. Keep that snapshot, never the old one.
+        // Keep this attach's early TODO snapshot and its poll deadline.
         if app
             .remote_todos_payload
             .as_ref()
-            .is_some_and(|(id, _)| id != &session_id)
+            .is_none_or(|(id, _)| id != &session_id)
         {
             app.remote_todos_payload = None;
+            app.remote_todos_requested_at = None;
         }
-        app.remote_todos_requested_at = None;
         app.pinned_todos_checked_at = None;
         app.remote_available_service_tiers = None;
         app.usage_reset.openai_quota_rejected = false;

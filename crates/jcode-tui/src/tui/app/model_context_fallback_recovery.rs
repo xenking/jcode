@@ -222,11 +222,10 @@ impl App {
         else {
             return;
         };
-        let target_label = format!(
-            "{} on {}",
-            selection.model,
-            selection.account_label().unwrap()
-        );
+        let Some(label) = selection.account_label() else {
+            return;
+        };
+        let target_label = format!("{} on {label}", selection.model);
         self.offer_manual_fallback(selection, target_label, source.into(), Some(payload));
     }
 

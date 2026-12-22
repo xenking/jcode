@@ -47,7 +47,7 @@ impl Fixture {
         })
     }
 
-    pub(crate) fn pending(&self) -> Result<Session> {
+    fn session(&self) -> Result<Session> {
         let mut session = Session::create_with_id(SID.to_owned(), None, None);
         session.apply_route(crate::session::Route {
             provider_key: Some("serverless".into()),
@@ -56,6 +56,11 @@ impl Fixture {
         session.move_working_dir(Some(self._sandbox.root().display().to_string()));
         session.add_message(Role::User, Message::user("private desktop input").content);
         session.save()?;
+        Ok(session)
+    }
+
+    pub(crate) fn pending(&self) -> Result<Session> {
+        let session = self.session()?;
         seed_pending_for_test(&session, FIRST)?;
         Ok(session)
     }
@@ -437,6 +442,91 @@ async fn preserve_local_tool_receipts_and_a_declined_input_before_the_phone_suff
     );
     assert_eq!(session.message_at(4).unwrap().id, unsent);
     assert_eq!(session.message_at(6).unwrap().id, reply_id(SECOND));
+    assert!(admit(&session, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_conflict_keeps_local_input_and_allows_a_new_submission() -> Result<()> {
+    let f = Fixture::new().await?;
+    let session = f.session()?;
+    let permit = admit(&session, "serverless")?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.submit(reqwest::Client::new().post(&f.url), FIRST)?;
+    input.rejected(FIRST, true);
+    drop(tracking);
+    drop(permit);
+    let mut cursor = local_cursor(SID).unwrap();
+    assert!(cursor.declined.is_none() && cursor.pending.is_none());
+    assert!(Recovery::open(&session, "serverless")?.is_none());
+    assert!(admit(&session, "serverless")?.is_some());
+
+    // A previously persisted declined-only cursor is also recoverable.
+    cursor.declined = Some(session.last_message().unwrap().id.clone());
+    cursor.save(SID)?;
+    assert!(Recovery::open(&session, "serverless")?.is_none());
+    assert!(admit(&session, "serverless")?.is_some());
+    assert_eq!(Session::load(SID)?.message_count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovered_reply_preserves_only_confirmed_interleaves() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.session()?;
+    let permit = admit(&session, "serverless")?;
+    let tracking = Tracking::new(&session, "serverless", permit.as_ref())?;
+    let input = tracking.0.as_ref().unwrap();
+    let _post = input.submit(reqwest::Client::new().post(&f.url), FIRST)?;
+    let injected = session.add_message(Role::User, Message::user("private interleave").content);
+    tracking.record_interleave(&session)?;
+    assert!(input.pending(FIRST));
+    assert!(!std::fs::read_to_string(path(SID)?)?.contains("private interleave"));
+    session.save()?;
+    drop(tracking);
+    drop(permit);
+
+    let mut recovery = f.open(&session)?;
+    let body = snapshot("ready", &[(FIRST, false)]);
+    let mut edited = session.last_message().unwrap().clone();
+    edited.content = Message::user("edited input").content;
+    session.truncate_messages(1);
+    session.append_stored_message(edited);
+    let check = f.check(&recovery, body.clone()).await?;
+    assert!(recovery.apply(&mut session, check).is_err());
+    let mut restored = Session::load(SID)?;
+    let check = f.check(&recovery, body).await?;
+    assert!(recovery.apply(&mut restored, check)?.changed);
+    assert_eq!(restored.message_count(), 3);
+    assert_eq!(restored.message_at(1).unwrap().id, injected);
+    assert_eq!(restored.last_message().unwrap().id, reply_id(FIRST));
+    drop(recovery);
+    assert!(admit(&restored, "serverless")?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rewind_must_keep_the_hosted_revision_but_can_remove_local_tail() -> Result<()> {
+    let f = Fixture::new().await?;
+    let mut session = f.pending()?;
+    assert!(check_rewind(&session, 0).is_err());
+    let mut recovery = f.open(&session)?;
+    let check = f
+        .check(&recovery, snapshot("ready", &[(FIRST, false)]))
+        .await?;
+    recovery.apply(&mut session, check)?;
+    drop(recovery);
+    session.add_message(Role::User, Message::user("local tail").content);
+    assert!(
+        check_rewind(&session, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("/fork")
+    );
+    assert_eq!(session.message_count(), 3);
+    check_rewind(&session, 2)?;
+    session.truncate_messages(2);
     assert!(admit(&session, "serverless")?.is_some());
     Ok(())
 }

@@ -839,6 +839,7 @@ impl Agent {
     /// local loop had injected it, and return the client notification.
     pub(super) fn record_relayed_soft_interrupt(
         &mut self,
+        hosted: &crate::serverless_client::continuity::Tracking,
         content: String,
         display_role: Option<String>,
         client_ids: Vec<String>,
@@ -859,6 +860,9 @@ impl Agent {
             soft_interrupt_blocks(&content, images),
             role,
         );
+        if hosted.record_interleave(&self.session).is_err() {
+            logging::warn("Could not confirm hosted interleave for recovery");
+        }
         self.persist_session_best_effort("relayed soft interrupt");
         ServerEvent::SoftInterruptInjected {
             content,

@@ -112,6 +112,8 @@ impl Agent {
         stored_len: usize,
         message_count: usize,
     ) -> Result<(), String> {
+        crate::serverless_client::continuity::check_rewind(&self.session, stored_len)
+            .map_err(|error| error.to_string())?;
         let compaction = self.registry.compaction();
         let mut manager = compaction
             .try_write()

@@ -42,19 +42,30 @@ pub(super) fn after_receipts<'a>(
         UNVERIFIED
     );
     let mut tail = session.iter_messages_from(index + 1).as_slice();
-    while let [calls, results, rest @ ..] = tail
-        && calls.role == Role::Assistant
-        && results.role == Role::User
-        && calls
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
-        && results
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
-    {
-        tail = rest;
+    let mut interleaves = pending.interleaves.iter();
+    while let Some((next, rest)) = tail.split_first() {
+        if next.role == Role::User {
+            ensure!(
+                interleaves.next() == Some(&pending.fingerprint(next)?),
+                UNVERIFIED
+            );
+            tail = rest;
+        } else if let Some((results, rest)) = rest.split_first()
+            && next.role == Role::Assistant
+            && results.role == Role::User
+            && next
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
+            && results
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        {
+            tail = rest;
+        } else {
+            break;
+        }
     }
     Ok(tail)
 }
@@ -98,6 +109,7 @@ pub(super) fn plan(
         head = Anchor {
             turn_id: commit.turn_id.clone(),
             message_id: next.id.clone(),
+            interleaves: Vec::new(),
         };
         if let Some((saved, rest)) = tail.split_first() {
             // Only exact IDs establish identity. The additional content check

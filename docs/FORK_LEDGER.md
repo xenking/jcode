@@ -144,6 +144,8 @@ Integrated upstream through `ef86205d9`. The fork keeps its own session accessor
 
 This fork disables `server share`. Direct phone turns may select an isolated sandbox. They cannot register a laptop or select a local shell. Native session workers and the existing mobile relay retain their own scope. Run `justrust test -p jcode-app-core --lib phone_turns_reject_device_streams` and `python3 scripts/check_fork_removals.py jcode . HEAD`.
 
+Hosted rewind stops before removing the last confirmed gateway reply and suggests `/fork`. A reconnect may accept intervening user messages only when the pending turn confirms them. Local history keeps its existing rewind behavior.
+
 The fork keeps telemetry disabled and requires explicit service endpoints. The scheduled upstream Discord gallery workflow is excluded under `ci-prune`. Release gallery lookup requires an explicit `JCODE_RELEASE_GALLERY_HOST`.
 
 ## Historical commit index
