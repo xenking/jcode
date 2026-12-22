@@ -440,7 +440,12 @@ fn session_followup_policy_snapshot_never_writes_loop_state() {
     std::fs::write(&path, "invalid json").unwrap();
     let observed = followup_policy_snapshot(id).unwrap();
     assert!(observed.auto_poke && observed.todo_gate_digest && !observed.todo_reminders);
-    assert_eq!(std::fs::read_to_string(path).unwrap(), "invalid json");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "invalid json");
+
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(read_state(&path).is_err());
+    assert!(followup_policy_snapshot(id).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), [0xff]);
 }
 
 struct RestoreRuntime(Option<std::ffi::OsString>);

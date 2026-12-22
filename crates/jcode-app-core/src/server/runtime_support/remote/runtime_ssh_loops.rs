@@ -217,12 +217,13 @@ pub(super) fn read_followup_policy_command(session_id: &str) -> Result<(Value, S
 fn followup_policy_snapshot(session_id: &str) -> Result<SessionFollowupPolicy> {
     let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     let path = state_path(session_id)?;
-    let state = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<LoopState>(&bytes)
+    // Match storage::read_json decoding without its recovery write.
+    let state = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str::<LoopState>(&text)
             .or_else(|primary_error| {
-                std::fs::read(path.with_extension("bak"))
+                std::fs::read_to_string(path.with_extension("bak"))
                     .ok()
-                    .and_then(|backup| serde_json::from_slice(&backup).ok())
+                    .and_then(|backup| serde_json::from_str(&backup).ok())
                     .ok_or(primary_error)
             })
             .context("Cannot read persisted remote loop state")?
