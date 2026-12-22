@@ -213,6 +213,10 @@ pub fn checked_path(base: &Path, relative: &Path) -> Result<PathBuf> {
     let mut path = PathBuf::new();
     for part in base.components().chain(relative.components()) {
         path.push(part.as_os_str());
+        // A Windows drive prefix is not a directory until the root separator follows.
+        if matches!(part, Component::Prefix(_)) {
+            continue;
+        }
         match std::fs::symlink_metadata(&path) {
             Ok(m) => ensure!(!m.file_type().is_symlink(), "symlink denied"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -655,6 +659,16 @@ mod tests {
             }
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn canonical_windows_home_checks_paths_from_the_drive_root() {
+        let home = tempdir();
+        let base = home.path().canonicalize().unwrap();
+        let relative = Path::new("cloud-environment/workspace.json");
+        assert_eq!(checked_path(&base, relative).unwrap(), base.join(relative));
+        assert!(checked_path(&base, Path::new("../outside")).is_err());
+    }
+
     #[test]
     fn a_home_that_does_not_exist_yet_resolves_through_its_existing_ancestor() {
         let _guard = crate::storage::lock_test_env();
