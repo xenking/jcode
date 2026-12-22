@@ -91,7 +91,7 @@ pub fn speed_tier_ladder(
         || provider.contains("anthropic")
         || (provider.is_empty() && model.starts_with("claude"));
     if is_anthropic {
-        return if model == "claude-opus-5-5" || model.contains("claude-opus-4-8") {
+        return if anthropic_fast_mode(&model, true) {
             STANDARD_FAST.to_vec()
         } else {
             Vec::new()
@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(
             speed_tier_ladder_with_capabilities(
                 Some("anthropic"),
-                Some("claude-opus-4-8"),
+                Some("claude-fable-5-2"),
                 Some(&["off", "priority"])
             ),
             vec!["off", "priority"]
@@ -254,10 +254,10 @@ mod tests {
             vec!["off", "priority"]
         );
         assert_eq!(
-            speed_tier_ladder(Some("claude"), Some("claude-opus-4-8")),
+            speed_tier_ladder(Some("claude"), Some("claude-fable-5-2")),
             vec!["off", "priority"]
         );
-        assert!(speed_tier_ladder(Some("claude"), Some("claude-sonnet-4-6")).is_empty());
+        assert!(speed_tier_ladder(Some("claude"), Some("claude-opus-5-6")).is_empty());
         assert!(speed_tier_ladder(Some("openrouter"), Some("openai/gpt-6-astra")).is_empty());
         assert!(speed_tier_ladder(Some("copilot"), Some("gpt-6-astra")).is_empty());
     }
@@ -322,24 +322,11 @@ mod tests {
 }
 use crate::{SpeedAvailability, SpeedMode, SpeedOption};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnthropicFastMode {
-    Stable,
-    Beta,
-}
-
-pub fn anthropic_fast_mode(
-    model: &str,
-    oauth: bool,
-    date: (i32, u32, u32),
-) -> Option<AnthropicFastMode> {
-    use AnthropicFastMode::{Beta, Stable};
+pub fn anthropic_fast_mode(model: &str, oauth: bool) -> bool {
     match base_model(model).as_str() {
-        "claude-opus-5-5" | "claude-fable-5-2" => Some(Stable),
-        "claude-mythos-5-2" if !oauth => Some(Stable),
-        "claude-opus-5" => Some(Beta),
-        "claude-opus-4-8" if date < (2026, 11, 30) => Some(Beta),
-        _ => None,
+        "claude-fable-5-2" => true,
+        "claude-mythos-5-2" => !oauth,
+        _ => false,
     }
 }
 

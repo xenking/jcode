@@ -545,7 +545,7 @@ shake = false
 # Model keys match the bare id; route prefixes like "openai-api:" are ignored.
 # [compaction.providers.openai]
 # max_context_tokens = 272000
-# [compaction.models."claude-opus-5-5"]
+# [compaction.models."claude-opus-5-6"]
 # reactive_threshold_tokens = 500000
 
 [acp]
@@ -561,7 +561,7 @@ tool_profile = "full"
 [provider]
 # Default model (optional, uses provider default if not set)
 # Set via /model picker with Ctrl+B to save as default
-# default_model = "claude-opus-5-5"
+# default_model = "claude-opus-5-6"
 # Default provider (optional: claude|anthropic-api|openai|openai-api|copilot|openrouter|...)
 # When set, this provider is preferred on startup if available.
 #   claude        = Claude via OAuth/subscription (token in ~/.jcode/auth.json)
@@ -574,10 +574,8 @@ tool_profile = "full"
 # OpenAI defaults to persistent where supported, otherwise low when available.
 # Override with none|minimal|low|medium|high|xhigh|max|persistent.
 # openai_reasoning_effort = "low"
-# Anthropic reasoning effort for Claude reasoning models (none|low|medium|high|xhigh|max)
-# xhigh needs Opus 4.7/4.8 or Fable 5; max needs an output_config effort model (Opus/Sonnet 4.6+).
-# Defaults to low when unset.
-anthropic_reasoning_effort = "low"
+# Opus and Sonnet 5.6 default to medium. Override with low|medium|high|xhigh|max.
+# anthropic_reasoning_effort = "low"
 # OpenAI transport mode (auto|websocket|https)
 # openai_transport = "auto"
 # OpenAI service tier override (priority|ultrafast|flex|off)
@@ -681,7 +679,7 @@ wake_mode = "internal"
 #
 # Ordered fallbacks used when swarm_model's route is not logged in (no
 # available route in the coordinator's catalog). First available wins.
-# swarm_model_fallbacks = ["openai:gpt-6.1-terra", "claude:claude-sonnet-4-6"]
+# swarm_model_fallbacks = ["openai:gpt-6.1-terra", "claude:claude-sonnet-5-6"]
 #
 # Agent-selected worker models are disabled by default, even if an allowlist exists.
 # Enable explicitly and list exact model/route strings to permit selection.
@@ -690,7 +688,7 @@ swarm_model_selection = false
 swarm_model_allowlist = []
 # Example opt-in:
 # swarm_model_selection = true
-# swarm_model_allowlist = ["openai:gpt-5.5", "claude:claude-sonnet-4-6"]
+# swarm_model_allowlist = ["openai:gpt-5.5", "claude:claude-sonnet-5-6"]
 #
 # Hard worker allowlist. When non-empty, a spawned worker may only run on these
 # exact model/route strings: an agent asking for anything else is rejected with
@@ -701,7 +699,7 @@ swarm_model_allowlist = []
 # and its fallbacks. User-started sessions are never restricted by this list.
 spawn_allowed_models = []
 # Example: cheap primary, Claude fallbacks, never fable/astra or other routes.
-# spawn_allowed_models = ["opencode-go:deepseek-v4.1-flash", "claude:claude-sonnet-5-5", "claude:claude-opus-5-5"]
+# spawn_allowed_models = ["opencode-go:deepseek-v4.1-flash", "claude:claude-sonnet-5-6", "claude:claude-opus-5-6"]
 #
 # Reasoning effort for spawned swarm workers ("low", "medium", "high", ...).
 # Agents cannot choose worker effort through the swarm tool. Unset = "low".
@@ -723,8 +721,8 @@ swarm_effort_caps = {}
 # spawn, failover and /effort.
 swarm_pool = {}
 # [agents.swarm_pool]
-# "claude:claude-sonnet-5-5" = ["high", "xhigh"]
-# "claude:claude-opus-5-5" = ["medium", "high", "xhigh"]
+# "claude:claude-sonnet-5-6" = ["high", "xhigh"]
+# "claude:claude-opus-5-6" = ["medium", "high", "xhigh"]
 # "opencode-go:deepseek-v4.1-flash" = []
 #
 # Root model reasoning while /effort swarm is selected. Independent of worker
@@ -790,7 +788,7 @@ swarm_stall_after_secs = 600
 # Unset model means no advisor tool. With auto_review, every turn that ran
 # tools is reviewed when it ends, and a CONCERN or BLOCKER wakes the agent.
 # [agents.advisor]
-# model = "claude-opus-5-5"
+# model = "claude-opus-5-6"
 # effort = "high"
 # max_digest_tokens = 12000
 # auto_review = false
@@ -1151,10 +1149,7 @@ mod tests {
         assert_eq!(config.compaction.reactive_threshold_tokens, Some(400_000));
         assert_eq!(config.compaction.proactive_floor, 0.40);
         assert_eq!(config.compaction.proactive_floor_tokens, 150_000);
-        assert_eq!(
-            config.provider.anthropic_reasoning_effort.as_deref(),
-            Some("low")
-        );
+        assert!(config.provider.anthropic_reasoning_effort.is_none());
         assert_eq!(config.tools.mcp_tools, McpToolsMode::Auto);
         assert_eq!(config.tools.mcp_tools_token_threshold, 8_000);
         assert_eq!(config.tools.auto_background_timeout_ms, 3_000);

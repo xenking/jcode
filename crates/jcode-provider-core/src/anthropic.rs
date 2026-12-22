@@ -134,8 +134,8 @@ pub fn anthropic_context_mode_is_verified(model: &str) -> bool {
         return false;
     };
     match family {
-        Some("opus") => version <= (4, 8) || version == (5, 5),
-        Some("sonnet") => version <= (5, 0),
+        Some("opus") => version <= (4, 8) || matches!(version, (5, 5 | 6)),
+        Some("sonnet") => version <= (5, 0) || version == (5, 6),
         Some("haiku") => version <= (4, 5),
         _ => false,
     }
@@ -164,6 +164,31 @@ pub fn anthropic_per_message_effort(model: &str) -> bool {
     }
 }
 
+pub fn is_legacy_claude(model: &str) -> bool {
+    let base = normalized_claude_caps_key(model);
+    if !base.starts_with("claude-") {
+        return false;
+    }
+    match parse_claude_family_version(&base) {
+        (Some("opus" | "sonnet"), Some(version)) => version < (5, 6),
+        (Some("fable"), Some(version)) => version < (5, 2),
+        (Some("haiku"), Some(version)) => version < (5, 5),
+        _ => false,
+    }
+}
+
+pub fn anthropic_default_effort(model: &str) -> Option<&'static str> {
+    let base = normalized_claude_caps_key(model);
+    if !base.starts_with("claude-") {
+        return None;
+    }
+    match parse_claude_family_version(&base) {
+        (Some("opus" | "sonnet"), Some((5, 6))) => Some("medium"),
+        (Some("fable"), Some((5, _))) => Some("high"),
+        _ => None,
+    }
+}
+
 /// Models whose adaptive thinking is mandatory. Match normalized versions, not
 /// prefixes, so Opus 5 and Fable 5 keep their existing optional-thinking behavior.
 /// Verified against the Opus 5.5 migration guide (2026-09-22). Fable 5.2 was
@@ -175,53 +200,24 @@ pub fn anthropic_thinking_always_on(model: &str) -> bool {
     }
     matches!(
         parse_claude_family_version(&base),
-        (Some("opus"), Some((5, 5))) | (Some("fable"), Some((5, 1) | (5, 2)))
+        (Some("opus"), Some((5, 5 | 6)))
+            | (Some("sonnet"), Some((5, 6)))
+            | (Some("fable"), Some((5, 1) | (5, 2)))
     )
 }
 
-/// Maximum output tokens Anthropic's synchronous Messages API accepts for a
-/// model, per the published model comparison table.
-///
-/// This matters more than it looks. Adaptive-thinking models spend their output
-/// budget on thinking *and* the visible tool call, so a budget that is too
-/// small truncates mid-tool-call and silently ends an agent turn. jcode used a
-/// flat 32K default for every Claude model, which cut long agentic turns on
-/// models that actually allow 128K.
+/// Thinking and visible output share this budget. Use the full window on
+/// current Claude families and a conservative default for unknown endpoints.
 pub fn anthropic_max_output_tokens(model: &str) -> u32 {
-    let base = anthropic_strip_1m_suffix(model.trim()).to_ascii_lowercase();
-
-    // Opus 5, Opus 4.6-4.8, Sonnet 5, Sonnet 4.6, and Fable/Mythos 5 all
-    // advertise 128K max output on the synchronous Messages API.
-    const LARGE_OUTPUT_PREFIXES: &[&str] = &[
-        "claude-opus-5",
-        "claude-opus-4-8",
-        "claude-opus-4.8",
-        "claude-opus-4-7",
-        "claude-opus-4.7",
-        "claude-opus-4-6",
-        "claude-opus-4.6",
-        "claude-sonnet-5",
-        "claude-haiku-5",
-        "claude-sonnet-4-6",
-        "claude-sonnet-4.6",
-        "claude-fable-5-1",
-        "claude-fable-5",
-        "claude-fable",
-        "claude-mythos",
-    ];
-    if LARGE_OUTPUT_PREFIXES
-        .iter()
-        .any(|prefix| base.starts_with(prefix))
-    {
-        return 128_000;
+    let base = normalized_claude_caps_key(model);
+    match parse_claude_family_version(&base) {
+        (Some("opus" | "sonnet" | "haiku" | "fable" | "mythos"), Some((5, _)))
+            if base.starts_with("claude-") =>
+        {
+            128_000
+        }
+        _ => 32_768,
     }
-
-    if base.starts_with("claude-haiku-4-5") || base.starts_with("claude-haiku-4.5") {
-        return 64_000;
-    }
-
-    // Older/unknown generations keep the conservative 32K jcode has always used.
-    32_768
 }
 
 /// Check if a model explicitly requests 1M context via the `[1m]` suffix.
@@ -255,8 +251,6 @@ pub struct AnthropicReasoningCaps {
     pub output_effort: bool,
     /// Accepts `thinking: {type: adaptive}`.
     pub adaptive_thinking: bool,
-    /// Needs `thinking: {type: enabled, budget_tokens}` (manual budgets).
-    pub manual_thinking: bool,
     /// Accepts the `xhigh` effort level.
     pub xhigh_effort: bool,
     /// Accepts the `max` effort level.
@@ -268,7 +262,6 @@ impl AnthropicReasoningCaps {
     const FULL: Self = Self {
         output_effort: true,
         adaptive_thinking: true,
-        manual_thinking: false,
         xhigh_effort: true,
         max_effort: true,
     };
@@ -276,37 +269,19 @@ impl AnthropicReasoningCaps {
     const EFFORT_NO_XHIGH: Self = Self {
         output_effort: true,
         adaptive_thinking: true,
-        manual_thinking: false,
         xhigh_effort: false,
         max_effort: true,
-    };
-    /// `output_config` effort with manual thinking budgets (Opus 4.5).
-    const MANUAL_WITH_EFFORT: Self = Self {
-        output_effort: true,
-        adaptive_thinking: false,
-        manual_thinking: true,
-        xhigh_effort: false,
-        max_effort: false,
-    };
-    /// Manual thinking budgets only (Claude 3.7 Sonnet).
-    const MANUAL_ONLY: Self = Self {
-        output_effort: false,
-        adaptive_thinking: false,
-        manual_thinking: true,
-        xhigh_effort: false,
-        max_effort: false,
     };
     const NONE: Self = Self {
         output_effort: false,
         adaptive_thinking: false,
-        manual_thinking: false,
         xhigh_effort: false,
         max_effort: false,
     };
 
     /// Whether any reasoning-effort control is available at all.
     pub fn supports_reasoning_effort(self) -> bool {
-        self.output_effort || self.manual_thinking
+        self.output_effort
     }
 }
 
@@ -345,57 +320,15 @@ fn parse_claude_family_version(base: &str) -> (Option<&str>, Option<(u32, u32)>)
     (family, version)
 }
 
-/// Reasoning-effort capabilities for a Claude model.
-///
-/// Known generations are pinned to what the live API accepts (verified live
-/// 2026-07-01 for Fable 5 / Opus 4.x, 2026-07-07 for Sonnet 5). Unknown
-/// *future* generations (version 5+ in any family) optimistically default to
-/// the full ladder: the Anthropic runtime self-heals by stripping the
-/// reasoning fields and retrying if a model rejects them, so optimism degrades
-/// gracefully while pessimism silently disables effort until someone probes
-/// the model and updates a table.
 pub fn anthropic_reasoning_caps(model: &str) -> AnthropicReasoningCaps {
     let base = normalized_claude_caps_key(model);
-    if !base.starts_with("claude") {
+    if !base.starts_with("claude-") {
         return AnthropicReasoningCaps::NONE;
     }
-    if base.contains("mythos") {
-        return AnthropicReasoningCaps::EFFORT_NO_XHIGH;
-    }
-    let (family, version) = parse_claude_family_version(&base);
-    let Some(version) = version else {
-        return AnthropicReasoningCaps::NONE;
-    };
-    match family {
-        Some("opus") => {
-            if version >= (4, 7) {
-                AnthropicReasoningCaps::FULL
-            } else if version == (4, 6) {
-                AnthropicReasoningCaps::EFFORT_NO_XHIGH
-            } else if version == (4, 5) {
-                AnthropicReasoningCaps::MANUAL_WITH_EFFORT
-            } else {
-                AnthropicReasoningCaps::NONE
-            }
-        }
-        Some("sonnet") => {
-            if version >= (5, 0) {
-                AnthropicReasoningCaps::FULL
-            } else if version == (4, 6) {
-                AnthropicReasoningCaps::EFFORT_NO_XHIGH
-            } else if version == (3, 7) {
-                AnthropicReasoningCaps::MANUAL_ONLY
-            } else {
-                AnthropicReasoningCaps::NONE
-            }
-        }
-        _ => {
-            if version >= (5, 0) {
-                AnthropicReasoningCaps::FULL
-            } else {
-                AnthropicReasoningCaps::NONE
-            }
-        }
+    match parse_claude_family_version(&base) {
+        (Some("mythos"), _) => AnthropicReasoningCaps::EFFORT_NO_XHIGH,
+        (_, Some(version)) if version >= (5, 0) => AnthropicReasoningCaps::FULL,
+        _ => AnthropicReasoningCaps::NONE,
     }
 }
 
@@ -464,8 +397,10 @@ mod tests {
     }
 
     #[test]
-    fn opus_55_documented_capabilities_and_mandatory_thinking() {
+    fn documented_capabilities_and_mandatory_thinking() {
         for model in [
+            "claude-opus-5-6",
+            "CLAUDE-SONNET-5.6-20261221[1m]",
             "claude-opus-5-5",
             "claude-opus-5.5",
             "CLAUDE-OPUS-5-5-20260922[1m]",
@@ -484,7 +419,6 @@ mod tests {
                     && caps.xhigh_effort
                     && caps.max_effort
             );
-            assert!(!caps.manual_thinking);
         }
         assert!(anthropic_thinking_always_on("claude-fable-5-1"));
         assert!(anthropic_thinking_always_on("claude-fable-5.1-20260828"));
@@ -494,6 +428,8 @@ mod tests {
             "claude-opus-5",
             "claude-fable-5",
             "claude-opus-4-8",
+            "claude-sonnet-5-5",
+            "claude-opus-5-60",
             "claude-opus-5-50",
             "other-opus-5-5",
         ] {
@@ -547,108 +483,33 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_caps_match_live_verified_generations() {
+    fn legacy_filter_is_scoped_to_known_families() {
         for model in [
-            "claude-fable-5-1",
-            "claude-fable-5",
-            "claude-sonnet-5",
             "claude-opus-5",
-            "claude-opus-4-8",
-            "claude-opus-4-7",
-        ] {
-            let caps = anthropic_reasoning_caps(model);
-            assert!(caps.output_effort, "{model} should support output effort");
-            assert!(caps.adaptive_thinking, "{model} should be adaptive");
-            assert!(caps.xhigh_effort, "{model} should support xhigh");
-            assert!(caps.max_effort, "{model} should support max");
-            assert!(!caps.manual_thinking);
-        }
-
-        for model in ["claude-opus-4-6", "claude-sonnet-4-6", "claude-mythos"] {
-            let caps = anthropic_reasoning_caps(model);
-            assert!(caps.output_effort, "{model} should support output effort");
-            assert!(caps.adaptive_thinking);
-            assert!(!caps.xhigh_effort, "{model} has no xhigh");
-            assert!(caps.max_effort, "{model} still supports max");
-        }
-
-        let opus_4_5 = anthropic_reasoning_caps("claude-opus-4-5");
-        assert!(opus_4_5.output_effort && opus_4_5.manual_thinking);
-        assert!(!opus_4_5.adaptive_thinking && !opus_4_5.xhigh_effort && !opus_4_5.max_effort);
-        let sonnet_3_7 = anthropic_reasoning_caps("claude-3-7-sonnet");
-        assert!(sonnet_3_7.manual_thinking && !sonnet_3_7.output_effort);
-        assert_eq!(
-            anthropic_reasoning_caps("claude-sonnet-3-7"),
-            sonnet_3_7,
-            "version-first and version-last forms must match"
-        );
-
-        for model in [
-            "claude-sonnet-4-5",
+            "claude-sonnet-5.5[1m]",
+            "claude-3-7-sonnet",
+            "claude-fable-5-1",
             "claude-haiku-4-5",
-            "claude-opus-4-1",
-            "claude-3-5-haiku",
-            "gpt-5.5",
         ] {
-            assert!(
-                !anthropic_reasoning_caps(model).supports_reasoning_effort(),
-                "{model} should not support effort"
-            );
+            assert!(is_legacy_claude(model));
+        }
+        for model in [
+            "claude-sonnet-5-6",
+            "claude-opus-5-10",
+            "claude-opus-6",
+            "claude-nova-5",
+            "claude-opus-latest",
+        ] {
+            assert!(!is_legacy_claude(model));
         }
     }
 
     #[test]
     fn max_output_tokens_match_published_model_limits() {
-        for model in [
-            "claude-opus-5",
-            "claude-opus-4-8",
-            "claude-opus-4.8",
-            "claude-opus-4-7",
-            "claude-opus-4-6[1m]",
-            "claude-sonnet-5",
-            "claude-sonnet-4-6",
-            "claude-fable-5",
-            "Claude-Opus-5-20260724",
-        ] {
-            assert_eq!(
-                anthropic_max_output_tokens(model),
-                128_000,
-                "{model} should allow 128K output"
-            );
-        }
-
-        assert_eq!(anthropic_max_output_tokens("claude-haiku-4-5"), 64_000);
-        assert_eq!(
-            anthropic_max_output_tokens("claude-haiku-4-5-20251001"),
-            64_000
-        );
-
-        // Older generations keep the conservative legacy budget.
-        for model in [
-            "claude-opus-4-5",
-            "claude-sonnet-4-5",
-            "claude-sonnet-4-20250514",
-            "claude-instant",
-        ] {
-            assert_eq!(
-                anthropic_max_output_tokens(model),
-                32_768,
-                "{model} should keep the conservative default"
-            );
-        }
-    }
-
-    #[test]
-    fn max_output_tokens_never_undercut_the_legacy_default() {
-        // Regression guard: a per-model budget must never be *smaller* than the
-        // flat 32K default jcode shipped before, or turns that used to fit would
-        // start truncating.
         for model in ALL_CLAUDE_MODELS {
-            assert!(
-                anthropic_max_output_tokens(model) >= 32_768,
-                "{model} regressed below the legacy 32K output budget"
-            );
+            assert_eq!(anthropic_max_output_tokens(model), 128_000, "{model}");
         }
+        assert_eq!(anthropic_max_output_tokens("unknown"), 32_768);
     }
 
     #[test]

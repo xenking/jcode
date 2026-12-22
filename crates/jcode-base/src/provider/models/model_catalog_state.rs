@@ -301,6 +301,10 @@ pub fn cached_anthropic_model_ids() -> Option<Vec<String>> {
 pub fn cached_anthropic_model_ids_for_scope(scope: &str) -> Option<Vec<String>> {
     live_catalog_model_ids(&ANTHROPIC_MODEL_CATALOG_SERVICE, scope)
         .or_else(|| load_anthropic_catalog_from_disk(scope))
+        .map(|mut models| {
+            models.retain(|model| !jcode_provider_core::anthropic::is_legacy_claude(model));
+            models
+        })
 }
 
 pub fn cached_openai_model_ids() -> Option<Vec<String>> {

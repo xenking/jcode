@@ -6,11 +6,11 @@ const FAST_BETA: &str = "fast-mode-2026-02-01";
 const STOP: &str = "event: message_stop\ndata: {}\n\n";
 const SSE: &str = "Content-Type: text/event-stream\r\n";
 const CONFIRMED_FAST: &str = concat!(
-    "event: message_start\ndata: {\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":100000,\"speed\":\"fast\"}}}\n\n",
+    "event: message_start\ndata: {\"message\":{\"model\":\"claude-fable-5-2\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":100000,\"speed\":\"fast\"}}}\n\n",
     "event: message_stop\ndata: {}\n\n"
 );
 const NO_SPEED_ACK: &str = concat!(
-    "event: message_start\ndata: {\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":100000,\"service_tier\":\"priority\"}}}\n\n",
+    "event: message_start\ndata: {\"message\":{\"model\":\"claude-fable-5-2\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":100000,\"service_tier\":\"priority\"}}}\n\n",
     "event: message_stop\ndata: {}\n\n"
 );
 
@@ -118,7 +118,7 @@ fn api_provider(url: &str, first_party: bool) -> AnthropicProvider {
     provider.direct_transport.auth_header = "x-api-key".into();
     provider.direct_transport.headers = Ok(HeaderMap::new());
     *provider.credential_mode.try_write().unwrap() = AnthropicCredentialMode::ApiKey;
-    provider.set_model("claude-opus-5-5").unwrap();
+    provider.set_model("claude-fable-5-2").unwrap();
     provider
 }
 
@@ -145,19 +145,19 @@ fn cache_keepalive_replays_the_accepted_messages_request_without_generation() {
             "200 OK",
             SSE,
             concat!(
-                "event: message_start\ndata: {\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":80,\"cache_read_input_tokens\":900000,\"cache_creation_input_tokens\":0}}}\n\n",
+                "event: message_start\ndata: {\"message\":{\"model\":\"claude-fable-5-2\",\"usage\":{\"input_tokens\":80,\"cache_read_input_tokens\":900000,\"cache_creation_input_tokens\":0}}}\n\n",
                 "event: message_stop\ndata: {}\n\n",
             ),
         ),
         (
             "200 OK",
             "Content-Type: application/json\r\n",
-            r#"{"model":"claude-opus-5-5","usage":{"input_tokens":80,"cache_read_input_tokens":900000,"cache_creation_input_tokens":0,"output_tokens":0}}"#,
+            r#"{"model":"claude-fable-5-2","usage":{"input_tokens":80,"cache_read_input_tokens":900000,"cache_creation_input_tokens":0,"output_tokens":0}}"#,
         ),
     ]);
     let provider = api_provider(&url, true);
     let request = ApiRequest {
-        model: "claude-opus-5-5".into(),
+        model: "claude-fable-5-2".into(),
         max_tokens: 4096,
         system: jcode_provider_anthropic::build_system_param("persistent system", false, true),
         messages: vec![ApiMessage {
@@ -344,13 +344,49 @@ fn mcp_regression_incompatible_schema_cannot_poison_messages_request() {
 }
 
 #[test]
-fn oauth_fast_sends_speed_and_beta_only_after_opt_in() {
+fn claude_56_streams_with_bound_adaptive_thinking_by_default() {
     let _lock = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _home = crate::tests::EnvVarGuard::set("JCODE_HOME", home.path());
     let account = oauth_account("offline", "offline-fixture-token");
     let (url, server) = capture([("200 OK", SSE, STOP); 2]);
-    let provider = oauth_provider(&url, &account, "claude-opus-5");
+    let opus = oauth_provider(&url, &account, "claude-opus-5-6");
+    let sonnet = api_provider(&url, true);
+    sonnet.set_model("claude-sonnet-5-6").unwrap();
+    runtime().block_on(async {
+        for provider in [&opus, &sonnet] {
+            complete(provider, None).await;
+        }
+    });
+    for request in server.join().unwrap() {
+        assert_standard(&request);
+        let body = request.body;
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["max_tokens"], 128_000);
+        assert_eq!(body["output_config"]["effort"], "medium");
+        assert_eq!(body["thinking"]["type"], "adaptive");
+        assert_eq!(
+            body["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+            "drop_block"
+        );
+        assert!(body.get("temperature").is_none());
+        assert!(
+            request.headers["anthropic-beta"]
+                .to_str()
+                .unwrap()
+                .contains("thinking-binding-controls-2026-08-01")
+        );
+    }
+}
+
+#[test]
+fn oauth_fast_sends_speed_only_after_opt_in() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::tests::EnvVarGuard::set("JCODE_HOME", home.path());
+    let account = oauth_account("offline", "offline-fixture-token");
+    let (url, server) = capture([("200 OK", SSE, STOP); 2]);
+    let provider = oauth_provider(&url, &account, "claude-fable-5-2");
     runtime().block_on(async {
         assert_eq!(provider.speed_mode(), SpeedMode::Standard);
         complete(&provider, None).await;
@@ -375,12 +411,12 @@ fn oauth_fast_sends_speed_and_beta_only_after_opt_in() {
             "Bearer offline-fixture-token"
         );
         assert!(!request.headers.contains_key("x-api-key"));
-        assert_eq!(request.body["model"], "claude-opus-5");
+        assert_eq!(request.body["model"], "claude-fable-5-2");
     }
     assert_standard(&standard);
     assert_eq!(fast.body["speed"], "fast");
     assert!(!fast.body.as_object().unwrap().contains_key("service_tier"));
-    assert_beta(&fast, true);
+    assert_beta(&fast, false);
 }
 
 #[test]
@@ -455,11 +491,11 @@ fn api_fast_is_opt_in_for_first_party_only_and_does_not_follow_model_switches() 
             SpeedAvailability::Available
         );
 
-        api.set_model("claude-sonnet-4-6").unwrap();
+        api.set_model("claude-sonnet-5-6").unwrap();
         assert_eq!(api.speed_mode(), SpeedMode::Standard);
         assert!(api.set_speed_mode(SpeedMode::Fast).is_err());
         complete(&api, None).await;
-        api.set_model("claude-opus-5-5").unwrap();
+        api.set_model("claude-fable-5-2").unwrap();
         complete(&api, None).await;
 
         assert_eq!(
@@ -471,11 +507,11 @@ fn api_fast_is_opt_in_for_first_party_only_and_does_not_follow_model_switches() 
     });
     let [fast, sonnet, back, custom] = server.join().unwrap();
     assert_eq!(fast.body["speed"], "fast");
-    assert_eq!(fast.body["model"], "claude-opus-5-5");
+    assert_eq!(fast.body["model"], "claude-fable-5-2");
     assert!(fast.body.get("service_tier").is_none());
     assert_beta(&fast, false);
-    assert_eq!(sonnet.body["model"], "claude-sonnet-4-6");
-    assert_eq!(back.body["model"], "claude-opus-5-5");
+    assert_eq!(sonnet.body["model"], "claude-sonnet-5-6");
+    assert_eq!(back.body["model"], "claude-fable-5-2");
     for request in [&fast, &sonnet, &back, &custom] {
         assert_eq!(request.request_line.trim(), "POST /v1/messages HTTP/1.1");
         assert_eq!(request.headers["x-api-key"], "offline-fixture-api-key");
@@ -487,7 +523,7 @@ fn api_fast_is_opt_in_for_first_party_only_and_does_not_follow_model_switches() 
 }
 
 #[test]
-fn opus_55_fast_controls_send_speed_not_capacity_tier() {
+fn fable_fast_controls_send_speed_not_capacity_tier() {
     use jcode_provider_core::service_tier::{speed_tier_ladder_with_capabilities, step_speed_tier};
 
     let _lock = jcode_base::storage::lock_test_env();
@@ -550,7 +586,7 @@ fn oauth_usage_credit_denial_stays_standard_and_never_transfers_opt_in_to_anothe
         ("200 OK", SSE, STOP),
         ("200 OK", SSE, STOP),
     ]);
-    let provider = oauth_provider(&url, &first, "claude-opus-5-5");
+    let provider = oauth_provider(&url, &first, "claude-fable-5-2");
     runtime().block_on(async {
         provider.set_speed_mode(SpeedMode::Fast).unwrap();
         let events = complete(&provider, None).await;
@@ -571,7 +607,7 @@ fn oauth_usage_credit_denial_stays_standard_and_never_transfers_opt_in_to_anothe
     let [fast, retry, next, switched] = server.join().unwrap();
     assert_eq!(fast.body["speed"], "fast");
     for request in [&fast, &retry, &next] {
-        assert_eq!(request.body["model"], "claude-opus-5-5");
+        assert_eq!(request.body["model"], "claude-fable-5-2");
         assert_eq!(request.headers["authorization"], "Bearer oauth-token-first");
     }
     for request in [&retry, &next, &switched] {
@@ -598,7 +634,6 @@ fn api_fast_429_observes_retry_after_and_retries_same_model_at_standard_speed() 
         ("200 OK", SSE, STOP),
     ]);
     let api = api_provider(&url, true);
-    api.set_model("claude-opus-5").unwrap();
     api.set_speed_mode(SpeedMode::Fast).unwrap();
     runtime().block_on(async {
         let events = complete(&api, None).await;
@@ -612,9 +647,9 @@ fn api_fast_429_observes_retry_after_and_retries_same_model_at_standard_speed() 
     });
     let [fast, fallback, next] = server.join().unwrap();
     assert_eq!(fast.body["speed"], "fast");
-    assert_beta(&fast, true);
+    assert_beta(&fast, false);
     for request in [&fast, &fallback, &next] {
-        assert_eq!(request.body["model"], "claude-opus-5");
+        assert_eq!(request.body["model"], "claude-fable-5-2");
         assert_eq!(request.headers["x-api-key"], "offline-fixture-api-key");
     }
     assert_standard(&fallback);
@@ -631,7 +666,7 @@ fn oauth_cost_uses_fast_only_when_the_response_confirms_it() {
         ("200 OK", SSE, CONFIRMED_FAST),
         ("200 OK", SSE, NO_SPEED_ACK),
     ]);
-    let provider = oauth_provider(&url, &account, "claude-opus-5-5");
+    let provider = oauth_provider(&url, &account, "claude-fable-5-2");
     provider.set_speed_mode(SpeedMode::Fast).unwrap();
     runtime().block_on(async {
         let events = complete(&provider, None).await;
@@ -645,7 +680,7 @@ fn oauth_cost_uses_fast_only_when_the_response_confirms_it() {
     let rows = jcode_base::provider_activity_oauth::anthropic_oauth_usage_summary(&account);
     assert!(
         rows.iter()
-            .any(|(_, value)| value.contains("$12.00 est. + unknown cost")),
+            .any(|(_, value)| value.contains("$24.00 est. + unknown cost")),
         "{rows:?}"
     );
 }

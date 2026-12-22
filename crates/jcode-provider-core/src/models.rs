@@ -1,5 +1,5 @@
 /// Quality-first default for Claude-capable routes.
-pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
 
 /// Quality-first default for OpenAI-capable routes.
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.2-sol";
@@ -20,32 +20,12 @@ impl std::fmt::Display for ChatGptModelUnavailable {
 
 impl std::error::Error for ChatGptModelUnavailable {}
 
-/// Available Claude models used by model lists and provider routing.
-///
-/// NOTE: The Mythos preview family was retired by Anthropic and 404s, so it is
-/// intentionally NOT listed here. `claude-fable-5` was briefly retired but is
-/// live again. Opus 5.5 launched 2026-09-22 and `claude-fable-5-2` on
-/// 2026-11-09. The list is curated best-first;
-/// position 0 is the flagship used for post-login default selection.
+/// Offline fallback, flagship first. Live catalogs supply additional models.
 pub const ALL_CLAUDE_MODELS: &[&str] = &[
-    "claude-opus-5-5",
     DEFAULT_CLAUDE_MODEL,
-    "claude-opus-5",
     "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-fable-5",
-    "claude-opus-4-8",
-    "claude-opus-4-6",
-    "claude-opus-4-6[1m]",
-    "claude-sonnet-5-5",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-    "claude-sonnet-4-6[1m]",
+    "claude-sonnet-5-6",
     "claude-haiku-5-5",
-    "claude-haiku-4-5",
-    "claude-opus-4-5",
-    "claude-sonnet-4-5",
-    "claude-sonnet-4-20250514",
 ];
 
 /// Available OpenAI models used by model lists and provider routing.
@@ -646,14 +626,15 @@ mod tests {
 
     #[test]
     fn newest_claude_is_listed_first_and_is_the_default() {
-        assert_eq!(ALL_CLAUDE_MODELS.first().copied(), Some("claude-opus-5-5"));
-        assert_eq!(DEFAULT_CLAUDE_MODEL, "claude-opus-5-5");
-        assert!(ALL_CLAUDE_MODELS.contains(&"claude-opus-5"));
-        assert!(ALL_CLAUDE_MODELS.contains(&DEFAULT_CLAUDE_MODEL));
-        assert!(!ALL_CLAUDE_MODELS.contains(&"claude-opus-5-5[1m]"));
         assert_eq!(
-            context_limit_for_model_with_provider("claude-opus-5-5", Some("claude")),
-            Some(1_000_000)
+            ALL_CLAUDE_MODELS.first().copied(),
+            Some(DEFAULT_CLAUDE_MODEL)
+        );
+        assert_eq!(DEFAULT_CLAUDE_MODEL, "claude-opus-5-6");
+        assert!(
+            !ALL_CLAUDE_MODELS
+                .iter()
+                .any(|id| crate::anthropic::is_legacy_claude(id))
         );
         assert_eq!(
             ALL_OPENAI_MODELS.first().copied(),
@@ -668,7 +649,12 @@ mod tests {
     /// endpoint instead of their Claude subscription).
     #[test]
     fn bundled_claude_list_covers_live_generations() {
-        for model in ["claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+        for model in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            "claude-haiku-5-5",
+        ] {
             assert!(ALL_CLAUDE_MODELS.contains(&model), "{model} missing");
             assert_eq!(provider_for_model(model), Some("claude"), "{model}");
             assert_eq!(
@@ -682,8 +668,6 @@ mod tests {
                 "{model}"
             );
         }
-        let position = |model: &str| ALL_CLAUDE_MODELS.iter().position(|m| *m == model);
-        assert!(position("claude-fable-5-2") < position("claude-fable-5-1"));
     }
 
     #[test]
@@ -1050,10 +1034,10 @@ mod tests {
     #[test]
     fn normalizes_copilot_model_names() {
         assert_eq!(
-            normalize_copilot_model_name("claude-opus-4.6"),
-            Some("claude-opus-4-6")
+            normalize_copilot_model_name("claude-opus-5.6"),
+            Some("claude-opus-5-6")
         );
-        assert_eq!(normalize_copilot_model_name("claude-opus-4-6"), None);
+        assert_eq!(normalize_copilot_model_name("claude-opus-5-6"), None);
     }
 
     #[test]

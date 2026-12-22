@@ -66,7 +66,7 @@ fn oauth_inference_follows_its_accounts_egress() {
             (&format!("claude:{soft}"), "gone-optional"),
         ],
     );
-    let provider = |account: &str| oauth_provider(&url, account, "claude-opus-5");
+    let provider = |account: &str| oauth_provider(&url, account, "claude-opus-5-6");
     let (team, solo, strict, soft) = (
         provider(&team),
         provider(&solo),

@@ -765,14 +765,14 @@ fn post_auth_model_selection_prefers_anthropic_flagship_over_catalog_order() {
         route("claude-haiku-4-5-20251001", "Anthropic", "claude-api", true),
         route("claude-opus-4-6", "Anthropic", "claude-api", true),
         route("claude-opus-4-8", "Anthropic", "claude-api", true),
-        route("claude-opus-5", "Anthropic", "claude-api", true),
-        route("claude-fable-5", "Anthropic", "claude-api", true),
-        route("claude-sonnet-4-6", "Anthropic", "claude-api", true),
+        route("claude-opus-5-6", "Anthropic", "claude-api", true),
+        route("claude-fable-5-2", "Anthropic", "claude-api", true),
+        route("claude-sonnet-5-6", "Anthropic", "claude-api", true),
     ];
 
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-5"),
+        Some("claude-opus-5-6"),
         "API-key login should auto-select the Anthropic flagship, not the first catalog route"
     );
 }
@@ -857,13 +857,13 @@ fn post_auth_model_selection_prefers_claude_oauth_flagship() {
     let routes = vec![
         route("claude-haiku-4-5", "Anthropic", "claude-oauth", true),
         route("claude-opus-4-8", "Anthropic", "claude-oauth", true),
-        route("claude-opus-5", "Anthropic", "claude-oauth", true),
-        route("claude-fable-5", "Anthropic", "claude-oauth", true),
+        route("claude-opus-5-6", "Anthropic", "claude-oauth", true),
+        route("claude-fable-5-2", "Anthropic", "claude-oauth", true),
     ];
 
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-5")
+        Some("claude-opus-5-6")
     );
 }
 

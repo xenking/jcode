@@ -76,6 +76,12 @@ pub fn default_reasoning_effort(
         return None;
     }
 
+    if crate::AuthRoute::parse(provider.split('@').next().unwrap_or_default())
+        .is_some_and(|route| route.provider == crate::DualAuthProvider::Anthropic)
+    {
+        return crate::anthropic::anthropic_default_effort(bare_model);
+    }
+
     // DeepSeek thinking mode is enabled by default at effort `high`
     // (https://api-docs.deepseek.com/guides/thinking_mode).
     if provider.contains("deepseek") || model.contains("deepseek") {
@@ -184,7 +190,11 @@ pub fn anthropic_selectable_efforts(model: &str) -> Vec<&'static str> {
     if !caps.supports_reasoning_effort() {
         return Vec::new();
     }
-    let mut efforts = vec!["none", "low", "medium", "high"];
+    let mut efforts = Vec::new();
+    if !crate::anthropic::anthropic_thinking_always_on(model) {
+        efforts.push("none");
+    }
+    efforts.extend(["low", "medium", "high"]);
     if caps.xhigh_effort {
         efforts.push("xhigh");
     }
@@ -436,13 +446,18 @@ mod tests {
 
     #[test]
     fn anthropic_ladder_comes_from_model_capabilities() {
-        assert_eq!(
-            inferred_reasoning_efforts(Some("anthropic"), Some("claude-sonnet-4-6")),
-            vec!["none", "low", "medium", "high", "max", "swarm"]
-        );
-        assert_eq!(
-            inferred_reasoning_efforts(Some("anthropic"), Some("claude-opus-4-7")),
-            vec!["none", "low", "medium", "high", "xhigh", "max", "swarm"]
+        for model in ["claude-opus-5-6", "claude-sonnet-5.6[1m]"] {
+            assert_eq!(
+                default_reasoning_effort(Some("claude-oauth"), Some(model)),
+                Some("medium")
+            );
+            assert_eq!(
+                anthropic_selectable_efforts(model),
+                ["low", "medium", "high", "xhigh", "max", "swarm"]
+            );
+        }
+        assert!(
+            inferred_reasoning_efforts(Some("anthropic"), Some("claude-sonnet-4-6")).is_empty()
         );
     }
 

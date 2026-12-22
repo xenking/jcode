@@ -16,11 +16,14 @@ fn automatic_failover_excludes_opus_by_default() {
 }
 
 #[test]
-fn anthropic_effort_defaults_to_low() {
+fn anthropic_effort_defers_to_the_selected_model() {
     let config = ProviderConfig::default();
-    assert_eq!(config.anthropic_reasoning_effort.as_deref(), Some("low"));
+    assert!(config.anthropic_reasoning_effort.is_none());
     let parsed: ProviderConfig = serde_json::from_str("{}").unwrap();
-    assert_eq!(parsed.anthropic_reasoning_effort.as_deref(), Some("low"));
+    assert!(parsed.anthropic_reasoning_effort.is_none());
+    let explicit: ProviderConfig =
+        serde_json::from_str(r#"{"anthropic_reasoning_effort":"low"}"#).unwrap();
+    assert_eq!(explicit.anthropic_reasoning_effort.as_deref(), Some("low"));
 }
 
 #[test]

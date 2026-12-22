@@ -603,7 +603,7 @@ fn agent_failover_pool_order_beats_global_model_quality_and_configured_identity(
                 ModelRoute {
                     speed_options: Vec::new(),
                     reasoning_efforts: None,
-                    model: "claude-sonnet-4-6".into(),
+                    model: "claude-sonnet-5-6".into(),
                     provider: "Anthropic".into(),
                     api_method: "anthropic-api-key".into(),
                     available: true,
@@ -617,7 +617,7 @@ fn agent_failover_pool_order_beats_global_model_quality_and_configured_identity(
         );
         assert_eq!(
             agent_failover_target(&provider, 128, "401 unauthorized"),
-            Some("claude-api:claude-sonnet-4-6".into())
+            Some("claude-api:claude-sonnet-5-6".into())
         );
         let mut pool = crate::auth::account_pool::AccountPool::load();
         pool.excluded.push("anthropic-api".into());

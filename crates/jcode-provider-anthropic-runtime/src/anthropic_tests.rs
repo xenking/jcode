@@ -72,13 +72,9 @@ fn test_parse_sse_event() {
 async fn test_available_models() {
     let provider = AnthropicProvider::new();
     let models = provider.available_models();
-    assert!(models.contains(&"claude-opus-4-8"));
-    assert!(!models.contains(&"claude-opus-4-8[1m]"));
-    assert!(models.contains(&"claude-opus-4-6"));
-    assert!(models.contains(&"claude-opus-4-6[1m]"));
-    assert!(models.contains(&"claude-sonnet-4-6"));
-    assert!(models.contains(&"claude-sonnet-4-6[1m]"));
-    assert!(models.contains(&"claude-haiku-4-5"));
+    assert_eq!(models.first().copied(), Some("claude-opus-5-6"));
+    assert!(models.contains(&"claude-sonnet-5-6"));
+    assert!(!models.contains(&"claude-opus-5"));
 }
 
 #[test]
@@ -132,14 +128,14 @@ fn message_start_warns_when_server_substitutes_a_different_model() {
 
     // A matching served model must NOT warn.
     let mut state = SseStreamState {
-        requested_model_base: "claude-opus-4-8".to_string(),
+        requested_model_base: "claude-opus-5-6".to_string(),
         ..SseStreamState::default()
     };
     let event = SseEvent {
         event_type: "message_start".to_string(),
         data: serde_json::json!({
             "type": "message_start",
-            "message": {"model": "claude-opus-4-8", "usage": {"input_tokens": 1}}
+            "message": {"model": "claude-opus-5-6", "usage": {"input_tokens": 1}}
         })
         .to_string(),
     };
@@ -285,7 +281,7 @@ async fn live_anthropic_reasoning_smoke() -> Result<()> {
     let _max_tokens = EnvVarGuard::set_if_missing("JCODE_ANTHROPIC_MAX_TOKENS", "2048");
     let model = jcode_env::var("JCODE_LIVE_ANTHROPIC_MODEL")
         .or_else(|_| jcode_env::var("JCODE_ANTHROPIC_MODEL"))
-        .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
+        .unwrap_or_else(|_| DEFAULT_MODEL.to_string());
     let effort = jcode_env::var("JCODE_LIVE_ANTHROPIC_REASONING_EFFORT")
         .unwrap_or_else(|_| "low".to_string());
     let prompt = jcode_env::var("JCODE_LIVE_ANTHROPIC_PROMPT")
@@ -1013,7 +1009,7 @@ fn test_anthropic_fable_5_sends_reasoning_fields() {
     *provider.reasoning_effort.write().unwrap() = Some("high".to_string());
 
     let (thinking, output_config, temperature) =
-        provider.build_reasoning_request_parts_inner("claude-fable-5", true, false);
+        provider.build_reasoning_request_parts("claude-fable-5-2", true);
     assert!(
         matches!(thinking, Some(ApiThinking::Adaptive { .. })),
         "Fable 5 should send an adaptive thinking block"
@@ -1028,15 +1024,11 @@ fn test_anthropic_fable_5_sends_reasoning_fields() {
     // Fable 5 supports the real `max` API level, so `max` is sent verbatim.
     *provider.reasoning_effort.write().unwrap() = Some("max".to_string());
     let (_thinking, output_config, _temp) =
-        provider.build_reasoning_request_parts_inner("claude-fable-5", true, false);
+        provider.build_reasoning_request_parts("claude-fable-5-2", true);
     assert_eq!(
         output_config.as_ref().map(|c| c.effort.as_str()),
         Some("max")
     );
-
-    assert!(AnthropicProvider::model_supports_reasoning_effort(
-        "claude-fable-5"
-    ));
 }
 
 #[test]
@@ -1125,26 +1117,19 @@ fn anthropic_fallback_honors_server_recommendation() {
     // (e.g. claude-opus-5-preview) cannot outrank the real catalog entries.
     let _guard = jcode_base::storage::lock_test_env();
     jcode_base::provider::models::reset_model_catalog_services_for_tests();
-    let body = "anthropic api error (404 not found): {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"claude fable 5 is not available. please use opus 4.8. learn more: https://anthropic.com\"}}";
+    let body = "anthropic api error (404 not found): {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"claude fable 5 is not available. please use opus 5.6. learn more: https://anthropic.com\"}}";
     let recommended =
         anthropic_recommended_model_from_error(body).expect("should parse a recommendation");
     assert_eq!(
         AnthropicProvider::normalized_model_key(&recommended),
-        "claude-opus-4-8",
-        "server recommendation 'Opus 4.8' should map to claude-opus-4-8"
+        "claude-opus-5-6",
+        "server recommendation 'Opus 5.6' should map to claude-opus-5-6"
     );
 
     // A server recommendation cannot override automatic failover exclusions.
     let fallback = anthropic_fallback_model(&["claude-mythos-1".to_string()], body)
         .expect("a fallback should exist");
     assert!(!AnthropicProvider::normalized_model_key(&fallback).contains("opus"));
-
-    let opus_55 = anthropic_recommended_model_from_error("please use opus 5.5. learn more")
-        .expect("decimal release recommendation should resolve");
-    assert_eq!(
-        AnthropicProvider::normalized_model_key(&opus_55),
-        "claude-opus-5-5"
-    );
 
     let retired_rec = "model x not available. please use mythos 1.";
     assert!(
@@ -1159,15 +1144,11 @@ fn anthropic_fallback_honors_server_recommendation() {
 
 #[test]
 fn anthropic_quality_rank_orders_opus_before_haiku_and_retired_last() {
-    let opus = anthropic_model_quality_rank("claude-opus-4-8");
-    let sonnet = anthropic_model_quality_rank("claude-sonnet-4-6");
-    let haiku = anthropic_model_quality_rank("claude-haiku-4-5");
+    let opus = anthropic_model_quality_rank("claude-opus-5-6");
+    let sonnet = anthropic_model_quality_rank("claude-sonnet-5-6");
+    let haiku = anthropic_model_quality_rank("claude-haiku-5-5");
     let retired = anthropic_model_quality_rank("claude-mythos-1");
-    let fable = anthropic_model_quality_rank("claude-fable-5");
-    assert!(
-        fable <= opus,
-        "Fable 5 should rank at or ahead of Opus ({fable} vs {opus})"
-    );
+    assert!(opus < anthropic_model_quality_rank("claude-fable-5-2"));
     assert!(
         opus < sonnet,
         "Opus should outrank Sonnet ({opus} vs {sonnet})"
@@ -1183,7 +1164,7 @@ fn anthropic_quality_rank_orders_opus_before_haiku_and_retired_last() {
     assert_eq!(retired, usize::MAX);
     // Dated live ids must rank like their canonical base.
     assert_eq!(
-        anthropic_model_quality_rank("claude-haiku-4-5-20251001"),
+        anthropic_model_quality_rank("claude-haiku-5-5-20261001"),
         haiku
     );
 }
@@ -1271,56 +1252,6 @@ fn ping_keepalive_emits_streaming_phase_event() {
     );
 }
 
-#[test]
-fn test_anthropic_opus_5_low_effort_reaches_the_wire() {
-    // Benchmark campaigns pin `claude-opus-5` at `low` effort. Opus 5 also
-    // *defaults* to `low`, and an
-    // explicit `low` must survive normalization, must NOT be silently
-    // promoted, and must land in `output_config.effort` on the request.
-    assert!(AnthropicProvider::model_supports_output_effort(
-        "claude-opus-5"
-    ));
-    assert_eq!(
-        AnthropicProvider::default_reasoning_effort_for_model("claude-opus-5").as_deref(),
-        Some("low"),
-    );
-    // Opus 5.5 is jcode's default Claude model and also defaults to `low`.
-    assert_eq!(
-        AnthropicProvider::default_reasoning_effort_for_model("claude-opus-5-5").as_deref(),
-        Some("low"),
-    );
-    assert_eq!(
-        AnthropicProvider::normalize_reasoning_effort("low").as_deref(),
-        Some("low"),
-    );
-    assert_eq!(
-        AnthropicProvider::actual_effort_for_model("claude-opus-5", "low"),
-        "low",
-    );
-    assert_eq!(
-        AnthropicProvider::store_effort_for_model("claude-opus-5", "low"),
-        "low",
-    );
-
-    let provider = AnthropicProvider::new();
-    *provider
-        .model
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = "claude-opus-5".to_string();
-    provider.set_reasoning_effort("low").unwrap();
-    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
-
-    let (thinking, output_config, _temp) =
-        provider.build_reasoning_request_parts_inner("claude-opus-5", true, false);
-    assert_eq!(
-        output_config
-            .expect("explicit low effort should set output_config")
-            .effort,
-        "low",
-    );
-    assert!(matches!(thinking, Some(ApiThinking::Adaptive { .. })));
-}
-
 /// A `content_block_start` carrying an unrecognized block type must still
 /// deserialize. Before the `Unknown` catch-all the whole event failed to parse
 /// and was dropped, so an unknown *tool* block produced a turn that reported
@@ -1355,68 +1286,6 @@ fn test_anthropic_unknown_content_block_start_does_not_drop_event() {
 }
 
 #[test]
-fn configured_swarm_root_effort_controls_adaptive_and_manual_thinking() {
-    let mut provider = AnthropicProvider::new();
-    provider.max_tokens_override = Some(32_768);
-    for mode in ["swarm"] {
-        *provider.reasoning_effort.write().unwrap() = Some(mode.to_string());
-        for (effort, budget) in [
-            ("minimal", 1_024),
-            ("low", 1_024),
-            ("medium", 4_096),
-            ("high", 8_192),
-            ("max", 16_384),
-        ] {
-            let (thinking, output, temperature) = provider
-                .build_reasoning_request_parts_with_effort(
-                    "claude-opus-4-5",
-                    true,
-                    true,
-                    Some(effort),
-                );
-            assert!(
-                matches!(thinking, Some(ApiThinking::Enabled { budget_tokens }) if budget_tokens == budget)
-            );
-            assert_eq!(
-                output.unwrap().effort,
-                if effort == "minimal" {
-                    "low"
-                } else if effort == "max" {
-                    "high"
-                } else {
-                    effort
-                }
-            );
-            assert_eq!(temperature, None);
-        }
-        let (thinking, output, _) = provider.build_reasoning_request_parts_with_effort(
-            "claude-opus-4-8",
-            false,
-            true,
-            Some("low"),
-        );
-        assert!(matches!(thinking, Some(ApiThinking::Adaptive { .. })));
-        assert_eq!(output.unwrap().effort, "low");
-        for model in ["claude-opus-4-8", "claude-opus-4-5"] {
-            let (thinking, output, temperature) =
-                provider.build_reasoning_request_parts_with_effort(model, true, true, Some("none"));
-            assert!(thinking.is_none());
-            assert!(output.is_none());
-            assert_eq!(temperature, Some(1.0));
-        }
-        assert_eq!(provider.stored_reasoning_effort().as_deref(), Some(mode));
-    }
-    assert_eq!(
-        AnthropicProvider::manual_thinking_budget("max", 8_192),
-        Some(8_191)
-    );
-    assert_eq!(
-        AnthropicProvider::manual_thinking_budget("low", 1_024),
-        None
-    );
-}
-
-#[test]
 fn configured_swarm_root_effort_reads_real_config() {
     // Run this single test in a child process so changing config cannot race
     // other provider tests or reuse an already-initialized global config cache.
@@ -1428,7 +1297,7 @@ fn configured_swarm_root_effort_reads_real_config() {
                 "--nocapture",
             ])
             .env("JCODE_TEST_SWARM_ROOT_CHILD", "1")
-            .env("JCODE_SWARM_ROOT_EFFORT", "low")
+            .env("JCODE_SWARM_ROOT_EFFORT", "minimal")
             .output()
             .expect("run isolated config test");
         assert!(
@@ -1439,50 +1308,25 @@ fn configured_swarm_root_effort_reads_real_config() {
         );
         return;
     }
-    let mut provider = AnthropicProvider::new();
-    provider.max_tokens_override = Some(32_768);
-    for mode in ["swarm"] {
-        *provider.reasoning_effort.write().unwrap() = Some(mode.into());
-        for model in ["claude-opus-4-8", "claude-opus-4-5"] {
-            let (thinking, output, temperature) =
-                provider.build_reasoning_request_parts_inner(model, true, true);
-            if mode == "swarm" {
-                assert_eq!(output.unwrap().effort, "low");
-                assert_eq!(temperature, None);
-                if model == "claude-opus-4-5" {
-                    assert!(matches!(
-                        thinking,
-                        Some(ApiThinking::Enabled {
-                            budget_tokens: 1_024
-                        })
-                    ));
-                } else {
-                    assert!(matches!(thinking, Some(ApiThinking::Adaptive { .. })));
-                }
-            } else {
-                assert!(thinking.is_none());
-                assert!(output.is_none());
-                assert_eq!(temperature, Some(1.0));
-            }
-        }
-        assert_eq!(provider.stored_reasoning_effort().as_deref(), Some(mode));
+    let provider = AnthropicProvider::new();
+    provider.set_reasoning_effort("swarm").unwrap();
+    for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+        let (thinking, output, temperature) = provider.build_reasoning_request_parts(model, true);
+        assert_eq!(output.unwrap().effort, "low");
+        assert_eq!(temperature, None);
+        assert!(thinking.is_some());
+        assert_eq!(provider.stored_reasoning_effort().as_deref(), Some("swarm"));
     }
 }
 
 #[test]
-fn opus_55_request_json_supports_api_and_oauth_without_forced_tools() {
-    let provider = AnthropicProvider::new();
-    for model in ["claude-opus-5-5", "claude-fable-5-1"] {
+fn mandatory_thinking_request_json_supports_api_and_oauth_without_forced_tools() {
+    for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
         for is_oauth in [false, true] {
             for show_thinking in [false, true] {
                 for effort in [None, Some("none"), Some("low"), Some("xhigh"), Some("max")] {
-                    let (thinking, output_config, temperature) = provider
-                        .build_reasoning_request_parts_with_effort(
-                            model,
-                            is_oauth,
-                            show_thinking,
-                            effort,
-                        );
+                    let (thinking, output_config, temperature) =
+                        reasoning_request::request_parts(model, is_oauth, show_thinking, effort);
                     let request = ApiRequest {
                         model: model.to_string(),
                         max_tokens: jcode_provider_core::anthropic::anthropic_max_output_tokens(
@@ -1512,7 +1356,7 @@ fn opus_55_request_json_supports_api_and_oauth_without_forced_tools() {
                     assert!(value.get("temperature").is_none());
                     assert!(value.get("tool_choice").is_none());
                     match effort {
-                        None => assert!(value.get("output_config").is_none()),
+                        None => assert_eq!(value["output_config"]["effort"], "medium"),
                         Some("none") => assert_eq!(value["output_config"]["effort"], "low"),
                         Some(effort) => assert_eq!(value["output_config"]["effort"], effort),
                     }

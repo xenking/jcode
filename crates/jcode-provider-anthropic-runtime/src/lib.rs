@@ -21,7 +21,6 @@ mod tenant_tests;
 
 mod fast_mode;
 mod reasoning_request;
-mod service_tiers;
 mod tenant;
 mod usage_recording;
 
@@ -457,7 +456,6 @@ pub struct AnthropicProvider {
     client: Client,
     model: Arc<std::sync::RwLock<String>>,
     reasoning_effort: Arc<std::sync::RwLock<Option<String>>>,
-    service_tier: Arc<std::sync::RwLock<Option<String>>>,
     fast: fast_mode::FastState,
     /// Cached OAuth credentials (None if using API key)
     credentials: Arc<RwLock<Option<CachedCredentials>>>,
@@ -588,7 +586,7 @@ impl AnthropicProvider {
     pub fn new() -> Self {
         let model = jcode_env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
             if Self::is_usage_exhausted() {
-                "claude-sonnet-4-6".to_string()
+                "claude-sonnet-5-6".to_string()
             } else {
                 DEFAULT_MODEL.to_string()
             }
@@ -613,8 +611,7 @@ impl AnthropicProvider {
             .provider
             .anthropic_reasoning_effort
             .as_deref()
-            .and_then(Self::normalize_reasoning_effort)
-            .map(|effort| Self::store_effort_for_model(&model, &effort));
+            .and_then(Self::normalize_reasoning_effort);
 
         let direct_transport = DirectTransportConfig::from_env();
         let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
@@ -626,7 +623,6 @@ impl AnthropicProvider {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(std::sync::RwLock::new(model)),
             reasoning_effort: Arc::new(std::sync::RwLock::new(reasoning_effort)),
-            service_tier: Arc::new(std::sync::RwLock::new(None)),
             fast: fast_mode::FastState::default(),
             oauth_account: std::sync::RwLock::new(None),
             credentials: Arc::new(RwLock::new(None)),
@@ -683,37 +679,6 @@ impl AnthropicProvider {
         strip_1m_suffix(model).trim().to_ascii_lowercase()
     }
 
-    fn model_supports_output_effort(model: &str) -> bool {
-        // Shared capability table (with an optimistic default for unknown 5.x+
-        // generations); see `jcode_provider_core::anthropic_reasoning_caps`.
-        // Fable 5 verified live 2026-07-01; Sonnet 5 verified live 2026-07-07.
-        jcode_provider_core::anthropic_reasoning_caps(model).output_effort
-    }
-
-    fn model_supports_adaptive_thinking(model: &str) -> bool {
-        jcode_provider_core::anthropic_reasoning_caps(model).adaptive_thinking
-    }
-
-    fn model_supports_manual_thinking(model: &str) -> bool {
-        jcode_provider_core::anthropic_reasoning_caps(model).manual_thinking
-    }
-
-    fn model_supports_xhigh_effort(model: &str) -> bool {
-        jcode_provider_core::anthropic_reasoning_caps(model).xhigh_effort
-    }
-
-    /// `max` effort ("absolute maximum capability with no constraints on token
-    /// spending") is a real API level on the `output_config` effort models,
-    /// except Claude Opus 4.5 where manual thinking keeps `max` as an alias for
-    /// the strongest supported level.
-    fn model_supports_max_effort(model: &str) -> bool {
-        jcode_provider_core::anthropic_reasoning_caps(model).max_effort
-    }
-
-    fn model_supports_reasoning_effort(model: &str) -> bool {
-        jcode_provider_core::anthropic_reasoning_caps(model).supports_reasoning_effort()
-    }
-
     fn normalize_reasoning_effort(raw: &str) -> Option<String> {
         let value = raw.trim().to_ascii_lowercase();
         if value.is_empty() || matches!(value.as_str(), "default" | "auto") {
@@ -732,120 +697,11 @@ impl AnthropicProvider {
         }
     }
 
-    fn actual_effort_for_model(model: &str, effort: &str) -> String {
-        let effort = jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
-        Self::resolved_effort_for_model(model, effort)
-    }
-
-    fn resolved_effort_for_model(model: &str, effort: &str) -> String {
-        if effort == "minimal" {
-            "low".to_string()
-        } else if effort == "max" && !Self::model_supports_max_effort(model) {
-            if Self::model_supports_xhigh_effort(model) {
-                "xhigh".to_string()
-            } else {
-                "high".to_string()
-            }
-        } else if effort == "xhigh" && !Self::model_supports_xhigh_effort(model) {
-            "high".to_string()
-        } else {
-            effort.to_string()
-        }
-    }
-
-    /// Like [`Self::actual_effort_for_model`], but preserves the `swarm`
-    /// sentinel so the stored/UI value keeps reflecting swarm mode. Used when
-    /// persisting the user's choice; request building resolves swarm to a real
-    /// effort.
-    fn store_effort_for_model(model: &str, effort: &str) -> String {
-        if jcode_base::prompt::is_swarm_effort(effort) {
-            jcode_base::prompt::SWARM_EFFORT.to_string()
-        } else {
-            Self::actual_effort_for_model(model, effort)
-        }
-    }
-
-    /// Default reasoning effort to apply when the user has *not* explicitly
-    /// configured one. Claude Opus 5.5 (jcode's default Claude model) defaults
-    /// to `medium`. Claude Opus 5 defaults to `low`: it is strong enough
-    /// at low effort for day-to-day coding/agentic work, and users can cycle
-    /// up when they want deeper reasoning. Older Claude Opus models are
-    /// reasoning-heavy flagships, so we default them to `xhigh` where
-    /// supported (Opus 4.7/4.8), clamped to `high` on older Opus.
-    /// Deliberately NOT `max`: Anthropic recommends `xhigh` as the starting
-    /// point for coding/agentic work and reserves `max` for frontier problems
-    /// (it costs much more and can overthink). Claude Fable 5 defaults to
-    /// `high`: it benefits from deeper reasoning on coding/agentic work.
-    /// Every other model keeps the model's own default (no forced effort) so
-    /// cheaper models stay cheap.
-    fn default_reasoning_effort_for_model(model: &str) -> Option<String> {
-        let key = Self::normalized_model_key(model);
-        if key.contains("claude-opus-5") {
-            Some("low".to_string())
-        } else if key.contains("claude-opus") {
-            Some(if Self::model_supports_xhigh_effort(model) {
-                "xhigh".to_string()
-            } else {
-                "high".to_string()
-            })
-        } else if key.contains("claude-fable-5") {
-            // Fable 5 defaults to `high` reasoning for stronger day-to-day
-            // results. Users can still cycle down for faster/cheaper turns.
-            Some("high".to_string())
-        } else {
-            None
-        }
-    }
-
-    /// The raw, user-configured reasoning effort for this provider, if any.
-    /// `None` means "use the model default" (see
-    /// [`Self::default_reasoning_effort_for_model`]).
     fn stored_reasoning_effort(&self) -> Option<String> {
         self.reasoning_effort
             .read()
             .map(|guard| guard.clone())
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-    }
-
-    /// Effective reasoning effort for `model`, resolving the model default when
-    /// the user has not configured an explicit effort.
-    fn effort_for_model(&self, model: &str) -> Option<String> {
-        if !Self::model_supports_reasoning_effort(model) {
-            return None;
-        }
-        Some(
-            self.stored_reasoning_effort()
-                .or_else(|| Self::default_reasoning_effort_for_model(model))
-                .unwrap_or_else(|| "none".to_string()),
-        )
-    }
-
-    fn model_supports_priority_service_tier(model: &str) -> bool {
-        Self::normalized_model_key(model).contains("claude-opus-4-8")
-    }
-
-    fn normalize_service_tier(raw: &str) -> Result<Option<String>> {
-        let value = raw.trim().to_ascii_lowercase();
-        match value.as_str() {
-            "" | "default" => Ok(None),
-            "off" | "standard" | "standard_only" => Ok(Some("standard_only".to_string())),
-            // The Anthropic API uses `auto` for the latency-optimized tier. Keep
-            // accepting `priority` because `/fast on` is shared with OpenAI.
-            "priority" | "auto" => Ok(Some("auto".to_string())),
-            other => anyhow::bail!(
-                "Unsupported Anthropic service tier '{}'; expected priority/auto or off/standard_only",
-                other
-            ),
-        }
-    }
-
-    fn current_service_tier_for_model(&self, model: &str) -> Option<String> {
-        let tier = self
-            .service_tier
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
-        tier.filter(|_| Self::model_supports_priority_service_tier(model))
     }
 
     /// Output-token budget for `model`: an explicit env override when set,
@@ -856,17 +712,8 @@ impl AnthropicProvider {
             .unwrap_or_else(|| jcode_provider_core::anthropic::anthropic_max_output_tokens(model))
     }
 
-    fn manual_thinking_budget(effort: &str, max_tokens: u32) -> Option<u32> {
-        let effort = jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
-        let desired = match effort {
-            "minimal" | "low" => 1_024,
-            "medium" => 4_096,
-            "high" => 8_192,
-            "xhigh" | "max" => 16_384,
-            _ => return None,
-        };
-        let budget = desired.min(max_tokens.saturating_sub(1));
-        (budget >= 1_024).then_some(budget)
+    fn show_thinking(&self) -> bool {
+        self.tenant.is_none() && jcode_base::config::config().display.show_thinking
     }
 
     fn build_reasoning_request_parts(
@@ -874,144 +721,12 @@ impl AnthropicProvider {
         model: &str,
         is_oauth: bool,
     ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
-        // `display.show_thinking` is a request to *see* the model's reasoning.
-        // Anthropic only streams thinking summaries when a thinking request is
-        // present, so opting into the display must also opt into generating it.
-        let show_thinking =
-            self.tenant.is_none() && jcode_base::config::config().display.show_thinking;
-        self.build_reasoning_request_parts_inner(model, is_oauth, show_thinking)
-    }
-
-    fn build_reasoning_request_parts_inner(
-        &self,
-        model: &str,
-        is_oauth: bool,
-        show_thinking: bool,
-    ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
-        let effort = self
-            .request_reasoning_effort()
-            .or_else(|| Self::default_reasoning_effort_for_model(model));
-        let resolved = effort.as_deref().map(|effort| {
-            jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort)
-        });
-        self.build_reasoning_request_parts_with_effort(model, is_oauth, show_thinking, resolved)
-    }
-
-    fn build_reasoning_request_parts_with_effort(
-        &self,
-        model: &str,
-        is_oauth: bool,
-        show_thinking: bool,
-        resolved_effort: Option<&str>,
-    ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
-        Self::build_reasoning_request_parts_for_budget(
+        reasoning_request::request_parts(
             model,
             is_oauth,
-            show_thinking,
-            resolved_effort,
-            self.max_tokens_for(model),
+            self.show_thinking(),
+            self.request_reasoning_effort().as_deref(),
         )
-    }
-
-    fn build_reasoning_request_parts_for_budget(
-        model: &str,
-        is_oauth: bool,
-        show_thinking: bool,
-        resolved_effort: Option<&str>,
-        max_tokens: u32,
-    ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
-        let always_on = jcode_provider_core::anthropic::anthropic_thinking_always_on(model);
-        let resolved_effort = match resolved_effort {
-            Some("none") if always_on => Some("low"),
-            other => other,
-        };
-        let show_thinking = show_thinking && resolved_effort != Some("none");
-        let effort = resolved_effort
-            .filter(|effort| *effort != "none" && Self::model_supports_reasoning_effort(model));
-
-        let output_config = effort
-            .filter(|_| Self::model_supports_output_effort(model))
-            .map(|effort| ApiOutputConfig {
-                effort: Self::resolved_effort_for_model(model, effort),
-            });
-
-        // When only the display toggle is on (no explicit effort), request
-        // thinking without forcing `output_config`, so the model keeps its
-        // default reasoning strength and only the thinking *display* is enabled.
-        let thinking = if Self::model_supports_adaptive_thinking(model) {
-            (always_on || effort.is_some() || show_thinking)
-                .then(|| reasoning_request::adaptive_thinking(model))
-        } else if Self::model_supports_manual_thinking(model) {
-            // Manual-thinking models need a concrete budget. Use the configured
-            // effort, or fall back to a minimal budget when only the display
-            // toggle is on.
-            effort
-                .or(show_thinking.then_some("low"))
-                .and_then(|effort| Self::manual_thinking_budget(effort, max_tokens))
-                .map(|budget_tokens| ApiThinking::Enabled { budget_tokens })
-        } else {
-            None
-        };
-
-        // Extended/adaptive thinking is incompatible with temperature. OAuth path
-        // normally mirrors Claude Code's temperature=1.0, so omit it when thinking is active.
-        let temperature = if is_oauth && thinking.is_none() {
-            Some(1.0)
-        } else {
-            None
-        };
-
-        (thinking, output_config, temperature)
-    }
-
-    /// Keep the top-level effort byte-stable across the conversation and replay
-    /// each effort change as a mid-conversation control (see
-    /// [`jcode_provider_anthropic::effort_controls`]). Only on Anthropic's own
-    /// API for models that accept per-message effort, and only with thinking
-    /// on: Anthropic rejects a per-message effort with thinking disabled.
-    /// Everything else keeps the plain top-level effort.
-    fn plan_effort_controls<'a>(
-        &self,
-        messages: &'a [Message],
-        model: &str,
-        is_oauth: bool,
-        thinking: &Option<ApiThinking>,
-        output_config: Option<ApiOutputConfig>,
-    ) -> (
-        std::borrow::Cow<'a, [Message]>,
-        Option<ApiOutputConfig>,
-        Option<Value>,
-    ) {
-        let supported = !jcode_provider_core::worker_request_is_pinned()
-            && (is_oauth || self.first_party_api())
-            && thinking.is_some()
-            && jcode_provider_core::anthropic_per_message_effort(model);
-        let plan = supported
-            .then(|| {
-                jcode_provider_anthropic::effort_controls::plan_effort_controls(
-                    messages,
-                    strip_1m_suffix(model),
-                    output_config.as_ref().map(|config| config.effort.as_str()),
-                )
-            })
-            .flatten();
-        let Some(plan) = plan else {
-            return (std::borrow::Cow::Borrowed(messages), output_config, None);
-        };
-        if !plan.inserts.is_empty() {
-            jcode_base::logging::info(&format!(
-                "Anthropic effort controls: top_level={} effort={} controls={}",
-                plan.top_level,
-                plan.effort,
-                plan.inserts.len()
-            ));
-        }
-        let messages =
-            jcode_provider_anthropic::effort_controls::insert_effort_controls(messages, &plan);
-        let output_config = Some(ApiOutputConfig {
-            effort: plan.top_level,
-        });
-        (messages, output_config, Some(plan.record))
     }
 
     /// Get the access token from credentials
@@ -1273,82 +988,6 @@ impl AnthropicProvider {
         self.tenant.is_some() || self.direct_transport.api_url == API_URL
     }
 
-    fn first_party_fast_api(&self) -> bool {
-        self.first_party_api()
-            && self.direct_transport.auth_mode == "header"
-            && self
-                .direct_transport
-                .auth_header
-                .eq_ignore_ascii_case("x-api-key")
-    }
-
-    fn fast_credential(&self) -> Option<fast_mode::Credential> {
-        use fast_mode::Credential;
-        use jcode_provider_core::ResolvedCredential;
-        match self.active_resolved_credential().or_else(|| {
-            if self.load_oauth_credentials().is_ok() {
-                Some(ResolvedCredential::Oauth)
-            } else if self.direct_api_key().is_ok() {
-                Some(ResolvedCredential::ApiKey)
-            } else {
-                None
-            }
-        })? {
-            ResolvedCredential::Oauth => Some(Credential::OAuth(
-                self.oauth_refresh_label()
-                    .unwrap_or_else(|| "default".into()),
-            )),
-            ResolvedCredential::ApiKey if self.first_party_fast_api() => Some(Credential::ApiKey(
-                Self::fast_api_identity(&self.direct_api_key().ok()?),
-            )),
-            _ => None,
-        }
-    }
-
-    fn fast_target(&self, model: &str) -> Option<fast_mode::Target> {
-        fast_mode::capability(model, false)?;
-        let credential = self.fast_credential()?;
-        fast_mode::capability(model, matches!(credential, fast_mode::Credential::OAuth(_)))?;
-        Some(fast_mode::Target {
-            model: model.to_string(),
-            credential,
-        })
-    }
-
-    fn fast_api_identity(token: &str) -> String {
-        jcode_base::provider::openai_catalog_scope_for_credential(false, token)
-    }
-
-    fn fast_request(
-        &self,
-        model: &str,
-        token: &str,
-        is_oauth: bool,
-    ) -> Result<Option<fast_mode::Request>> {
-        if !self.fast.requested_for(model) {
-            return Ok(None);
-        }
-        anyhow::ensure!(
-            is_oauth || self.first_party_fast_api(),
-            "Anthropic Fast requires the selected native credential route"
-        );
-        let credential = if is_oauth {
-            fast_mode::Credential::OAuth(
-                usage_recording::credential_label(true, token)
-                    .context("Cannot identify the selected Anthropic Fast account")?,
-            )
-        } else {
-            fast_mode::Credential::ApiKey(Self::fast_api_identity(token))
-        };
-        let target = fast_mode::Target {
-            model: model.to_string(),
-            credential,
-        };
-        let wire = fast_mode::capability(model, is_oauth)
-            .context("The selected model no longer supports Anthropic Fast")?;
-        self.fast.request(target, wire).map(Some).context("The Anthropic credential route changed after selecting Fast; choose a speed before retrying")
-    }
-
     /// Convert our ContentBlock to Anthropic API format
     #[cfg(test)]
     fn format_content_blocks(
@@ -1512,138 +1151,7 @@ impl Provider for AnthropicProvider {
         system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        let (token, is_oauth) = self.get_access_token().await?;
-        // Fails closed when the credential's required egress proxy is down.
-        let transport = self.egress_transport(is_oauth).await?;
-        let client = transport.client_or(&self.client);
-        if is_oauth && self.tenant.is_none() {
-            ensure_oauth_preflight(
-                &client,
-                &token,
-                &self.oauth_session_id,
-                &self.oauth_preflight_done,
-            )
-            .await?;
-        }
-        let selected_model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let model = self
-            .model_after_oauth_quota_check(&token, is_oauth, selected_model)
-            .await;
-        let fast = self.fast_request(&model, &token, is_oauth)?;
-        let api_model = strip_1m_suffix(&model).to_string();
-
-        let server_tools = self.server_tools_for_request(
-            // OAuth always targets api.anthropic.com, regardless of a gateway
-            // base URL configured for API-key use.
-            is_oauth || self.first_party_api(),
-            tools,
-        );
-        let tools = native_web_search::without_local_websearch(tools, &server_tools);
-        let cache_ttl_1h = self.request_cache_ttl_1h();
-        let api_tools = jcode_provider_anthropic::format_tools(&tools, is_oauth, cache_ttl_1h);
-        let (thinking, output_config, temperature) =
-            self.build_reasoning_request_parts(&model, is_oauth);
-        let (messages, output_config, effort_record) =
-            self.plan_effort_controls(messages, &model, is_oauth, &thinking, output_config);
-        let (api_messages, cache_boundary) =
-            jcode_provider_anthropic::format_messages_for_request_with_boundary(
-                &messages,
-                is_oauth,
-                &api_tools,
-                !server_tools.is_empty(),
-                "",
-                cache_ttl_1h,
-            );
-
-        let request = ApiRequest {
-            model: api_model,
-            max_tokens: self.max_tokens_for(&model),
-            system: jcode_provider_anthropic::build_system_param(system, is_oauth, cache_ttl_1h),
-            messages: api_messages,
-            tools: jcode_provider_anthropic::request_tools(api_tools, server_tools),
-            tool_choice: jcode_provider_core::tools_forbidden()
-                .then_some(jcode_provider_anthropic::ApiToolChoice::None),
-            metadata: if is_oauth {
-                Some(self.request_metadata())
-            } else {
-                None
-            },
-            thinking,
-            output_config,
-            temperature,
-            service_tier: self.current_service_tier_for_model(&model),
-            speed: fast
-                .as_ref()
-                .and_then(fast_mode::Request::mode)
-                .map(|_| "fast"),
-            stream: true,
-            effort_record,
-        };
-
-        log_anthropic_canonical_input(
-            &model,
-            "anthropic_messages",
-            &request,
-            is_oauth,
-            false,
-            cache_boundary,
-        );
-
-        jcode_base::logging::info(&format!(
-            "Anthropic transport: HTTPS SSE stream (oauth={})",
-            is_oauth
-        ));
-
-        let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
-
-        let credentials = Arc::clone(&self.credentials);
-        let oauth_account_label = self.oauth_refresh_label();
-        let oauth_session_id = self.oauth_session_id.clone();
-        let model_state = Arc::clone(&self.model);
-        let direct_transport = self.direct_transport.clone();
-        let retry_settings = reasoning_request::RetrySettings::from_provider(self);
-
-        // Spawn task to handle streaming with retry logic.
-        // This includes forced OAuth refresh on auth failures.
-        let cache_capture = jcode_provider_core::cache_keepalive::Capture::current();
-        let stream_task = async move {
-            if tx
-                .send(Ok(StreamEvent::ConnectionType {
-                    connection: "https/sse".to_string(),
-                }))
-                .await
-                .is_err()
-            {
-                return;
-            }
-            run_stream_with_retries(
-                client,
-                transport,
-                token,
-                is_oauth,
-                request,
-                tx,
-                credentials,
-                oauth_account_label,
-                model,
-                oauth_session_id,
-                model_state,
-                direct_transport,
-                retry_settings,
-                fast,
-            )
-            .await;
-        };
-        tokio::spawn(jcode_provider_core::cache_keepalive::Capture::scope(
-            cache_capture,
-            jcode_provider_core::RequestScope::capture().run(stream_task),
-        ));
-
-        Ok(Box::pin(ReceiverStream::new(rx)))
+        self.stream_messages(messages, tools, system, None).await
     }
 
     fn model(&self) -> String {
@@ -1784,19 +1292,6 @@ impl Provider for AnthropicProvider {
             .model
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = model.to_string();
-        match self.reasoning_effort.write() {
-            Ok(mut guard) => {
-                if let Some(current) = guard.clone() {
-                    *guard = Some(Self::store_effort_for_model(model, &current));
-                }
-            }
-            Err(poisoned) => {
-                let mut guard = poisoned.into_inner();
-                if let Some(current) = guard.clone() {
-                    *guard = Some(Self::store_effort_for_model(model, &current));
-                }
-            }
-        }
         Ok(())
     }
 
@@ -1817,60 +1312,41 @@ impl Provider for AnthropicProvider {
 
     fn reasoning_effort(&self) -> Option<String> {
         let model = self.model();
-        if !Self::model_supports_reasoning_effort(&model) {
+        if !jcode_provider_core::anthropic_reasoning_caps(&model).supports_reasoning_effort() {
             return None;
         }
-        // Surface the *effective* effort so the UI/status reflects the Opus
-        // default (e.g. `xhigh`) when the user has not picked one explicitly.
-        self.effort_for_model(&model)
+        let stored = self.stored_reasoning_effort();
+        Some(
+            reasoning_request::effective_effort(&model, stored.as_deref())
+                .unwrap_or("none")
+                .to_owned(),
+        )
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
-        let requested = effort.trim().to_ascii_lowercase();
-        if !requested.is_empty()
+        let normalized = Self::normalize_reasoning_effort(effort);
+        if normalized.is_none()
             && !matches!(
-                requested.as_str(),
-                "default"
-                    | "auto"
-                    | "off"
-                    | "disabled"
-                    | "none"
-                    | "low"
-                    | "medium"
-                    | "high"
-                    | "xhigh"
-                    | "max"
-                    | "swarm"
+                effort.trim().to_ascii_lowercase().as_str(),
+                "" | "auto" | "default"
             )
         {
-            anyhow::bail!(
-                "Unsupported Anthropic reasoning effort '{}'; expected none|low|medium|high|xhigh|max|swarm",
-                effort
-            );
+            anyhow::bail!("Unsupported Anthropic reasoning effort '{effort}'");
         }
-        let normalized = Self::normalize_reasoning_effort(effort);
-        let model = self.model();
-        if normalized.is_some() && !Self::model_supports_reasoning_effort(&model) {
-            anyhow::bail!(
-                "Reasoning effort is only supported for Claude 3.7 reasoning models and Claude 4.5+ models that expose Anthropic thinking/output_config"
-            );
-        }
-        if normalized.as_deref() == Some("xhigh") && !Self::model_supports_xhigh_effort(&model) {
-            anyhow::bail!(
-                "Anthropic xhigh effort is not supported by this model (available on Opus 4.7+, Sonnet 5+, and Fable 5+)"
-            );
-        }
-        let normalized = normalized.map(|effort| Self::store_effort_for_model(&model, &effort));
-        match self.reasoning_effort.write() {
-            Ok(mut guard) => {
-                *guard = normalized;
-                Ok(())
-            }
-            Err(poisoned) => {
-                *poisoned.into_inner() = normalized;
-                Ok(())
+        if let Some(level) = normalized.as_deref() {
+            let levels = self.available_efforts();
+            if !(levels.contains(&level) || level == "none" && levels.contains(&"low")) {
+                anyhow::bail!(
+                    "Unsupported reasoning effort '{level}' for {}",
+                    self.model()
+                );
             }
         }
+        *self
+            .reasoning_effort
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = normalized;
+        Ok(())
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
@@ -1928,15 +1404,25 @@ impl Provider for AnthropicProvider {
     }
 
     fn service_tier(&self) -> Option<String> {
-        self.selected_service_tier()
+        (self.speed_mode() == SpeedMode::Fast).then(|| "priority".into())
     }
 
-    fn set_service_tier(&self, service_tier: &str) -> Result<()> {
-        self.select_service_tier(service_tier)
+    fn set_service_tier(&self, tier: &str) -> Result<()> {
+        match tier.trim().to_ascii_lowercase().as_str() {
+            "priority" => self.set_speed_mode(SpeedMode::Fast),
+            "" | "default" | "off" | "standard" | "standard_only" => {
+                self.set_speed_mode(SpeedMode::Standard)
+            }
+            _ => anyhow::bail!("Unsupported Anthropic service tier '{tier}'"),
+        }
     }
 
     fn available_service_tiers(&self) -> Vec<&'static str> {
-        self.selectable_service_tiers()
+        if self.fast_target(&self.model()).is_some() {
+            vec!["off", "priority"]
+        } else {
+            vec![]
+        }
     }
 
     async fn prefetch_models(&self) -> Result<()> {
@@ -1998,7 +1484,6 @@ impl Provider for AnthropicProvider {
                     .clone(),
             )),
             reasoning_effort: Arc::new(std::sync::RwLock::new(self.stored_reasoning_effort())),
-            service_tier: Arc::new(std::sync::RwLock::new(self.service_tier())),
             fast: self.fast.fork(),
             credentials: Arc::new(RwLock::new(None)),
             oauth_account: std::sync::RwLock::new(self.oauth_account_label()),
@@ -2042,6 +1527,19 @@ impl Provider for AnthropicProvider {
         system_dynamic: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        self.stream_messages(messages, tools, system_static, Some(system_dynamic))
+            .await
+    }
+}
+
+impl AnthropicProvider {
+    async fn stream_messages(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        system_static: &str,
+        system_dynamic: Option<&str>,
+    ) -> Result<EventStream> {
         let (token, is_oauth) = self.get_access_token().await?;
         // Fails closed when the credential's required egress proxy is down.
         let transport = self.egress_transport(is_oauth).await?;
@@ -2055,13 +1553,8 @@ impl Provider for AnthropicProvider {
             )
             .await?;
         }
-        let selected_model = self
-            .model
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
         let model = self
-            .model_after_oauth_quota_check(&token, is_oauth, selected_model)
+            .model_after_oauth_quota_check(&token, is_oauth, self.model())
             .await;
         let fast = self.fast_request(&model, &token, is_oauth)?;
         let api_model = strip_1m_suffix(&model).to_string();
@@ -2085,7 +1578,7 @@ impl Provider for AnthropicProvider {
                 is_oauth,
                 &api_tools,
                 !server_tools.is_empty(),
-                system_dynamic,
+                system_dynamic.unwrap_or_default(),
                 cache_ttl_1h,
             );
 
@@ -2109,10 +1602,10 @@ impl Provider for AnthropicProvider {
             thinking,
             output_config,
             temperature,
-            service_tier: self.current_service_tier_for_model(&model),
+            service_tier: None,
             speed: fast
                 .as_ref()
-                .and_then(fast_mode::Request::mode)
+                .filter(|request| request.block().is_none())
                 .map(|_| "fast"),
             stream: true,
             effort_record,
@@ -2120,16 +1613,20 @@ impl Provider for AnthropicProvider {
 
         log_anthropic_canonical_input(
             &model,
-            "anthropic_messages_split",
+            if system_dynamic.is_some() {
+                "anthropic_messages_split"
+            } else {
+                "anthropic_messages"
+            },
             &request,
             is_oauth,
-            true,
+            system_dynamic.is_some(),
             cache_boundary,
         );
 
         jcode_base::logging::info(&format!(
-            "Anthropic transport: HTTPS SSE split stream (oauth={})",
-            is_oauth
+            "Anthropic transport: HTTPS SSE stream (oauth={is_oauth}, split={})",
+            system_dynamic.is_some()
         ));
 
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);

@@ -432,8 +432,8 @@ fn startup_pool_api_default_spellings_preserve_credential_pins() {
         ("openai-api:gpt-5.5", Some("openai")),
         ("gpt-5.5", Some("openai-api")),
         ("gpt-5.5", Some("openai-api-key")),
-        ("claude-api:claude-opus-4-6", Some("claude")),
-        ("claude-opus-4-6", Some("anthropic-api-key")),
+        ("claude-api:claude-opus-5-6", Some("claude")),
+        ("claude-opus-5-6", Some("anthropic-api-key")),
     ] {
         with_clean_provider_test_env(|| {
             let runtime = enter_test_runtime();
@@ -472,13 +472,13 @@ fn startup_pool_named_defaults_are_preserved_but_unused_profiles_do_not_shadow_n
         (
             "gateway",
             "anthropic-compatible",
-            "gateway:claude-opus-4-6",
+            "gateway:claude-opus-5-6",
             None,
         ),
         (
             "claude",
             "anthropic-compatible",
-            "claude-opus-4-6",
+            "claude-opus-5-6",
             Some("claude"),
         ),
         ("openai", "openai-compatible", "gpt-5.5", None),
@@ -500,7 +500,7 @@ auth = "none"
 [[providers.{name}.models]]
 id = "gpt-5.5"
 [[providers.{name}.models]]
-id = "claude-opus-4-6"
+id = "claude-opus-5-6"
 "#
                 ),
             )
@@ -640,7 +640,7 @@ fn startup_pool_claude_default_distinguishes_api_only_auto_from_oauth_alias() {
             }
             pool.set_priority("openai:openai-otter", 0);
             crate::config::Config::set_default_model(
-                Some("claude-opus-4-6"),
+                Some("claude-opus-5-6"),
                 Some(if oauth { "anthropic-oauth" } else { "claude" }),
             )
             .unwrap();
@@ -654,7 +654,7 @@ fn startup_pool_claude_default_distinguishes_api_only_auto_from_oauth_alias() {
                     );
                 } else {
                     assert_eq!(provider.name(), "Claude");
-                    assert_eq!(provider.model(), "claude-opus-4-6");
+                    assert_eq!(provider.model(), "claude-opus-5-6");
                     assert_eq!(
                         provider.active_resolved_credential(),
                         Some(jcode_provider_core::ResolvedCredential::ApiKey)

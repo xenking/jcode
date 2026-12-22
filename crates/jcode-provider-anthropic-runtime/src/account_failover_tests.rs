@@ -368,12 +368,12 @@ fn http_retry_decision_with_policy(
         ));
         jcode_base::env::set_var("JCODE_ACTIVE_PROVIDER", "openai");
         jcode_base::env::set_var("JCODE_INITIAL_PROVIDER_EXPLICIT", "1");
-        jcode_base::env::set_var("JCODE_ANTHROPIC_MODEL", "claude-sonnet-4-6");
+        jcode_base::env::set_var("JCODE_ANTHROPIC_MODEL", "claude-sonnet-5-6");
         for is_oauth in [true, false] {
             let scope = jcode_base::provider::anthropic_catalog_scope_for_route(is_oauth);
             jcode_base::provider::populate_anthropic_models_for_scope(
                 &scope,
-                vec!["claude-sonnet-4-6".into()],
+                vec!["claude-sonnet-5-6".into()],
             );
         }
         let provider = Arc::new(provider);
@@ -389,7 +389,7 @@ fn http_retry_decision_with_policy(
                 .set_model("openai-api:gpt-5.4")
                 .expect("construct configured exhaustion target runtime");
         }
-        router.set_model("claude:claude-sonnet-4-6").unwrap();
+        router.set_model("claude:claude-sonnet-5-6").unwrap();
         if router_case.is_some_and(|case| case.exhaust_alternate) {
             assert!(
                 router.model_routes().iter().any(|route| route.available
@@ -427,7 +427,7 @@ fn http_retry_decision_with_policy(
                     .expect("account-qualified target route");
                 assert_eq!(
                     target_route,
-                    format!("claude-oauth@{}:claude-sonnet-4-6", account_labels[1])
+                    format!("claude-oauth@{}:claude-sonnet-5-6", account_labels[1])
                 );
                 let initial_requests = usize::from(!case.cached_first_rejection);
                 assert_eq!(
@@ -573,7 +573,7 @@ fn http_retry_decision_with_policy(
                 "test-token".into(),
                 true,
                 ApiRequest {
-                    model: "claude-sonnet-4-6".into(),
+                    model: "claude-sonnet-5-6".into(),
                     max_tokens: 1024,
                     system: None,
                     messages: vec![],
@@ -591,9 +591,9 @@ fn http_retry_decision_with_policy(
                 tx,
                 Arc::new(RwLock::new(None)),
                 Some(account_labels[0].clone()),
-                "claude-sonnet-4-6".into(),
+                "claude-sonnet-5-6".into(),
                 "test-session".into(),
-                Arc::new(std::sync::RwLock::new("claude-sonnet-4-6".into())),
+                Arc::new(std::sync::RwLock::new("claude-sonnet-5-6".into())),
                 transport,
                 retry_settings,
                 None,

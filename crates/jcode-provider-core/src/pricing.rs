@@ -38,7 +38,7 @@ pub fn anthropic_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
     let base = canonical.strip_prefix("anthropic/").unwrap_or(&canonical);
     let exact = anthropic_price;
     match crate::model_id::strip_date_suffix(base) {
-        "claude-opus-5-5" => exact(4.0, 20.0, 0.20, "Anthropic API pricing"),
+        "claude-opus-5-6" | "claude-opus-5-5" => exact(4.0, 20.0, 0.20, "Anthropic API pricing"),
         "claude-fable-5-2" | "claude-mythos-5-2" => exact(8.0, 40.0, 0.20, "Anthropic API pricing"),
         "claude-fable-5-1" | "claude-mythos-5-1" => {
             exact(10.0, 50.0, 0.25, "Anthropic API pricing")
@@ -51,7 +51,7 @@ pub fn anthropic_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
         "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4" => {
             exact(3.0, 15.0, 0.3, "Anthropic API pricing")
         }
-        "claude-sonnet-5-5" => exact(2.0, 10.0, 0.1, "Anthropic API pricing"),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => exact(2.0, 10.0, 0.1, "Anthropic API pricing"),
         "claude-haiku-5-5" => exact(0.1, 0.5, 0.01, "Anthropic API pricing"),
         "claude-haiku-4-5" => exact(1.0, 5.0, 0.1, "Anthropic API pricing"),
         _ => None,
@@ -443,6 +443,17 @@ pub fn openrouter_pricing_from_token_prices(
 mod tests {
     use super::*;
     use crate::RouteBillingKind;
+
+    #[test]
+    fn claude_56_uses_standard_rates_including_cache_reads() {
+        for family in ["opus", "sonnet"] {
+            let price = anthropic_api_pricing(&format!("claude-{family}-5-6[1m]")).unwrap();
+            assert_eq!(
+                Some(price),
+                anthropic_api_pricing(&format!("claude-{family}-5-5"))
+            );
+        }
+    }
 
     #[test]
     fn opus_55_published_pricing_includes_discounted_cache_reads() {

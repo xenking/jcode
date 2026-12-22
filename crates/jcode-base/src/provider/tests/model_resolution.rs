@@ -1330,7 +1330,7 @@ fn test_initial_openai_provider_can_switch_to_anthropic_auth_routes() {
         );
 
         provider
-            .set_model("claude-oauth:claude-opus-4-6")
+            .set_model("claude-oauth:claude-opus-5-6")
             .expect("OAuth route should select Claude OAuth credentials");
         assert_eq!(
             anthropic.credential_mode(),
@@ -1338,7 +1338,7 @@ fn test_initial_openai_provider_can_switch_to_anthropic_auth_routes() {
         );
 
         provider
-            .set_model("claude-api:claude-opus-4-6")
+            .set_model("claude-api:claude-opus-5-6")
             .expect("API route should select Anthropic API-key credentials");
         assert_eq!(
             anthropic.credential_mode(),
@@ -1397,7 +1397,7 @@ fn test_config_default_provider_anthropic_api_pins_api_credential() {
             let _runtime_guard = rt.enter();
 
             provider
-                .set_config_default_model("claude-opus-4-6", Some(default_provider))
+                .set_config_default_model("claude-opus-5-6", Some(default_provider))
                 .unwrap_or_else(|e| {
                     panic!("default_provider '{default_provider}' should apply: {e}")
                 });
@@ -1431,13 +1431,13 @@ fn test_config_default_provider_anthropic_api_pins_api_credential() {
 fn test_config_default_model_with_credential_prefix_applies_model_and_pin() {
     use jcode_provider_core::{Provider, ResolvedCredential};
     // The model picker saves default_model as a full spec like
-    // `claude-api:claude-opus-4-6`. Startup must parse the prefix (routing +
+    // `claude-api:claude-opus-5-6`. Startup must parse the prefix (routing +
     // credential pin) instead of handing the raw spec to the Anthropic
     // provider, which would reject it and silently keep the fallback default.
     for (spec, expect_oauth) in [
-        ("claude-api:claude-opus-4-6", false),
-        ("claude-oauth:claude-opus-4-6", true),
-        ("claude:claude-opus-4-6", true),
+        ("claude-api:claude-opus-5-6", false),
+        ("claude-oauth:claude-opus-5-6", true),
+        ("claude:claude-opus-5-6", true),
     ] {
         with_clean_provider_test_env(|| {
             crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-api-key");
@@ -1486,7 +1486,7 @@ fn test_config_default_model_with_credential_prefix_applies_model_and_pin() {
             );
             assert_eq!(
                 provider.model(),
-                "claude-opus-4-6",
+                "claude-opus-5-6",
                 "default_model '{spec}' should set the bare model id",
             );
             // `claude-api:` must pin the API key; `claude:`/`claude-oauth:`
@@ -1621,18 +1621,18 @@ fn test_multi_provider_fork_switch_request_preserves_route_identity_state_space(
         };
 
         provider
-            .set_model("claude-oauth:claude-opus-4-6")
+            .set_model("claude-oauth:claude-opus-5-6")
             .expect("OAuth route should be selectable");
         assert_eq!(
             provider.fork_model_switch_request(provider.active_provider(), &provider.model()),
-            "claude-oauth:claude-opus-4-6"
+            "claude-oauth:claude-opus-5-6"
         );
         provider
-            .set_model("claude-api:claude-opus-4-6")
+            .set_model("claude-api:claude-opus-5-6")
             .expect("API-key route should be selectable");
         assert_eq!(
             provider.fork_model_switch_request(provider.active_provider(), &provider.model()),
-            "claude-api:claude-opus-4-6"
+            "claude-api:claude-opus-5-6"
         );
     });
 

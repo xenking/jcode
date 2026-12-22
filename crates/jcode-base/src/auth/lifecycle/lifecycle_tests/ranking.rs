@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn copilot_retirement_is_scoped_to_copilot_across_automatic_selection_paths() {
     let mut activation = activation_for_provider_id("copilot");
-    let preferred = crate::provider::copilot::DEFAULT_MODEL;
+    let preferred = "claude-sonnet-5.6";
     for retired in ["claude-opus-4.6", "claude-opus-4.6-fast", "claude-opus-4-6"] {
         activation.activated_model = Some(retired.to_owned());
         let routes = [
@@ -47,8 +47,8 @@ fn copilot_retirement_is_scoped_to_copilot_across_automatic_selection_paths() {
         Some(pin)
     );
     assert_eq!(
-        preferred_model_for_provider("claude", &["claude-opus-4-6"]).as_deref(),
-        Some("claude-opus-4-6")
+        preferred_model_for_provider("claude", &["claude-opus-5-6"]).as_deref(),
+        Some("claude-opus-5-6")
     );
 }
 
@@ -65,7 +65,7 @@ fn onboarding_ranking_never_upgrades_a_subscription_to_metered_access() {
             "claude-oauth",
             "anthropic-api-key",
             jcode_provider_core::DEFAULT_CLAUDE_MODEL,
-            "claude-sonnet-4-6",
+            "claude-sonnet-5-6",
         ),
     ] {
         let mut routes = [
@@ -99,7 +99,7 @@ fn onboarding_ranking_never_upgrades_a_subscription_to_metered_access() {
 fn global_default_route_prefers_gpt_5_6_over_fable_and_preserves_route() {
     let routes = vec![
         route("gpt-5.5", "OpenAI", "openai-api-key", true),
-        route("claude-fable-5", "Anthropic", "anthropic-api-key", true),
+        route("claude-fable-5-2", "Anthropic", "anthropic-api-key", true),
         route("gpt-5.6-sol", "OpenAI", "openai-oauth", true),
     ];
 
@@ -112,7 +112,7 @@ fn global_default_route_prefers_gpt_5_6_over_fable_and_preserves_route() {
 #[test]
 fn global_default_route_uses_clean_gpt_5_6_then_fable_before_weaker_models() {
     let clean_release = vec![
-        route("claude-fable-5", "Anthropic", "claude-oauth", true),
+        route("claude-fable-5-2", "Anthropic", "claude-oauth", true),
         route("gpt-5.6", "OpenAI", "openai-api-key", true),
     ];
     assert_eq!(
@@ -125,13 +125,13 @@ fn global_default_route_uses_clean_gpt_5_6_then_fable_before_weaker_models() {
     let unavailable_gpt = vec![
         route("gpt-5.6-sol", "OpenAI", "openai-api-key", false),
         route("gpt-5.5", "OpenAI", "openai-api-key", true),
-        route("claude-fable-5", "Anthropic", "claude-oauth", true),
+        route("claude-fable-5-2", "Anthropic", "claude-oauth", true),
     ];
     assert_eq!(
         globally_preferred_default_route(&unavailable_gpt)
             .as_ref()
             .map(|route| route.model.as_str()),
-        Some("claude-fable-5")
+        Some("claude-fable-5-2")
     );
 }
 
@@ -152,13 +152,13 @@ fn global_default_route_ignores_unavailable_routes_and_preserves_unknown_order()
 fn post_auth_model_selection_falls_back_when_quality_first_model_is_unavailable() {
     let claude = activation_for_provider_id("claude-api");
     let claude_routes = vec![
-        route("claude-opus-5", "Anthropic", "claude-api", false),
-        route("claude-fable-5", "Anthropic", "claude-api", true),
-        route("claude-opus-4-8", "Anthropic", "claude-api", true),
+        route("claude-opus-5-6", "Anthropic", "claude-api", false),
+        route("claude-fable-5-2", "Anthropic", "claude-api", true),
+        route("claude-sonnet-5-6", "Anthropic", "claude-api", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&claude, None, &claude_routes).as_deref(),
-        Some("claude-fable-5")
+        Some("claude-fable-5-2")
     );
 
     let openai = activation_for_provider_id("openai-api");
@@ -285,18 +285,18 @@ fn post_auth_model_selection_prefers_newest_live_release_for_unranked_provider()
 fn post_auth_auto_promotes_newer_frontier_release_not_yet_in_curated_list() {
     // The day Anthropic ships a stronger Opus than the curated flagship, the
     // live catalog carries it and it must auto-promote to the post-login
-    // default without a code change. Here `claude-opus-4-9` beats the curated
-    // baseline `claude-opus-4-8`.
+    // default without a code change. Here `claude-opus-5-7` beats the curated
+    // baseline `claude-opus-5-6`.
     let activation = activation_for_provider_id("claude-api");
     let routes = vec![
         route("claude-haiku-4-5", "Anthropic", "claude-api", true),
-        route("claude-opus-4-8", "Anthropic", "claude-api", true),
-        route("claude-opus-4-9", "Anthropic", "claude-api", true),
-        route("claude-sonnet-4-6", "Anthropic", "claude-api", true),
+        route("claude-opus-5-6", "Anthropic", "claude-api", true),
+        route("claude-opus-5-7", "Anthropic", "claude-api", true),
+        route("claude-sonnet-5-6", "Anthropic", "claude-api", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-4-9"),
+        Some("claude-opus-5-7"),
         "a newer pure Opus flagship in the live catalog should auto-promote"
     );
 
@@ -317,13 +317,13 @@ fn post_auth_auto_promotes_newer_frontier_release_not_yet_in_curated_list() {
 fn quality_first_defaults_are_not_displaced_by_lower_family_or_equal_release() {
     let claude = activation_for_provider_id("claude-api");
     let claude_routes = vec![
-        route("claude-opus-4-9", "Anthropic", "claude-api", true),
-        route("claude-fable-5", "Anthropic", "claude-api", true),
+        route("claude-sonnet-6", "Anthropic", "claude-api", true),
+        route("claude-opus-5-6", "Anthropic", "claude-api", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&claude, None, &claude_routes).as_deref(),
-        Some("claude-fable-5"),
-        "a newer lower-priority Opus release must not displace available Fable"
+        Some("claude-opus-5-6"),
+        "a newer Sonnet release must not displace available Opus"
     );
 
     let openai = activation_for_provider_id("openai");
@@ -342,18 +342,18 @@ fn quality_first_defaults_are_not_displaced_by_lower_family_or_equal_release() {
 fn post_auth_frontier_promotion_ignores_cheaper_and_specialized_variants() {
     // A newer *cheaper/specialized* variant must NOT auto-promote over the
     // curated flagship: only clean flagship ids qualify. Even though
-    // `claude-haiku-5` and `gpt-6-mini`/`gpt-6-codex` have higher version
+    // `claude-haiku-6` and `gpt-6-mini`/`gpt-6-codex` have higher version
     // numbers, they carry non-flagship tier words and must be rejected, so
     // selection stays on the curated flagship.
     let activation = activation_for_provider_id("claude-api");
     let routes = vec![
-        route("claude-haiku-5", "Anthropic", "claude-api", true),
-        route("claude-opus-4-8", "Anthropic", "claude-api", true),
-        route("claude-sonnet-5", "Anthropic", "claude-api", true),
+        route("claude-haiku-6", "Anthropic", "claude-api", true),
+        route("claude-opus-5-6", "Anthropic", "claude-api", true),
+        route("claude-sonnet-6", "Anthropic", "claude-api", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-4-8"),
+        Some("claude-opus-5-6"),
         "cheaper/other-family models must not auto-promote over the curated Opus flagship"
     );
 
@@ -376,11 +376,11 @@ fn post_auth_frontier_promotion_no_op_when_curated_is_still_newest() {
     let routes = vec![
         route("claude-haiku-4-5-20251001", "Anthropic", "claude-api", true),
         route("claude-opus-4-6", "Anthropic", "claude-api", true),
-        route("claude-opus-4-8", "Anthropic", "claude-api", true),
+        route("claude-opus-5-6", "Anthropic", "claude-api", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-4-8")
+        Some("claude-opus-5-6")
     );
 }
 
@@ -528,8 +528,8 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             "claude",
             "claude-oauth",
             "Anthropic",
-            &["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-8"],
-            "claude-opus-4-8",
+            &["claude-haiku-4-5", "claude-sonnet-5-6", "claude-opus-5-6"],
+            "claude-opus-5-6",
         ),
         (
             "claude-api",
@@ -537,10 +537,10 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             "Anthropic",
             &[
                 "claude-haiku-4-5-20251001",
-                "claude-sonnet-4-6",
-                "claude-opus-4-8",
+                "claude-sonnet-5-6",
+                "claude-opus-5-6",
             ],
-            "claude-opus-4-8",
+            "claude-opus-5-6",
         ),
         (
             "openai",
@@ -561,8 +561,8 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             "copilot",
             "copilot",
             "Copilot",
-            &["claude-haiku-4-5", "gpt-5.5", "claude-opus-4-8"],
-            "claude-opus-4-8",
+            &["claude-haiku-4-5", "gpt-5.5", "claude-opus-5-6"],
+            "claude-opus-5-6",
         ),
         (
             // Cursor likewise: an all-OpenAI catalog still picks the flagship.
@@ -621,9 +621,9 @@ fn post_auth_model_selection_picks_flagship_for_every_ranked_provider() {
             &[
                 "anthropic/claude-sonnet-4",
                 "anthropic/claude-haiku-4.5",
-                "anthropic/claude-opus-4.8",
+                "anthropic/claude-opus-5.6",
             ],
-            "anthropic/claude-opus-4.8",
+            "anthropic/claude-opus-5.6",
         ),
         (
             // Grok Build: the code-specialized model must not win.
@@ -677,23 +677,23 @@ fn preferred_model_for_provider_picks_newest_flagship_for_every_provider() {
                 "claude-haiku-4.5",
                 "claude-opus-4.6",
                 "claude-opus-4.6-fast",
-                "claude-opus-5.5",
+                "claude-opus-5.6",
             ],
-            "claude-opus-5.5",
+            "claude-opus-5.6",
         ),
         (
             "claude",
             &[
                 "claude-haiku-4-5-20251001",
                 "claude-opus-4-6",
-                "claude-opus-5-5",
+                "claude-opus-5-6",
             ],
-            "claude-opus-5-5",
+            "claude-opus-5-6",
         ),
         (
             "anthropic-api",
-            &["claude-haiku-4-5", "claude-opus-4-8", "claude-opus-5-5"],
-            "claude-opus-5-5",
+            &["claude-haiku-4-5", "claude-opus-4-8", "claude-opus-5-6"],
+            "claude-opus-5-6",
         ),
         (
             "openai",
@@ -705,10 +705,10 @@ fn preferred_model_for_provider_picks_newest_flagship_for_every_provider() {
             &[
                 "anthropic/claude-sonnet-4",
                 "anthropic/claude-opus-4.6",
-                "anthropic/claude-opus-5.5",
+                "anthropic/claude-opus-5.6",
                 "openai/gpt-5.5",
             ],
-            "anthropic/claude-opus-5.5",
+            "anthropic/claude-opus-5.6",
         ),
         (
             "bedrock",
@@ -812,11 +812,11 @@ fn post_auth_model_selection_copilot_prefers_claude_family_over_openai() {
     let activation = activation_for_provider_id("copilot");
     let routes = vec![
         route("gpt-5.5", "Copilot", "copilot", true),
-        route("claude-opus-4-8", "Copilot", "copilot", true),
+        route("claude-opus-5-6", "Copilot", "copilot", true),
     ];
     assert_eq!(
         provider_model_to_select_after_auth(&activation, None, &routes).as_deref(),
-        Some("claude-opus-4-8"),
+        Some("claude-opus-5-6"),
         "copilot tie-break should prefer the Claude flagship family first"
     );
 }
