@@ -720,15 +720,19 @@ async fn interleave_roles_survive_both_agent_loops() {
             serde_json::from_slice(&serde_json::to_vec(&agent.session).unwrap()).unwrap();
         let stored = restored
             .iter_messages()
-            .filter(|m| matches!(m.content.last(), Some(ContentBlock::Text { text: t, .. }) if t == text))
+            .filter(|m| m.content.iter().any(|block| matches!(block, ContentBlock::Text { text: t, .. } if t == text)))
             .map(|m| {
                 assert_eq!(m.role, Role::User);
                 if m.display_role.is_none() {
+                    let id = crate::session::image_id(restored.id(), &m.id, 0);
                     assert!(matches!(&m.content[..], [
                         ContentBlock::Image { media_type: image, data },
                         ContentBlock::Video { media_type: video, data: clip },
-                        ContentBlock::Text { .. },
-                    ] if image == "image/webp" && data == "private-image" && video == "video/mp4" && clip == "private-clip"));
+                        ContentBlock::Text { text: caption, .. },
+                        ContentBlock::Text { text: annotation, .. },
+                    ] if image == "image/webp" && data == "private-image"
+                        && video == "video/mp4" && clip == "private-clip"
+                        && caption == text && annotation == &format!("Attached session images: [#{id}]")));
                 } else {
                     assert_eq!(m.content.len(), 1);
                 }

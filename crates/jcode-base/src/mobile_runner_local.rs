@@ -317,7 +317,7 @@ pub async fn run_local_once(
             images,
             command.supports_inline_html,
         )
-            .await?;
+        .await?;
         Ok(session_id.to_string())
     }
     .await;

@@ -197,6 +197,7 @@ async fn spawn_tracked_live_turn(
     .await
 }
 
+#[cfg(test)]
 pub(super) async fn spawn_tracked_live_turn_with_images(
     session_id: &str,
     agent: OwnedMutexGuard<Agent>,

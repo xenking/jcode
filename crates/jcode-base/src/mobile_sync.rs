@@ -74,9 +74,6 @@ impl Drop for SyncTiming {
 }
 
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
-/// Exact, display-only acknowledgement of an explicit session opt-in. No
-/// other replayed system text is eligible for mobile publication.
-pub const AUTO_ACCOUNT_ENABLED: &str = "Automatic account switching enabled.\nSend your next message to continue. No previous message was resent.";
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
 // A new phone fork waits for every chunk before its first presence hint.
 // Use the API's full row allowance there, keeping the same byte budget.
@@ -758,7 +755,9 @@ fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
 mod incremental_cache;
 mod journal;
 mod turn_notice;
-pub use turn_notice::{is_account_quota_rejection, pinned_hosted_subscription};
+pub use crate::session::{
+    AUTO_ACCOUNT_ENABLED, is_account_quota_rejection, pinned_hosted_subscription,
+};
 
 #[cfg(test)]
 fn incremental_messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {

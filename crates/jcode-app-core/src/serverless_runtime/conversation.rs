@@ -574,9 +574,11 @@ mod tests {
         let queue = jcode_agent_runtime::SoftInterruptQueue::default();
         let watch = crate::incoming_message::watch(session);
         let wake = watch.arrived();
-        tokio::pin!(wake);
+        let relay = crate::wait_registry::user_input_arrived(session);
+        tokio::pin!(wake, relay);
         enqueue_interleaves(session, &queue, vec![]);
         assert!(futures::poll!(&mut wake).is_pending());
+        assert!(futures::poll!(&mut relay).is_pending());
         enqueue_interleaves(
             session,
             &queue,
@@ -587,6 +589,7 @@ mod tests {
             .unwrap(),
         );
         assert!(futures::poll!(&mut wake).is_ready());
+        assert!(futures::poll!(&mut relay).is_ready());
         let pending = queue.lock().unwrap();
         assert_eq!(pending.len(), 2);
         assert_eq!(

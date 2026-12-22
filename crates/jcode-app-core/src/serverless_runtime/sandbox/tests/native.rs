@@ -408,7 +408,15 @@ async fn disconnect(lose_receipt: bool) -> Result<()> {
         );
         for id in ["route_5", "route_6", "route_7"] {
             let result = saved_receipt(&saved, id);
-            assert!(result.contains("no device access"), "{id}: {result}");
+            if id == "route_5" {
+                assert!(result.contains("no device access"), "{id}: {result}");
+            } else {
+                // The fork rejects wait and switch before the tool can run.
+                assert!(
+                    result.contains("/action") && result.contains("enum"),
+                    "{id}: {result}"
+                );
+            }
             assert!(!result.contains("jcode server share") && !result.contains("other-computer"));
         }
         assert!(saved_receipt(&saved, "route_8").contains("not run"));

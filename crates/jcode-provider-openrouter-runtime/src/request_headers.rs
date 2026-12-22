@@ -114,8 +114,14 @@ mod session_affinity_tests {
     fn routers_with_per_host_caches_get_a_conversation_key() {
         for (api_base, header) in [
             ("https://router.huggingface.co/v1", Some(HF_SESSION_HEADER)),
-            ("https://openrouter.ai/api/v1", Some(OPENROUTER_SESSION_HEADER)),
-            ("https://eu.openrouter.ai/api/v1", Some(OPENROUTER_SESSION_HEADER)),
+            (
+                "https://openrouter.ai/api/v1",
+                Some(OPENROUTER_SESSION_HEADER),
+            ),
+            (
+                "https://eu.openrouter.ai/api/v1",
+                Some(OPENROUTER_SESSION_HEADER),
+            ),
             ("https://api.deepseek.com/v1", None),
             ("https://opencode.ai/zen/go/v1", None),
             ("not a url", None),

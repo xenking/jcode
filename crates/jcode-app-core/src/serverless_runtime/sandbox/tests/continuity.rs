@@ -294,7 +294,7 @@ fn check_receipts(saved: &Value) -> Result<()> {
         (2, "Sandbox online (active)"),
         (3, "10001:/home/jcode"),
         (4, "no device access"),
-        (5, "no device access"),
+        (5, "Invalid tool arguments at JSON pointer \"/action\""),
         (6, "not run"),
         (7, "Sandbox online (active)"),
         (8, "10001:/home/jcode:restored"),

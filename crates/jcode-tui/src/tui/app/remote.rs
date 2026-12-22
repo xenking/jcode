@@ -1382,6 +1382,12 @@ fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
 }
 
 fn queue_message_for_reconnect(app: &mut App) {
+    if app.input.split_whitespace().next() == Some("/acknowledge-turn") {
+        app.set_status_notice(
+            "Check the original chat after reconnecting before acknowledging this turn.",
+        );
+        return;
+    }
     if app.intercept_login_or_chat_key() {
         return;
     }

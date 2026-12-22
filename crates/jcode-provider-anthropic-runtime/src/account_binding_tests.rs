@@ -117,7 +117,7 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
     auth::claude::set_active_account(&work).unwrap();
     assert_eq!(
         provider.implicit_oauth_account_label().as_ref(),
-        Some(&personal)
+        Some(&work)
     );
     assert_eq!(
         provider.active_oauth_account_email().as_deref(),
@@ -142,16 +142,23 @@ async fn active_oauth_email_follows_cached_unbound_credentials_not_global_accoun
     provider.request_credential.store(0, Ordering::Release);
     assert_eq!(provider.active_oauth_account_email(), None);
 
-    // A cached external token wins over the global login until it expires.
-    // Never switch it based on the saved login's quota or mark that login spent.
+    // A stale cache cannot redirect quota checks away from the credential
+    // the next request will load.
     {
         let mut cached = provider.credentials.write().await;
         let creds = cached.as_mut().unwrap();
         creds.access_token = "external".into();
         creds.refresh_token.clear();
     }
-    assert_eq!(provider.implicit_oauth_account_label(), None);
-    assert_eq!(provider.get_access_token().await.unwrap().0, "external");
+    assert_eq!(
+        provider.implicit_oauth_account_label().as_ref(),
+        Some(&work)
+    );
+    assert_eq!(provider.get_access_token().await.unwrap().0, "work-access");
+    assert_eq!(
+        provider.active_oauth_account_email().as_deref(),
+        Some("work@example.com")
+    );
     provider
         .credentials
         .write()

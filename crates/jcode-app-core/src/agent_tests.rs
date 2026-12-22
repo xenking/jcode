@@ -40,12 +40,12 @@ mod cache_session_affinity;
 #[path = "agent_tests/cache/cache_keepalive.rs"]
 mod cache_keepalive;
 
+#[path = "agent_tests/cache/deepseek_tool_rounds_prefix.rs"]
+mod deepseek_tool_rounds_prefix;
 #[path = "agent_tests/cache/native_compaction_wire.rs"]
 mod native_compaction_wire;
 #[path = "agent_tests/cache/request_only_recall_wire.rs"]
 mod request_only_recall_wire;
-#[path = "agent_tests/cache/deepseek_tool_rounds_prefix.rs"]
-mod deepseek_tool_rounds_prefix;
 #[path = "agent_tests/request_prefix_stability.rs"]
 mod request_prefix_stability;
 

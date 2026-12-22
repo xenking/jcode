@@ -106,6 +106,7 @@ fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
                 );
             }
             handle_server_event(&mut app, history(), &mut remote);
+            expect_context_meter(&mut lines).await;
             remote::process_remote_followups(&mut app, &mut remote).await;
             assert!(!remote::dispatch_due_remote_retry(&mut app, &mut remote).await);
             assert_eq!(app.input, "unsubmitted draft");
@@ -204,6 +205,7 @@ fn missing_startup_stub_keeps_legacy_input_on_the_requested_hosted_chat() {
         remote.set_session_id(SID.into());
         let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
         handle_server_event(&mut app, history(), &mut remote);
+        expect_context_meter(&mut lines).await;
         remote::process_remote_followups(&mut app, &mut remote).await;
         no_resend(&app);
         assert_eq!(app.input, "newer draft");
@@ -255,6 +257,7 @@ fn first_history_classifies_an_unlabelled_legacy_reload_before_dispatch() {
             };
             *provider_name = Some(provider.into());
             handle_server_event(&mut app, bootstrap, &mut remote);
+            expect_context_meter(&mut lines).await;
             remote::process_remote_followups(&mut app, &mut remote).await;
             let line = tokio::time::timeout(Duration::from_millis(50), lines.next_line()).await;
             if provider == "serverless" {
@@ -343,6 +346,7 @@ fn disconnect_and_idle_history_do_not_replay_any_dispatched_shape() {
             fresh.set_session_id(SID.into());
             let mut lines = BufReader::new(fresh.take_dummy_peer().unwrap()).lines();
             handle_server_event(&mut app, history(), &mut fresh);
+            expect_context_meter(&mut lines).await;
             assert!(fresh.has_loaded_history());
             remote::process_remote_followups(&mut app, &mut fresh).await;
             assert!(!remote::dispatch_due_remote_retry(&mut app, &mut fresh).await);
@@ -493,7 +497,7 @@ fn failed_writes_and_stall_cancel_never_requeue_a_hosted_attempt() {
     isolated(async {
         let mut failed = RemoteConnection::dummy();
         failed.mark_history_loaded();
-        drop(failed.take_dummy_peer());
+        failed.fail_dummy_writes();
         let mut queued = fixture();
         queued.queued_messages.push("earlier [image 1]".into());
         queued.queued_images = image("earlier");

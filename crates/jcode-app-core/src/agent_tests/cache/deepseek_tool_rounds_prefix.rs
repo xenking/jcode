@@ -164,8 +164,12 @@ async fn deepseek_tool_rounds_after_compaction_extend_the_previous_request() {
         if let Some(index) = first_difference(&wire[round - 1], &wire[round]) {
             panic!(
                 "request {round}: wire item {index} changed\nbefore {}\nafter  {}",
-                wire[round - 1].get(index).map_or_else(String::new, Value::to_string),
-                wire[round].get(index).map_or_else(String::new, Value::to_string),
+                wire[round - 1]
+                    .get(index)
+                    .map_or_else(String::new, Value::to_string),
+                wire[round]
+                    .get(index)
+                    .map_or_else(String::new, Value::to_string),
             );
         }
         assert!(wire[round].len() > wire[round - 1].len());

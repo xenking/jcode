@@ -45,7 +45,7 @@ fn completed_reasoning_summary_keeps_each_part_separate() {
             {"type":"summary_text","text":"```js\nconst x = 1;"},
             {"type":"summary_text","text":"Next thought."}
         ]}}).to_string(),
-        &mut false,
+        &mut Default::default(),
         &mut false,
         &mut HashMap::new(),
         &mut HashSet::new(),

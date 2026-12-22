@@ -1,4 +1,4 @@
-//! Lifecycle and isolation of retiring worker sockets.
+// Lifecycle and isolation of retiring worker sockets.
 use super::*;
 
 #[tokio::test]

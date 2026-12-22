@@ -58,6 +58,24 @@ fn refresh() -> ServerEvent {
     notice(format!("hosted-history/{SID}/{WITNESS}"))
 }
 
+// Unlike dispatch, loading History always requests one read-only context summary.
+async fn expect_context_meter<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) {
+    let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            serde_json::from_str::<Request>(&line).unwrap(),
+            Request::SessionContextBreakdown {
+                session_id: Some(session), summary_only: true, include_snapcompact: false, ..
+            } if session == SID
+        ),
+        "unexpected request after History: {line}"
+    );
+}
+
 fn history() -> ServerEvent {
     serde_json::from_value(json!({
         "type":"history", "id":1, "session_id":SID, "provider_name":"serverless",
@@ -135,6 +153,7 @@ fn delayed_reply_needs_both_session_ids_and_a_current_witness_at_both_checks() {
             }
         }
         handle_server_event(&mut app, history(), &mut remote);
+        expect_context_meter(&mut lines).await;
         assert!(remote.has_loaded_history());
         assert!(!handle_server_event(&mut app, refresh(), &mut remote));
         assert_eq!(
@@ -252,6 +271,7 @@ fn only_a_live_plain_enter_can_acknowledge_the_exact_local_challenge() {
         let (read, _write) = remote.take_dummy_peer().unwrap().into_split();
         let mut lines = BufReader::new(read).lines();
         handle_server_event(&mut app, history(), &mut remote);
+        expect_context_meter(&mut lines).await;
         let command = format!("/acknowledge-turn {CODE}");
         assert!(app.display_messages().iter().any(|row| row.content.contains(&command)));
         assert_eq!(app.input, "unsubmitted draft");
@@ -260,6 +280,7 @@ fn only_a_live_plain_enter_can_acknowledge_the_exact_local_challenge() {
         handle_remote_key_event(&mut app, enter, &mut remote).await.unwrap();
         app.input = command.clone();
         super::super::handle_disconnected_key_event(&mut app, enter).unwrap();
+        assert_eq!(app.input, command, "a disconnected Enter must keep the command in the draft");
         assert!(app.queued_messages.is_empty());
         app.is_replay = true;
         handle_remote_key_event(&mut app, enter, &mut remote).await.unwrap();

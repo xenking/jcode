@@ -25,7 +25,8 @@ fn restore(rows: &[(&str, &str)]) -> App {
         &mut remote
     ));
     rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
-    assert_eq!(remote.next_request_id_for_test(), before);
+    assert_eq!(app.remote_context_meter_request, Some(before));
+    assert_eq!(remote.next_request_id_for_test(), before + 1);
     assert!(app.rate_limit_pending_message.is_none() && app.rate_limit_reset.is_none());
     assert!(app.pending_provider_failover.is_none() && app.pending_fallback_resend.is_none());
     assert!(app.pending_fallback_offer.is_none() && app.queued_messages().is_empty());

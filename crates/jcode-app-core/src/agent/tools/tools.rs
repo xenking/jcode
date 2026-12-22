@@ -87,14 +87,22 @@ pub(super) fn label_session_images(
     first_ordinal: usize,
     images: &mut Vec<jcode_session_types::RenderedImage>,
 ) {
-    if images.is_empty() {
+    // Video attachments share the live media stream but don't occupy image IDs in history.
+    let image_count = images
+        .iter()
+        .filter(|image| !image.media_type.starts_with("video/"))
+        .count();
+    if image_count == 0 {
         return;
     }
     let mut refs = session.session_image_references_for_message(
         message_id,
-        first_ordinal..first_ordinal + images.len(),
+        first_ordinal..first_ordinal + image_count,
     );
     images.retain_mut(|image| {
+        if image.media_type.starts_with("video/") {
+            return true;
+        }
         let (id, reference) = refs.next().expect("one reference per image");
         if reference.as_ref().is_some_and(|image| image.image_id != id) {
             return false;

@@ -17,6 +17,9 @@ pub use streaming::StreamingGuard;
 pub use window_closures::{clear_window_closed, recent_window_closures, record_window_closed};
 
 mod account_route;
+pub use account_route::{
+    AUTO_ACCOUNT_ENABLED, is_account_quota_rejection, pinned_hosted_subscription,
+};
 mod worker_model_approval;
 pub use worker_model_approval::WorkerModelApproval;
 

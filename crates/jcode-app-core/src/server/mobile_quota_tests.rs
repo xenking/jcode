@@ -214,9 +214,9 @@ async fn phone_quota_rejection_respects_pin_and_recovers_after_opt_in() -> anyho
         if automatic {
             assert_eq!(terminal, None);
         } else {
-            assert!(
-                terminal.as_deref().is_some_and(|s| s.contains(QUOTA)),
-                "{terminal:?}"
+            assert_eq!(
+                terminal.as_deref(),
+                Some(format!("turn failed (429 Too Many Requests): {QUOTA}").as_str())
             );
         }
     }

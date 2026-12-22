@@ -250,7 +250,7 @@ pub(super) fn render_annotated_text(text: &str, annotations: Option<&Value>) -> 
     if rendered.contains(PREFIX) {
         omit_markers(&rendered)
     } else {
-    rendered
+        rendered
     }
 }
 

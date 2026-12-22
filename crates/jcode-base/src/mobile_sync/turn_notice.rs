@@ -5,29 +5,6 @@ use crate::session::{StoredReplayEvent, StoredReplayEventKind};
 use chrono::{DateTime, Utc};
 use jcode_provider_core::recovery::{TurnStop, turn_stop};
 
-/// An explicit saved selection, not authorization to use another account.
-pub fn pinned_hosted_subscription(session: &Session) -> bool {
-    !session.allow_account_failover
-        && session.has_serverless_route()
-        && session
-            .model()
-            .is_some_and(|model| !model.trim().is_empty())
-        && session
-            .route_api_method()
-            .and_then(jcode_provider_core::oauth_account_label)
-            .is_some()
-}
-
-/// Only the known pre-execution gateway rejection qualifies. A nested quota
-/// cause in a terminal error or a generic 429 must not offer account switching.
-pub fn is_account_quota_rejection(error: &str) -> bool {
-    const CAUSE: &str = "selected serverless account has exhausted its usage quota";
-    const PREFIX: &str =
-        "turn failed (429 Too Many Requests): turn execution or persistence failed: ";
-    let error = error.trim();
-    error.strip_prefix(PREFIX).unwrap_or(error) == CAUSE && turn_stop(error).is_none()
-}
-
 #[derive(Clone, Copy)]
 enum Notice {
     QuotaRejection,

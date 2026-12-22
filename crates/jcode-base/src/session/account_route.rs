@@ -1,11 +1,36 @@
 //! A named relay route may be an automatic pool source or an exact user pin.
 use super::{PersistVectorMode, Route, Session, StoredReplayEventKind};
 use crate::message::{ContentBlock, Role};
-use crate::mobile_sync::{
-    AUTO_ACCOUNT_ENABLED, is_account_quota_rejection, pinned_hosted_subscription,
-};
 use crate::provider::Provider;
 use anyhow::{Result, ensure};
+
+/// Exact, display-only acknowledgement of an explicit session opt-in. No
+/// other replayed system text is eligible for mobile publication.
+pub const AUTO_ACCOUNT_ENABLED: &str = "Automatic account switching enabled.\nSend your next message to continue. No previous message was resent.";
+
+/// An explicit saved selection, not authorization to use another account.
+pub fn pinned_hosted_subscription(session: &Session) -> bool {
+    !session.allow_account_failover
+        && session.has_serverless_route()
+        && session
+            .model()
+            .is_some_and(|model| !model.trim().is_empty())
+        && session
+            .route_api_method()
+            .and_then(jcode_provider_core::oauth_account_label)
+            .is_some()
+}
+
+/// Only the known pre-execution gateway rejection qualifies. A nested quota
+/// cause in a terminal error or a generic 429 must not offer account switching.
+pub fn is_account_quota_rejection(error: &str) -> bool {
+    const CAUSE: &str = "selected serverless account has exhausted its usage quota";
+    const PREFIX: &str =
+        "turn failed (429 Too Many Requests): turn execution or persistence failed: ";
+    let error = error.trim();
+    error.strip_prefix(PREFIX).unwrap_or(error) == CAUSE
+        && jcode_provider_core::recovery::turn_stop(error).is_none()
+}
 
 impl Session {
     pub fn capture_route(&mut self, provider: &dyn Provider) {

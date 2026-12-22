@@ -540,13 +540,13 @@ impl AccountPool {
 pub fn has_known_headroom(kind: crate::usage::MultiAccountProviderKind, label: &str) -> bool {
     let Some(usage) = crate::usage::cached_account_usage_snapshot(kind, label) else {
         return false;
-                };
+    };
     let windows = [usage.five_hour_ratio, usage.seven_day_ratio];
-                !usage.exhausted
+    !usage.exhausted
         && windows.iter().any(Option::is_some)
         && windows
-                        .into_iter()
-                        .flatten()
+            .into_iter()
+            .flatten()
             .all(|r| (0.0..0.99).contains(&r))
 }
 

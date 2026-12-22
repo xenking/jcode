@@ -240,14 +240,14 @@ async fn queued_image_reaches_hosted_model_and_reloaded_local_session_once() -> 
     assert!(captions.next().is_none(), "duplicate saved caption");
     assert_eq!(row.role, Role::User);
     assert_eq!(row.display_role, None);
-    assert_eq!(
-        row.content.len(),
-        2,
-        "queued image missing from saved caption"
-    );
-    assert!(
-        matches!(&row.content[0], ContentBlock::Image { media_type, data } if media_type == "image/png" && data == WIDE)
-    );
+    // The local transcript also carries a stable, session-scoped image reference.
+    let id = crate::session::image_id(saved.id(), &row.id, 0);
+    assert!(matches!(&row.content[..], [
+        ContentBlock::Image { media_type, data },
+        ContentBlock::Text { text, .. },
+        ContentBlock::Text { text: annotation, .. },
+    ] if media_type == "image/png" && data == WIDE && text == CAPTION
+        && annotation == &format!("Attached session images: [#{id}]")));
     assert!(
         saved
             .iter_messages()

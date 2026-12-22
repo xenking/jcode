@@ -247,7 +247,7 @@ fn complete_snapshot_can_supply_missing_part_indexes_or_the_entire_citation() {
         assert_eq!(
             presentation(&http_events(frames)),
             "前 Read. [A](<https://www.apple.com/legal/sla/docs/macOSTahoe.pdf>)"
-    );
+        );
     }
 }
 

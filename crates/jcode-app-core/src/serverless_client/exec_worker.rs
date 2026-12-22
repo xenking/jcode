@@ -936,7 +936,9 @@ mod tests {
         rx
     }
 
-    mod rotation;
+    mod rotation {
+        include!("exec_worker/tests/rotation.rs");
+    }
 
     #[tokio::test]
     async fn changing_workspace_aborts_previous_worker() {
