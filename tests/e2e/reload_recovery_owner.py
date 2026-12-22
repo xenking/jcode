@@ -64,7 +64,7 @@ class Wire:
                 if not data:
                     raise AssertionError('daemon disconnected')
                 self.buffer += data
-        raise AssertionError('wire timeout: ' + str([v.get('type') for v in self.seen[-20:]]))
+        raise AssertionError('wire timeout: ' + str([v.get('type', v.get('ev')) for v in self.seen[-20:]]))
 
     def close(self):
         self.socket.close()
@@ -168,7 +168,8 @@ class Fixture:
         self.start()
 
     def start(self):
-        self.daemon = subprocess.Popen([self.binary, '--no-update', '--no-selfdev', '--debug-socket',
+        provider = ['--provider', 'openai-compatible'] if self.case == 'busy-harness-reattach' else []
+        self.daemon = subprocess.Popen([self.binary, '--no-update', '--no-selfdev', '--debug-socket', *provider,
                                         'serve', '--socket', str(self.path)],
                                        env=self.env, cwd=self.root, stdout=self.log, stderr=self.log, start_new_session=True)
         eventually('socket ready', lambda: self.path.exists())
@@ -266,6 +267,9 @@ class Fixture:
 def run(binary, case):
     fixture = Fixture(binary, case)
     try:
+        if case == 'busy-harness-reattach':
+            run_busy_harness_reattach(fixture)
+            return
         session = fixture.interrupt_and_reload()
         if case == 'no-client':
             eventually('continuation with no clients', lambda: fixture.continuation_count() == 1, 10)
@@ -385,6 +389,95 @@ def run(binary, case):
         fixture.close()
 
 
+def run_busy_harness_reattach(fixture):
+    api = fixture.runtime / 'api.sock'
+    bridge = Path(fixture.binary).with_name('jcode-harness-api-bridge')
+
+    def connect(client):
+        wire = Wire(api)
+        fixture.wires.append(wire)
+        request(wire, 1, 'hello', min_version=1, max_version=1, client=client)
+        assert reply(wire, 1)['ev'] == 'hello_ok'
+        return wire
+
+    def start_bridge():
+        fixture.bridge = subprocess.Popen([bridge, api, fixture.path], env=fixture.env,
+                                          stdout=fixture.log, stderr=fixture.log)
+
+    def request(wire, request_id, name, **args):
+        wire.send(dict(v=1, id=request_id, req=name, **args))
+
+    def reply(wire, request_id):
+        return wire.event(lambda ev: ev.get('reply_to') == request_id, seconds=5)
+
+    policy = {'todo_reminders': False, 'auto_poke': False, 'todo_gate_digest': False}
+    prompt = 'Finish the original harness turn after reconnection.'
+    start_bridge()
+    owner = connect('jcode-ios/busy-reattach-fixture')
+    request(owner, 2, 'create_session', working_dir=str(fixture.root), followup_policy=policy)
+    created = reply(owner, 2)
+    assert created['ev'] == 'attached', created
+    session = created['session']['session_id']
+    request(owner, 3, 'send_message', session_id=session, content=prompt)
+    eventually('first inference held', lambda: len(fixture.calls) == 1)
+    starts = fixture.turn_starts(session)
+    assert len(starts) == 1, starts
+
+    fixture.bridge.terminate()
+    fixture.bridge.wait(timeout=5)
+    fixture.bridge = None
+    owner.close()
+    fixture.wires.remove(owner)
+    api.unlink(missing_ok=True)
+    start_bridge()
+    observer = connect('openrig/busy-reattach-fixture')
+    request(observer, 2, 'attach_session', session_id=session)
+    attached = reply(observer, 2)
+    assert attached['ev'] == 'attached', attached
+    assert attached['session']['session_id'] == session, attached
+    assert attached['session']['status'] == 'processing', attached
+
+    request(observer, 3, 'runtime_command', session_id=session, command='followup_policy', args=[])
+    bootstrap = reply(observer, 3)
+    assert bootstrap['ev'] == 'runtime_command_result', bootstrap
+    assert (bootstrap['session_id'], bootstrap['data']) == (session, policy), bootstrap
+    request(observer, 4, 'runtime_command', session_id=session, command='followup_policy',
+            args=[json.dumps(dict(policy, auto_poke=True))])
+    denied = reply(observer, 4)
+    assert denied['ev'] == 'error' and 'busy' in denied['message'].lower(), denied
+    request(observer, 5, 'runtime_command', session_id='session_other', command='followup_policy', args=[])
+    wrong_session = reply(observer, 5)
+    assert wrong_session['ev'] == 'error' and wrong_session['code'] == 'unknown_session', wrong_session
+
+    request(observer, 6, 'get_history', session_id=session)
+    history = reply(observer, 6)
+    assert history['ev'] == 'history' and history['session_id'] == session, history
+    assert [(row['role'], row['content']) for row in history['messages']] == [('user', prompt)], history
+    statuses = [ev['status'] for ev in observer.seen
+                if ev.get('ev') == 'session_status' and ev.get('session_id') == session]
+    assert 'running' in statuses, statuses
+    fixture.release.set()
+    done = observer.event(lambda ev: ev.get('ev') == 'turn_done' and ev.get('session_id') == session)
+    assert done['success'], done
+    assert ''.join(ev['text'] for ev in observer.seen
+                   if ev.get('ev') == 'text_delta' and ev.get('session_id') == session) == 'recovery completed'
+    request(observer, 7, 'get_history', session_id=session)
+    history = reply(observer, 7)
+    assert [(row['role'], row['content']) for row in history['messages']] == [
+        ('user', prompt), ('assistant', 'recovery completed')], history
+    assert fixture.turn_starts(session) == starts
+    assert fixture.continuation_count() == 0, fixture.calls
+
+    request(observer, 8, 'attach_session', session_id=session)
+    idle = reply(observer, 8)
+    assert idle['session']['status'] == 'idle', idle
+    request(observer, 9, 'runtime_command', session_id=session, command='followup_policy', args=[])
+    unchanged = reply(observer, 9)
+    assert unchanged['data'] == policy, unchanged
+    print(json.dumps({'case': fixture.case, 'result': 'PASS', 'session': session,
+                      'states': ['running', idle['session']['status']], 'turn_starts': len(starts), 'history_rows': 2}))
+
+
 if __name__ == '__main__':
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix='recovery-suite-', dir=os.environ['JCODE_SCRATCH_DIR']) as directory:
@@ -398,5 +491,5 @@ if __name__ == '__main__':
             for chunk in iter(lambda: artifact.read(1024 * 1024), b''):
                 digest.update(chunk)
         print(json.dumps({'candidate_sha256': digest.hexdigest()}), flush=True)
-        for case in sys.argv[2:] or ['desktop', 'no-client', 'two-clients', 'stop', 'new-prompt', 'crash-claimed', 'ask', 'ask-cancel', 'ask-new-prompt', 'applet', 'applet-new-prompt']:
+        for case in sys.argv[2:] or ['desktop', 'no-client', 'two-clients', 'stop', 'new-prompt', 'crash-claimed', 'ask', 'ask-cancel', 'ask-new-prompt', 'applet', 'applet-new-prompt', 'busy-harness-reattach']:
             run(str(pinned), case)

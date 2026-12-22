@@ -133,13 +133,17 @@ fn read_state(path: &Path) -> Result<LoopState> {
     }
     let state: LoopState =
         crate::storage::read_json(path).context("Cannot read persisted remote loop state")?;
-    if state.version != 1 {
-        bail!("Unsupported remote loop state version {}", state.version);
-    }
-    Ok(state)
+    state.validated_version()
 }
 
 impl LoopState {
+    fn validated_version(self) -> Result<Self> {
+        if self.version != 1 {
+            bail!("Unsupported remote loop state version {}", self.version);
+        }
+        Ok(self)
+    }
+
     fn effective_policy(&self) -> SessionFollowupPolicy {
         let features = &crate::config::config().features;
         SessionFollowupPolicy {
@@ -192,13 +196,44 @@ pub(super) fn followup_policy_command(
     session_id: &str,
     args: &[String],
 ) -> Result<(Value, String)> {
-    match args {
-        [] => initialize_remote_session(session_id, crate::config::config().features.auto_poke)?,
-        [policy] => set_followup_policy(session_id, serde_json::from_str(policy)?)?,
+    let policy = match args {
+        [] => return read_followup_policy_command(session_id),
+        [policy] => {
+            set_followup_policy(session_id, serde_json::from_str(policy)?)?;
+            read_state(&state_path(session_id)?)?.effective_policy()
+        }
         _ => bail!("Expected no arguments or one complete follow-up policy JSON object"),
-    }
-    let data = serde_json::to_value(read_state(&state_path(session_id)?)?.effective_policy())?;
-    Ok((data, "".into()))
+    };
+    Ok((serde_json::to_value(policy)?, String::new()))
+}
+
+pub(super) fn read_followup_policy_command(session_id: &str) -> Result<(Value, String)> {
+    Ok((
+        serde_json::to_value(followup_policy_snapshot(session_id)?)?,
+        String::new(),
+    ))
+}
+
+fn followup_policy_snapshot(session_id: &str) -> Result<SessionFollowupPolicy> {
+    let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let path = state_path(session_id)?;
+    let state = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<LoopState>(&bytes)
+            .or_else(|primary_error| {
+                std::fs::read(path.with_extension("bak"))
+                    .ok()
+                    .and_then(|backup| serde_json::from_slice(&backup).ok())
+                    .ok_or(primary_error)
+            })
+            .context("Cannot read persisted remote loop state")?
+            .validated_version()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => LoopState {
+            poke_enabled: crate::config::config().features.auto_poke,
+            ..LoopState::default()
+        },
+        Err(error) => return Err(error).context("Cannot read persisted remote loop state"),
+    };
+    Ok(state.effective_policy())
 }
 
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
