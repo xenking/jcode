@@ -263,8 +263,6 @@ async fn sdk_socket_cancel_workflow(
         })
         .await;
         if queued_test == Some("fence_release") {
-            // A plain reload fences admission without holding new turns: the
-            // message must be kept, not refused, and run once the fence lifts.
             let fence = crate::turn_activity::global().close_admission().unwrap();
             let no_error = |event: &ServerEvent| {
                 assert!(

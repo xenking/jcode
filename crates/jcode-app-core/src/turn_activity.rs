@@ -483,9 +483,6 @@ impl ActivityRegistry {
         self.lock().is_held_for(session_id)
     }
 
-    /// A user message cannot start a turn now and must wait in the durable
-    /// queue: a hold keeps new turns out while an update drains, and a fence
-    /// refuses them. A plain reload closes admission without taking a hold.
     pub(crate) fn new_turns_paused(&self, session_id: &str) -> bool {
         let state = self.lock();
         state.fence.is_some() || state.is_held_for(session_id)
@@ -495,10 +492,9 @@ impl ActivityRegistry {
         self.lock().rollout_hold()
     }
 
-    /// Whether a start for `session_id` must wait, for a hold or a fence. A
-    /// waiting session is remembered so the release re-triggers its queued
-    /// work. The flag is true when `queued` prompts exceed what the session
-    /// was last told about.
+    /// Whether a start for `session_id` must wait. A waiting session is
+    /// remembered so the release re-triggers its queued work. The flag is true
+    /// when `queued` prompts exceed what the session was last told about.
     pub(crate) fn defer_if_held(&self, session_id: &str, queued: usize) -> Option<bool> {
         self.lock().defer(session_id, queued)
     }
@@ -1184,8 +1180,6 @@ impl Drop for AdmissionFence {
                     session.checkpoint_error = None;
                 }
                 state.next();
-                // Prompts parked behind a deferred replacement start again, unless
-                // a hold still keeps them out: its release re-triggers them.
                 state
                     .hold
                     .is_none()
