@@ -47,8 +47,8 @@ pub fn model_generation_rank(model: &str) -> usize {
                 .eq_ignore_ascii_case(normalized)
         })
     };
-    if let Some(position) =
-        position(crate::ALL_CLAUDE_MODELS).or_else(|| position(crate::ALL_OPENAI_MODELS))
+    if let Some(position) = position(crate::models::PROXIED_CLAUDE_MODELS)
+        .or_else(|| position(crate::ALL_OPENAI_MODELS))
     {
         return CURATED_BASE + position;
     }

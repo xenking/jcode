@@ -310,9 +310,10 @@ pub(crate) fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     if normalized == claude_default {
         return (2, 0);
     }
-    if let Some(position) = normalized_preference_order(jcode_provider_core::ALL_CLAUDE_MODELS)
-        .iter()
-        .position(|candidate| *candidate == normalized)
+    if let Some(position) =
+        normalized_preference_order(jcode_provider_core::models::PROXIED_CLAUDE_MODELS)
+            .iter()
+            .position(|candidate| *candidate == normalized)
     {
         return (3, position);
     }
@@ -962,4 +963,16 @@ mod flagship_tests {
         );
         assert_eq!(normalize_model_for_preference("gpt-5.5"), "gpt-5.5");
     }
+}
+
+#[test]
+fn shared_rankings_preserve_proxy_quality_order() {
+    let opus = "claude-opus-5-5";
+    let haiku = "claude-haiku-5-5";
+    assert!(globally_preferred_model_rank(opus) < globally_preferred_model_rank(haiku));
+    assert!(
+        jcode_provider_core::model_generation_rank(opus)
+            < jcode_provider_core::model_generation_rank(haiku)
+    );
+    assert!(!jcode_provider_core::ALL_CLAUDE_MODELS.contains(&opus));
 }
