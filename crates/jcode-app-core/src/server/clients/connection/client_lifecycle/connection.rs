@@ -185,7 +185,7 @@ impl ClientConnection {
             }
         ) {
             new_agent.mark_agent_started();
-            new_agent.persist_session_now()?;
+            super::super::run_blocking_io(|| new_agent.persist_session_now())?;
         }
         let prewarm_start = std::time::Instant::now();
         // A target-aware Subscribe replaces this placeholder with the restored
