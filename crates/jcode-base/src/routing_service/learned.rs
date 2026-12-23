@@ -18,6 +18,8 @@ const FILE: &str = "routing-health.json";
 pub(super) struct Learned {
     health: BTreeMap<String, HealthTracker>,
     quota_windows: BTreeMap<String, String>,
+    /// Unix seconds of each account's latest failure.
+    failed_at: BTreeMap<String, i64>,
     #[serde(skip)]
     saved_at: i64,
     #[serde(skip)]
@@ -60,6 +62,7 @@ impl Learned {
             .entry(account.to_string())
             .or_default()
             .on_failure(now, evict_after, evict_for_secs);
+        self.failed_at.insert(account.to_string(), now);
         if let Some(window) = quota_window {
             self.quota_windows
                 .insert(account.to_string(), window.to_owned());
@@ -78,8 +81,34 @@ impl Learned {
     pub(super) fn clear_health(&mut self) {
         self.health.clear();
         self.quota_windows.clear();
+        self.failed_at.clear();
         self.dirty = true;
         self.saved_at = 0;
+    }
+
+    /// Forgets the eviction and failure streak of every account that signed
+    /// in again at or after its latest failure. A failure from before that
+    /// time was recorded is kept, since it cannot be ordered.
+    pub(super) fn forget_renewed(&mut self, logged_in_at: impl Fn(&AccountId) -> Option<i64>) {
+        let renewed: Vec<String> = self
+            .failed_at
+            .iter()
+            .filter(|(id, failed)| {
+                AccountId::parse(id)
+                    .and_then(|account| logged_in_at(&account))
+                    .is_some_and(|login| login >= **failed)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &renewed {
+            self.health.remove(id);
+            self.quota_windows.remove(id);
+            self.failed_at.remove(id);
+        }
+        if !renewed.is_empty() {
+            self.dirty = true;
+            self.saved_at = 0;
+        }
     }
 
     pub(super) fn evicted_until(&self, account: &AccountId, now: i64) -> Option<i64> {

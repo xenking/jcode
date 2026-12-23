@@ -836,7 +836,7 @@ impl App {
                                 match crate::auth::oauth::save_openai_tokens_for_account(
                                     &tokens, &label,
                                 ) {
-                                    Ok(()) => {
+                                    Ok(label) => {
                                         Bus::global().publish(BusEvent::LoginCompleted(
                                             LoginCompleted {
                                                 provider: "openai".to_string(),
@@ -934,7 +934,7 @@ impl App {
         };
 
         let label = label.unwrap_or_else(crate::auth::codex::primary_account_label);
-        crate::auth::oauth::save_openai_tokens_for_account(&oauth_tokens, &label)
+        let label = crate::auth::oauth::save_openai_tokens_for_account(&oauth_tokens, &label)
             .map_err(|e| format!("Failed to save tokens: {}", e))?;
 
         Ok(format!(

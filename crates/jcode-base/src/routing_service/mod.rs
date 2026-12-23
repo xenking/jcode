@@ -177,6 +177,8 @@ pub struct RoutingService {
     claimed: Mutex<HashSet<(AccountId, i64)>>,
     /// The account each session last ran on.
     sessions: Mutex<HashMap<String, AccountId>>,
+    /// Bumped when saved logins change, so open gates decide again.
+    logins: tokio::sync::watch::Sender<u64>,
 }
 
 static GLOBAL: OnceLock<RoutingService> = OnceLock::new();
@@ -217,6 +219,7 @@ impl RoutingService {
             warmed: tokio::sync::OnceCell::new(),
             claimed: Mutex::new(HashSet::new()),
             sessions: Mutex::new(HashMap::new()),
+            logins: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -604,7 +607,9 @@ impl RoutingService {
     /// reset grants, until the turn can run or must fail. `Err` carries the
     /// reason to fail the turn with.
     pub async fn route(&self, input: &TurnInput, sink: &dyn GateSink) -> Result<Plan, RouteError> {
-        for _ in 0..MAX_GATE_ROUNDS {
+        let mut rounds = 0;
+        while rounds < MAX_GATE_ROUNDS {
+            rounds += 1;
             match self.plan_with_catalog(input, Some(sink)).await {
                 Plan::Gate(mut request) => {
                     if let Some(routes) = sink.routes() {
@@ -615,6 +620,7 @@ impl RoutingService {
                     }
                     match self.ask(input, request, sink).await? {
                         gate::Answer::Decided => {}
+                        gate::Answer::LoginsChanged => rounds -= 1,
                         gate::Answer::Redeem {
                             account,
                             expires_at,
@@ -918,6 +924,15 @@ impl RoutingService {
                 applied: auto && matches!(decision, "move"),
             },
         );
+    }
+
+    /// Saved logins changed. Every account that signed in again since its
+    /// latest failure loses its eviction and failure streak, and every open
+    /// gate decides again.
+    pub fn logins_changed(&self, logged_in_at: impl Fn(&AccountId) -> Option<i64>) {
+        self.learned().forget_renewed(logged_in_at);
+        self.flush(self.env.now());
+        self.logins.send_modify(|generation| *generation += 1);
     }
 
     /// A turn on `account` finished without a provider error.

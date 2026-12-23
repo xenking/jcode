@@ -1,0 +1,191 @@
+use super::*;
+use crate::auth::account_names::{NameBook, set_name, set_org};
+use anyhow::anyhow;
+
+fn tokens(access: &str) -> OAuthTokens {
+    OAuthTokens {
+        access_token: access.into(),
+        refresh_token: format!("{access}-refresh"),
+        expires_at: 2,
+        id_token: None,
+        scopes: Vec::new(),
+    }
+}
+
+fn profile(account: &str, email: &str, org: &str, org_name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "account": {"uuid": account, "email": email},
+        "organization": {
+            "uuid": org,
+            "name": org_name,
+            "organization_type": "claude_max",
+            "rate_limit_tier": "default_claude_max_20x"
+        }
+    })
+}
+
+/// One Claude login against a profile endpoint serving `profile`.
+async fn login(access: &str, planned: &str, profile: serde_json::Value) -> Result<String> {
+    let (port, _server) = mock_token_server(200, &profile.to_string()).await;
+    let url = format!("http://127.0.0.1:{port}/api/oauth/profile");
+    Ok(save_claude_login_at_url(&tokens(access), planned, &url)
+        .await?
+        .0)
+}
+
+fn new_label() -> Result<String> {
+    claude_auth::login_target_label(Some("new"))
+}
+
+fn stored(label: &str) -> Result<claude_auth::AnthropicAccount> {
+    claude_auth::list_accounts()?
+        .into_iter()
+        .find(|account| account.label == label)
+        .ok_or_else(|| anyhow!("{label} is not stored"))
+}
+
+#[tokio::test]
+async fn a_claude_login_already_stored_renews_its_account_and_keeps_its_name() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let fox = profile("acct-1", "me@example.invalid", "org-1", "Personal");
+
+    let first = login("first-access", &new_label()?, fox.clone()).await?;
+    set_name("claude", &first, Some("work"))?;
+    let again = login("second-access", &new_label()?, fox).await?;
+
+    assert_eq!(again, first);
+    assert_eq!(claude_auth::list_accounts()?.len(), 1);
+    assert_eq!(stored(&first)?.access, "second-access");
+    assert_eq!(NameBook::load().name("claude", &first), Some("work"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_email_in_two_organizations_stays_two_claude_accounts() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let email = "me@example.invalid";
+
+    let personal = login(
+        "personal-access",
+        &new_label()?,
+        profile("acct-1", email, "org-1", "Personal"),
+    )
+    .await?;
+    // Even a login aimed at the personal account must not take its tokens.
+    let team = login(
+        "team-access",
+        &personal,
+        profile("acct-2", email, "org-2", "Acme"),
+    )
+    .await?;
+
+    assert_ne!(team, personal);
+    assert_eq!(stored(&personal)?.access, "personal-access");
+    assert_eq!(stored(&team)?.access, "team-access");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claude_account_saved_without_identity_is_renewed_only_when_unambiguous() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let email = "me@example.invalid";
+    let legacy = |org: Option<&str>, email: Option<&str>| -> Result<String> {
+        let label = claude_auth::upsert_account(claude_auth::AnthropicAccount {
+            label: new_label()?,
+            access: "old-access".into(),
+            refresh: "old-refresh".into(),
+            expires: 1,
+            email: email.map(str::to_owned),
+            subscription_type: Some("max_20x".into()),
+            scopes: Vec::new(),
+        })?;
+        set_org("claude", &label, org)?;
+        Ok(label)
+    };
+    let old = legacy(Some("Acme"), Some(email))?;
+    // No email and no organization: it cannot be told apart, so it is kept.
+    let unknown = legacy(None, None)?;
+    // Two records that read the same cannot be told apart either.
+    let twins = [
+        legacy(Some("Beta"), Some(email))?,
+        legacy(Some("Beta"), Some(email))?,
+    ];
+
+    let renewed = login(
+        "new-access",
+        &new_label()?,
+        profile("acct-1", email, "org-1", "Acme"),
+    )
+    .await?;
+    let added = login(
+        "beta-access",
+        &new_label()?,
+        profile("acct-1", email, "org-2", "Beta"),
+    )
+    .await?;
+
+    assert_eq!(renewed, old);
+    assert_eq!(stored(&old)?.access, "new-access");
+    assert_eq!(
+        NameBook::load().identity("claude", &old),
+        Some("acct-1:org-1")
+    );
+    assert!(!twins.contains(&added) && added != unknown && added != old);
+    for kept in twins.iter().chain([&unknown]) {
+        assert_eq!(stored(kept)?.access, "old-access");
+    }
+    Ok(())
+}
+
+fn openai_tokens(user: &str, account: &str, access: &str) -> OAuthTokens {
+    let claims = serde_json::json!({
+        "sub": user,
+        "email": "me@example.invalid",
+        "https://api.openai.com/auth": {"chatgpt_user_id": user, "chatgpt_account_id": account},
+    });
+    let id_token = format!(
+        "e30.{}.sig",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    );
+    OAuthTokens {
+        access_token: access.into(),
+        refresh_token: format!("{access}-refresh"),
+        expires_at: 2,
+        id_token: Some(id_token),
+        scopes: Vec::new(),
+    }
+}
+
+#[test]
+fn an_openai_login_already_stored_renews_its_account() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let new_label = || crate::auth::codex::login_target_label(Some("new"));
+
+    let personal =
+        save_openai_tokens_for_account(&openai_tokens("user-1", "ws-1", "a1"), &new_label()?)?;
+    let again =
+        save_openai_tokens_for_account(&openai_tokens("user-1", "ws-1", "a2"), &new_label()?)?;
+    let team = save_openai_tokens_for_account(&openai_tokens("user-1", "ws-2", "a3"), &personal)?;
+
+    assert_eq!(again, personal);
+    assert_ne!(team, personal);
+    let accounts = crate::auth::codex::list_accounts()?;
+    assert_eq!(accounts.len(), 2);
+    let access = |label: &str| {
+        accounts
+            .iter()
+            .find(|account| account.label == label)
+            .map(|account| account.access_token.clone())
+    };
+    assert_eq!(access(&personal).as_deref(), Some("a2"));
+    assert_eq!(access(&team).as_deref(), Some("a3"));
+    Ok(())
+}

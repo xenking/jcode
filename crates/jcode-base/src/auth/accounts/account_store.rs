@@ -343,6 +343,33 @@ where
         .unwrap_or_else(|| canonical_account_label(prefix, 1))
 }
 
+/// The label a fresh login is stored under. `same_login` says whether a stored
+/// account is this login (`Some(true)`), another login (`Some(false)`) or
+/// cannot be told (`None`). A stored match is renewed whatever `target` the
+/// flow planned. A `target` known to be another login keeps its tokens, and
+/// the login gets a new label, as does a `target` that is not stored.
+pub fn renewal_label<T, F>(
+    prefix: &str,
+    target: &str,
+    accounts: &[T],
+    label_of: F,
+    same_login: impl Fn(&T) -> Option<bool>,
+) -> String
+where
+    F: Fn(&T) -> &str + Copy,
+{
+    if let Some(account) = accounts
+        .iter()
+        .find(|account| same_login(account) == Some(true))
+    {
+        return label_of(account).to_string();
+    }
+    match accounts.iter().find(|account| label_of(account) == target) {
+        Some(account) if same_login(account).is_none() => target.to_string(),
+        _ => next_account_label(prefix, accounts.iter().map(label_of)),
+    }
+}
+
 pub fn active_account_label<T, F>(
     override_label: Option<String>,
     stored_active_label: Option<String>,

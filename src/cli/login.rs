@@ -668,22 +668,11 @@ mod api_keys;
 pub(crate) use api_keys::run_keys_command;
 async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let (existing, new_name) = auth::account_identity::resolve_request("claude", requested_label);
-    let label = auth::claude::login_target_label(existing.as_deref())?;
-    eprintln!("Logging in to Claude (account: {})...", label);
+    let planned = auth::claude::login_target_label(existing.as_deref().or(new_name.as_deref()))?;
+    eprintln!("Logging in to Claude (account: {})...", planned);
     let tokens = auth::oauth::login_claude(no_browser).await?;
-    auth::oauth::save_claude_tokens_for_account(&tokens, &label)?;
-    remember_account_name("claude", &label, new_name.as_deref());
-    let profile_email =
-        match auth::oauth::update_claude_account_profile(&label, &tokens.access_token).await {
-            Ok(email) => email,
-            Err(e) => {
-                eprintln!(
-                    "Warning: logged in but failed to fetch profile metadata: {}",
-                    e
-                );
-                None
-            }
-        };
+    let (label, profile_email) = auth::oauth::save_claude_login(&tokens, &planned).await?;
+    remember_account_name("claude", &planned, &label, new_name.as_deref());
     eprintln!("Successfully logged in to Claude!");
     eprintln!(
         "Account '{}' stored at {}",
@@ -699,10 +688,17 @@ async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> R
 
 /// A name typed at login labels the new account. Internal ids stay
 /// auto-numbered, so the name is stored beside them, never instead of them.
-fn remember_account_name(provider: &str, label: &str, name: Option<&str>) {
+/// A login that was already saved keeps its account and that account's name.
+fn remember_account_name(provider: &str, planned: &str, label: &str, name: Option<&str>) {
     let Some(name) = name else {
         return;
     };
+    if label != planned {
+        eprintln!(
+            "This login is already saved as '{label}'; renewed it instead of adding '{name}'"
+        );
+        return;
+    }
     match auth::account_identity::set_name(provider, label, Some(name)) {
         Ok(()) => eprintln!("Account '{label}' is named '{name}'"),
         Err(error) => eprintln!("Warning: could not save the account name: {error}"),
@@ -711,11 +707,11 @@ fn remember_account_name(provider: &str, label: &str, name: Option<&str>) {
 
 async fn login_openai_flow(requested_label: Option<&str>, no_browser: bool) -> Result<()> {
     let (existing, new_name) = auth::account_identity::resolve_request("openai", requested_label);
-    let label = auth::codex::login_target_label(existing.as_deref())?;
-    eprintln!("Logging in to OpenAI/Codex (account: {})...", label);
+    let planned = auth::codex::login_target_label(existing.as_deref().or(new_name.as_deref()))?;
+    eprintln!("Logging in to OpenAI/Codex (account: {})...", planned);
     let tokens = auth::oauth::login_openai(no_browser).await?;
-    auth::oauth::save_openai_tokens_for_account(&tokens, &label)?;
-    remember_account_name("openai", &label, new_name.as_deref());
+    let label = auth::oauth::save_openai_tokens_for_account(&tokens, &planned)?;
+    remember_account_name("openai", &planned, &label, new_name.as_deref());
     eprintln!(
         "Successfully logged in to OpenAI! Account '{}' saved to {}",
         label,

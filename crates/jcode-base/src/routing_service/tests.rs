@@ -943,6 +943,64 @@ async fn eviction_survives_a_daemon_reload() {
 }
 
 #[tokio::test]
+async fn a_login_lifts_only_the_eviction_of_the_account_that_signed_in_after_failing() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    let service = RoutingService::new(env.clone());
+    let (a, b) = (account("claude:a"), account("claude:b"));
+    service.record_failure(&a, "usage limit reached");
+    service.record_failure(&b, "usage limit reached");
+
+    service.logins_changed(|id| {
+        if id == &a {
+            Some(NOW - 1)
+        } else if id == &b {
+            Some(NOW)
+        } else {
+            None
+        }
+    });
+
+    let reloaded = RoutingService::new(env.clone());
+    let learned = reloaded.learned();
+    assert!(
+        matches!(learned.availability(&a, NOW), Availability::Evicted { .. }),
+        "a signed in before its failure and stays evicted"
+    );
+    assert_eq!(learned.availability(&b, NOW), Availability::Ready);
+}
+
+#[tokio::test]
+async fn an_open_gate_decides_again_when_a_login_makes_an_account_usable() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    env.set_used("claude:a", 99.0);
+    let service = Arc::new(RoutingService::new(env.clone()));
+    service.record_failure(&account("claude:a"), "usage limit reached");
+    service.record_failure(&account("claude:b"), "usage limit reached");
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let turn = input("claude:a", Seam::Cold, Role::Interactive);
+    let routed = tokio::spawn({
+        let service = Arc::clone(&service);
+        async move { service.route(&turn, &Sink(tx)).await }
+    });
+    while !matches!(
+        events.recv().await.expect("the gate opens"),
+        ServerEvent::RoutingGate { .. }
+    ) {}
+
+    let b = account("claude:b");
+    service.logins_changed(|id| (id == &b).then_some(NOW));
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), routed)
+        .await
+        .expect("the gate decides again without an answer")
+        .unwrap();
+    let Ok(Plan::Move(outcome)) = result else {
+        panic!("expected a move to the renewed account, got {result:?}");
+    };
+    assert_eq!(outcome.account, b);
+}
+
+#[tokio::test]
 async fn a_reloaded_exhausted_pool_reports_the_window_without_retaining_the_error_body() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("deepinfra:a", 1), ("deepinfra:b", 2)]);
     let service = RoutingService::new(env.clone());

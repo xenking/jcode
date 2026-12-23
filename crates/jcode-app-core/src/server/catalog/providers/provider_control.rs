@@ -1127,6 +1127,7 @@ pub(super) async fn handle_notify_auth_changed(
             // previous credential's cached runtime failure.
             crate::routing_availability::clear_provider_unavailable_for_account(provider_id);
         }
+        routing_logins_changed();
         // Snapshot which providers jcode now believes are configured right after
         // an auth change activates. This is the cornerstone for diagnosing
         // "logged in but model picker still empty / only OpenAI+Anthropic" and
@@ -1379,6 +1380,7 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     if let Some(provider_id) = activation.provider_id.as_deref() {
         crate::routing_availability::clear_provider_unavailable_for_account(provider_id);
     }
+    routing_logins_changed();
     provider_template.on_auth_changed();
     let agents: Vec<Arc<Mutex<Agent>>> = sessions.handles().await;
     let mut idle = Vec::new();
@@ -1400,6 +1402,14 @@ pub(super) async fn handle_unbound_notify_auth_changed(
     spawn_deferred_auth_refreshes(busy);
     crate::bus::Bus::global().publish_models_updated();
     let _ = client_event_tx.send(ServerEvent::Done { id });
+}
+
+/// A renewed login lifts its own routing eviction, and gates waiting for an
+/// account decide again.
+fn routing_logins_changed() {
+    let logins = crate::auth::account_names::NameBook::load();
+    crate::routing_service::global()
+        .logins_changed(|account| logins.logged_in_at(account.provider(), account.label()?));
 }
 
 #[cfg(test)]

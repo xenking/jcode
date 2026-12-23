@@ -111,6 +111,8 @@ enum Applied {
 pub(super) enum Answer {
     /// Intents changed. Decide again.
     Decided,
+    /// Saved logins changed while nobody answered. Decide again.
+    LoginsChanged,
     /// Redeem this grant, then decide again.
     Redeem { account: AccountId, expires_at: i64 },
     /// Compact on the current account, then move to `account`.
@@ -131,6 +133,7 @@ impl RoutingService {
         sink: &dyn GateSink,
     ) -> Result<Answer, super::RouteError> {
         let (registered, mut answers) = self.gates.register(input.session_id.clone(), sink);
+        let mut logins = self.logins.subscribe();
         let send_gate = |wait| {
             sink.send(ServerEvent::RoutingGate {
                 gate_id: registered.gate_id.clone(),
@@ -173,6 +176,7 @@ impl RoutingService {
                         }
                     }
                 }
+                Ok(()) = logins.changed() => return Ok(Answer::LoginsChanged),
                 () = sink.closed() => {
                     return Err("client left while the turn waited at a routing gate".into());
                 }
