@@ -135,6 +135,7 @@ pub(super) fn request(
         }
         A::Ping => return plain(ApiEvent::Pong),
         A::CreateSession {
+            agent_started,
             working_dir,
             system_prompt,
             tool_allowlist,
@@ -142,7 +143,8 @@ pub(super) fn request(
             read_only,
         } => {
             ensure!(
-                system_prompt.is_none()
+                !agent_started
+                    && system_prompt.is_none()
                     && tool_allowlist.is_none()
                     && followup_policy.is_none()
                     && !read_only,
