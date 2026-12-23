@@ -88,8 +88,12 @@ impl Learned {
 
     /// Forgets the eviction and failure streak of every account that signed
     /// in again at or after its latest failure. A failure from before that
-    /// time was recorded is kept, since it cannot be ordered.
-    pub(super) fn forget_renewed(&mut self, logged_in_at: impl Fn(&AccountId) -> Option<i64>) {
+    /// time was recorded is kept, since it cannot be ordered. True when any
+    /// account was forgiven.
+    pub(super) fn forget_renewed(
+        &mut self,
+        logged_in_at: impl Fn(&AccountId) -> Option<i64>,
+    ) -> bool {
         let renewed: Vec<String> = self
             .failed_at
             .iter()
@@ -109,6 +113,7 @@ impl Learned {
             self.dirty = true;
             self.saved_at = 0;
         }
+        !renewed.is_empty()
     }
 
     pub(super) fn evicted_until(&self, account: &AccountId, now: i64) -> Option<i64> {

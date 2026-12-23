@@ -24,13 +24,23 @@ fn profile(account: &str, email: &str, org: &str, org_name: &str) -> serde_json:
     })
 }
 
-/// One Claude login against a profile endpoint serving `profile`.
-async fn login(access: &str, planned: &str, profile: serde_json::Value) -> Result<String> {
-    let (port, _server) = mock_token_server(200, &profile.to_string()).await;
+/// One Claude login against a profile endpoint answering `status` with `body`.
+async fn login_with(
+    access: &str,
+    planned: &str,
+    named: bool,
+    status: u16,
+    body: &str,
+) -> Result<SavedLogin> {
+    let (port, _server) = mock_token_server(status, body).await;
     let url = format!("http://127.0.0.1:{port}/api/oauth/profile");
-    Ok(save_claude_login_at_url(&tokens(access), planned, &url)
+    save_claude_login_at_url(&tokens(access), planned, named, &url).await
+}
+
+async fn login(access: &str, planned: &str, profile: serde_json::Value) -> Result<String> {
+    Ok(login_with(access, planned, true, 200, &profile.to_string())
         .await?
-        .0)
+        .label)
 }
 
 fn new_label() -> Result<String> {
@@ -169,11 +179,21 @@ fn an_openai_login_already_stored_renews_its_account() -> Result<()> {
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let new_label = || crate::auth::codex::login_target_label(Some("new"));
 
-    let personal =
-        save_openai_tokens_for_account(&openai_tokens("user-1", "ws-1", "a1"), &new_label()?)?;
-    let again =
-        save_openai_tokens_for_account(&openai_tokens("user-1", "ws-1", "a2"), &new_label()?)?;
-    let team = save_openai_tokens_for_account(&openai_tokens("user-1", "ws-2", "a3"), &personal)?;
+    let personal = save_openai_tokens_for_account(
+        &openai_tokens("user-1", "ws-1", "a1"),
+        &new_label()?,
+        true,
+    )?
+    .label;
+    let again = save_openai_tokens_for_account(
+        &openai_tokens("user-1", "ws-1", "a2"),
+        &new_label()?,
+        true,
+    )?
+    .label;
+    let team =
+        save_openai_tokens_for_account(&openai_tokens("user-1", "ws-2", "a3"), &personal, true)?
+            .label;
 
     assert_eq!(again, personal);
     assert_ne!(team, personal);
@@ -187,5 +207,75 @@ fn an_openai_login_already_stored_renews_its_account() -> Result<()> {
     };
     assert_eq!(access(&personal).as_deref(), Some("a2"));
     assert_eq!(access(&team).as_deref(), Some("a3"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unnamed_claude_login_without_a_profile_never_takes_another_accounts_tokens()
+-> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let email = "me@example.invalid";
+    let active = login(
+        "active-access",
+        &new_label()?,
+        profile("acct-1", email, "org-1", "Personal"),
+    )
+    .await?;
+    let other = login(
+        "other-access",
+        &new_label()?,
+        profile("acct-2", email, "org-2", "Acme"),
+    )
+    .await?;
+    claude_auth::set_active_account(&active)?;
+    let unnamed = claude_auth::login_target_label(None)?;
+    assert_eq!(unnamed, active);
+
+    let saved = login_with("unknown-access", &unnamed, false, 500, "{}").await?;
+
+    assert!(saved.identity_unchecked && saved.unchecked_notice().is_some());
+    assert!(saved.label != active && saved.label != other);
+    assert_eq!(stored(&active)?.access, "active-access");
+    assert_eq!(stored(&saved.label)?.access, "unknown-access");
+
+    let named = login_with("named-access", &other, true, 500, "{}").await?;
+    assert_eq!(named.label, other);
+    assert!(!named.identity_unchecked);
+    assert_eq!(stored(&other)?.access, "named-access");
+    Ok(())
+}
+
+#[test]
+fn an_unnamed_openai_login_without_identity_never_takes_another_accounts_tokens() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let new_label = || crate::auth::codex::login_target_label(Some("new"));
+    let first = save_openai_tokens_for_account(
+        &openai_tokens("user-1", "ws-1", "a1"),
+        &new_label()?,
+        true,
+    )?
+    .label;
+    save_openai_tokens_for_account(&openai_tokens("user-2", "ws-2", "a2"), &new_label()?, true)?;
+    crate::auth::codex::set_active_account(&first)?;
+
+    let saved = save_openai_tokens_for_account(
+        &tokens("opaque-access"),
+        &crate::auth::codex::login_target_label(None)?,
+        false,
+    )?;
+
+    assert!(saved.identity_unchecked);
+    assert_ne!(saved.label, first);
+    let accounts = crate::auth::codex::list_accounts()?;
+    assert_eq!(accounts.len(), 3);
+    assert!(
+        accounts
+            .iter()
+            .any(|account| account.label == first && account.access_token == "a1")
+    );
     Ok(())
 }

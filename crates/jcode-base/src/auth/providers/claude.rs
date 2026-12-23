@@ -145,7 +145,7 @@ pub struct LoginProfile {
 /// [`crate::auth::account_store::renewal_label`]. An account saved before
 /// identities were kept is this login only when its email, organization and
 /// plan all agree, and no other such account exists.
-pub fn renewal_label(target: &str, login: &LoginProfile) -> Result<String> {
+pub fn renewal_label(target: &str, named: bool, login: &LoginProfile) -> Result<String> {
     let auth = load_auth_file()?;
     let book = crate::auth::account_names::NameBook::load();
     let legacy_same = |account: &AnthropicAccount| -> Option<bool> {
@@ -174,6 +174,7 @@ pub fn renewal_label(target: &str, login: &LoginProfile) -> Result<String> {
     Ok(crate::auth::account_store::renewal_label(
         ACCOUNT_LABEL_PREFIX,
         target,
+        named,
         &auth.anthropic_accounts,
         |account| account.label.as_str(),
         |account| match (

@@ -645,56 +645,104 @@ fn save_claude_profile(label: &str, profile: claude_auth::LoginProfile) -> Resul
     Ok(profile.email)
 }
 
-/// Save a fresh Claude login and return the label it was stored under, with
-/// the profile email. A login already stored renews that account instead of
-/// the `label` the flow planned, see [`claude_auth::renewal_label`].
+/// Where a fresh login was stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedLogin {
+    pub label: String,
+    pub email: Option<String>,
+    /// The provider did not say who the login is, so it was stored under a
+    /// new label rather than over the account the flow planned.
+    pub identity_unchecked: bool,
+}
+
+impl SavedLogin {
+    fn new(label: String, target: &str, identity_known: bool) -> Self {
+        Self {
+            identity_unchecked: !identity_known && label != target,
+            label,
+            email: None,
+        }
+    }
+
+    /// What to tell the person when the login could not be matched.
+    pub fn unchecked_notice(&self) -> Option<String> {
+        self.identity_unchecked.then(|| {
+            format!(
+                "Could not check which saved account this login belongs to, so it was saved as new account '{}'. Remove the duplicate if it is one you already had.",
+                self.label
+            )
+        })
+    }
+}
+
+const CLAUDE_LOGIN_PROFILE_ATTEMPTS: u32 = 3;
+
+/// Save a fresh Claude login. A login already stored renews that account
+/// instead of the `target` the flow planned, see [`claude_auth::renewal_label`].
+/// `named` says the person picked `target` themselves.
 pub async fn save_claude_login(
     tokens: &OAuthTokens,
-    label: &str,
-) -> Result<(String, Option<String>)> {
-    save_claude_login_at_url(tokens, label, claude::PROFILE_URL).await
+    target: &str,
+    named: bool,
+) -> Result<SavedLogin> {
+    save_claude_login_at_url(tokens, target, named, claude::PROFILE_URL).await
 }
 
 async fn save_claude_login_at_url(
     tokens: &OAuthTokens,
-    label: &str,
+    target: &str,
+    named: bool,
     profile_url: &str,
-) -> Result<(String, Option<String>)> {
-    // Never log a profile error body: it is untrusted and could contain
-    // sensitive account information or reflected tokens.
-    let profile = match fetch_claude_profile_at_url(&tokens.access_token, profile_url).await {
-        Ok(profile) => Some(login_profile(profile)),
-        Err(_) => {
-            crate::logging::warn("Claude login: profile fetch failed");
-            None
+) -> Result<SavedLogin> {
+    let mut profile = None;
+    for attempt in 1..=CLAUDE_LOGIN_PROFILE_ATTEMPTS {
+        match fetch_claude_profile_at_url(&tokens.access_token, profile_url).await {
+            Ok(fetched) => {
+                profile = Some(login_profile(fetched));
+                break;
+            }
+            // Never log a profile error body: it is untrusted and could
+            // contain sensitive account information or reflected tokens.
+            Err(_) => {
+                crate::logging::warn(&format!(
+                    "Claude login: profile fetch failed (attempt {attempt})"
+                ));
+                if attempt < CLAUDE_LOGIN_PROFILE_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
+                }
+            }
         }
-    };
-    let label = store_claude_login(
-        tokens,
-        label,
-        profile.as_ref().unwrap_or(&Default::default()),
-    )?;
+    }
     let identity = profile
         .as_ref()
-        .and_then(|profile| profile.identity.as_deref());
-    if let Err(error) = crate::auth::account_names::record_login("claude", &label, identity) {
+        .and_then(|profile| profile.identity.clone());
+    let label = store_claude_login(
+        tokens,
+        target,
+        named,
+        profile.as_ref().unwrap_or(&Default::default()),
+    )?;
+    if let Err(error) =
+        crate::auth::account_names::record_login("claude", &label, identity.as_deref())
+    {
         crate::logging::warn(&format!("Could not record the Claude login: {error}"));
     }
-    let email = match profile {
-        Some(profile) => save_claude_profile(&label, profile)?,
-        None => None,
-    };
-    Ok((label, email))
+    let mut saved = SavedLogin::new(label, target, identity.is_some());
+    if let Some(profile) = profile {
+        saved.email = save_claude_profile(&saved.label, profile)?;
+    }
+    Ok(saved)
 }
 
 fn store_claude_login(
     tokens: &OAuthTokens,
     target: &str,
+    named: bool,
     profile: &claude_auth::LoginProfile,
 ) -> Result<String> {
     let _store_lock =
         crate::auth::account_store::lock_store(&crate::storage::jcode_dir()?, "auth.json")?;
-    let label = claude_auth::renewal_label(target, profile)?;
+    let label = claude_auth::renewal_label(target, named, profile)?;
     save_claude_tokens_for_account(tokens, &label)?;
     Ok(label)
 }
@@ -819,21 +867,28 @@ pub use claude_refresh::{
 /// Save OpenAI tokens to auth file
 pub fn save_openai_tokens(tokens: &OAuthTokens) -> Result<()> {
     let label = crate::auth::codex::login_target_label(None)?;
-    save_openai_tokens_for_account(tokens, &label)?;
+    save_openai_tokens_for_account(tokens, &label, false)?;
     Ok(())
 }
 
-/// Save a fresh OpenAI login and return the label it was stored under. A
-/// login already stored renews that account instead of `label`, see
-/// [`crate::auth::codex::renewal_label`].
-pub fn save_openai_tokens_for_account(tokens: &OAuthTokens, label: &str) -> Result<String> {
+/// Save a fresh OpenAI login. A login already stored renews that account
+/// instead of `target`, see [`crate::auth::codex::renewal_label`]. `named`
+/// says the person picked `target` themselves.
+pub fn save_openai_tokens_for_account(
+    tokens: &OAuthTokens,
+    target: &str,
+    named: bool,
+) -> Result<SavedLogin> {
+    let identity_known =
+        crate::auth::codex::login_identity_known(tokens.id_token.as_deref(), &tokens.access_token);
     let label = {
         let _store_lock = crate::auth::account_store::lock_store(
             &crate::storage::jcode_dir()?,
             "openai-auth.json",
         )?;
         let label = crate::auth::codex::renewal_label(
-            label,
+            target,
+            named,
             tokens.id_token.as_deref(),
             &tokens.access_token,
         )?;
@@ -848,7 +903,7 @@ pub fn save_openai_tokens_for_account(tokens: &OAuthTokens, label: &str) -> Resu
     if let Err(error) = crate::auth::account_names::record_login("openai", &label, None) {
         crate::logging::warn(&format!("Could not record the OpenAI login: {error}"));
     }
-    Ok(label)
+    Ok(SavedLogin::new(label, target, identity_known))
 }
 
 /// End-to-end budget for one OpenAI token refresh exchange: connection,

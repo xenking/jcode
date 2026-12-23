@@ -177,8 +177,10 @@ pub struct RoutingService {
     claimed: Mutex<HashSet<(AccountId, i64)>>,
     /// The account each session last ran on.
     sessions: Mutex<HashMap<String, AccountId>>,
-    /// Bumped when saved logins change, so open gates decide again.
+    /// Bumped when a login lands, so open gates decide again.
     logins: tokio::sync::watch::Sender<u64>,
+    /// The newest login time of a routed account already acted on.
+    newest_login: Mutex<i64>,
 }
 
 static GLOBAL: OnceLock<RoutingService> = OnceLock::new();
@@ -213,13 +215,14 @@ struct Evaluation {
 impl RoutingService {
     pub fn new(env: Arc<dyn RoutingEnv>) -> Self {
         Self {
-            env,
             learned: Mutex::new(None),
             gates: gate::Registry::default(),
             warmed: tokio::sync::OnceCell::new(),
             claimed: Mutex::new(HashSet::new()),
             sessions: Mutex::new(HashMap::new()),
+            newest_login: Mutex::new(env.now()),
             logins: tokio::sync::watch::Sender::new(0),
+            env,
         }
     }
 
@@ -608,8 +611,10 @@ impl RoutingService {
     /// reason to fail the turn with.
     pub async fn route(&self, input: &TurnInput, sink: &dyn GateSink) -> Result<Plan, RouteError> {
         let mut rounds = 0;
+        let mut resume = None;
         while rounds < MAX_GATE_ROUNDS {
             rounds += 1;
+            let resume_now = resume.take();
             match self.plan_with_catalog(input, Some(sink)).await {
                 Plan::Gate(mut request) => {
                     if let Some(routes) = sink.routes() {
@@ -618,9 +623,12 @@ impl RoutingService {
                     if request.options.is_empty() {
                         return Err(self.block_reason(input, request.reason).into());
                     }
-                    match self.ask(input, request, sink).await? {
+                    match self.ask(input, request, sink, resume_now).await? {
                         gate::Answer::Decided => {}
-                        gate::Answer::LoginsChanged => rounds -= 1,
+                        gate::Answer::LoginsChanged { waiting } => {
+                            rounds -= 1;
+                            resume = waiting;
+                        }
                         gate::Answer::Redeem {
                             account,
                             expires_at,
@@ -926,13 +934,31 @@ impl RoutingService {
         );
     }
 
-    /// Saved logins changed. Every account that signed in again since its
-    /// latest failure loses its eviction and failure streak, and every open
-    /// gate decides again.
+    /// Saved logins may have changed. Every account that signed in again since
+    /// its latest failure loses its eviction and failure streak. Open gates
+    /// decide again only when that happened or a routed account signed in
+    /// since the last time, so a repeated notice or an account switch leaves
+    /// them alone.
     pub fn logins_changed(&self, logged_in_at: impl Fn(&AccountId) -> Option<i64>) {
-        self.learned().forget_renewed(logged_in_at);
+        let forgiven = self.learned().forget_renewed(&logged_in_at);
         self.flush(self.env.now());
-        self.logins.send_modify(|generation| *generation += 1);
+        let newest = self.configured().and_then(|active| {
+            active
+                .policy
+                .accounts
+                .iter()
+                .filter_map(|account| logged_in_at(&account.id))
+                .max()
+        });
+        let signed_in = {
+            let mut seen = lock(&self.newest_login);
+            let fresh = newest.is_some_and(|newest| newest > *seen);
+            *seen = (*seen).max(newest.unwrap_or(i64::MIN));
+            fresh
+        };
+        if forgiven || signed_in {
+            self.logins.send_modify(|generation| *generation += 1);
+        }
     }
 
     /// A turn on `account` finished without a provider error.

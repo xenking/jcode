@@ -130,11 +130,19 @@ enum LoginFlowOutcome {
 enum PendingScriptableLogin {
     Claude {
         account_label: String,
+        /// The person picked `account_label`, so it may be renewed when the
+        /// login's identity cannot be checked.
+        #[serde(default)]
+        named: bool,
         verifier: String,
         redirect_uri: String,
     },
     Openai {
         account_label: String,
+        /// The person picked `account_label`, so it may be renewed when the
+        /// login's identity cannot be checked.
+        #[serde(default)]
+        named: bool,
         verifier: String,
         state: String,
         redirect_uri: String,
@@ -142,6 +150,10 @@ enum PendingScriptableLogin {
     /// Device-code login (`--device-code`): no callback URL, resume with `--complete`.
     OpenaiDevice {
         account_label: String,
+        /// The person picked `account_label`, so it may be renewed when the
+        /// login's identity cannot be checked.
+        #[serde(default)]
+        named: bool,
         device: auth::oauth::OpenAiDeviceCode,
     },
     Gemini {
@@ -671,7 +683,11 @@ async fn login_claude_flow(requested_label: Option<&str>, no_browser: bool) -> R
     let planned = auth::claude::login_target_label(existing.as_deref().or(new_name.as_deref()))?;
     eprintln!("Logging in to Claude (account: {})...", planned);
     let tokens = auth::oauth::login_claude(no_browser).await?;
-    let (label, profile_email) = auth::oauth::save_claude_login(&tokens, &planned).await?;
+    let saved = auth::oauth::save_claude_login(&tokens, &planned, existing.is_some()).await?;
+    if let Some(notice) = saved.unchecked_notice() {
+        eprintln!("{notice}");
+    }
+    let (label, profile_email) = (saved.label, saved.email);
     remember_account_name("claude", &planned, &label, new_name.as_deref());
     eprintln!("Successfully logged in to Claude!");
     eprintln!(
@@ -710,7 +726,11 @@ async fn login_openai_flow(requested_label: Option<&str>, no_browser: bool) -> R
     let planned = auth::codex::login_target_label(existing.as_deref().or(new_name.as_deref()))?;
     eprintln!("Logging in to OpenAI/Codex (account: {})...", planned);
     let tokens = auth::oauth::login_openai(no_browser).await?;
-    let label = auth::oauth::save_openai_tokens_for_account(&tokens, &planned)?;
+    let saved = auth::oauth::save_openai_tokens_for_account(&tokens, &planned, existing.is_some())?;
+    if let Some(notice) = saved.unchecked_notice() {
+        eprintln!("{notice}");
+    }
+    let label = saved.label;
     remember_account_name("openai", &planned, &label, new_name.as_deref());
     eprintln!(
         "Successfully logged in to OpenAI! Account '{}' saved to {}",

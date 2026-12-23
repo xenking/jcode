@@ -111,8 +111,9 @@ enum Applied {
 pub(super) enum Answer {
     /// Intents changed. Decide again.
     Decided,
-    /// Saved logins changed while nobody answered. Decide again.
-    LoginsChanged,
+    /// A login landed while the gate was open. Decide again, keeping the
+    /// human's wait if they had chosen one.
+    LoginsChanged { waiting: Option<RoutingGateWait> },
     /// Redeem this grant, then decide again.
     Redeem { account: AccountId, expires_at: i64 },
     /// Compact on the current account, then move to `account`.
@@ -126,11 +127,14 @@ pub(super) enum Answer {
 impl RoutingService {
     /// Opens a gate and returns once the answer has been applied to the intents
     /// (decide again), the wait elapsed, or the turn must be dropped (`Err`).
+    /// `resume` is a wait the human already chose at the gate this one
+    /// replaces; it holds while the gate still offers that reset.
     pub(super) async fn ask(
         &self,
         input: &TurnInput,
         request: GateRequest,
         sink: &dyn GateSink,
+        resume: Option<RoutingGateWait>,
     ) -> Result<Answer, super::RouteError> {
         let (registered, mut answers) = self.gates.register(input.session_id.clone(), sink);
         let mut logins = self.logins.subscribe();
@@ -147,9 +151,20 @@ impl RoutingService {
                 wait,
             })
         };
-        send_gate(None);
-        let mut deadline = tokio::time::Instant::now() + GATE_TIMEOUT;
-        let mut waiting = None;
+        let mut waiting = resume.filter(|wait| {
+            request.options.iter().any(|option| {
+                matches!(option, GateOption::WaitUntil { resets_at } if *resets_at == wait.resets_at)
+            })
+        });
+        let mut deadline = tokio::time::Instant::now()
+            + waiting.map_or(GATE_TIMEOUT, |wait| {
+                let secs = wait
+                    .recheck_at
+                    .saturating_sub(self.env.now())
+                    .clamp(0, MAX_WAIT_SECS);
+                Duration::from_secs(secs as u64)
+            });
+        send_gate(waiting);
         loop {
             tokio::select! {
                 answer = answers.recv() => {
@@ -176,7 +191,7 @@ impl RoutingService {
                         }
                     }
                 }
-                Ok(()) = logins.changed() => return Ok(Answer::LoginsChanged),
+                Ok(()) = logins.changed() => return Ok(Answer::LoginsChanged { waiting }),
                 () = sink.closed() => {
                     return Err("client left while the turn waited at a routing gate".into());
                 }

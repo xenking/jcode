@@ -347,10 +347,13 @@ where
 /// account is this login (`Some(true)`), another login (`Some(false)`) or
 /// cannot be told (`None`). A stored match is renewed whatever `target` the
 /// flow planned. A `target` known to be another login keeps its tokens, and
-/// the login gets a new label, as does a `target` that is not stored.
+/// the login gets a new label, as does a `target` that is not stored. When it
+/// cannot be told, `target` is renewed only if the person `named` it or it is
+/// the only stored account, so a guess never takes another account's tokens.
 pub fn renewal_label<T, F>(
     prefix: &str,
     target: &str,
+    named: bool,
     accounts: &[T],
     label_of: F,
     same_login: impl Fn(&T) -> Option<bool>,
@@ -365,7 +368,9 @@ where
         return label_of(account).to_string();
     }
     match accounts.iter().find(|account| label_of(account) == target) {
-        Some(account) if same_login(account).is_none() => target.to_string(),
+        Some(account) if same_login(account).is_none() && (named || accounts.len() == 1) => {
+            target.to_string()
+        }
         _ => next_account_label(prefix, accounts.iter().map(label_of)),
     }
 }

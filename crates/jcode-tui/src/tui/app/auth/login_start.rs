@@ -86,7 +86,7 @@ impl App {
     pub(in super::super) fn start_claude_login(&mut self) {
         let label = crate::auth::claude::login_target_label(None)
             .unwrap_or_else(|_| crate::auth::claude::primary_account_label());
-        self.start_claude_login_for_account(&label);
+        self.start_claude_login_target(&label, false);
     }
 
     pub(in super::super) fn start_jcode_login(&mut self) {
@@ -352,6 +352,10 @@ impl App {
     }
 
     pub(in super::super) fn start_claude_login_for_account(&mut self, label: &str) {
+        self.start_claude_login_target(label, true);
+    }
+
+    fn start_claude_login_target(&mut self, label: &str, named: bool) {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use sha2::{Digest, Sha256};
 
@@ -422,6 +426,7 @@ impl App {
                 match Self::claude_login_callback(
                     verifier_clone,
                     label_clone,
+                    named,
                     redirect_clone,
                     listener,
                 )
@@ -485,6 +490,7 @@ impl App {
         self.begin_pending_login(PendingLogin::ClaudeAccount {
             verifier,
             label: label.to_string(),
+            named,
             redirect_uri: if callback_available {
                 Some(redirect_uri)
             } else {
@@ -496,6 +502,7 @@ impl App {
     pub(super) async fn claude_login_callback(
         verifier: String,
         label: String,
+        named: bool,
         redirect_uri: String,
         listener: tokio::net::TcpListener,
     ) -> Result<String, String> {
@@ -508,7 +515,7 @@ impl App {
         .map_err(|_| "Login timed out after 5 minutes. Please try again.".to_string())?
         .map_err(|e| format!("Callback failed: {}", e))?;
 
-        Self::claude_token_exchange(verifier, code, &label, Some(redirect_uri)).await
+        Self::claude_token_exchange(verifier, code, &label, named, Some(redirect_uri)).await
     }
 
     pub(in super::super) fn switch_saved_oauth_account(&mut self, provider_id: &str, label: &str) {
@@ -625,10 +632,14 @@ impl App {
     pub(super) fn start_openai_login(&mut self) {
         let label = crate::auth::codex::login_target_label(None)
             .unwrap_or_else(|_| crate::auth::codex::primary_account_label());
-        self.start_openai_login_for_account(&label);
+        self.start_openai_login_target(&label, false);
     }
 
     pub(in super::super) fn start_openai_login_for_account(&mut self, label: &str) {
+        self.start_openai_login_target(label, true);
+    }
+
+    fn start_openai_login_target(&mut self, label: &str, named: bool) {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         use sha2::{Digest, Sha256};
 
@@ -684,6 +695,7 @@ impl App {
                     verifier_clone,
                     state_clone,
                     Some(label_clone),
+                    named,
                     listener,
                 )
                 .await
@@ -728,6 +740,7 @@ impl App {
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             Self::spawn_openai_device_fallback(
                 label_owned.clone(),
+                named,
                 std::sync::Arc::clone(&cancelled),
             );
             Some(cancelled)
@@ -746,6 +759,7 @@ impl App {
         self.begin_pending_login(PendingLogin::OpenAiAccount {
             verifier,
             label: label.to_string(),
+            named,
             expected_state: state,
             redirect_uri,
             device_fallback_cancelled,
@@ -758,6 +772,7 @@ impl App {
     /// so the already-displayed manual callback URL card remains active.
     pub(super) fn spawn_openai_device_fallback(
         label: String,
+        named: bool,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -834,17 +849,14 @@ impl App {
                                     return;
                                 }
                                 match crate::auth::oauth::save_openai_tokens_for_account(
-                                    &tokens, &label,
+                                    &tokens, &label, named,
                                 ) {
-                                    Ok(label) => {
+                                    Ok(saved) => {
                                         Bus::global().publish(BusEvent::LoginCompleted(
                                             LoginCompleted {
                                                 provider: "openai".to_string(),
                                                 success: true,
-                                                message: format!(
-                                                    "Successfully logged in to OpenAI! (account: {})",
-                                                    label
-                                                ),
+                                                message: openai_login_message(&saved),
                                             },
                                         ));
                                     }
@@ -896,6 +908,7 @@ impl App {
         verifier: String,
         expected_state: String,
         label: Option<String>,
+        named: bool,
         listener: tokio::net::TcpListener,
     ) -> Result<String, String> {
         let port = crate::auth::oauth::openai::DEFAULT_PORT;
@@ -908,13 +921,14 @@ impl App {
         .map_err(|_| "Login timed out after 5 minutes. Please try again.".to_string())?
         .map_err(|e| format!("Callback failed: {}", e))?;
 
-        Self::openai_token_exchange(verifier, code, label, None, &redirect_uri).await
+        Self::openai_token_exchange(verifier, code, label, named, None, &redirect_uri).await
     }
 
     pub(super) async fn openai_token_exchange(
         verifier: String,
         input: String,
         label: Option<String>,
+        named: bool,
         expected_state: Option<String>,
         redirect_uri: &str,
     ) -> Result<String, String> {
@@ -934,13 +948,10 @@ impl App {
         };
 
         let label = label.unwrap_or_else(crate::auth::codex::primary_account_label);
-        let label = crate::auth::oauth::save_openai_tokens_for_account(&oauth_tokens, &label)
-            .map_err(|e| format!("Failed to save tokens: {}", e))?;
-
-        Ok(format!(
-            "Successfully logged in to OpenAI! (account: {})",
-            label
-        ))
+        let saved =
+            crate::auth::oauth::save_openai_tokens_for_account(&oauth_tokens, &label, named)
+                .map_err(|e| format!("Failed to save tokens: {}", e))?;
+        Ok(openai_login_message(&saved))
     }
 
     pub(super) fn start_gemini_login(&mut self) {
@@ -1701,4 +1712,16 @@ impl App {
         }
         Ok(msg)
     }
+}
+
+fn openai_login_message(saved: &crate::auth::oauth::SavedLogin) -> String {
+    let mut message = format!(
+        "Successfully logged in to OpenAI! (account: {})",
+        saved.label
+    );
+    if let Some(notice) = saved.unchecked_notice() {
+        message.push('\n');
+        message.push_str(&notice);
+    }
+    message
 }

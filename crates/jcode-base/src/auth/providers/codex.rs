@@ -95,12 +95,18 @@ pub fn login_target_label(requested: Option<&str>) -> Result<String> {
 /// The label a fresh OpenAI login is stored under, see
 /// [`crate::auth::account_store::renewal_label`]. A login is one ChatGPT user
 /// in one ChatGPT account, so a personal and a team workspace stay apart.
-pub fn renewal_label(target: &str, id_token: Option<&str>, access_token: &str) -> Result<String> {
+pub fn renewal_label(
+    target: &str,
+    named: bool,
+    id_token: Option<&str>,
+    access_token: &str,
+) -> Result<String> {
     let auth = load_auth_file()?;
     let fresh = login_identity(id_token, access_token, None);
     Ok(crate::auth::account_store::renewal_label(
         ACCOUNT_LABEL_PREFIX,
         target,
+        named,
         &auth.openai_accounts,
         |account| account.label.as_str(),
         |account| {
@@ -112,6 +118,11 @@ pub fn renewal_label(target: &str, id_token: Option<&str>, access_token: &str) -
             Some(&stored == fresh.as_ref()?)
         },
     ))
+}
+
+/// Whether these tokens say which ChatGPT user and account they belong to.
+pub fn login_identity_known(id_token: Option<&str>, access_token: &str) -> bool {
+    login_identity(id_token, access_token, None).is_some()
 }
 
 fn login_identity(

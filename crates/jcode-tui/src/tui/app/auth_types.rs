@@ -8,12 +8,18 @@ pub(crate) enum PendingLogin {
     ClaudeAccount {
         verifier: String,
         label: String,
+        /// The person picked `label`, so it may be renewed when the login's
+        /// identity cannot be checked.
+        named: bool,
         redirect_uri: Option<String>,
     },
     /// Waiting for user to paste an OpenAI OAuth callback URL/query for a specific stored account.
     OpenAiAccount {
         verifier: String,
         label: String,
+        /// The person picked `label`, so it may be renewed when the login's
+        /// identity cannot be checked.
+        named: bool,
         expected_state: String,
         redirect_uri: String,
         device_fallback_cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,

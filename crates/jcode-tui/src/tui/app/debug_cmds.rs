@@ -246,6 +246,7 @@ impl App {
             self.pending_login = Some(PendingLogin::OpenAiAccount {
                 verifier: "fixture".to_string(),
                 label: "fixture".to_string(),
+                named: false,
                 expected_state: "fixture".to_string(),
                 redirect_uri: "http://localhost:1455/auth/callback".to_string(),
                 device_fallback_cancelled: None,

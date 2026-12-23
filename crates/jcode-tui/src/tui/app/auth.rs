@@ -347,6 +347,7 @@ impl App {
         verifier: String,
         input: String,
         label: &str,
+        named: bool,
         redirect_uri: Option<String>,
     ) -> Result<String, String> {
         let fallback_redirect_uri =
@@ -358,16 +359,22 @@ impl App {
                 .await
                 .map_err(|e| e.to_string())?;
 
-        let (label, email) = crate::auth::oauth::save_claude_login(&oauth_tokens, label)
+        let saved = crate::auth::oauth::save_claude_login(&oauth_tokens, label, named)
             .await
             .map_err(|e| format!("Failed to save tokens: {}", e))?;
-        let profile_suffix = email
-            .map(|email| format!(" (email: {})", mask_email(&email)))
+        let profile_suffix = saved
+            .email
+            .as_deref()
+            .map(|email| format!(" (email: {})", mask_email(email)))
+            .unwrap_or_default();
+        let notice = saved
+            .unchecked_notice()
+            .map(|notice| format!("\n{notice}"))
             .unwrap_or_default();
 
         Ok(format!(
-            "Successfully logged in to Claude! (account: {}){}",
-            label, profile_suffix
+            "Successfully logged in to Claude! (account: {}){}{}",
+            saved.label, profile_suffix, notice
         ))
     }
 }
@@ -854,6 +861,7 @@ impl App {
             PendingLogin::ClaudeAccount {
                 verifier,
                 label,
+                named,
                 redirect_uri,
             } => {
                 self.pending_login = Some(PendingLogin::Exchanging {
@@ -867,6 +875,7 @@ impl App {
                         verifier,
                         input_owned,
                         &label_clone,
+                        named,
                         redirect_uri,
                     )
                     .await
@@ -895,6 +904,7 @@ impl App {
             PendingLogin::OpenAiAccount {
                 verifier,
                 label,
+                named,
                 expected_state,
                 redirect_uri,
                 device_fallback_cancelled,
@@ -913,6 +923,7 @@ impl App {
                         verifier,
                         input_owned,
                         Some(label_clone.clone()),
+                        named,
                         Some(expected_state),
                         &redirect_uri,
                     )
