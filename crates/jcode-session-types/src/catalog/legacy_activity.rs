@@ -156,3 +156,29 @@ pub fn read_legacy_catalog_activity(path: &Path) -> io::Result<SessionCatalogAct
         ),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_review_started_by_the_hub_belongs_in_agent_activity() {
+        let context = json!({"role":"user","content":[{"type":"text","text":"<system-reminder>\n# Session Context"}]});
+        let human = json!({"role":"user","content":[{"type":"text","text":"please check"}]});
+        let hub = json!({"role":"user","id":"queued:[\"start:123\"]",
+            "author":{"kind":"automation","source":"review-hub"},
+            "content":[{"type":"text","text":"please check"}]});
+        let path = std::env::temp_dir().join(format!("legacy-review-{}.json", std::process::id()));
+        for (messages, expected) in [
+            (json!([context, hub, human]), SessionOrigin::Agent),
+            (json!([context, human, hub]), SessionOrigin::User),
+            (json!([context, human]), SessionOrigin::User),
+        ] {
+            std::fs::write(&path, json!({"messages":messages}).to_string()).unwrap();
+            let activity = read_legacy_catalog_activity(&path).unwrap();
+            assert_eq!(activity.origin, expected);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
