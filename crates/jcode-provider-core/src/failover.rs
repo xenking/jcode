@@ -261,11 +261,13 @@ pub const TRANSIENT_LIMIT_MAX_WAIT: std::time::Duration = std::time::Duration::f
 /// retry on the same account is wasted: an exhausted usage allowance or
 /// window (weekly, daily, hourly, 5h), a reset further out than
 /// [`TRANSIENT_LIMIT_MAX_WAIT`] (by `retry_after` or a stated reset time), or
-/// a rejected credential. A plain rate limit or 429 that asks for a short wait
-/// is not exhausted: the same account serves it after the provider's retry.
+/// an explicit account refusal. A plain rate limit or 429 that asks for a short
+/// wait is not exhausted: the same account serves it after the provider's
+/// retry. Neither is a bare 403: proxies, edges and network changes return it
+/// for one request while the account itself is fine.
 pub fn is_exhausted_account_limit(message: &str, retry_after: Option<std::time::Duration>) -> bool {
     let lower = message.to_ascii_lowercase();
-    if is_definitive_usage_exhaustion(message) || is_auth_or_access_failure(&lower) {
+    if is_definitive_usage_exhaustion(message) || is_account_refusal(&lower) {
         return true;
     }
     let Some(details) = usage_limit_details(message) else {
@@ -280,6 +282,14 @@ pub fn is_exhausted_account_limit(message: &str, retry_after: Option<std::time::
 }
 
 fn is_auth_or_access_failure(lower: &str) -> bool {
+    is_account_refusal(lower)
+        || ((lower.contains("forbidden")
+            || lower.contains("access denied")
+            || contains_independent_status_code(lower, "403"))
+            && !jcode_tool_types::recovery::model_access_check_failed_lowercase(lower))
+}
+
+fn is_account_refusal(lower: &str) -> bool {
     [
         "account_deactivated",
         "account_disabled",
@@ -296,7 +306,6 @@ fn is_auth_or_access_failure(lower: &str) -> bool {
         "account suspended",
         "account banned",
         "organization has been disabled",
-        "access denied",
         "not accessible by integration",
         "provider not configured",
         "credentials are not configured",
@@ -310,8 +319,6 @@ fn is_auth_or_access_failure(lower: &str) -> bool {
     .any(|needle| lower.contains(needle))
         || crate::transport::has_rejected_oauth_grant(lower)
         || contains_independent_status_code(lower, "401")
-        || ((lower.contains("forbidden") || contains_independent_status_code(lower, "403"))
-            && !jcode_tool_types::recovery::model_access_check_failed_lowercase(lower))
 }
 
 /// An auth failure can justify rotating credentials, not silently choosing a different model.
@@ -470,6 +477,37 @@ mod tests {
                 classify_failover_error_message(message),
                 FailoverDecision::RetryAndMarkUnavailable
             );
+        }
+    }
+
+    #[test]
+    fn a_bare_403_rotates_but_is_not_a_definitive_account_refusal() {
+        for message in [
+            r#"HTTP 403 Forbidden: {"error":{"type":"permission_error","message":"Access Forbidden"}}"#,
+            "403 Forbidden",
+            "Access denied",
+        ] {
+            assert!(!is_exhausted_account_limit(message, None), "{message}");
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable,
+                "{message}"
+            );
+            assert!(!automatic_failover_model_allowed(
+                message,
+                "claude-opus-5-5",
+                "claude-sonnet-4-6"
+            ));
+        }
+        for message in [
+            "403 Forbidden: Your account has been disabled",
+            "403 Forbidden: account suspended",
+            "Your organization has been disabled",
+            "Claude OAuth refresh token was previously rejected by Anthropic",
+            "HTTP 401 Unauthorized",
+            "403 Forbidden: Your credit balance is too low to access the Anthropic API",
+        ] {
+            assert!(is_exhausted_account_limit(message, None), "{message}");
         }
     }
 

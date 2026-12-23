@@ -8,6 +8,18 @@ fn needs_http1_retry(error: &anyhow::Error) -> bool {
         && format!("{error:#}").contains("http2 error: keep-alive timed out")
 }
 
+/// A retry keeps the credential's egress, including the HTTP/1.1 fallback.
+pub(super) fn retry_client(
+    transport: &jcode_base::egress::Transport,
+    http1: bool,
+) -> Result<Client> {
+    if http1 {
+        transport.retry_http1_client()
+    } else {
+        Ok(transport.retry_client())
+    }
+}
+
 // A stalled upload is better evidence for this request than the shared uplink
 // estimate. Always still enforces the endpoint and minimum-size checks.
 fn attempt_compression(mode: CompressionMode, retry_http1: bool) -> CompressionMode {
@@ -154,19 +166,18 @@ pub(super) async fn run_stream_with_retries(
         // guarantees a brand-new TCP+TLS connection.
         let attempt_client = if attempt == 0 || direct_transport.tenant {
             client.clone()
-        } else if retry_http1 {
-            match jcode_provider_core::fresh_http1_transport_client() {
+        } else {
+            match retry_client(&transport, retry_http1) {
                 Ok(client) => client,
                 Err(error) => {
                     let _ = tx
-                        .send(Err(anyhow::Error::new(error)
-                            .context("Building Anthropic HTTP/1.1 retry client")))
+                        .send(Err(
+                            error.context("Building Anthropic HTTP/1.1 retry client")
+                        ))
                         .await;
                     return;
                 }
             }
-        } else {
-            transport.retry_client()
         };
 
         let mut response_accepted = false;
