@@ -556,17 +556,23 @@ impl ClientConnection {
                 include_snapcompact,
             } = request
             {
-                let event = super::super::context_breakdown::reply(
-                    id,
-                    session_id,
-                    (model.as_deref(), cwd.as_deref()),
-                    summary_only,
-                    include_snapcompact,
-                    &self.env.sessions,
-                    &self.env.provider_template,
-                )
-                .await;
-                let _ = self.client_event_tx.send(event);
+                // A busy session is read from disk, which can take seconds.
+                let sessions = Arc::clone(&self.env.sessions);
+                let provider_template = Arc::clone(&self.env.provider_template);
+                let events = self.client_event_tx.clone();
+                tokio::spawn(async move {
+                    let event = super::super::context_breakdown::reply(
+                        id,
+                        session_id,
+                        (model.as_deref(), cwd.as_deref()),
+                        summary_only,
+                        include_snapcompact,
+                        &sessions,
+                        &provider_template,
+                    )
+                    .await;
+                    let _ = events.send(event);
+                });
                 continue;
             }
 

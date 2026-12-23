@@ -1482,5 +1482,8 @@ mod attachments;
 #[path = "client_lifecycle_socket_tests/stopped_queue.rs"]
 mod stopped_queue;
 
+#[path = "client_lifecycle_socket_tests/routing_gate.rs"]
+mod routing_gate;
+
 #[path = "client_lifecycle_socket_tests/failed_attach.rs"]
 mod failed_attach;
