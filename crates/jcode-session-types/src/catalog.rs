@@ -68,7 +68,19 @@ fn deserialize_message_time<'de, D: serde::Deserializer<'de>>(
     Option::<i64>::deserialize(deserializer).map(Some)
 }
 
+// Older Review Hub sessions had a typed launch prompt but no session origin.
+// A later automation message in a conversation is never a launch.
+fn review_launch(id: &str, author: Option<&crate::MessageAuthor>) -> bool {
+    matches!(author, Some(crate::MessageAuthor::Automation { source }) if source == "review-hub")
+        && id.starts_with(r#"queued:["start:"#)
+}
+
 impl crate::StoredMessage {
+    pub fn is_review_launch(&self) -> bool {
+        self.role == jcode_message_types::Role::User
+            && review_launch(&self.id, self.author.as_ref())
+    }
+
     pub fn counts_as_catalog_message(&self) -> bool {
         use jcode_message_types::{ContentBlock, Role};
 

@@ -7,6 +7,12 @@ impl Session {
             self.parent_id.is_none() || time >= self.created_at
         };
         let is_agent = self.agent_started
+            || (self.parent_id.is_none()
+                && self
+                    .messages
+                    .iter()
+                    .find(|m| m.counts_as_catalog_message())
+                    .is_some_and(|m| m.is_review_launch()))
             || self.is_swarm_worker
             || self.hidden
             || self.side_question_message_start.is_some()

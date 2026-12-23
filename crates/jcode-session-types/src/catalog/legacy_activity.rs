@@ -21,6 +21,8 @@ struct Block {
 
 #[derive(Deserialize)]
 struct Message {
+    id: Option<String>,
+    author: Option<crate::MessageAuthor>,
     role: String,
     display_role: Option<String>,
     timestamp: Option<DateTime<Utc>>,
@@ -30,6 +32,7 @@ struct Message {
 
 #[derive(Default)]
 struct MessageFacts {
+    first_is_review: Option<bool>,
     reply: Option<DateTime<Utc>>,
     last_message: Option<DateTime<Utc>>,
     scheduled: Option<DateTime<Utc>>,
@@ -62,6 +65,13 @@ impl<'de> Deserialize<'de> for MessageFacts {
                                 _ => false,
                             })
                     {
+                        facts.first_is_review.get_or_insert_with(|| {
+                            role == "user"
+                                && super::review_launch(
+                                    message.id.as_deref().unwrap_or_default(),
+                                    message.author.as_ref(),
+                                )
+                        });
                         facts.last_message = facts.last_message.max(message.timestamp);
                     }
                     match role {
@@ -118,6 +128,9 @@ pub fn read_legacy_catalog_activity(path: &Path) -> io::Result<SessionCatalogAct
     if let Ok(file) = File::open(journal) {
         for line in BufReader::new(file).lines().map_while(Result::ok) {
             if let Ok(append) = serde_json::from_str::<Append>(&line) {
+                facts.first_is_review = facts
+                    .first_is_review
+                    .or(append.append_messages.first_is_review);
                 facts.reply = facts.reply.max(append.append_messages.reply);
                 facts.last_message = facts.last_message.max(append.append_messages.last_message);
                 facts.scheduled = facts.scheduled.max(append.append_messages.scheduled);
@@ -129,6 +142,7 @@ pub fn read_legacy_catalog_activity(path: &Path) -> io::Result<SessionCatalogAct
         !has_parent || snapshot.created_at.is_none_or(|created| *time >= created)
     };
     let is_agent = snapshot.agent_started
+        || (!has_parent && facts.first_is_review == Some(true))
         || snapshot.is_swarm_worker
         || snapshot.hidden
         || snapshot.side_question_message_start.is_some()
