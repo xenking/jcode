@@ -198,6 +198,7 @@ fn test_set_feature_roundtrip() -> Result<()> {
 #[test]
 fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result<()> {
     let req = Request::Subscribe {
+        agent_started: false,
         system_prompt: None,
         tool_allowlist: None,
         followup_policy: None,
@@ -223,6 +224,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     assert!(json.contains("\"type\":\"subscribe\""));
     let decoded = parse_request_json(&json)?;
     let Request::Subscribe {
+        agent_started: _,
         system_prompt: _,
         tool_allowlist: _,
         followup_policy: _,
@@ -268,6 +270,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let json = r#"{"type":"subscribe","id":91}"#;
     let decoded = parse_request_json(json)?;
     let Request::Subscribe {
+        agent_started: _,
         system_prompt: _,
         tool_allowlist: _,
         followup_policy: _,

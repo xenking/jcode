@@ -12,6 +12,7 @@ impl ClientConnection {
         match request {
             Request::Subscribe {
                 id,
+                agent_started: _,
                 system_prompt,
                 tool_allowlist,
                 followup_policy,

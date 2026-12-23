@@ -359,6 +359,7 @@ impl WsTestClient {
         self.next_id += 1;
         let working_dir = std::env::current_dir()?.to_string_lossy().into_owned();
         self.send_request(Request::Subscribe {
+            agent_started: false,
             history_base: None,
             system_prompt: None,
             tool_allowlist: None,

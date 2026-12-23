@@ -45,6 +45,7 @@ fn run_session<R: BufRead, W: Write>(mut client: HarnessClient<R, W>, message: &
 
     client
         .send(ApiRequest::CreateSession {
+            agent_started: false,
             working_dir: None,
             system_prompt: None,
             tool_allowlist: None,

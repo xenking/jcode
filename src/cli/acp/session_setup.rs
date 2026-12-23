@@ -4,6 +4,7 @@ use super::*;
 
 fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<String>) -> Request {
     Request::Subscribe {
+        agent_started: false,
         system_prompt: None,
         tool_allowlist: None,
         followup_policy: None,

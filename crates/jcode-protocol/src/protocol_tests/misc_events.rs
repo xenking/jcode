@@ -418,6 +418,7 @@ fn test_unknown_runtime_key_other_set_route_is_wire_safe() -> Result<()> {
 #[test]
 fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result<()> {
     let req = Request::Subscribe {
+        agent_started: false,
         system_prompt: None,
         tool_allowlist: None,
         followup_policy: None,
@@ -445,6 +446,7 @@ fn test_subscribe_request_roundtrip_preserves_session_takeover_flags() -> Result
     assert!(json.contains("\"require_live\":true"));
     let decoded = parse_request_json(&json)?;
     let Request::Subscribe {
+        agent_started: _,
         system_prompt: _,
         tool_allowlist: _,
         followup_policy: _,
@@ -495,6 +497,7 @@ fn test_subscribe_request_defaults_optional_flags() -> Result<()> {
     let decoded = parse_request_json(json)?;
     assert!(!serde_json::to_string(&decoded)?.contains("require_live"));
     let Request::Subscribe {
+        agent_started: _,
         system_prompt: _,
         tool_allowlist: _,
         followup_policy: _,

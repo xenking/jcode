@@ -68,6 +68,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
         let crash_on_disconnect = rng.random_bool(0.5);
         let continue_on_disconnect = rng.random_bool(0.5);
         let req = Request::Subscribe {
+            agent_started: false,
             system_prompt: None,
             tool_allowlist: None,
             followup_policy: None,
@@ -92,6 +93,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
         };
         let decoded = parse_request_json(&serde_json::to_string(&req)?)?;
         let Request::Subscribe {
+            agent_started: _,
             system_prompt: _,
             tool_allowlist: _,
             followup_policy: _,

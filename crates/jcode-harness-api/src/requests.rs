@@ -343,6 +343,9 @@ pub enum ApiRequest {
 
     /// Create a new session (optionally in a working directory) and attach.
     CreateSession {
+        /// Requires `agent_started_session_v1` and a fresh connection.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agent_started: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
         /// Replace the complete assembled system prompt for this session.

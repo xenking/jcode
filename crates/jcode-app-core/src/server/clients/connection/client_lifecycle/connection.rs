@@ -176,6 +176,17 @@ impl ClientConnection {
         let agent_new_ms = t0.elapsed().as_millis();
 
         new_agent.set_memory_enabled(crate::config::config().features.memory);
+        if matches!(
+            &initial_request,
+            Request::Subscribe {
+                agent_started: true,
+                target_session_id: None,
+                ..
+            }
+        ) {
+            new_agent.mark_agent_started();
+            new_agent.persist_session_now()?;
+        }
         let prewarm_start = std::time::Instant::now();
         // A target-aware Subscribe replaces this placeholder with the restored
         // session right away, so warming its provider is wasted work on the

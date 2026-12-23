@@ -278,6 +278,7 @@ async fn idle_waiting_session_precompacts_and_persists_a_divider() -> Result<()>
         let mut client = RawClient::connect(&socket).await?;
         client
             .send(serde_json::to_value(Request::Subscribe {
+                agent_started: false,
                 id: 1,
                 require_live: false,
                 system_prompt: None,

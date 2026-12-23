@@ -141,6 +141,47 @@ async fn system_prompt_socket_creation_attach_resume_fork_and_no_leaking() {
     }
     use serde_json::json;
 
+    for agent_started in [false, true] {
+        let (task, socket) = connect();
+        let (reader, mut writer) = socket.into_split();
+        let mut reader = BufReader::new(reader);
+        send(
+            &mut writer,
+            json!({"type":"subscribe","id":301,"working_dir":home._home.path(),"agent_started":agent_started}),
+        )
+        .await;
+        until(&mut reader, |event| {
+            matches!(event, ServerEvent::Done { id: 301 })
+        })
+        .await;
+        send(&mut writer, json!({"type":"state","id":302})).await;
+        let ServerEvent::State { session_id, .. } = until(&mut reader, |event| {
+            matches!(event, ServerEvent::State { id: 302, .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        if agent_started {
+            assert!(
+                crate::session::Session::load(&session_id)
+                    .unwrap()
+                    .is_agent_started()
+            );
+            assert!(
+                crate::session::Session::load_startup_stub(&session_id)
+                    .unwrap()
+                    .is_agent_started()
+            );
+            let path = crate::session::session_path(&session_id).unwrap();
+            let activity = jcode_session_types::read_legacy_catalog_activity(&path).unwrap();
+            assert_eq!(activity.origin, jcode_session_types::SessionOrigin::Agent);
+        } else if let Ok(session) = crate::session::Session::load(&session_id) {
+            assert!(!session.is_agent_started());
+        }
+        task.abort();
+    }
+
     for prompt in ["SDK custom system prompt", ""] {
         let (owner_task, owner_stream) = connect();
         let (owner_reader, mut owner_writer) = owner_stream.into_split();

@@ -66,6 +66,9 @@ impl Default for ConnectOptions {
 /// Options fixed when a session is created.
 #[derive(Clone, Debug, Default)]
 pub struct CreateSessionOptions {
+    /// Mark a session as started by automation rather than a person. Requires
+    /// `agent_started_session_v1` and a fresh connection.
+    pub agent_started: bool,
     /// Working directory for the new session. Omit to use the runtime default.
     pub working_dir: Option<String>,
     /// Replace the entire assembled system prompt, not just its base text.
@@ -999,6 +1002,12 @@ impl JcodeClient {
         &self,
         options: CreateSessionOptions,
     ) -> Result<SessionInfo> {
+        if options.agent_started && !self.supports("agent_started_session_v1") {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "Harness does not support agent-started sessions",
+            ));
+        }
         if (options.read_only || options.tool_allowlist.is_some())
             && !self.supports("session_tool_policy")
         {
@@ -1015,6 +1024,7 @@ impl JcodeClient {
         }
         match self
             .request_ok(ApiRequest::CreateSession {
+                agent_started: options.agent_started,
                 working_dir: options.working_dir,
                 system_prompt: options.system_prompt,
                 tool_allowlist: options.tool_allowlist,

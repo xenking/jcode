@@ -530,6 +530,7 @@ impl RawClient {
         let id = self.next_id;
         self.next_id += 1;
         self.send_request(Request::Subscribe {
+            agent_started: false,
             system_prompt: None,
             tool_allowlist: None,
             followup_policy: None,

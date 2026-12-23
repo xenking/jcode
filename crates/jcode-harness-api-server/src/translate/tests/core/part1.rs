@@ -832,6 +832,35 @@ fn create_session_maps_to_subscribe() {
 }
 
 #[test]
+fn create_session_forwards_agent_origin_only_on_creation() {
+    let request = json!({"req": "create_session", "id": 1, "agent_started": true});
+    let mut state = BridgeState::default();
+    assert!(matches!(
+        state.api_request_to_legacy(&request).as_slice(),
+        [Outbound::Reply(_)]
+    ));
+    state.agent_started_session_supported = true;
+    let out = state.api_request_to_legacy(&request);
+    let Outbound::Legacy(value) = &out[0] else {
+        panic!("expected legacy outbound");
+    };
+    assert_eq!(value["agent_started"], true);
+    assert!(matches!(
+        state.api_request_to_legacy(&request).as_slice(),
+        [Outbound::Reply(_)]
+    ));
+
+    let mut state = BridgeState::default();
+    let out = state.api_request_to_legacy(&json!({
+        "req": "attach_session", "id": 2, "session_id": "existing", "agent_started": true,
+    }));
+    let Outbound::Legacy(value) = &out[0] else {
+        panic!("expected legacy outbound");
+    };
+    assert!(value.get("agent_started").is_none());
+}
+
+#[test]
 fn create_session_forwards_full_system_prompt_including_empty() {
     for prompt in ["You are a helpful tutor.\nAnswer briefly.", ""] {
         let mut state = BridgeState::default();

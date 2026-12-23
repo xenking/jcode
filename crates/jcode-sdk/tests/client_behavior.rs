@@ -985,6 +985,18 @@ fn session_tool_methods_reject_unexpected_replies() {
 }
 
 #[test]
+fn agent_session_creation_rejects_an_older_harness() {
+    let client = fake_harness(|_, _| panic!("unsupported creation must not be sent"));
+    let error = client
+        .create_session_with_options(jcode_sdk::CreateSessionOptions {
+            agent_started: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(error.kind, jcode_sdk::ErrorKind::UnsupportedCapability);
+}
+
+#[test]
 fn create_session_options_preserve_system_prompt_wire_values() {
     use jcode_sdk::CreateSessionOptions;
 
@@ -993,7 +1005,7 @@ fn create_session_options_preserve_system_prompt_wire_values() {
     let server = std::thread::spawn(move || {
         let mut reader = BufReader::new(theirs.try_clone().expect("clone"));
         let mut writer = theirs;
-        for index in 0..6 {
+        for index in 0..7 {
             let mut line = String::new();
             reader.read_line(&mut line).expect("read frame");
             let wire: serde_json::Value = serde_json::from_str(&line).expect("JSON frame");
@@ -1005,7 +1017,7 @@ fn create_session_options_preserve_system_prompt_wire_values() {
                         runtime_identity: None,
                         version: API_VERSION_MAJOR,
                         server: "fake-harness/1.0".into(),
-                        capabilities: vec!["sessions".into()],
+                        capabilities: vec!["sessions".into(), "agent_started_session_v1".into()],
                     },
                     &mut writer,
                 );
@@ -1074,6 +1086,16 @@ fn create_session_options_preserve_system_prompt_wire_values() {
         .expect("legacy frame");
     assert!(wire.get("system_prompt").is_none());
     assert_eq!(wire["working_dir"], "/legacy");
+    client
+        .create_session_with_options(CreateSessionOptions {
+            agent_started: true,
+            ..Default::default()
+        })
+        .expect("agent session");
+    let wire = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("agent frame");
+    assert_eq!(wire["agent_started"], true);
     server.join().expect("server");
 }
 

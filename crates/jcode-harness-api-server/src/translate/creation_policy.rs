@@ -10,6 +10,7 @@ impl BridgeState {
             return Ok(None);
         }
         let Ok(jcode_harness_api::ApiRequest::CreateSession {
+            agent_started,
             read_only,
             tool_allowlist,
             followup_policy,
@@ -18,6 +19,14 @@ impl BridgeState {
         else {
             return Err("Invalid create_session options");
         };
+        if agent_started {
+            if self.session_id.is_some() || self.pending_attach_id.is_some() {
+                return Err("Agent-started creation requires a fresh connection");
+            }
+            if !self.agent_started_session_supported {
+                return Err("Daemon does not support agent-started sessions");
+            }
+        }
         if followup_policy.is_some() {
             if self.session_id.is_some() || self.pending_attach_id.is_some() {
                 return Err("A follow-up policy requires a fresh connection at creation");

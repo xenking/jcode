@@ -394,6 +394,9 @@ impl BridgeState {
                 // the repo without saying so gets an agent that cannot build
                 // the very app it is running in.
                 if req == "create_session" {
+                    if request["agent_started"] == true {
+                        subscribe["agent_started"] = json!(true);
+                    }
                     if let Some(names) = ceiling {
                         subscribe["tool_allowlist"] = json!(names);
                     }

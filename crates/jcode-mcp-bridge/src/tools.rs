@@ -210,6 +210,7 @@ impl ToolEngine {
         } else {
             let info = client
                 .create_session_with_options(CreateSessionOptions {
+                    agent_started: false,
                     working_dir: validated_working_dir,
                     system_prompt: None,
                     read_only: args.read_only.unwrap_or(false),

@@ -317,6 +317,7 @@ impl RemoteConnection {
             })
             .map(|session_id| session_id.to_string());
         conn.send_request(Request::Subscribe {
+            agent_started: false,
             system_prompt: None,
             tool_allowlist: None,
             followup_policy: None,

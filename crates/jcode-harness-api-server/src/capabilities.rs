@@ -24,6 +24,7 @@ pub struct DaemonCapabilities {
     session_tools: bool,
     session_tool_policy: bool,
     session_followup_policy: bool,
+    agent_started_session: bool,
     context_breakdown: bool,
     shake_tools: bool,
     force_stop_turn: bool,
@@ -67,6 +68,7 @@ impl DaemonCapabilities {
             session_tools: has("session_tools"),
             session_tool_policy: has("session_tool_policy"),
             session_followup_policy: has("session_followup_policy"),
+            agent_started_session: has("agent_started_session_v1"),
             context_breakdown: has(CONTEXT_BREAKDOWN_CAPABILITY),
             shake_tools: has(SHAKE_TOOLS_CAPABILITY),
             force_stop_turn: has("force_stop_turn_v1"),
@@ -111,6 +113,10 @@ impl DaemonCapabilities {
 
     pub fn desktop_state(&self) -> bool {
         self.desktop_state
+    }
+
+    pub fn agent_started_session(&self) -> bool {
+        self.agent_started_session
     }
 
     pub fn usage_stats(&self) -> bool {
@@ -240,6 +246,7 @@ impl DaemonCapabilities {
             (self.session_tools, "session_tools"),
             (self.session_tool_policy, "session_tool_policy"),
             (self.session_followup_policy, "session_followup_policy"),
+            (self.agent_started_session, "agent_started_session_v1"),
             (self.context_breakdown, CONTEXT_BREAKDOWN_CAPABILITY),
             (self.shake_tools, SHAKE_TOOLS_CAPABILITY),
             (self.force_stop_turn, "force_stop_turn_v1"),

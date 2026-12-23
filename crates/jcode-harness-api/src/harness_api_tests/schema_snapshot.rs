@@ -215,6 +215,7 @@ fn create_session_system_prompt_roundtrip_and_legacy_default() {
     assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
     for prompt in ["Custom system instructions\nwith unicode: 世界", ""] {
         let request = ApiRequest::CreateSession {
+            agent_started: false,
             working_dir: None,
             system_prompt: Some(prompt.into()),
             tool_allowlist: None,
@@ -653,6 +654,7 @@ fn request_roundtrip() {
             archive_after_days: Some(30),
         },
         ApiRequest::CreateSession {
+            agent_started: false,
             working_dir: None,
             system_prompt: None,
             tool_allowlist: None,

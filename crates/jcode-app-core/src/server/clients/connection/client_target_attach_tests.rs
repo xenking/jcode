@@ -48,6 +48,7 @@ impl Drop for Home {
 
 fn subscribe(target: &str) -> Request {
     Request::Subscribe {
+        agent_started: false,
         system_prompt: None,
         tool_allowlist: None,
         followup_policy: None,

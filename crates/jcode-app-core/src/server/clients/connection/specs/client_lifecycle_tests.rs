@@ -260,6 +260,7 @@ impl Provider for PanicOnForkProvider {
 
 fn subscribe_request(working_dir: Option<&str>) -> Request {
     Request::Subscribe {
+        agent_started: false,
         system_prompt: None,
         tool_allowlist: None,
         followup_policy: None,
