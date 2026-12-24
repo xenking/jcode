@@ -1407,9 +1407,7 @@ pub(super) async fn handle_unbound_notify_auth_changed(
 /// A renewed login lifts its own routing eviction, and gates waiting for an
 /// account decide again.
 fn routing_logins_changed() {
-    let logins = crate::auth::account_names::NameBook::load();
-    crate::routing_service::global()
-        .logins_changed(|account| logins.logged_in_at(account.provider(), account.label()?));
+    crate::routing_service::global().logins_changed();
 }
 
 #[cfg(test)]

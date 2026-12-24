@@ -232,9 +232,24 @@ impl RoutingService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.is_none() {
-            *guard = Some(Learned::load(self.env.home().as_deref()));
+            let mut learned = Learned::load(self.env.home().as_deref());
+            self.apply_saved_logins(&mut learned);
+            *guard = Some(learned);
         }
         LearnedGuard(guard)
+    }
+
+    /// Acts on saved logins not acted on yet, including those made while the
+    /// daemon was stopped. Returns what [`Learned::apply_logins`] returns.
+    fn apply_saved_logins(&self, learned: &mut Learned) -> (bool, bool) {
+        let routed: Vec<AccountId> = self
+            .configured()
+            .map(|active| active.policy.accounts.into_iter().map(|a| a.id).collect())
+            .unwrap_or_default();
+        let logins = self.env.logins();
+        learned.apply_logins(routed, self.started, |account| {
+            logins.get(account.as_str()).copied()
+        })
     }
 
     fn flush(&self, now: i64) {
@@ -616,7 +631,6 @@ impl RoutingService {
         while rounds < MAX_GATE_ROUNDS {
             rounds += 1;
             let resume_now = resume.take();
-            // A login from here on, even before a gate opens, decides again.
             logins.borrow_and_update();
             match self.plan_with_catalog(input, Some(sink)).await {
                 Plan::Gate(mut request) => {
@@ -945,14 +959,8 @@ impl RoutingService {
     /// decide again only when that happened or a routed account signed in
     /// after the login last acted on, so a repeated notice or an account
     /// switch leaves them alone.
-    pub fn logins_changed(&self, logged_in_at: impl Fn(&AccountId) -> Option<i64>) {
-        let routed: Vec<AccountId> = self
-            .configured()
-            .map(|active| active.policy.accounts.into_iter().map(|a| a.id).collect())
-            .unwrap_or_default();
-        let (forgiven, signed_in) = self
-            .learned()
-            .apply_logins(routed, self.started, logged_in_at);
+    pub fn logins_changed(&self) {
+        let (forgiven, signed_in) = self.apply_saved_logins(&mut self.learned());
         self.flush(self.env.now());
         if forgiven || signed_in {
             self.logins.send_modify(|generation| *generation += 1);

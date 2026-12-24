@@ -85,7 +85,6 @@ async fn one_email_in_two_organizations_stays_two_claude_accounts() -> Result<()
         profile("acct-1", email, "org-1", "Personal"),
     )
     .await?;
-    // Even a login aimed at the personal account must not take its tokens.
     let team = login(
         "team-access",
         &personal,
@@ -116,7 +115,6 @@ async fn a_claude_account_saved_without_identity_is_renewed_only_when_named() ->
     })?;
     set_org("claude", &fox, Some("Acme"))?;
 
-    // Another organization with the same email, display name and plan.
     let other = login(
         "other-access",
         &new_label()?,
@@ -126,7 +124,6 @@ async fn a_claude_account_saved_without_identity_is_renewed_only_when_named() ->
     assert_ne!(other, fox);
     assert_eq!(stored(&fox)?.access, "fox-access");
 
-    // `jcode login claude --account <fox>` renews it and keeps who it is.
     let renewed = login(
         "renewed-access",
         &fox,
@@ -140,7 +137,6 @@ async fn a_claude_account_saved_without_identity_is_renewed_only_when_named() ->
         Some("acct-1:org-1")
     );
 
-    // Once its identity is saved, a different login never takes it.
     let third = login(
         "third-access",
         &fox,

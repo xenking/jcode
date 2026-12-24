@@ -33,6 +33,7 @@ struct FakeEnv {
     redeem_restores: std::sync::atomic::AtomicBool,
     availability: Mutex<BTreeMap<AccountId, Availability>>,
     state: Mutex<RoutingState>,
+    logins: Mutex<BTreeMap<String, i64>>,
     home: tempfile::TempDir,
 }
 
@@ -62,6 +63,7 @@ impl FakeEnv {
             redeem_restores: std::sync::atomic::AtomicBool::new(true),
             availability: Mutex::default(),
             state: Mutex::default(),
+            logins: Mutex::default(),
             home: tempfile::tempdir().unwrap(),
         })
     }
@@ -90,6 +92,10 @@ impl FakeEnv {
                 model_class: None,
             }],
         );
+    }
+
+    fn login(&self, account: &str, at: i64) {
+        self.logins.lock().unwrap().insert(account.into(), at);
     }
 
     fn redeemed(&self) -> Vec<(AccountId, ResetMode)> {
@@ -184,6 +190,10 @@ impl RoutingEnv for FakeEnv {
 
     fn home(&self) -> Option<PathBuf> {
         Some(self.home.path().to_path_buf())
+    }
+
+    fn logins(&self) -> BTreeMap<String, i64> {
+        self.logins.lock().unwrap().clone()
     }
 
     async fn warm(&self) {
@@ -950,15 +960,9 @@ async fn a_login_lifts_only_the_eviction_of_the_account_that_signed_in_after_fai
     service.record_failure(&a, "usage limit reached");
     service.record_failure(&b, "usage limit reached");
 
-    service.logins_changed(|id| {
-        if id == &a {
-            Some(NOW - 1)
-        } else if id == &b {
-            Some(NOW)
-        } else {
-            None
-        }
-    });
+    env.login("claude:a", NOW - 1);
+    env.login("claude:b", NOW);
+    service.logins_changed();
 
     let reloaded = RoutingService::new(env.clone());
     let learned = reloaded.learned();
@@ -970,17 +974,31 @@ async fn a_login_lifts_only_the_eviction_of_the_account_that_signed_in_after_fai
 }
 
 #[tokio::test]
+async fn a_login_made_while_the_daemon_was_stopped_lifts_the_saved_eviction() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    RoutingService::new(env.clone()).record_failure(&account("claude:a"), "usage limit reached");
+    env.login("claude:a", NOW + 1);
+
+    let restarted = RoutingService::new(env.clone());
+    let plan = restarted
+        .plan(&input("claude:a", Seam::Cold, Role::Interactive))
+        .await;
+
+    assert!(matches!(plan, Plan::Stay(ref outcome) if outcome.account == account("claude:a")));
+}
+
+#[tokio::test]
 async fn a_login_is_applied_once_so_a_later_failure_in_the_same_second_stays() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
     let service = RoutingService::new(env.clone());
     let a = account("claude:a");
-    let login = |id: &AccountId| (id == &a).then_some(NOW);
     service.record_failure(&a, "usage limit reached");
-    service.logins_changed(login);
+    env.login("claude:a", NOW);
+    service.logins_changed();
     assert_eq!(service.learned().availability(&a, NOW), Availability::Ready);
 
     service.record_failure(&a, "usage limit reached");
-    service.logins_changed(login);
+    service.logins_changed();
 
     assert!(matches!(
         service.learned().availability(&a, NOW),
@@ -992,6 +1010,7 @@ async fn a_login_is_applied_once_so_a_later_failure_in_the_same_second_stays() {
 /// decision and the gate opening.
 struct LoginWhileGating {
     events: Sink,
+    env: Arc<FakeEnv>,
     service: Arc<RoutingService>,
     signed_in: std::sync::atomic::AtomicBool,
 }
@@ -1004,8 +1023,8 @@ impl GateSink for LoginWhileGating {
 
     fn routes(&self) -> Option<Vec<GateRoute>> {
         if !self.signed_in.swap(true, Ordering::SeqCst) {
-            let b = account("claude:b");
-            self.service.logins_changed(|id| (id == &b).then_some(NOW));
+            self.env.login("claude:b", NOW);
+            self.service.logins_changed();
         }
         None
     }
@@ -1019,12 +1038,13 @@ impl GateSink for LoginWhileGating {
 async fn a_login_between_the_decision_and_the_gate_decides_again() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
     env.set_used("claude:a", 99.0);
-    let service = Arc::new(RoutingService::new(env));
+    let service = Arc::new(RoutingService::new(env.clone()));
     service.record_failure(&account("claude:a"), "usage limit reached");
     service.record_failure(&account("claude:b"), "usage limit reached");
     let (tx, _events) = mpsc::unbounded_channel();
     let sink = LoginWhileGating {
         events: Sink(tx),
+        env,
         service: Arc::clone(&service),
         signed_in: std::sync::atomic::AtomicBool::new(false),
     };
@@ -1044,6 +1064,7 @@ async fn a_login_between_the_decision_and_the_gate_decides_again() {
 }
 
 struct GatedTurn {
+    env: Arc<FakeEnv>,
     service: Arc<RoutingService>,
     events: mpsc::UnboundedReceiver<ServerEvent>,
     routed: tokio::task::JoinHandle<Result<Plan, RouteError>>,
@@ -1060,7 +1081,7 @@ impl GatedTurn {
         );
         env.set_used("claude:a", 99.0);
         env.set_used("claude:c", 99.0);
-        let service = Arc::new(RoutingService::new(env));
+        let service = Arc::new(RoutingService::new(env.clone()));
         service.record_failure(&account("claude:a"), "usage limit reached");
         service.record_failure(&account("claude:b"), "usage limit reached");
         let (tx, events) = mpsc::unbounded_channel();
@@ -1070,6 +1091,7 @@ impl GatedTurn {
             async move { service.route(&turn, &Sink(tx)).await }
         });
         let mut gated = Self {
+            env,
             service,
             events,
             routed,
@@ -1119,14 +1141,15 @@ impl GatedTurn {
 #[tokio::test]
 async fn a_notice_without_a_new_login_leaves_open_and_waiting_gates_alone() {
     let mut gated = GatedTurn::open().await;
-    let quiet = |_: &AccountId| Some(NOW - 1);
-
-    gated.service.logins_changed(|_| None);
-    gated.service.logins_changed(quiet);
+    gated.service.logins_changed();
+    for id in ["claude:a", "claude:b", "claude:c"] {
+        gated.env.login(id, NOW - 1);
+    }
+    gated.service.logins_changed();
     gated.assert_untouched().await;
 
     gated.wait().await;
-    gated.service.logins_changed(quiet);
+    gated.service.logins_changed();
     gated.assert_untouched().await;
     gated.routed.abort();
 }
@@ -1137,7 +1160,8 @@ async fn a_login_that_makes_an_account_usable_ends_a_waiting_gate() {
     gated.wait().await;
 
     let b = account("claude:b");
-    gated.service.logins_changed(|id| (id == &b).then_some(NOW));
+    gated.env.login("claude:b", NOW);
+    gated.service.logins_changed();
 
     let result = gated.result().await;
     let Ok(Plan::Move(outcome)) = result else {
@@ -1151,10 +1175,8 @@ async fn a_login_that_does_not_help_keeps_the_humans_wait() {
     let mut gated = GatedTurn::open().await;
     let wait = gated.wait().await;
 
-    let c = account("claude:c");
-    gated
-        .service
-        .logins_changed(|id| (id == &c).then_some(NOW + 5));
+    gated.env.login("claude:c", NOW + 5);
+    gated.service.logins_changed();
 
     let (gate_id, shown) = gated.next_gate().await;
     assert_ne!(gate_id, gated.gate_id, "the gate decided again");

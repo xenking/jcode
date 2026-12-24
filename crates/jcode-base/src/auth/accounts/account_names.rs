@@ -61,9 +61,13 @@ impl NameBook {
             .as_deref()
     }
 
-    /// When this login last signed in, as unix seconds.
-    pub fn logged_in_at(&self, provider: &str, label: &str) -> Option<i64> {
-        self.0.accounts.get(&key(provider, label))?.logged_in_at
+    /// When each login last signed in, as unix seconds, by `provider:label`.
+    pub fn logins(&self) -> BTreeMap<String, i64> {
+        self.0
+            .accounts
+            .iter()
+            .filter_map(|(key, meta)| Some((key.clone(), meta.logged_in_at?)))
+            .collect()
     }
 }
 

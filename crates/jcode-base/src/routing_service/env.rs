@@ -45,6 +45,9 @@ pub trait RoutingEnv: Send + Sync {
     ) -> anyhow::Result<()>;
     /// Where the decision log and the persisted health state live.
     fn home(&self) -> Option<PathBuf>;
+    /// The last interactive sign-in of each saved login, as unix seconds,
+    /// keyed by account id.
+    fn logins(&self) -> BTreeMap<String, i64>;
     /// Runs once before the first decision.
     async fn warm(&self) {}
     /// Redeems a reset grant on `account` with the provider's own claim code
@@ -112,6 +115,10 @@ impl RoutingEnv for DaemonEnv {
 
     fn home(&self) -> Option<PathBuf> {
         crate::storage::jcode_dir().ok()
+    }
+
+    fn logins(&self) -> BTreeMap<String, i64> {
+        crate::auth::account_names::NameBook::load().logins()
     }
 
     async fn warm(&self) {
