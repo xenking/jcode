@@ -143,34 +143,16 @@ pub struct LoginProfile {
 
 /// The label a fresh Claude login is stored under, see
 /// [`crate::auth::account_store::renewal_label`]. An account saved before
-/// identities were kept is this login only when its email, organization and
-/// plan all agree, and no other such account exists.
+/// identities were kept cannot be told from this login: one email can sign in
+/// to several organizations, and organization and plan names are not unique.
+/// Only a different email proves it is another login.
 pub fn renewal_label(target: &str, named: bool, login: &LoginProfile) -> Result<String> {
     let auth = load_auth_file()?;
     let book = crate::auth::account_names::NameBook::load();
     let legacy_same = |account: &AnthropicAccount| -> Option<bool> {
         let (stored, fresh) = account.email.as_deref().zip(login.email.as_deref())?;
-        if !stored.eq_ignore_ascii_case(fresh) {
-            return Some(false);
-        }
-        let (stored, fresh) = book
-            .org(ACCOUNT_LABEL_PREFIX, &account.label)
-            .zip(login.org.as_deref())?;
-        if stored != fresh {
-            return Some(false);
-        }
-        (account.subscription_type.is_some() && account.subscription_type == login.plan)
-            .then_some(true)
+        (!stored.eq_ignore_ascii_case(fresh)).then_some(false)
     };
-    let legacy_matches = auth
-        .anthropic_accounts
-        .iter()
-        .filter(|account| {
-            book.identity(ACCOUNT_LABEL_PREFIX, &account.label)
-                .is_none()
-        })
-        .filter(|account| legacy_same(account) == Some(true))
-        .count();
     Ok(crate::auth::account_store::renewal_label(
         ACCOUNT_LABEL_PREFIX,
         target,
@@ -183,7 +165,7 @@ pub fn renewal_label(target: &str, named: bool, login: &LoginProfile) -> Result<
         ) {
             (Some(stored), Some(fresh)) => Some(stored == fresh),
             (Some(_), None) => None,
-            (None, _) => legacy_same(account).filter(|same| !*same || legacy_matches == 1),
+            (None, _) => legacy_same(account),
         },
     ))
 }

@@ -127,17 +127,19 @@ pub(super) enum Answer {
 impl RoutingService {
     /// Opens a gate and returns once the answer has been applied to the intents
     /// (decide again), the wait elapsed, or the turn must be dropped (`Err`).
-    /// `resume` is a wait the human already chose at the gate this one
-    /// replaces; it holds while the gate still offers that reset.
+    /// `logins` was marked seen before the decision behind `request`, so a
+    /// login since then decides again at once. `resume` is a wait the human
+    /// already chose at the gate this one replaces; it holds while the gate
+    /// still offers that reset.
     pub(super) async fn ask(
         &self,
         input: &TurnInput,
         request: GateRequest,
         sink: &dyn GateSink,
+        logins: &mut tokio::sync::watch::Receiver<u64>,
         resume: Option<RoutingGateWait>,
     ) -> Result<Answer, super::RouteError> {
         let (registered, mut answers) = self.gates.register(input.session_id.clone(), sink);
-        let mut logins = self.logins.subscribe();
         let send_gate = |wait| {
             sink.send(ServerEvent::RoutingGate {
                 gate_id: registered.gate_id.clone(),

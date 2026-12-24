@@ -20,6 +20,9 @@ pub(super) struct Learned {
     quota_windows: BTreeMap<String, String>,
     /// Unix seconds of each account's latest failure.
     failed_at: BTreeMap<String, i64>,
+    /// The login time of each account already acted on, so a login is never
+    /// applied twice to a failure recorded after it in the same second.
+    applied_logins: BTreeMap<String, i64>,
     #[serde(skip)]
     saved_at: i64,
     #[serde(skip)]
@@ -82,38 +85,53 @@ impl Learned {
         self.health.clear();
         self.quota_windows.clear();
         self.failed_at.clear();
+        self.applied_logins.clear();
         self.dirty = true;
         self.saved_at = 0;
     }
 
-    /// Forgets the eviction and failure streak of every account that signed
-    /// in again at or after its latest failure. A failure from before that
-    /// time was recorded is kept, since it cannot be ordered. True when any
-    /// account was forgiven.
-    pub(super) fn forget_renewed(
+    /// Acts on the latest login of `accounts` and of every account with a
+    /// recorded failure. A login not acted on before forgets the eviction and
+    /// failure streak of an account whose latest failure is not newer. A
+    /// failure from before that time was recorded is kept, since it cannot be
+    /// ordered. Returns whether anything was forgiven, and whether a login
+    /// newer than both the last one acted on and `since` landed.
+    pub(super) fn apply_logins(
         &mut self,
+        accounts: impl IntoIterator<Item = AccountId>,
+        since: i64,
         logged_in_at: impl Fn(&AccountId) -> Option<i64>,
-    ) -> bool {
-        let renewed: Vec<String> = self
-            .failed_at
-            .iter()
-            .filter(|(id, failed)| {
-                AccountId::parse(id)
-                    .and_then(|account| logged_in_at(&account))
-                    .is_some_and(|login| login >= **failed)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in &renewed {
-            self.health.remove(id);
-            self.quota_windows.remove(id);
-            self.failed_at.remove(id);
-        }
-        if !renewed.is_empty() {
+    ) -> (bool, bool) {
+        let mut ids: Vec<String> = accounts.into_iter().map(|id| id.to_string()).collect();
+        ids.extend(self.failed_at.keys().cloned());
+        ids.sort();
+        ids.dedup();
+        let (mut forgiven, mut signed_in) = (false, false);
+        for id in ids {
+            let Some(login) = AccountId::parse(&id).and_then(|account| logged_in_at(&account))
+            else {
+                continue;
+            };
+            let applied = self.applied_logins.get(&id).copied();
+            if applied.is_some_and(|applied| login <= applied) {
+                continue;
+            }
+            signed_in |= login > applied.unwrap_or(since);
+            if self
+                .failed_at
+                .get(&id)
+                .is_some_and(|failed| *failed <= login)
+            {
+                self.health.remove(&id);
+                self.quota_windows.remove(&id);
+                self.failed_at.remove(&id);
+                forgiven = true;
+            }
+            self.applied_logins.insert(id, login);
             self.dirty = true;
             self.saved_at = 0;
         }
-        !renewed.is_empty()
+        (forgiven, signed_in)
     }
 
     pub(super) fn evicted_until(&self, account: &AccountId, now: i64) -> Option<i64> {

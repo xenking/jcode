@@ -969,6 +969,80 @@ async fn a_login_lifts_only_the_eviction_of_the_account_that_signed_in_after_fai
     assert_eq!(learned.availability(&b, NOW), Availability::Ready);
 }
 
+#[tokio::test]
+async fn a_login_is_applied_once_so_a_later_failure_in_the_same_second_stays() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    let service = RoutingService::new(env.clone());
+    let a = account("claude:a");
+    let login = |id: &AccountId| (id == &a).then_some(NOW);
+    service.record_failure(&a, "usage limit reached");
+    service.logins_changed(login);
+    assert_eq!(service.learned().availability(&a, NOW), Availability::Ready);
+
+    service.record_failure(&a, "usage limit reached");
+    service.logins_changed(login);
+
+    assert!(matches!(
+        service.learned().availability(&a, NOW),
+        Availability::Evicted { .. }
+    ));
+}
+
+/// Signs `claude:b` in while the gate's routes are read, between the routing
+/// decision and the gate opening.
+struct LoginWhileGating {
+    events: Sink,
+    service: Arc<RoutingService>,
+    signed_in: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl GateSink for LoginWhileGating {
+    fn send(&self, event: ServerEvent) {
+        self.events.send(event);
+    }
+
+    fn routes(&self) -> Option<Vec<GateRoute>> {
+        if !self.signed_in.swap(true, Ordering::SeqCst) {
+            let b = account("claude:b");
+            self.service.logins_changed(|id| (id == &b).then_some(NOW));
+        }
+        None
+    }
+
+    async fn closed(&self) {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[tokio::test]
+async fn a_login_between_the_decision_and_the_gate_decides_again() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    env.set_used("claude:a", 99.0);
+    let service = Arc::new(RoutingService::new(env));
+    service.record_failure(&account("claude:a"), "usage limit reached");
+    service.record_failure(&account("claude:b"), "usage limit reached");
+    let (tx, _events) = mpsc::unbounded_channel();
+    let sink = LoginWhileGating {
+        events: Sink(tx),
+        service: Arc::clone(&service),
+        signed_in: std::sync::atomic::AtomicBool::new(false),
+    };
+    let turn = input("claude:a", Seam::Cold, Role::Interactive);
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        service.route(&turn, &sink),
+    )
+    .await
+    .expect("the gate decides again without an answer");
+
+    let Ok(Plan::Move(outcome)) = result else {
+        panic!("expected a move to the renewed account, got {result:?}");
+    };
+    assert_eq!(outcome.account, account("claude:b"));
+}
+
 struct GatedTurn {
     service: Arc<RoutingService>,
     events: mpsc::UnboundedReceiver<ServerEvent>,

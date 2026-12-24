@@ -100,56 +100,55 @@ async fn one_email_in_two_organizations_stays_two_claude_accounts() -> Result<()
 }
 
 #[tokio::test]
-async fn a_claude_account_saved_without_identity_is_renewed_only_when_unambiguous() -> Result<()> {
+async fn a_claude_account_saved_without_identity_is_renewed_only_when_named() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new()?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
     let email = "me@example.invalid";
-    let legacy = |org: Option<&str>, email: Option<&str>| -> Result<String> {
-        let label = claude_auth::upsert_account(claude_auth::AnthropicAccount {
-            label: new_label()?,
-            access: "old-access".into(),
-            refresh: "old-refresh".into(),
-            expires: 1,
-            email: email.map(str::to_owned),
-            subscription_type: Some("max_20x".into()),
-            scopes: Vec::new(),
-        })?;
-        set_org("claude", &label, org)?;
-        Ok(label)
-    };
-    let old = legacy(Some("Acme"), Some(email))?;
-    // No email and no organization: it cannot be told apart, so it is kept.
-    let unknown = legacy(None, None)?;
-    // Two records that read the same cannot be told apart either.
-    let twins = [
-        legacy(Some("Beta"), Some(email))?,
-        legacy(Some("Beta"), Some(email))?,
-    ];
+    let fox = claude_auth::upsert_account(claude_auth::AnthropicAccount {
+        label: new_label()?,
+        access: "fox-access".into(),
+        refresh: "fox-refresh".into(),
+        expires: 1,
+        email: Some(email.into()),
+        subscription_type: Some("max_20x".into()),
+        scopes: Vec::new(),
+    })?;
+    set_org("claude", &fox, Some("Acme"))?;
 
-    let renewed = login(
-        "new-access",
+    // Another organization with the same email, display name and plan.
+    let other = login(
+        "other-access",
         &new_label()?,
+        profile("acct-1", email, "org-2", "Acme"),
+    )
+    .await?;
+    assert_ne!(other, fox);
+    assert_eq!(stored(&fox)?.access, "fox-access");
+
+    // `jcode login claude --account <fox>` renews it and keeps who it is.
+    let renewed = login(
+        "renewed-access",
+        &fox,
         profile("acct-1", email, "org-1", "Acme"),
     )
     .await?;
-    let added = login(
-        "beta-access",
-        &new_label()?,
-        profile("acct-1", email, "org-2", "Beta"),
-    )
-    .await?;
-
-    assert_eq!(renewed, old);
-    assert_eq!(stored(&old)?.access, "new-access");
+    assert_eq!(renewed, fox);
+    assert_eq!(stored(&fox)?.access, "renewed-access");
     assert_eq!(
-        NameBook::load().identity("claude", &old),
+        NameBook::load().identity("claude", &fox),
         Some("acct-1:org-1")
     );
-    assert!(!twins.contains(&added) && added != unknown && added != old);
-    for kept in twins.iter().chain([&unknown]) {
-        assert_eq!(stored(kept)?.access, "old-access");
-    }
+
+    // Once its identity is saved, a different login never takes it.
+    let third = login(
+        "third-access",
+        &fox,
+        profile("acct-1", email, "org-3", "Acme"),
+    )
+    .await?;
+    assert!(third != fox && third != other);
+    assert_eq!(stored(&fox)?.access, "renewed-access");
     Ok(())
 }
 
