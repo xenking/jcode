@@ -249,18 +249,29 @@ pub(super) async fn before_turn(
     let prompt_tokens = agent
         .routing_context_tokens()
         .saturating_add(pending_tokens);
-    let plan = service
-        .route(
-            &input,
-            &EventSink {
-                events: event_tx,
-                agent,
-                source: &input.provider,
-                prompt_tokens,
-            },
-        )
-        .await
-        .map_err(|error| anyhow::Error::new(error).context("Routing blocked this turn"))?;
+    // A gate holds the agent lock for up to hours: it is a running turn.
+    let cancel = agent.graceful_shutdown_signal();
+    let fired = cancel.epoch();
+    let routed = {
+        let _turn =
+            crate::turn_cancel_registry::register_active_turn(agent.session_id(), cancel.clone());
+        let sink = EventSink {
+            events: event_tx,
+            agent,
+            source: &input.provider,
+            prompt_tokens,
+        };
+        tokio::select! {
+            biased;
+            () = cancel.notified() => None,
+            plan = service.route(&input, &sink) => Some(plan),
+        }
+    };
+    let Some(plan) = routed.filter(|_| cancel.epoch() == fired) else {
+        return Ok(RoutingAdmission::Cancelled);
+    };
+    let plan =
+        plan.map_err(|error| anyhow::Error::new(error).context("Routing blocked this turn"))?;
     let owns_the_account = matches!(
         plan,
         Plan::Stay(_) | Plan::Move(_) | Plan::CompactThenMove(_) | Plan::GateSwitch { .. }
