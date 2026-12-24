@@ -146,6 +146,7 @@ fn oauth_login_progress_enter_shortcuts_cannot_queue_or_launch_credentials() {
 fn oauth_login_progress_foreign_completion_keeps_auth_input_captured() {
     let mut app = create_test_app();
     app.pending_login = Some(PendingLogin::ClaudeAccount {
+        named: false,
         verifier: "fixture".to_string(),
         label: "fixture".to_string(),
         redirect_uri: None,
@@ -302,6 +303,7 @@ fn oauth_login_progress_openai_device_fallback_updates_card_and_cancels_cleanly(
         "Manual fallback",
     );
     app.pending_login = Some(PendingLogin::OpenAiAccount {
+        named: false,
         label: "default".to_string(),
         verifier: "v".to_string(),
         expected_state: "s".to_string(),
