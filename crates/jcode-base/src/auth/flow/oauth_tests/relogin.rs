@@ -274,3 +274,37 @@ fn an_unnamed_openai_login_without_identity_never_takes_another_accounts_tokens(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_login_is_routed_as_soon_as_discovery_is_forgotten() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    crate::routing_accounts::forget_discovered();
+    let first = login(
+        "first-access",
+        &new_label()?,
+        profile("acct-1", "me@example.invalid", "org-1", "Personal"),
+    )
+    .await?;
+    let routed = |label: &str| {
+        let id = format!("claude:{label}");
+        crate::routing_accounts::routing()
+            .accounts
+            .iter()
+            .any(|account| account.id == id)
+    };
+    assert!(routed(&first));
+
+    let second = login(
+        "second-access",
+        &new_label()?,
+        profile("acct-2", "you@example.invalid", "org-2", "Work"),
+    )
+    .await?;
+    crate::routing_accounts::forget_discovered();
+
+    assert!(routed(&second));
+    crate::routing_accounts::forget_discovered();
+    Ok(())
+}
