@@ -261,13 +261,16 @@ pub const TRANSIENT_LIMIT_MAX_WAIT: std::time::Duration = std::time::Duration::f
 /// retry on the same account is wasted: an exhausted usage allowance or
 /// window (weekly, daily, hourly, 5h), a reset further out than
 /// [`TRANSIENT_LIMIT_MAX_WAIT`] (by `retry_after` or a stated reset time), or
-/// an explicit account refusal. A plain rate limit or 429 that asks for a short
+/// an explicit account or credential refusal. A plain rate limit or 429 that asks for a short
 /// wait is not exhausted: the same account serves it after the provider's
 /// retry. Neither is a bare 403: proxies, edges and network changes return it
 /// for one request while the account itself is fine.
 pub fn is_exhausted_account_limit(message: &str, retry_after: Option<std::time::Duration>) -> bool {
     let lower = message.to_ascii_lowercase();
-    if is_definitive_usage_exhaustion(message) || is_account_refusal(&lower) {
+    if is_definitive_usage_exhaustion(message)
+        || is_account_refusal(&lower)
+        || is_credential_rejecting_403(&lower)
+    {
         return true;
     }
     let Some(details) = usage_limit_details(message) else {
@@ -287,6 +290,13 @@ fn is_auth_or_access_failure(lower: &str) -> bool {
             || lower.contains("access denied")
             || contains_independent_status_code(lower, "403"))
             && !jcode_tool_types::recovery::model_access_check_failed_lowercase(lower))
+}
+
+/// A 403 that names the credential as the problem, unlike a bare 403.
+fn is_credential_rejecting_403(lower: &str) -> bool {
+    contains_independent_status_code(lower, "403")
+        && (crate::transport::should_refresh_oauth(403, lower)
+            || crate::fallback_pick::error_looks_like_credential_failure(lower))
 }
 
 fn is_account_refusal(lower: &str) -> bool {
@@ -506,6 +516,8 @@ mod tests {
             "Claude OAuth refresh token was previously rejected by Anthropic",
             "HTTP 401 Unauthorized",
             "403 Forbidden: Your credit balance is too low to access the Anthropic API",
+            "403 Forbidden: authentication_error: invalid x-api-key",
+            "403 Forbidden: invalid_token",
         ] {
             assert!(is_exhausted_account_limit(message, None), "{message}");
         }
