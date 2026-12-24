@@ -105,11 +105,19 @@ pub fn effective(
     }
 }
 
+static DISCOVERED: Mutex<Option<(Instant, Vec<SavedAccount>, AccountPool)>> = Mutex::new(None);
+
+/// Makes the next [`routing`] read saved logins and the pool from disk.
+pub fn forget_discovered() {
+    *DISCOVERED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// The loaded `[routing]` with the effective account list for this machine's
 /// saved logins and pool.
 pub fn routing() -> RoutingConfig {
-    static CACHE: Mutex<Option<(Instant, Vec<SavedAccount>, AccountPool)>> = Mutex::new(None);
-    let mut cache = CACHE
+    let mut cache = DISCOVERED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if cache

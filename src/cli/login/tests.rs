@@ -138,6 +138,7 @@ fn load_pending_login_removes_expired_record() {
         expires_at_ms: current_time_ms() - 1,
         login: PendingScriptableLogin::Openai {
             account_label: "default".to_string(),
+            named: false,
             verifier: "verifier".to_string(),
             state: "state".to_string(),
             redirect_uri: "http://localhost:1455/auth/callback".to_string(),

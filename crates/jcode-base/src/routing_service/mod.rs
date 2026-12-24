@@ -177,6 +177,10 @@ pub struct RoutingService {
     claimed: Mutex<HashSet<(AccountId, i64)>>,
     /// The account each session last ran on.
     sessions: Mutex<HashMap<String, AccountId>>,
+    /// Bumped when a login lands, so open gates decide again.
+    logins: tokio::sync::watch::Sender<u64>,
+    /// Logins before this, with no record of being acted on, are old news.
+    started: i64,
 }
 
 static GLOBAL: OnceLock<RoutingService> = OnceLock::new();
@@ -211,12 +215,14 @@ struct Evaluation {
 impl RoutingService {
     pub fn new(env: Arc<dyn RoutingEnv>) -> Self {
         Self {
-            env,
             learned: Mutex::new(None),
             gates: gate::Registry::default(),
             warmed: tokio::sync::OnceCell::new(),
             claimed: Mutex::new(HashSet::new()),
             sessions: Mutex::new(HashMap::new()),
+            started: env.now(),
+            logins: tokio::sync::watch::Sender::new(0),
+            env,
         }
     }
 
@@ -226,9 +232,24 @@ impl RoutingService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if guard.is_none() {
-            *guard = Some(Learned::load(self.env.home().as_deref()));
+            let mut learned = Learned::load(self.env.home().as_deref());
+            self.apply_saved_logins(&mut learned);
+            *guard = Some(learned);
         }
         LearnedGuard(guard)
+    }
+
+    /// Acts on saved logins not acted on yet, including those made while the
+    /// daemon was stopped. Returns what [`Learned::apply_logins`] returns.
+    fn apply_saved_logins(&self, learned: &mut Learned) -> (bool, bool) {
+        let routed: Vec<AccountId> = self
+            .configured()
+            .map(|active| active.policy.accounts.into_iter().map(|a| a.id).collect())
+            .unwrap_or_default();
+        let logins = self.env.logins();
+        learned.apply_logins(routed, self.started, |account| {
+            logins.get(account.as_str()).copied()
+        })
     }
 
     fn flush(&self, now: i64) {
@@ -604,7 +625,13 @@ impl RoutingService {
     /// reset grants, until the turn can run or must fail. `Err` carries the
     /// reason to fail the turn with.
     pub async fn route(&self, input: &TurnInput, sink: &dyn GateSink) -> Result<Plan, RouteError> {
-        for _ in 0..MAX_GATE_ROUNDS {
+        let mut rounds = 0;
+        let mut resume = None;
+        let mut logins = self.logins.subscribe();
+        while rounds < MAX_GATE_ROUNDS {
+            rounds += 1;
+            let resume_now = resume.take();
+            logins.borrow_and_update();
             match self.plan_with_catalog(input, Some(sink)).await {
                 Plan::Gate(mut request) => {
                     if let Some(routes) = sink.routes() {
@@ -613,8 +640,15 @@ impl RoutingService {
                     if request.options.is_empty() {
                         return Err(self.block_reason(input, request.reason).into());
                     }
-                    match self.ask(input, request, sink).await? {
+                    match self
+                        .ask(input, request, sink, &mut logins, resume_now)
+                        .await?
+                    {
                         gate::Answer::Decided => {}
+                        gate::Answer::LoginsChanged { waiting } => {
+                            rounds -= 1;
+                            resume = waiting;
+                        }
                         gate::Answer::Redeem {
                             account,
                             expires_at,
@@ -918,6 +952,19 @@ impl RoutingService {
                 applied: auto && matches!(decision, "move"),
             },
         );
+    }
+
+    /// Saved logins may have changed. Every account that signed in again since
+    /// its latest failure loses its eviction and failure streak. Open gates
+    /// decide again only when that happened or a routed account signed in
+    /// after the login last acted on, so a repeated notice or an account
+    /// switch leaves them alone.
+    pub fn logins_changed(&self) {
+        let (forgiven, signed_in) = self.apply_saved_logins(&mut self.learned());
+        self.flush(self.env.now());
+        if forgiven || signed_in {
+            self.logins.send_modify(|generation| *generation += 1);
+        }
     }
 
     /// A turn on `account` finished without a provider error.

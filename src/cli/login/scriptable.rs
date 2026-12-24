@@ -126,6 +126,7 @@ pub(super) async fn start_scriptable_login(
             (
                 PendingScriptableLogin::Claude {
                     account_label: label,
+                    named: account_label.is_some(),
                     verifier,
                     redirect_uri,
                 },
@@ -134,6 +135,7 @@ pub(super) async fn start_scriptable_login(
                 None,
                 PendingScriptableLogin::Claude {
                     account_label: String::new(),
+                    named: false,
                     verifier: String::new(),
                     redirect_uri: String::new(),
                 }
@@ -149,6 +151,7 @@ pub(super) async fn start_scriptable_login(
             (
                 PendingScriptableLogin::OpenaiDevice {
                     account_label: label,
+                    named: account_label.is_some(),
                     device,
                 },
                 auth_url,
@@ -171,6 +174,7 @@ pub(super) async fn start_scriptable_login(
             (
                 PendingScriptableLogin::Openai {
                     account_label: label,
+                    named: account_label.is_some(),
                     verifier,
                     state,
                     redirect_uri,
@@ -180,6 +184,7 @@ pub(super) async fn start_scriptable_login(
                 None,
                 PendingScriptableLogin::Openai {
                     account_label: String::new(),
+                    named: false,
                     verifier: String::new(),
                     state: String::new(),
                     redirect_uri: String::new(),
@@ -455,6 +460,7 @@ pub(super) async fn complete_scriptable_claude_login(
     let pending_path = pending_login_path("claude", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Claude {
         account_label,
+        named,
         verifier,
         redirect_uri,
     } = load_pending_login(&pending_path, "claude")?
@@ -469,11 +475,11 @@ pub(super) async fn complete_scriptable_claude_login(
         auth::oauth::claude_redirect_uri_for_input(&raw_input, &redirect_uri);
     let tokens =
         auth::oauth::exchange_claude_code(&verifier, &raw_input, &selected_redirect_uri).await?;
-    auth::oauth::save_claude_tokens_for_account(&tokens, &account_label)?;
-    let profile_email =
-        auth::oauth::update_claude_account_profile(&account_label, &tokens.access_token)
-            .await
-            .unwrap_or(None);
+    let saved = auth::oauth::save_claude_login(&tokens, &account_label, named).await?;
+    if let Some(notice) = saved.unchecked_notice() {
+        eprintln!("{notice}");
+    }
+    let (account_label, profile_email) = (saved.label, saved.email);
     clear_pending_login(&pending_path);
     crate::telemetry::record_auth_success(provider_id, "oauth");
     emit_scriptable_auth_success(
@@ -504,6 +510,7 @@ pub(super) async fn complete_scriptable_openai_device_login(
     let pending_path = pending_login_path("openai", options.flow_id.as_deref())?;
     let PendingScriptableLogin::OpenaiDevice {
         account_label,
+        named,
         device,
     } = load_pending_login(&pending_path, "openai")?
     else {
@@ -512,7 +519,11 @@ pub(super) async fn complete_scriptable_openai_device_login(
         );
     };
     let tokens = auth::oauth::finish_openai_device_login(&device).await?;
-    auth::oauth::save_openai_tokens_for_account(&tokens, &account_label)?;
+    let saved = auth::oauth::save_openai_tokens_for_account(&tokens, &account_label, named)?;
+    if let Some(notice) = saved.unchecked_notice() {
+        eprintln!("{notice}");
+    }
+    let account_label = saved.label;
     clear_pending_login(&pending_path);
     crate::telemetry::record_auth_success(provider_id, "oauth_device_code");
     let credentials_path = crate::storage::jcode_dir()?.join("openai-auth.json");
@@ -543,6 +554,7 @@ pub(super) async fn complete_scriptable_openai_login(
     let pending_path = pending_login_path("openai", options.flow_id.as_deref())?;
     let PendingScriptableLogin::Openai {
         account_label,
+        named,
         verifier,
         state,
         redirect_uri,
@@ -566,7 +578,11 @@ pub(super) async fn complete_scriptable_openai_login(
         &redirect_uri,
     )
     .await?;
-    auth::oauth::save_openai_tokens_for_account(&tokens, &account_label)?;
+    let saved = auth::oauth::save_openai_tokens_for_account(&tokens, &account_label, named)?;
+    if let Some(notice) = saved.unchecked_notice() {
+        eprintln!("{notice}");
+    }
+    let account_label = saved.label;
     clear_pending_login(&pending_path);
     crate::telemetry::record_auth_success(provider_id, "oauth");
     let credentials_path = crate::storage::jcode_dir()?.join("openai-auth.json");

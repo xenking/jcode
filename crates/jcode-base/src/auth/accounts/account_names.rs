@@ -19,6 +19,13 @@ struct AccountMeta {
     /// Organization name from the provider profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     org: Option<String>,
+    /// Provider ids of the person and organization behind the login, so the
+    /// same login signing in again renews this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+    /// Unix seconds of the last interactive sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logged_in_at: Option<i64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -44,6 +51,23 @@ impl NameBook {
     /// The organization the provider reported for this login.
     pub fn org(&self, provider: &str, label: &str) -> Option<&str> {
         self.0.accounts.get(&key(provider, label))?.org.as_deref()
+    }
+
+    pub fn identity(&self, provider: &str, label: &str) -> Option<&str> {
+        self.0
+            .accounts
+            .get(&key(provider, label))?
+            .identity
+            .as_deref()
+    }
+
+    /// When each login last signed in, as unix seconds, by `provider:label`.
+    pub fn logins(&self) -> BTreeMap<String, i64> {
+        self.0
+            .accounts
+            .iter()
+            .filter_map(|(key, meta)| Some((key.clone(), meta.logged_in_at?)))
+            .collect()
     }
 }
 
@@ -120,6 +144,19 @@ pub fn forget(provider: &str, label: &str) {
     }) {
         crate::logging::debug(&format!("Could not forget account name: {error}"));
     }
+}
+
+/// Remember that `label` just signed in, and who it is when the provider said.
+pub fn record_login(provider: &str, label: &str, identity: Option<&str>) -> Result<()> {
+    let now = chrono::Utc::now().timestamp();
+    update(|file| {
+        let meta = file.accounts.entry(key(provider, label)).or_default();
+        meta.logged_in_at = Some(now);
+        if let Some(identity) = identity {
+            meta.identity = Some(identity.to_owned());
+        }
+        Ok(())
+    })
 }
 
 /// Remember the organization name the provider reported for a login.

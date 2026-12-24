@@ -132,6 +132,44 @@ pub fn login_target_label(requested: Option<&str>) -> Result<String> {
     ))
 }
 
+/// Who a fresh Claude login is, from its OAuth profile.
+#[derive(Debug, Default)]
+pub struct LoginProfile {
+    pub identity: Option<String>,
+    pub email: Option<String>,
+    pub org: Option<String>,
+    pub plan: Option<String>,
+}
+
+/// The label a fresh Claude login is stored under, see
+/// [`crate::auth::account_store::renewal_label`]. An account saved before
+/// identities were kept cannot be told from this login: one email can sign in
+/// to several organizations, and organization and plan names are not unique.
+/// Only a different email proves it is another login.
+pub fn renewal_label(target: &str, named: bool, login: &LoginProfile) -> Result<String> {
+    let auth = load_auth_file()?;
+    let book = crate::auth::account_names::NameBook::load();
+    let legacy_same = |account: &AnthropicAccount| -> Option<bool> {
+        let (stored, fresh) = account.email.as_deref().zip(login.email.as_deref())?;
+        (!stored.eq_ignore_ascii_case(fresh)).then_some(false)
+    };
+    Ok(crate::auth::account_store::renewal_label(
+        ACCOUNT_LABEL_PREFIX,
+        target,
+        named,
+        &auth.anthropic_accounts,
+        |account| account.label.as_str(),
+        |account| match (
+            book.identity(ACCOUNT_LABEL_PREFIX, &account.label),
+            login.identity.as_deref(),
+        ) {
+            (Some(stored), Some(fresh)) => Some(stored == fresh),
+            (Some(_), None) => None,
+            (None, _) => legacy_same(account),
+        },
+    ))
+}
+
 fn relabel_accounts(auth: &mut JcodeAuthFile) -> bool {
     let outcome = crate::auth::account_store::relabel_accounts(
         ACCOUNT_LABEL_PREFIX,

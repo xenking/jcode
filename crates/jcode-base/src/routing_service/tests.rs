@@ -17,7 +17,7 @@ use jcode_routing_policy::{
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::protocol::{RoutingGateChoice, RoutingIntentAction, ServerEvent};
+use crate::protocol::{RoutingGateChoice, RoutingGateWait, RoutingIntentAction, ServerEvent};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -33,6 +33,7 @@ struct FakeEnv {
     redeem_restores: std::sync::atomic::AtomicBool,
     availability: Mutex<BTreeMap<AccountId, Availability>>,
     state: Mutex<RoutingState>,
+    logins: Mutex<BTreeMap<String, i64>>,
     home: tempfile::TempDir,
 }
 
@@ -62,6 +63,7 @@ impl FakeEnv {
             redeem_restores: std::sync::atomic::AtomicBool::new(true),
             availability: Mutex::default(),
             state: Mutex::default(),
+            logins: Mutex::default(),
             home: tempfile::tempdir().unwrap(),
         })
     }
@@ -90,6 +92,10 @@ impl FakeEnv {
                 model_class: None,
             }],
         );
+    }
+
+    fn login(&self, account: &str, at: i64) {
+        self.logins.lock().unwrap().insert(account.into(), at);
     }
 
     fn redeemed(&self) -> Vec<(AccountId, ResetMode)> {
@@ -184,6 +190,10 @@ impl RoutingEnv for FakeEnv {
 
     fn home(&self) -> Option<PathBuf> {
         Some(self.home.path().to_path_buf())
+    }
+
+    fn logins(&self) -> BTreeMap<String, i64> {
+        self.logins.lock().unwrap().clone()
     }
 
     async fn warm(&self) {
@@ -961,6 +971,240 @@ async fn eviction_survives_a_daemon_reload() {
         learned.availability(&account("claude:a"), NOW),
         Availability::Evicted { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_login_lifts_only_the_eviction_of_the_account_that_signed_in_after_failing() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    let service = RoutingService::new(env.clone());
+    let (a, b) = (account("claude:a"), account("claude:b"));
+    service.record_failure(&a, "usage limit reached");
+    service.record_failure(&b, "usage limit reached");
+
+    env.login("claude:a", NOW - 1);
+    env.login("claude:b", NOW);
+    service.logins_changed();
+
+    let reloaded = RoutingService::new(env.clone());
+    let learned = reloaded.learned();
+    assert!(
+        matches!(learned.availability(&a, NOW), Availability::Evicted { .. }),
+        "a signed in before its failure and stays evicted"
+    );
+    assert_eq!(learned.availability(&b, NOW), Availability::Ready);
+}
+
+#[tokio::test]
+async fn a_login_made_while_the_daemon_was_stopped_lifts_the_saved_eviction() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    RoutingService::new(env.clone()).record_failure(&account("claude:a"), "usage limit reached");
+    env.login("claude:a", NOW + 1);
+
+    let restarted = RoutingService::new(env.clone());
+    let plan = restarted
+        .plan(&input("claude:a", Seam::Cold, Role::Interactive))
+        .await;
+
+    assert!(matches!(plan, Plan::Stay(ref outcome) if outcome.account == account("claude:a")));
+}
+
+#[tokio::test]
+async fn a_login_is_applied_once_so_a_later_failure_in_the_same_second_stays() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    let service = RoutingService::new(env.clone());
+    let a = account("claude:a");
+    service.record_failure(&a, "usage limit reached");
+    env.login("claude:a", NOW);
+    service.logins_changed();
+    assert_eq!(service.learned().availability(&a, NOW), Availability::Ready);
+
+    service.record_failure(&a, "usage limit reached");
+    service.logins_changed();
+
+    assert!(matches!(
+        service.learned().availability(&a, NOW),
+        Availability::Evicted { .. }
+    ));
+}
+
+/// Signs `claude:b` in while the gate's routes are read, between the routing
+/// decision and the gate opening.
+struct LoginWhileGating {
+    events: Sink,
+    env: Arc<FakeEnv>,
+    service: Arc<RoutingService>,
+    signed_in: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl GateSink for LoginWhileGating {
+    fn send(&self, event: ServerEvent) {
+        self.events.send(event);
+    }
+
+    fn routes(&self) -> Option<Vec<GateRoute>> {
+        if !self.signed_in.swap(true, Ordering::SeqCst) {
+            self.env.login("claude:b", NOW);
+            self.service.logins_changed();
+        }
+        None
+    }
+
+    async fn closed(&self) {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[tokio::test]
+async fn a_login_between_the_decision_and_the_gate_decides_again() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    env.set_used("claude:a", 99.0);
+    let service = Arc::new(RoutingService::new(env.clone()));
+    service.record_failure(&account("claude:a"), "usage limit reached");
+    service.record_failure(&account("claude:b"), "usage limit reached");
+    let (tx, _events) = mpsc::unbounded_channel();
+    let sink = LoginWhileGating {
+        events: Sink(tx),
+        env,
+        service: Arc::clone(&service),
+        signed_in: std::sync::atomic::AtomicBool::new(false),
+    };
+    let turn = input("claude:a", Seam::Cold, Role::Interactive);
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        service.route(&turn, &sink),
+    )
+    .await
+    .expect("the gate decides again without an answer");
+
+    let Ok(Plan::Move(outcome)) = result else {
+        panic!("expected a move to the renewed account, got {result:?}");
+    };
+    assert_eq!(outcome.account, account("claude:b"));
+}
+
+struct GatedTurn {
+    env: Arc<FakeEnv>,
+    service: Arc<RoutingService>,
+    events: mpsc::UnboundedReceiver<ServerEvent>,
+    routed: tokio::task::JoinHandle<Result<Plan, RouteError>>,
+    gate_id: String,
+}
+
+impl GatedTurn {
+    /// A turn on `claude:a` with every account unusable: `a` and `b`
+    /// evicted, `c` at its hard limit.
+    async fn open() -> Self {
+        let env = FakeEnv::new(
+            RoutingMode::Auto,
+            &[("claude:a", 1), ("claude:b", 2), ("claude:c", 3)],
+        );
+        env.set_used("claude:a", 99.0);
+        env.set_used("claude:c", 99.0);
+        let service = Arc::new(RoutingService::new(env.clone()));
+        service.record_failure(&account("claude:a"), "usage limit reached");
+        service.record_failure(&account("claude:b"), "usage limit reached");
+        let (tx, events) = mpsc::unbounded_channel();
+        let turn = input("claude:a", Seam::Cold, Role::Interactive);
+        let routed = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.route(&turn, &Sink(tx)).await }
+        });
+        let mut gated = Self {
+            env,
+            service,
+            events,
+            routed,
+            gate_id: String::new(),
+        };
+        let (gate_id, wait) = gated.next_gate().await;
+        assert_eq!(wait, None);
+        gated.gate_id = gate_id;
+        gated
+    }
+
+    async fn next_gate(&mut self) -> (String, Option<RoutingGateWait>) {
+        loop {
+            match self.events.recv().await.expect("a gate event") {
+                ServerEvent::RoutingGate { gate_id, wait, .. } => return (gate_id, wait),
+                _ => continue,
+            }
+        }
+    }
+
+    /// The human answers Wait. Returns the wait the gate now shows.
+    async fn wait(&mut self) -> RoutingGateWait {
+        assert!(
+            self.service
+                .answer_gate("session-1", &self.gate_id, RoutingGateChoice::Wait)
+        );
+        let (gate_id, wait) = self.next_gate().await;
+        assert_eq!(gate_id, self.gate_id);
+        wait.expect("the gate shows the wait")
+    }
+
+    /// Nothing reached the client and the turn still waits.
+    async fn assert_untouched(&mut self) {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(self.events.try_recv().is_err(), "the gate was left alone");
+        assert!(!self.routed.is_finished());
+    }
+
+    async fn result(self) -> Result<Plan, RouteError> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.routed)
+            .await
+            .expect("the gate decides again without an answer")
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_notice_without_a_new_login_leaves_open_and_waiting_gates_alone() {
+    let mut gated = GatedTurn::open().await;
+    gated.service.logins_changed();
+    for id in ["claude:a", "claude:b", "claude:c"] {
+        gated.env.login(id, NOW - 1);
+    }
+    gated.service.logins_changed();
+    gated.assert_untouched().await;
+
+    gated.wait().await;
+    gated.service.logins_changed();
+    gated.assert_untouched().await;
+    gated.routed.abort();
+}
+
+#[tokio::test]
+async fn a_login_that_makes_an_account_usable_ends_a_waiting_gate() {
+    let mut gated = GatedTurn::open().await;
+    gated.wait().await;
+
+    let b = account("claude:b");
+    gated.env.login("claude:b", NOW);
+    gated.service.logins_changed();
+
+    let result = gated.result().await;
+    let Ok(Plan::Move(outcome)) = result else {
+        panic!("expected a move to the renewed account, got {result:?}");
+    };
+    assert_eq!(outcome.account, b);
+}
+
+#[tokio::test]
+async fn a_login_that_does_not_help_keeps_the_humans_wait() {
+    let mut gated = GatedTurn::open().await;
+    let wait = gated.wait().await;
+
+    gated.env.login("claude:c", NOW + 5);
+    gated.service.logins_changed();
+
+    let (gate_id, shown) = gated.next_gate().await;
+    assert_ne!(gate_id, gated.gate_id, "the gate decided again");
+    assert_eq!(shown, Some(wait), "without asking the human again");
+    gated.gate_id = gate_id;
+    gated.assert_untouched().await;
+    gated.routed.abort();
 }
 
 #[tokio::test]
