@@ -116,6 +116,13 @@ impl Transport {
         }
     }
 
+    /// An unpooled HTTP/1.1 client for a retry after an HTTP/2 keepalive failure.
+    pub fn retry_http1_client(&self) -> Result<Client> {
+        Ok(self
+            .apply(jcode_provider_core::fresh_http1_transport_builder())?
+            .build()?)
+    }
+
     /// Distinguish loss of the selected proxy mid-request from an upstream failure.
     pub async fn required_proxy_unavailable(&self) -> Option<RequiredProxyUnavailable> {
         let route = self.0.as_ref()?;

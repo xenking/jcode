@@ -138,9 +138,9 @@ pub fn fresh_transport_client() -> reqwest::Client {
         .unwrap_or_else(|_| shared_http_client())
 }
 
-/// Unpooled HTTP/1.1 client for a provider retry after an H2 keepalive failure.
-pub fn fresh_http1_transport_client() -> reqwest::Result<reqwest::Client> {
-    fresh_transport_builder().http1_only().build()
+/// Unpooled HTTP/1.1 builder for a provider retry after an H2 keepalive failure.
+pub fn fresh_http1_transport_builder() -> reqwest::ClientBuilder {
+    fresh_transport_builder().http1_only()
 }
 
 fn fresh_transport_builder() -> reqwest::ClientBuilder {

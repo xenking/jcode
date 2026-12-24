@@ -41,6 +41,33 @@ fn posts_seen(upstream: &Upstream) -> usize {
 }
 
 #[test]
+fn transport_retries_keep_the_accounts_egress() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::tests::EnvVarGuard::set("JCODE_HOME", home.path());
+    let runtime = runtime();
+    let proxy = runtime.block_on(Proxy::start());
+    let upstream = runtime.block_on(Upstream::start("{}"));
+    install_config(
+        &[("corp", proxy.url.as_str(), true)],
+        &[("claude:team", "corp")],
+    );
+    let transport = runtime
+        .block_on(jcode_base::egress::transport("claude", Some("team")))
+        .unwrap();
+    let url = format!("{}/v1/messages", upstream.url);
+
+    for http1 in [false, true] {
+        let client = stream_retries::retry_client(&transport, http1).unwrap();
+        runtime
+            .block_on(client.post(&url).body("{}").send())
+            .unwrap();
+        assert_eq!(posts(&proxy), posts_seen(&upstream), "http1={http1}");
+    }
+    assert_eq!(posts(&proxy), 2);
+}
+
+#[test]
 fn oauth_inference_follows_its_accounts_egress() {
     let _lock = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

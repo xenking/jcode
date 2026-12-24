@@ -929,6 +929,27 @@ async fn ordinary_failures_evict_only_after_the_configured_streak() {
 }
 
 #[tokio::test]
+async fn a_bare_403_counts_toward_the_streak_and_an_account_refusal_evicts_at_once() {
+    let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
+    let service = RoutingService::new(env.clone());
+    let a = account("claude:a");
+    let forbidden = r#"Anthropic API error 403 Forbidden: {"error":{"type":"permission_error","message":"Access Forbidden"}}"#;
+
+    assert_eq!(service.record_failure(&a, forbidden), Availability::Ready);
+    assert_eq!(service.record_failure(&a, forbidden), Availability::Ready);
+    assert!(matches!(
+        service.record_failure(&a, forbidden),
+        Availability::Evicted { .. }
+    ));
+
+    let b = account("claude:b");
+    assert!(matches!(
+        service.record_failure(&b, "403 Forbidden: Your account has been disabled"),
+        Availability::Evicted { .. }
+    ));
+}
+
+#[tokio::test]
 async fn eviction_survives_a_daemon_reload() {
     let env = FakeEnv::new(RoutingMode::Auto, &[("claude:a", 1), ("claude:b", 2)]);
     let service = RoutingService::new(env.clone());
