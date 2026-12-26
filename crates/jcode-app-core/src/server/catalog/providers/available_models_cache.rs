@@ -266,6 +266,14 @@ pub(super) async fn try_for_agent<T>(
         {
             continue;
         }
+        let catalog = if guard.needs_model_selection() {
+            let mut snapshot = catalog.snapshot();
+            snapshot.provider_name = Some(guard.provider_name());
+            snapshot.provider_model = Some(guard.provider_model());
+            Arc::new(Catalog::new(snapshot))
+        } else {
+            catalog
+        };
         return Ok(Some((catalog, capture(&guard))));
     }
     anyhow::bail!("Model catalog changed repeatedly while building; retry the request")

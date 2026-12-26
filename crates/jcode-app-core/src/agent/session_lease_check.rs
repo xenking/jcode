@@ -4,6 +4,7 @@ impl Agent {
     /// Refuse to run a model turn when this session moved to another machine
     /// or this in-memory copy is older than the transcript on disk.
     pub(crate) fn ensure_session_lease(&self) -> Result<()> {
+        self.ensure_model_selected()?;
         self.enforce_worker_request()?;
         if self.provider.name() == "serverless" {
             let gateway_model = self.provider_model();

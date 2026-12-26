@@ -82,7 +82,14 @@ async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: boo
         Some("busy model catalog".to_string()),
     );
     session.apply_route(crate::session::Route {
-        model: Some("persisted-model".to_string()),
+        model: Some(
+            if busy {
+                "persisted-model"
+            } else {
+                "mock-model"
+            }
+            .to_string(),
+        ),
         // A session on the daemon's own provider, as its record names it.
         provider_key: Some("mock".to_string()),
         ..session.route()

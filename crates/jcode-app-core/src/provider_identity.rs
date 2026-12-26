@@ -47,6 +47,37 @@ pub(crate) fn mask_provider_email(email: &str) -> Option<String> {
     Some(jcode_base::usage::mask_email(email))
 }
 
+pub(crate) fn provider_label_for_key(key: &str) -> String {
+    match key.to_ascii_lowercase().as_str() {
+        "openai" => "OpenAI".to_string(),
+        "claude" | "anthropic" => "Anthropic".to_string(),
+        "openrouter" => "OpenRouter".to_string(),
+        "copilot" => "GitHub Copilot".to_string(),
+        "cursor" => "Cursor".to_string(),
+        "gemini" => "Gemini".to_string(),
+        "bedrock" => "Bedrock".to_string(),
+        "antigravity" => "Antigravity".to_string(),
+        "jcode" => "Jcode".to_string(),
+        // A direct OpenAI-compatible profile is persisted either bare
+        // (`deepseek`, the session vocabulary) or as its source key
+        // (`openai-compatible:deepseek`). Both name the same profile, so report
+        // its display name like every other arm here; a raw key would otherwise
+        // reach the header, and `source_key_for_provider_label` maps the
+        // prefixed shape away from `openai:api-key` only by accident (#1286).
+        other => {
+            const IMPORT_SOURCE_CODES: &[&str] = &["opencode", "claude-code", "openai-codex"];
+            if IMPORT_SOURCE_CODES.contains(&other) {
+                other.to_string()
+            } else {
+                let profile_id = other.strip_prefix("openai-compatible:").unwrap_or(other);
+                crate::provider_catalog::openai_compatible_profile_by_id(profile_id)
+                    .map(|profile| profile.display_name.to_string())
+                    .unwrap_or_else(|| other.to_string())
+            }
+        }
+    }
+}
+
 pub(crate) fn model_label(provider: &dyn crate::provider::Provider) -> String {
     let model = provider.model();
     provider

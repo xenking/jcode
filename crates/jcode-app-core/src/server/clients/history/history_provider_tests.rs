@@ -13,6 +13,41 @@ fn session_with_provider_key(key: Option<&str>) -> crate::session::Session {
     session
 }
 
+#[tokio::test]
+async fn unavailable_saved_route_overrides_the_live_default_catalog() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut session = session_with_provider_key(Some("claude-oauth@work"));
+    session.apply_route(crate::session::Route {
+        model: Some("claude-opus-5-5".into()),
+        route_api_method: Some("claude-oauth@work".into()),
+        ..session.route()
+    });
+    let provider: Arc<dyn Provider> = Arc::new(SlotOnlyProvider);
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
+        provider.clone(),
+        crate::tool::Registry::empty(),
+        session,
+        None,
+    )));
+    let (event, source, _) =
+        build_model_catalog(1, "test_history_provider_name", &agent, &provider)
+            .await
+            .unwrap();
+    assert_eq!(source, "live");
+    let ServerEvent::History {
+        provider_name,
+        provider_model,
+        provider_oauth_account_label,
+        ..
+    } = event
+    else {
+        panic!("missing catalog")
+    };
+    assert_eq!(provider_name.as_deref(), Some("Anthropic"));
+    assert_eq!(provider_model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(provider_oauth_account_label.as_deref(), Some("work"));
+}
+
 #[test]
 fn history_provider_name_prefers_persisted_openai_key() {
     let session = session_with_provider_key(Some("openai"));

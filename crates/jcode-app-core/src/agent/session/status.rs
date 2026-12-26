@@ -287,6 +287,17 @@ impl Agent {
     }
 
     pub fn provider_name(&self) -> String {
+        if let Some(model) = &self.unavailable_model {
+            if self.session.provider_key() == Some(self.provider.name()) {
+                return self.provider.display_name();
+            }
+            return crate::provider::models::provider_for_model_with_hint(
+                model,
+                self.session.provider_key(),
+            )
+            .map(crate::provider_identity::provider_label_for_key)
+            .unwrap_or_else(|| "Unavailable".to_owned());
+        }
         // `display_name()` resolves the active runtime profile (e.g. NVIDIA NIM)
         // for the OpenRouter slot; for all other providers it equals `name()`.
         self.provider.display_name()
@@ -298,7 +309,9 @@ impl Agent {
     }
 
     pub fn provider_model(&self) -> String {
-        crate::provider_identity::model_label(self.provider.as_ref())
+        self.unavailable_model
+            .clone()
+            .unwrap_or_else(|| crate::provider_identity::model_label(self.provider.as_ref()))
     }
 
     /// Model serving the current turn, including a cached route-pin provider
@@ -402,6 +415,7 @@ impl Agent {
     /// session's route metadata is rewritten to match, so swarm workers and
     /// later resumes inherit the route this session actually runs on.
     pub(crate) fn restore_session_model_from_session(&mut self) {
+        self.unavailable_model = None;
         if self.uses_local_provider() && self.session.has_serverless_route() {
             return self.restore_relay_route_locally();
         }
@@ -449,7 +463,11 @@ impl Agent {
                 }
                 self.reconcile_explicit_provider_pin_route();
             }
+            Err(_) if self.uses_local_provider() && self.upgrade_saved_model(&model).is_some() => {}
             Err(e) => {
+                if self.uses_local_provider() && self.provider_model() != model {
+                    self.unavailable_model = Some(model.clone());
+                }
                 logging::error(&format!(
                     "Failed to restore session model '{}': {}",
                     model, e

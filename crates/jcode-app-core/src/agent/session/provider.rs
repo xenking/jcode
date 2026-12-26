@@ -976,6 +976,7 @@ impl Agent {
         }
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
+        self.unavailable_model = None;
         self.session.apply_route(crate::session::Route {
             model: Some(self.provider_model()),
             provider_key: Some(selection.runtime_key.stable_id()),
@@ -1027,6 +1028,7 @@ impl Agent {
         }
         let resolved_model = self.provider.model();
         let route = Self::resolved_model_route(self.provider.as_ref(), model, self.session.route());
+        self.unavailable_model = None;
         if self.provider.name() == "serverless" {
             self.session.apply_route(route);
             self.session

@@ -214,6 +214,7 @@ pub(super) async fn before_turn(
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
     pending_tokens: usize,
 ) -> anyhow::Result<RoutingAdmission> {
+    agent.ensure_model_selected()?;
     if !routing_enabled() {
         agent.retry_limits_in_place();
         return Ok(RoutingAdmission::Ready);

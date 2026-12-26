@@ -66,6 +66,11 @@ mod reload_resume;
 mod reload_resume_tests;
 #[path = "agent/recovery/response_recovery.rs"]
 mod response_recovery;
+#[path = "agent/session/provider/resume_model.rs"]
+mod resume_model;
+#[cfg(test)]
+#[path = "agent/session/provider/resume_model_tests.rs"]
+mod resume_model_tests;
 #[path = "agent/session/routing.rs"]
 mod routing;
 #[path = "agent/recovery/runtime_recovery.rs"]
@@ -262,6 +267,7 @@ pub struct Agent {
     pub(crate) turn_failover: Option<TurnFailover>,
     turn_serving_model: Option<String>,
     pinned_provider: Option<PinnedProvider>,
+    unavailable_model: Option<String>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
@@ -455,6 +461,7 @@ impl Agent {
             turn_failover: None,
             turn_serving_model: None,
             pinned_provider: None,
+            unavailable_model: None,
             registry,
             skills,
             session,

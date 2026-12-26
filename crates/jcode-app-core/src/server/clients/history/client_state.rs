@@ -34,6 +34,7 @@ use history_timing::Timing;
 pub(super) use history_timing::send_resume_todos;
 
 pub(crate) use crate::provider_identity::provider_oauth_email;
+#[cfg(test)]
 use crate::provider_identity::provider_oauth_masked_email;
 #[cfg(test)]
 use crate::provider_identity::{mask_provider_email, selected_provider_oauth_email};
@@ -200,6 +201,16 @@ pub(super) async fn handle_get_history(
     Ok(())
 }
 
+fn agent_identity(agent: &Agent, provider: &dyn Provider) -> SessionIdentity {
+    if agent.needs_model_selection() {
+        Agent::read_session(agent, |session| {
+            session_identity(Some(session), None, provider)
+        })
+    } else {
+        session_identity(None, Some(provider), provider)
+    }
+}
+
 async fn build_model_catalog(
     id: u64,
     session_id: &str,
@@ -212,7 +223,7 @@ async fn build_model_catalog(
     let live = super::available_models_cache::try_for_agent(agent, |agent_guard| {
         let provider = agent_guard.provider_handle();
         (
-            session_identity(None, Some(provider.as_ref()), provider.as_ref()),
+            agent_identity(agent_guard, provider.as_ref()),
             provider.service_tier(),
             Some(
                 provider
@@ -895,7 +906,6 @@ async fn send_history_with_guard(
         skills,
         tool_names,
         upstream_provider,
-        resolved_credential,
         connection_type,
         status_detail,
         reasoning_effort,
@@ -960,7 +970,6 @@ async fn send_history_with_guard(
             skills,
             tool_names,
             agent_guard.last_upstream_provider(),
-            agent_guard.active_resolved_credential(),
             agent_guard.last_connection_type(),
             agent_guard.last_status_detail(),
             reasoning_effort,
@@ -997,13 +1006,7 @@ async fn send_history_with_guard(
             )
         });
     let session_provider = agent_guard.provider_handle();
-    let provider_oauth_email = provider_oauth_email(session_provider.as_ref());
-    let provider_oauth_masked_email = provider_oauth_masked_email(session_provider.as_ref());
-    let provider_oauth_account_label = session_provider.serving_oauth_account_label();
-    let provider_account_label = serving_account_label(
-        session_provider.as_ref(),
-        provider_oauth_account_label.as_deref(),
-    );
+    let identity = agent_identity(&agent_guard, session_provider.as_ref());
     let hosted = Agent::read_session(&agent_guard, |session| session.has_serverless_route())
         || session_provider.name() == "serverless";
     let was_interrupted = was_interrupted.map(|value| value && !hosted);
@@ -1139,11 +1142,11 @@ async fn send_history_with_guard(
         connection_type,
         status_detail,
         upstream_provider,
-        resolved_credential,
-        provider_oauth_email,
-        provider_oauth_masked_email,
-        provider_oauth_account_label,
-        provider_account_label,
+        resolved_credential: identity.credential,
+        provider_oauth_email: identity.oauth_email,
+        provider_oauth_masked_email: identity.oauth_masked_email,
+        provider_oauth_account_label: identity.oauth_account_label,
+        provider_account_label: identity.account_label,
         reasoning_effort,
         service_tier,
         compaction_mode,
