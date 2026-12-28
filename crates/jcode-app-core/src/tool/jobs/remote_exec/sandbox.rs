@@ -38,6 +38,9 @@ pub(crate) struct Turn {
 
 pub(super) struct Permit {
     env_allowed: bool,
+    // Only weak references to the request credentials. The pointer identity,
+    // not the public session ID, distinguishes two turns of the same chat.
+    pub(super) workspace: Option<jcode_serverless::gateway::MobileWorkspace>,
 }
 
 impl Drop for Turn {
@@ -60,7 +63,35 @@ impl Drop for Turn {
 }
 
 pub(crate) fn enter(session: &str, selected: bool, authorized: bool, env_allowed: bool) -> Turn {
-    let permit = Arc::new(Permit { env_allowed });
+    install(
+        session,
+        selected,
+        authorized,
+        Permit {
+            env_allowed,
+            workspace: None,
+        },
+    )
+}
+
+pub(crate) fn enter_workspace(
+    workspace: &jcode_serverless::gateway::MobileWorkspace,
+    selected: bool,
+    env_allowed: bool,
+) -> Turn {
+    install(
+        workspace.session(),
+        selected,
+        true,
+        Permit {
+            env_allowed,
+            workspace: Some(workspace.clone()),
+        },
+    )
+}
+
+fn install(session: &str, selected: bool, authorized: bool, permit: Permit) -> Turn {
+    let permit = Arc::new(permit);
     let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let entry = envs.entry(session.to_owned()).or_default();
     entry.sandbox_turn = if authorized {
@@ -163,7 +194,9 @@ pub(crate) async fn refresh_device(session: &str) {
         && let Ok((client, _)) = dispatch::native_client(session)
         && client.guest.get().is_none()
     {
-        let _ = client.reachable().await;
+        // The probe updates transport liveness. The list reads that state
+        // separately so it can also show offline or replaced devices.
+        client.reachable().await;
     }
 }
 
@@ -266,6 +299,41 @@ pub(in crate::tool::remote_exec) fn client(
     Some((slot.client.clone()?, slot.config.working_dir.clone()))
 }
 
+pub(super) fn submit(
+    session: &str,
+    client: &Arc<Client>,
+    workspace: Option<&jcode_serverless::gateway::MobileWorkspace>,
+    mut frame: Frame,
+) -> Result<transport::Request> {
+    let mut ticket = None;
+    if let Frame::Call {
+        name,
+        input,
+        session_id,
+        ..
+    } = &mut frame
+        && name == "bash"
+        && let Some(Value::String(command)) = input.get_mut("command")
+        && let Some(workspace) = workspace.filter(|w| w.github_enabled())
+    {
+        anyhow::ensure!(
+            session_id == session && workspace.session() == session,
+            NO_ENV
+        );
+        let guest = client
+            .guest
+            .get()
+            .and_then(|g| g.github.as_ref())
+            .context(NO_ENV)?;
+        ticket = Some(
+            workspace
+                .github_command(guest, command)
+                .context("GitHub authorization expired or unavailable. No command was run.")?,
+        );
+    }
+    client.submit_with_ticket(frame, ticket)
+}
+
 pub(crate) fn record_visit(session: &str) {
     if let Some((client, _)) = client(session) {
         client.observe(session, false);
@@ -278,12 +346,18 @@ pub(crate) fn reuse(session: &str) -> bool {
     client(session).is_some_and(|(client, _)| client.touch())
 }
 
+/// Socket-local provenance. Only the opaque ledger ID may be published.
+pub(crate) struct Guest {
+    pub id: [u8; 32],
+    pub github: Option<jcode_serverless::gateway::GitHubGuest>,
+}
+
 /// Probe privately before publishing the stream. EOF, timeout, and cancellation
 /// during startup all drop the only strong reference to the worker pump.
 pub(crate) async fn attach<S>(
     session: String,
     cwd: PathBuf,
-    guest_id: [u8; 32],
+    guest: Guest,
     stream: S,
     grace: Duration,
     lease: impl Send + 'static,
@@ -295,10 +369,14 @@ where
         policy::scoped(&session) && !session.starts_with(SWARM_CHILD_PREFIX),
         "not a serverless workspace"
     );
+    let guest_id = guest.id;
     let (reader, writer) = tokio::io::split(stream);
     let (client, disconnected) =
         spawn_client_io(reader, writer, None, String::new(), Some(NAME.into()), None);
-    let _ = client.guest.set(guest_id);
+    anyhow::ensure!(
+        client.guest.set(guest).is_ok(),
+        "sandbox worker already has a guest identity"
+    );
     let mut probe = client.submit(Frame::ProbeEnv {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         working_dir: Some(cwd.clone()),

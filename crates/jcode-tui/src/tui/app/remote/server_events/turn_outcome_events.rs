@@ -123,8 +123,11 @@ pub(super) fn handle_error_event(
         && !cancelled)
         .then(|| super::event_dispatch::hosted_request_rejection(&message))
         .flatten();
+    let worker_server_error = event_dispatch::hosted_worker_server_error(&message);
     let reset_duration = if pin_stopped
         || request_rejection.is_some()
+        || rejected.is_some()
+        || worker_server_error.is_some()
         || hosted_stop.is_some()
         || uncertain
         || cancelled
@@ -196,24 +199,34 @@ pub(super) fn handle_error_event(
                 system_reminder: pending.system_reminder.clone(),
                 raw_input: app.last_submitted_input.clone(),
             });
-    if !pin_stopped && !is_failover_prompt {
-        let reason = request_rejection.unwrap_or(&message);
-        app.push_display_message(DisplayMessage {
-            role: "error".to_string(),
-            content: match (rejected, app.quota_cause(reason)) {
-                (Some(rejected), _) => rejected.to_owned(),
-                (None, Some(detail)) => {
-                    format!("{} ({detail})", App::compact_provider_failure(reason))
-                }
-                (None, None) => App::compact_provider_failure(reason),
+    let unknown_explained = matches!(
+        hosted_stop,
+        Some(crate::network_retry::HostedTurnStop::Unknown)
+    ) && synced_hosted_session(app, remote)
+        .is_some_and(|session| show_unknown_turn(app, session));
+    if !pin_stopped && !is_failover_prompt && !unknown_explained {
+        let reason = request_rejection
+            .or(worker_server_error)
+            .unwrap_or(&message);
+        app.push_turn_notice(
+            DisplayMessage {
+                role: "error".to_string(),
+                content: match (rejected, app.quota_cause(reason)) {
+                    (Some(rejected), _) => rejected.to_owned(),
+                    (None, Some(detail)) => {
+                        format!("{} ({detail})", App::compact_provider_failure(reason))
+                    }
+                    (None, None) => App::compact_provider_failure(reason),
+                },
+                tool_calls: vec![],
+                duration_secs: None,
+                title: None,
+                tool_data: None,
+                codemode: None,
+                ask: None,
             },
-            tool_calls: vec![],
-            duration_secs: None,
-            title: None,
-            tool_data: None,
-            codemode: None,
-            ask: None,
-        });
+            &message,
+        );
     }
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
@@ -237,8 +250,8 @@ pub(super) fn handle_error_event(
     }
     if hosted_stop.is_some() || missing_login {
         hold_unknown_hosted_send(app, hosted_stop);
-        app.stop_hosted_resend(hosted_stop, &message);
-        return false;
+        app.stop_hosted_resend(hosted_stop, &message, unknown_explained);
+        return true;
     }
     if uncertain || cancelled {
         app.restore_terminal_remote_retry_input();
@@ -257,13 +270,21 @@ pub(super) fn handle_error_event(
         app.set_status_notice("The request was rejected. Not retrying.");
         return false;
     }
+    if worker_server_error.is_some() {
+        app.stop_turn_resend();
+        app.set_status_notice("Provider error. Automatic resend stopped.");
+        if let Some(draft) = failed_fallback_payload.filter(|p| !p.is_system && !p.auto_retry) {
+            app.offer_fallback_after_error_with_payload(&message, Some(draft));
+        }
+        return false;
+    }
     // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
     // the error line above is the whole explanation. Offer the next
     // pool account as one line and skip retry/poke chatter, since
     // resending to the spent account can never succeed.
     if !is_failover_prompt
         && jcode_provider_core::classify_failover_error_message(&message)
-            .should_mark_provider_unavailable()
+            .should_try_another_account()
         && !crate::tui::app::commands::is_auto_poke_connectivity_error(&message)
         && app.offer_fallback_after_error_with_payload(&message, failed_fallback_payload.clone())
     {
@@ -279,10 +300,8 @@ pub(super) fn handle_error_event(
         return false;
     }
     if rejected.is_some() {
-        app.restore_terminal_remote_retry_input();
-        app.clear_pending_remote_retry();
+        app.stop_turn_resend();
         crate::tui::app::commands::disable_auto_poke(app);
-        app.overnight_auto_poke = None;
         app.set_status_notice(
             "Not retrying. Send again after resolving the account or model issue.",
         );

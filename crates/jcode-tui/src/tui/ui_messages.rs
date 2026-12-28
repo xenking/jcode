@@ -127,7 +127,15 @@ fn render_single_line_system_notice(
 ) -> Option<Vec<Line<'static>>> {
     if matches!(
         msg.title.as_deref(),
-        Some("Skills" | "Context" | "Support" | "Cloud transfer" | "Todo completion" | "Rewind")
+        Some(
+            "Skills"
+                | "Context"
+                | "Support"
+                | "Cloud transfer"
+                | "Todo completion"
+                | "Rewind"
+                | "Hosted turn"
+        )
     ) || msg.content.starts_with("Shell command · ")
         || msg.content.starts_with("Authentication Status:")
         || msg.content.starts_with(GIT_DIFF_HEADING)

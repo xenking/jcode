@@ -689,6 +689,7 @@ impl App {
                                 }
                             }
                             StreamEvent::ThinkingEnd => {
+                                reasoning.finish_block(&mut provider_native_items, text_content.len());
                                 self.set_stream_output_counting(true);
                                 self.thinking_start = None;
                                 self.thinking_buffer.clear();

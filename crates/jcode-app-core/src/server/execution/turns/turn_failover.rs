@@ -197,7 +197,7 @@ fn pick_fresh_failover_target(
         crate::provider::FallbackPickOptions {
             credential_failure: true,
         },
-        &pool.ordered_members(),
+        &pool.ordered_route_members(&routes),
     );
     ranked
         .into_iter()
@@ -1276,6 +1276,10 @@ pub(super) async fn retry_turn_with_server_failover(
 #[cfg(test)]
 #[path = "turn_failover_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "turn_failover/retry_tests.rs"]
+mod retry_tests;
 
 #[cfg(test)]
 #[path = "turn_failover_membership_tests.rs"]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::routing_availability;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -247,4 +248,27 @@ fn outcomes_distinguish_cleared_limits_and_unknown_results() {
     for result in ["ineligible", "unavailable", "some_future_result"] {
         assert!(!parse(json!({ "result": result })).limits_cleared());
     }
+}
+
+#[test]
+fn claude_reset_cache_refresh_is_not_recovery_and_confirmation_preserves_auth() {
+    let _home = auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let label = Some("claude-confirmed-reset-guard");
+    let detail =
+        || routing_availability::provider_unavailability_detail_for_account_label("claude", label);
+    routing_availability::record_provider_unavailable_for_account_label(
+        "claude",
+        label,
+        "401 unauthorized",
+    );
+    routing_availability::record_provider_unavailable_for_account_label(
+        "claude",
+        label,
+        "session limit",
+    );
+    invalidate_anthropic_reset_cache(label);
+    assert!(detail().unwrap().starts_with("session limit"));
+    invalidate_anthropic_usage_reset_state(label);
+    assert!(detail().unwrap().starts_with("401 unauthorized"));
+    routing_availability::clear_claude_provider_unavailability_for_account_label(label);
 }

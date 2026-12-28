@@ -97,7 +97,14 @@ fn video_probe_falls_back_to_track_duration_but_never_wraps_dimensions() {
     assert!(Source::from_probe(&probe).is_err());
 }
 
-async fn fixture(silent: bool) -> Option<Vec<u8>> {
+#[derive(Debug)]
+enum Fixture {
+    Native,
+    Captioned,
+    Silent,
+}
+
+async fn fixture(kind: Fixture) -> Option<Vec<u8>> {
     for tool in [Tool::Probe, Tool::Decode] {
         let path = tool.executable().ok()?;
         let mut check = jcode_env::tokio_command(path);
@@ -119,9 +126,9 @@ async fn fixture(silent: bool) -> Option<Vec<u8>> {
         "lavfi",
         "-i",
     ]);
-    if silent {
+    if matches!(kind, Fixture::Silent) {
         cmd.arg("color=c=blue:s=960x480:r=1:d=36");
-    } else {
+    } else if matches!(kind, Fixture::Native) {
         cmd.arg("color=c=blue:s=192x108:r=8:d=3,drawbox=x=96:y=0:w=96:h=108:color=red:t=fill")
             .args([
                 "-f",
@@ -131,17 +138,32 @@ async fn fixture(silent: bool) -> Option<Vec<u8>> {
                 "-c:a",
                 "aac",
             ]);
+    } else {
+        // A playable MP4 can also contain a selectable subtitle track. The
+        // probe must accept it without including its text in any sample.
+        let captions = dir.path().join("captions.srt");
+        std::fs::write(&captions, "1\n00:00:00,000 --> 00:00:02,000\nCaption\n").unwrap();
+        cmd.arg("color=c=blue:s=192x108:r=8:d=3,drawbox=x=96:y=0:w=96:h=108:color=red:t=fill")
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-i"])
+            .arg(captions)
+            .args([
+                "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:s", "mov_text", "-c:a", "aac",
+            ]);
     }
     cmd.args(["-c:v", "mpeg4", "-threads", "1"]).arg(&path);
     process::run(cmd, 0).await.unwrap();
-    eprintln!("Testing real ffmpeg/ffprobe with generated MP4, silent={silent}");
+    eprintln!("Testing real ffmpeg/ffprobe with generated MP4, fixture={kind:?}");
     Some(std::fs::read(path).unwrap())
 }
 
 #[tokio::test]
-async fn real_native_metadata_cropped_frames_pcm_audio_and_preview() {
+async fn real_captioned_mp4_metadata_cropped_frames_pcm_audio_and_preview() {
+    check_metadata_cropped_frames_pcm_audio_and_preview(Fixture::Captioned).await;
+}
+
+async fn check_metadata_cropped_frames_pcm_audio_and_preview(kind: Fixture) {
     use super::super::{Local, Reader};
-    let Some(bytes) = fixture(false).await else {
+    let Some(bytes) = fixture(kind).await else {
         return;
     };
     let encoded = STANDARD.encode(&bytes);
@@ -224,8 +246,13 @@ async fn real_native_metadata_cropped_frames_pcm_audio_and_preview() {
 }
 
 #[tokio::test]
+async fn real_native_metadata_cropped_frames_pcm_audio_and_preview() {
+    check_metadata_cropped_frames_pcm_audio_and_preview(Fixture::Native).await;
+}
+
+#[tokio::test]
 async fn real_sparse_silent_preview_and_invalid_media() {
-    let Some(bytes) = fixture(true).await else {
+    let Some(bytes) = fixture(Fixture::Silent).await else {
         return;
     };
     let frames = preview(&bytes).await.unwrap();

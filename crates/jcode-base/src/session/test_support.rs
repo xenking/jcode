@@ -15,6 +15,10 @@ impl Session {
         self.id = id;
     }
 
+    pub fn set_runtime_for_tests(&mut self, runtime: Option<String>) {
+        self.runtime = runtime;
+    }
+
     pub fn set_saved_for_tests(&mut self, saved: bool) {
         self.saved = saved;
     }

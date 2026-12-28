@@ -190,5 +190,8 @@ mod part3;
 #[path = "core/part4.rs"]
 mod part4;
 
+#[path = "core/mobile_close.rs"]
+mod mobile_close;
+
 #[path = "core/rollout.rs"]
 mod rollout;

@@ -127,6 +127,9 @@ pub(super) fn begin_parse(session_id: &str) -> Option<ParseClaim> {
 pub(super) fn finish_parse(session_id: &str, claim: ParseClaim, result: anyhow::Result<Session>) {
     let after = fingerprint(session_id);
     let mut entries = lock_entries();
+    if !matches!(entries.get(session_id), Some(Entry::Parsing)) {
+        return;
+    }
     match (result, claim.before, after) {
         (Ok(session), Some(before), Some(after)) if before == after => {
             entries.insert(
@@ -159,7 +162,10 @@ pub(super) fn expire_stale() {
 /// parse would only race it for the same CPU. A still-queued session is
 /// claimed and left to the caller's own load.
 pub(super) fn take(session_id: &str) -> Option<Session> {
-    let deadline = Instant::now() + MAX_WAIT_FOR_IN_FLIGHT;
+    take_until(session_id, Instant::now() + MAX_WAIT_FOR_IN_FLIGHT)
+}
+
+fn take_until(session_id: &str, deadline: Instant) -> Option<Session> {
     let mut entries = lock_entries();
     loop {
         match entries.get(session_id) {
@@ -171,6 +177,8 @@ pub(super) fn take(session_id: &str) -> Option<Session> {
             Some(Entry::Parsing) => {
                 let now = Instant::now();
                 if now >= deadline {
+                    entries.remove(session_id);
+                    PREWARM.changed.notify_all();
                     return None;
                 }
                 entries = PREWARM
@@ -224,5 +232,9 @@ pub(super) mod probe {
 
     pub(in crate::session) fn is_empty() -> bool {
         lock_entries().is_empty()
+    }
+
+    pub(in crate::session) fn take_now(session_id: &str) -> Option<Session> {
+        take_until(session_id, Instant::now())
     }
 }

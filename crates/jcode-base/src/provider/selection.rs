@@ -98,21 +98,10 @@ impl MultiProvider {
         api_method: &'a str,
         provider_display: &str,
     ) -> Option<&'a str> {
-        let parsed = ModelRouteApiMethod::parse(api_method);
-        match parsed {
-            ModelRouteApiMethod::OpenAiCompatible {
-                profile_id: Some(_),
-            } => api_method
-                .split_once(':')
-                .map(|(_, profile_id)| profile_id.trim())
-                .filter(|profile_id| !profile_id.is_empty()),
-            ModelRouteApiMethod::OpenAiCompatible { profile_id: None } => {
-                crate::provider_catalog::openai_compatible_profile_id_for_display_name(
-                    provider_display,
-                )
-            }
-            _ => None,
-        }
+        crate::provider_catalog::openai_compatible_profile_id_from_route(
+            api_method,
+            provider_display,
+        )
     }
 
     pub fn default_model_selection_from_route(

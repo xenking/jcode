@@ -50,10 +50,7 @@ pub(super) fn error_wants_failover(error: &str) -> bool {
     if crate::provider::parse_failover_prompt_message(error).is_some() {
         return true;
     }
-    matches!(
-        jcode_provider_core::classify_failover_error_message(error),
-        jcode_provider_core::FailoverDecision::RetryAndMarkUnavailable
-    )
+    jcode_provider_core::classify_failover_error_message(error).should_try_another_account()
 }
 
 fn routing_enabled() -> bool {

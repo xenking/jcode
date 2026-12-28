@@ -544,6 +544,7 @@ impl RawClient {
             selfdev: None,
             target_session_id: None,
             require_live: false,
+            relay_handoff: None,
             client_instance_id: None,
             client_has_local_history: false,
             history_base: None,
@@ -591,6 +592,7 @@ impl RawClient {
             system_reminder: None,
             active_skill: None,
             no_reply: false,
+            reconcile_turn: None,
         })
         .await
     }

@@ -4,6 +4,7 @@ use crate::provider_catalog::{
     globally_preferred_model_rank, newest_frontier_release, normalized_auth_provider_id,
     preferred_model_rank, provider_preferred_model_orders, ranked_flagship_for_provider,
 };
+use jcode_provider_bedrock::BedrockProvider;
 use jcode_provider_core::ModelRoute;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -163,25 +164,33 @@ pub fn validate_catalog_invariants(
     }
 }
 
+fn local_route_requires_selection(route: &ModelRoute) -> bool {
+    let profile_id = crate::provider_catalog::openai_compatible_profile_id_from_route(
+        &route.api_method,
+        &route.provider,
+    )
+    .unwrap_or(&route.api_method);
+    crate::provider_catalog::local_model_requires_selection(profile_id, &route.model)
+}
+
 pub fn provider_model_to_select_after_auth(
     activation: &AuthActivationResult,
     selected_model: Option<&str>,
     routes: &[ModelRoute],
 ) -> Option<String> {
-    let matching_routes = routes
+    let mut matching_routes = routes
         .iter()
         .filter(|route| selectable_route(route) && route_matches_activation(route, activation))
         .collect::<Vec<_>>();
-    if matching_routes.is_empty() {
-        return None;
-    }
-
     let selected_model = selected_model
         .map(str::trim)
         .filter(|model| !model.is_empty());
     if let Some(selected) = selected_model
-        && matching_routes.iter().any(|route| route.model == selected)
+        && let Some(current) = matching_routes.iter().find(|route| route.model == selected)
     {
+        if local_route_requires_selection(current) {
+            return None;
+        }
         let same_model_wrong_route_exists = routes.iter().any(|route| {
             selectable_route(route)
                 && route.model == selected
@@ -191,6 +200,31 @@ pub fn provider_model_to_select_after_auth(
             return Some(selected.to_string());
         }
         return None;
+    }
+
+    matching_routes.retain(|route| !local_route_requires_selection(route));
+    if matching_routes.is_empty() {
+        return None;
+    }
+
+    if activation.provider_id.as_deref() == Some("bedrock") {
+        let region = BedrockProvider::configured_region();
+        matching_routes.retain(|route| {
+            BedrockProvider::is_default_model_eligible(&route.model, region.as_deref())
+        });
+    }
+
+    if let Some(provider_id) = activation.provider_id.as_deref()
+        && crate::provider_catalog::profile_uses_catalog_default(provider_id)
+        && let Some(newest) = preferred_model_for_provider(
+            provider_id,
+            &matching_routes
+                .iter()
+                .map(|r| r.model.as_str())
+                .collect::<Vec<_>>(),
+        )
+    {
+        return Some(newest);
     }
 
     if let Some(activated_model) = activation
@@ -205,21 +239,9 @@ pub fn provider_model_to_select_after_auth(
         return Some(activated_model.to_string());
     }
 
-    // No usable current model and no activation-supplied model: fall back to the
-    // best available route. Plain catalog order would pick whatever the live
-    // catalog happened to list first (e.g. `claude-haiku-4-5-...` ahead of
-    // `claude-opus-4-8`), so an Anthropic API-key login would auto-select Haiku
-    // instead of the provider's flagship default. When the provider has a
-    // curated flagship-first preference order, pick the highest-ranked matching
-    // route; ties and unranked providers preserve catalog order.
     let provider_id = activation.provider_id.as_deref();
     let orders = provider_preferred_model_orders(provider_id);
     if !orders.is_empty() {
-        // 1. Auto-promote a brand-new frontier release that is not yet in the
-        //    curated list. Model ids in these families encode their version
-        //    (`gpt-5.5`, `claude-opus-4-8`), so a strictly-newer *pure* flagship
-        //    id (no cheap/specialized suffix) should become the default the day
-        //    it ships, without waiting for a code change.
         let models: Vec<_> = matching_routes
             .iter()
             .map(|route| route.model.as_str())
@@ -227,22 +249,11 @@ pub fn provider_model_to_select_after_auth(
         if let Some(newer) = newest_frontier_release(provider_id, &models) {
             return Some(newer);
         }
+
         return matching_routes
             .iter()
             .min_by_key(|route| preferred_model_rank(orders, &route.model))
             .map(|route| route.model.clone());
-    }
-
-    if let Some(provider_id) = activation.provider_id.as_deref()
-        && let Some(newest_model) =
-            crate::provider_catalog::newest_released_model_for_openai_compatible_profile(
-                provider_id,
-            )
-        && matching_routes
-            .iter()
-            .any(|route| route.model == newest_model)
-    {
-        return Some(newest_model);
     }
 
     matching_routes.first().map(|route| route.model.clone())
@@ -267,6 +278,12 @@ pub fn provider_model_to_select_after_auth_with_configured_default(
     // never matches and silently falls through to the flagship-first
     // fallback below.
     let configured_bare = configured_model.map(|model| {
+        if let Some(profile @ ("ollama" | "lmstudio")) = activation.provider_id.as_deref() {
+            return model
+                .split_once(':')
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(profile))
+                .map_or(model, |(_, id)| id);
+        }
         jcode_provider_core::selection::explicit_model_provider_prefix(model)
             .map(|(_, _, bare)| bare)
             .unwrap_or(model)
@@ -299,8 +316,7 @@ pub fn preferred_model_for_provider(provider_id: &str, models: &[&str]) -> Optio
     let provider_id = normalized_auth_provider_id(Some(provider_id))
         .map(str::to_string)
         .unwrap_or_else(|| provider_id.trim().to_ascii_lowercase());
-    crate::provider_catalog::newest_released_model_for_openai_compatible_profile(&provider_id)
-        .filter(|newest| models.contains(&newest.as_str()))
+    crate::provider_catalog::newest_eligible_profile_model(&provider_id, Some(models))
 }
 
 /// The model a fresh session starts on for one provider login, before any
@@ -318,6 +334,53 @@ pub fn default_model_for_provider(provider_id: &str) -> Option<&'static str> {
         "cursor" => Some(crate::provider_catalog::cursor::DEFAULT_MODEL),
         _ => None,
     }
+}
+
+pub fn default_model_for_saved_account(
+    provider_id: &str,
+    label: &str,
+    configured: Option<&str>,
+    routes: &[ModelRoute],
+) -> Option<String> {
+    let method = match provider_id {
+        "claude" => "claude-oauth",
+        "openai" => "openai-oauth",
+        _ => return None,
+    };
+    let target = format!("{method}@{label}");
+    let scoped = routes.iter().any(|r| {
+        r.api_method
+            .split_once('@')
+            .is_some_and(|(m, _)| m == method)
+    });
+    let catalog = if scoped { &target } else { method };
+    let models: Vec<_> = routes
+        .iter()
+        .filter(|r| r.api_method == catalog && selectable_route(r))
+        .map(|r| r.model.as_str())
+        .collect();
+    if models.is_empty() && routes.iter().any(|r| r.api_method == catalog) {
+        return None;
+    }
+    let configured = configured.and_then(|spec| {
+        if let Some((key, model)) = spec.trim().split_once(':')
+            && jcode_provider_core::oauth_account_label(key).is_some()
+        {
+            return (key == target).then_some(model);
+        }
+        Some(spec)
+    });
+    let configured = super::account_pool::model_for_route(configured, method);
+    let pinned = configured
+        .as_deref()
+        .and_then(|s| s.split_once(':'))
+        .map(|(_, model)| model);
+    pinned
+        .filter(|m| !m.is_empty() && (models.is_empty() || models.contains(m)))
+        .map(str::to_owned)
+        .or_else(|| ranked_flagship_for_provider(provider_id, &models))
+        .or_else(|| models.first().map(|m| (*m).to_owned()))
+        .or_else(|| default_model_for_provider(provider_id).map(str::to_owned))
 }
 
 /// Predict the provider and model a first session will use once onboarding
@@ -361,18 +424,56 @@ pub fn globally_preferred_default_route(routes: &[ModelRoute]) -> Option<ModelRo
     use jcode_provider_core::ModelRouteApiMethod::{
         AnthropicApiKey, ClaudeOAuth, OpenAIApiKey, OpenAIOAuth,
     };
+
     let openai_login = routes.iter().any(|r| r.api_method_kind() == OpenAIOAuth);
     let claude_login = routes.iter().any(|r| r.api_method_kind() == ClaudeOAuth);
-    routes
-        .iter()
-        .enumerate()
-        .filter(|(_, route)| {
-            selectable_route(route)
-                && match route.api_method_kind() {
-                    OpenAIApiKey => !openai_login,
-                    AnthropicApiKey => !claude_login,
-                    _ => true,
+    let mut logins = std::collections::HashMap::<(&str, &str), Vec<(usize, &ModelRoute)>>::new();
+    let region = std::cell::OnceCell::new();
+    for (index, route) in routes.iter().enumerate() {
+        if !selectable_route(route)
+            || !crate::provider_catalog::is_listable_model_name(&route.model)
+            || local_route_requires_selection(route)
+        {
+            continue;
+        }
+        match route.api_method_kind() {
+            OpenAIApiKey if openai_login => continue,
+            AnthropicApiKey if claude_login => continue,
+            jcode_provider_core::ModelRouteApiMethod::Bedrock => {
+                let region = region.get_or_init(BedrockProvider::configured_region);
+                if !BedrockProvider::is_default_model_eligible(&route.model, region.as_deref()) {
+                    continue;
                 }
+            }
+            _ => {}
+        }
+        logins
+            .entry((&route.api_method, &route.provider))
+            .or_default()
+            .push((index, route));
+    }
+
+    logins
+        .into_values()
+        .filter_map(|group| {
+            let first = group[0].1;
+            let provider = match first.api_method_kind() {
+                ClaudeOAuth => Some("claude".to_owned()),
+                OpenAIOAuth => Some("openai".to_owned()),
+                _ => jcode_provider_core::route_pool_key_for_provider(
+                    &first.api_method,
+                    &first.provider,
+                ),
+            };
+            if let Some(provider) = provider {
+                let models: Vec<_> = group.iter().map(|(_, r)| r.model.as_str()).collect();
+                if let Some(winner) = preferred_model_for_provider(&provider, &models) {
+                    return group.into_iter().find(|(_, r)| r.model == winner);
+                }
+            }
+            group
+                .into_iter()
+                .min_by_key(|(_, route)| globally_preferred_model_rank(&route.model))
         })
         .min_by_key(|(catalog_index, route)| {
             (globally_preferred_model_rank(&route.model), *catalog_index)

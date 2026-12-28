@@ -292,6 +292,7 @@ async fn idle_waiting_session_precompacts_and_persists_a_divider() -> Result<()>
                 working_dir: Some(runtime.path().to_string_lossy().into_owned()),
                 selfdev: None,
                 target_session_id: Some(session_id.clone()),
+                relay_handoff: None,
                 client_instance_id: None,
                 client_has_local_history: true,
                 history_base: None,

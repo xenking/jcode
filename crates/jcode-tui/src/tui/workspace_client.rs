@@ -37,6 +37,10 @@ impl ResumeInbox {
         self.0.take()
     }
 
+    fn is_waiting(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn clear(&mut self) {
         self.0 = None;
     }
@@ -105,6 +109,10 @@ impl WorkspaceClientState {
 
     pub(crate) fn take_pending_resume_session(&mut self) -> Option<String> {
         self.pending_resume.take()
+    }
+
+    pub(super) fn has_pending_navigation(&self) -> bool {
+        self.pending_resume.is_waiting() || self.pending_split_target.is_some()
     }
 
     pub(crate) fn queue_resume_session(&mut self, session_id: String) {

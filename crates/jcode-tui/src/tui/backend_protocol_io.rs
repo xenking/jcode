@@ -2,6 +2,14 @@
 
 use super::*;
 
+fn protocol_preview(bytes: &[u8]) -> String {
+    // Lossy conversion can allocate. Only decode enough for 240 Unicode scalars.
+    String::from_utf8_lossy(&bytes[..bytes.len().min(4 * 240)])
+        .chars()
+        .take(240)
+        .collect()
+}
+
 impl RemoteConnection {
     pub(in crate::tui) async fn stop_roster_seat(&mut self, seat_id: &str) -> Result<()> {
         let session_id = self
@@ -46,10 +54,12 @@ impl RemoteConnection {
         None
     }
 
-    /// Split off the next complete newline-delimited line (without the trailing
-    /// `\n`) from the persistent read buffer, leaving any partial remainder in
-    /// place for the next read.
-    pub(super) fn take_buffered_line(&mut self) -> Option<Vec<u8>> {
+    /// Decode a complete line in place, then consume it. The callback cannot
+    /// keep a borrow into the receive buffer or suspend between these steps.
+    pub(super) fn take_buffered_line<T>(
+        &mut self,
+        decode: impl FnOnce(&Self, &[u8]) -> T,
+    ) -> Option<T> {
         let scan_start = self.read_buffer_scan_start.min(self.read_buffer.len());
         let unscanned = &self.read_buffer[scan_start..];
         let relative_newline = unscanned.iter().position(|&b| b == b'\n');
@@ -62,38 +72,31 @@ impl RemoteConnection {
             return None;
         };
         let newline = scan_start + relative_newline;
-        let mut line: Vec<u8> = self.read_buffer.drain(..=newline).collect();
-        line.pop();
+        let result = decode(self, &self.read_buffer[..newline]);
+        self.read_buffer.drain(..=newline);
         self.read_buffer_scan_start = 0;
-        // A single oversized line (e.g. a multi-megabyte `History` event)
-        // permanently grows this persistent buffer. Once the line has been
-        // split off, release the excess so each connection returns to a small
-        // steady-state footprint. The mostly-unused check (len < cap/4) plus
-        // the retain floor keep normal streaming from ever reallocating.
-        if self.read_buffer.capacity() > READ_BUFFER_SHRINK_THRESHOLD
+        // Return excess burst capacity only after the backlog has drained.
+        if self.read_buffer.capacity() >= READ_BUFFER_SHRINK_THRESHOLD
             && self.read_buffer.len() < self.read_buffer.capacity() / 4
         {
             self.read_buffer
                 .shrink_to(self.read_buffer.len().max(READ_BUFFER_RETAIN_CAPACITY));
         }
-        Some(line)
+        Some(result)
     }
 
     /// Decide what a single decoded protocol line means: a real event, a line
     /// to skip (blank/stray), or a fatal protocol/transport error.
     pub(super) fn classify_protocol_line(
         &self,
-        line: Vec<u8>,
+        line: &[u8],
         stray_lines: &mut usize,
     ) -> LineOutcome {
-        let text = match String::from_utf8(line) {
+        let text = match std::str::from_utf8(line) {
             Ok(text) => text,
-            Err(error) => {
+            Err(_) => {
                 *stray_lines += 1;
-                let preview: String = String::from_utf8_lossy(error.as_bytes())
-                    .chars()
-                    .take(240)
-                    .collect();
+                let preview = protocol_preview(line);
                 crate::logging::warn(&format!(
                     "RemoteConnection::next_event: skipping stray non-UTF-8 protocol line {}/{} preview={:?} (session_id={:?}, client_instance_id={:?})",
                     *stray_lines,
@@ -136,7 +139,7 @@ impl RemoteConnection {
             }
             return LineOutcome::Skip;
         }
-        match self.request_timings.parse_event(&text) {
+        match self.request_timings.parse_event(text) {
             Ok(ServerEvent::Done { id })
                 if self
                     .control_done_ids
@@ -201,8 +204,10 @@ impl RemoteConnection {
         }
         let mut stray_lines = 0usize;
         loop {
-            if let Some(line) = self.take_buffered_line() {
-                match self.classify_protocol_line(line, &mut stray_lines) {
+            if let Some(outcome) = self.take_buffered_line(|conn, line| {
+                conn.classify_protocol_line(line, &mut stray_lines)
+            }) {
+                match outcome {
                     LineOutcome::Event(event) => return RemoteRead::Event(*event),
                     LineOutcome::Skip => continue,
                     LineOutcome::Disconnect(reason) => return RemoteRead::Disconnected(reason),
@@ -228,10 +233,7 @@ impl RemoteConnection {
                         self.session_id, self.client_instance_id
                     ));
                 } else {
-                    let preview: String = String::from_utf8_lossy(&self.read_buffer)
-                        .chars()
-                        .take(240)
-                        .collect();
+                    let preview = protocol_preview(&self.read_buffer);
                     crate::logging::warn(&format!(
                         "RemoteConnection::next_event: peer closed mid-line, discarding {} buffered bytes preview={:?} (session_id={:?}, client_instance_id={:?})",
                         self.read_buffer.len(),

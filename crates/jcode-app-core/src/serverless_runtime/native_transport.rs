@@ -207,9 +207,10 @@ pub(super) fn sanitized_error(
     error: anyhow::Error,
     redact: &impl Fn(&str) -> String,
 ) -> anyhow::Error {
-    // This unit error contains no upstream detail or credentials. Preserve
-    // its type so a quoted SSE error can never become a model-switch offer.
-    if error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+    // Only bare, fixed unit errors contain no upstream detail or credentials.
+    // Never infer model-switch or draft rollback permission from quoted text.
+    if (error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+        || error.is::<jcode_provider_core::transport::TenantOpenAIHttpsEof>())
         && error.chain().len() == 1
     {
         return error;
@@ -228,29 +229,79 @@ pub(super) fn sanitized_error(
     }
 }
 
+type Fallbacks = Arc<std::sync::RwLock<external::TenantNativeFallbacks>>;
+
+/// One entry per turn, including its worker forks (each starts empty). A new
+/// route gets a fresh object, so late completions can only update the old one.
+#[derive(Default)]
+pub(super) struct TurnFallbacks(std::sync::Mutex<Option<([u8; 32], Fallbacks)>>);
+
+impl TurnFallbacks {
+    fn for_route(&self, key: [u8; 32]) -> Fallbacks {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((prior, state)) = &*slot
+            && *prior == key
+        {
+            return state.clone();
+        }
+        let state = Fallbacks::default();
+        *slot = Some((key, state.clone()));
+        state
+    }
+}
+
 pub(super) fn instantiate(
-    provider: &str,
-    model: &str,
+    provider: &super::ByokTenantProvider,
+    credential: &super::TenantCredential,
+    request: &super::byok_request::Completion<'_>,
     allow_model_fallback: bool,
-    token: &str,
-    oauth: bool,
-    account_id: Option<String>,
-    endpoint: Option<String>,
+    effort: Option<&str>,
 ) -> anyhow::Result<Arc<dyn Provider>> {
-    let key = match provider {
+    let key = match provider.provider_name.as_str() {
         "openai" | "openai-api" | "openai-oauth" | "codex" => external::OPENAI_RUNTIME,
         "anthropic" | "claude" | "claude-api" | "claude-oauth" => external::ANTHROPIC_RUNTIME,
-        _ => anyhow::bail!("provider {provider} has no tenant-native transport"),
+        name => anyhow::bail!("provider {name} has no tenant-native transport"),
+    };
+    let fallbacks = if key == external::OPENAI_RUNTIME
+        && !request.messages.iter().any(|m| {
+            m.content
+                .iter()
+                .any(|b| matches!(b, crate::message::ContentBlock::Video { .. }))
+        }) {
+        // Keep re-reading the vault for every inference. A slot may move, a
+        // refresh may replace its token without a new routing revision, and a
+        // previously automatic model can become a pin. Keep only a digest.
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                &provider.native_endpoint,
+                &request.cache_key,
+                request.model,
+                effort,
+                allow_model_fallback,
+                &credential.slot,
+                credential.routing_revision,
+                credential.oauth,
+                &credential.account_id,
+                &credential.secret,
+            ),
+        )?;
+        Some(provider.fallbacks.for_route(hash.finalize().into()))
+    } else {
+        None
     };
     external::instantiate_tenant_native_provider(
         key,
         TenantNativeProviderSpec {
-            model: model.to_owned(),
+            model: request.model.to_owned(),
             allow_model_fallback,
-            access_token: token.to_owned(),
-            oauth,
-            account_id,
-            endpoint,
+            fallbacks,
+            access_token: credential.secret.clone(),
+            oauth: credential.oauth,
+            account_id: credential.account_id.clone(),
+            endpoint: provider.native_endpoint.clone(),
         },
     )
 }
@@ -467,6 +518,24 @@ mod tests {
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );
         assert!(stream.next().await.is_none());
+    }
+
+    #[test]
+    fn tenant_https_eof_survives_redaction_only_when_bare() {
+        use jcode_provider_core::transport::TenantOpenAIHttpsEof;
+        let redact = |message: &str| message.replace("tenant-token", "[REDACTED]");
+        let error = sanitized_error(TenantOpenAIHttpsEof.into(), &redact);
+        let error = sanitized_error(error, &redact);
+        assert!(error.is::<TenantOpenAIHttpsEof>());
+        assert_eq!(error.chain().len(), 1);
+        for error in [
+            error.context("hosted turn not replayable: tenant-token"),
+            anyhow::Error::msg(TenantOpenAIHttpsEof.to_string()),
+        ] {
+            let error = sanitized_error(error, &redact);
+            assert!(!error.is::<TenantOpenAIHttpsEof>());
+            assert!(!format!("{error:#?}").contains("tenant-token"));
+        }
     }
 
     #[test]

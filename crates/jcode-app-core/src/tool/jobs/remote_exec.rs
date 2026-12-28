@@ -13,10 +13,9 @@
 //! and `batch` subcalls are routed individually because they dispatch through
 //! the registry.
 //!
-//! Prototype limits, see `docs/SERVERLESS.md`: no interactive stdin
-//! forwarding, and a command that runs past ten minutes is promoted inside
-//! the worker. Sessions can register a dedicated worker; otherwise they share
-//! the process-wide worker.
+//! There is no interactive stdin forwarding. Hosted Bash keeps its receipt
+//! on the issuing connection. A legacy promotion is not a receipt. Only a
+//! verified terminal result from that same device can resolve it.
 use super::{Registry, Tool, ToolContext, ToolExecutionMode, ToolImage, ToolOutput};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -79,13 +78,20 @@ pub struct RemoteHookOutcome {
 /// adopts it, and `bg` must look in that manager, not in the worker's.
 const ROUTED: &[&str] = &["bash", "read", "write", "edit", "apply_patch", "agentgrep"];
 
-/// Longest foreground command the worker runs before `bash` promotes it into
-/// the worker's own background manager, where the runtime cannot follow.
-const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = 600_000;
-/// Include delivery time in both the caller's deadline and the reverse worker's
-/// grace period for returning already accepted calls on a retiring connection.
-const TOOL_REPLY_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS + 30_000);
+/// Longest foreground command before a legacy worker promotes it locally.
+const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = super::bash::MAX_FOREGROUND_TIMEOUT_MS;
+const BASH_WIRE_BUDGET: std::time::Duration = transport::WRITE_LIMIT.saturating_mul(2);
+/// The clock starts before the outbound write, not when the shell starts.
+/// Allow both writes plus some scheduling/settlement time. Retirement uses
+/// the same maximum so it cannot truncate an accepted command's receipt.
+pub(crate) const TOOL_REPLY_TIMEOUT: std::time::Duration =
+    bash_reply_timeout(BACKGROUND_COMMAND_TIMEOUT_MS);
+const fn bash_reply_timeout(ms: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(ms)
+        .saturating_add(BASH_WIRE_BUDGET)
+        .saturating_add(std::time::Duration::from_secs(15))
+}
+const OTHER_TOOL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(630);
 
 /// Set in the worker process so it executes locally instead of re-routing.
 static WORKER_MODE: AtomicBool = AtomicBool::new(false);
@@ -131,6 +137,10 @@ enum Frame {
         read_only_checkout: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supervised_bash: bool,
+        /// Total execution limit in ms. Only the gateway may request this
+        /// on a stream offering `bash.terminal.v1`, never the tool input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bash_terminal_v1: Option<u64>,
     },
     Infer {
         id: u64,
@@ -315,9 +325,13 @@ pub(crate) use policy::scoped as reserved_worker_scope;
 
 #[path = "remote_exec/dispatch.rs"]
 mod dispatch;
+#[path = "remote_exec/legacy_bash.rs"]
+mod legacy_bash;
 use dispatch::{Target, session_worker_config};
 pub(crate) use environments::bind_swarm_child;
 use environments::{SWARM_CHILD_PREFIX, swarm_client, swarm_target, swarm_worker};
+use environments::{bound_swarm_target, submitting_slot};
+pub(super) use legacy_bash::receipt_hint;
 
 /// Whether this tool call should leave the runtime for `session_id`.
 pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
@@ -346,7 +360,8 @@ pub(crate) use speech::register_speech;
 
 /// Model context and attachments belong to the submitting reverse worker.
 fn submitting_worker(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
-    environments::inference_client(session_id, client_env)
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(submitting_slot(envs.get(session_id), client_env)?.map(|(_, client)| client.clone()))
 }
 
 type ClientPool = tokio::sync::Mutex<HashMap<Option<String>, Arc<Client>>>;
@@ -419,7 +434,8 @@ async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> 
         return sandbox::current(session_id);
     }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
-        return swarm_client(session_id).await;
+        let (_, client, cwd) = swarm_client(session_id).await?;
+        return Ok((client, cwd));
     }
     match client_for_once(session_id).await {
         Err(error) if worker_required(session_id) => {
@@ -484,107 +500,18 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
     Ok((client, config.working_dir))
 }
 
-/// Run one routed tool call in the execution environment.
-pub(crate) async fn execute(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    if name == "bash" && input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
-        return execute_background(input, ctx).await;
-    }
-    call(name, input, ctx).await
-}
+#[path = "remote_exec/tool_call.rs"]
+mod tool_call;
+pub(crate) use tool_call::LIVE_BASH_HANDOFF;
+#[cfg(test)]
+pub(crate) use tool_call::execute;
+pub(super) use tool_call::execute_registered;
 
-/// `bash` with `run_in_background`: the command runs in the foreground of the
-/// worker while the runtime's background manager owns the pending call, so
-/// `bg`, completion notices and wakeups all work without leaving the runtime.
-async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    let flag =
-        |key: &str, default: bool| input.get(key).and_then(Value::as_bool).unwrap_or(default);
-    let wake = flag("wake", false);
-    let notify = flag("notify", true) || wake;
-    let text = |key: &str| {
-        input
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    let display_name =
-        crate::util::truncate_str(text("intent").or(text("command")).unwrap_or("bash"), 28)
-            .to_string();
-    #[cfg(unix)]
-    // Dedicated routes are in-memory. Keep those calls in this runtime
-    // rather than persisting a worker command or letting a detached job
-    // fall back to the shared global worker.
-    if super::background_worker::available()
-        && matches!(session_worker_config(&ctx.session_id), Target::Default(_))
-    {
-        if let Some(fields) = input.as_object_mut() {
-            fields.insert("run_in_background".into(), Value::Bool(false));
-        }
-        let info = crate::background::global().reserve_task_info();
-        super::background_worker::start(
-            &info,
-            "bash",
-            display_name.clone(),
-            &ctx.session_id,
-            notify,
-            wake,
-            &RemoteBashJob::new(input, ctx.into()),
-        )
-        .await?;
-        return Ok(background_output(&info, &display_name, notify, wake));
-    }
+fn worker_foreground(input: &mut Value) {
     if let Some(fields) = input.as_object_mut() {
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
     }
-    let handle = if reserved_worker_scope(&ctx.session_id) {
-        // Never report a background task, or let it follow a later binding,
-        // if there was no worker when the model actually requested Bash.
-        let request = submit_call("bash", input, ctx, false).await?;
-        let session = ctx.session_id.clone();
-        tokio::spawn(async move { receive_call(request, &session).await })
-    } else {
-        let task_ctx = ctx.clone();
-        tokio::spawn(async move { call("bash", input, &task_ctx).await })
-    };
-    let info = crate::background::global()
-        .adopt_with_options(
-            "bash",
-            Some(display_name.clone()),
-            &ctx.session_id,
-            notify,
-            wake,
-            handle,
-        )
-        .await;
-    Ok(background_output(&info, &display_name, notify, wake))
-}
-
-fn background_output(
-    info: &crate::background::BackgroundTaskInfo,
-    display_name: &str,
-    notify: bool,
-    wake: bool,
-) -> ToolOutput {
-    let delivery = if wake {
-        "The agent will be woken when the task completes."
-    } else if notify {
-        "You will be notified when the task completes."
-    } else {
-        "Notifications disabled."
-    };
-    ToolOutput::new(format!(
-        "Command started in background as requested.\n\nTask ID: {}\nName: {}\n\n{}\n\n{}",
-        info.task_id,
-        display_name,
-        delivery,
-        super::BACKGROUND_WAIT_GUIDANCE
-    ))
-    .with_metadata(serde_json::json!({"background": true, "task_id": info.task_id}))
-}
-
-async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput> {
-    call_transport(name, input, ctx, false).await
 }
 
 #[cfg(unix)]
@@ -607,7 +534,9 @@ impl super::background_worker::DetachedJob for RemoteBashJob {
 
     async fn run(self, output: PathBuf) -> Result<crate::background::TaskResult> {
         use crate::background::TaskResult;
-        let result = call_transport("bash", self.params, &self.context.into(), true).await?;
+        let ctx = self.context.into();
+        let request = submit_tool("bash", self.params, &ctx, None, true).await?;
+        let result = receive_call(request, &ctx.session_id).await?;
         let code = result
             .metadata
             .as_ref()
@@ -624,23 +553,28 @@ impl super::background_worker::DetachedJob for RemoteBashJob {
     }
 }
 
-async fn call_transport(
-    name: &str,
-    input: Value,
-    ctx: &ToolContext,
-    supervised_bash: bool,
-) -> Result<ToolOutput> {
-    let request = submit_call(name, input, ctx, supervised_bash).await?;
-    receive_call(request, &ctx.session_id).await
+async fn submit_call(name: &str, input: Value, ctx: &ToolContext) -> Result<transport::Request> {
+    submit_tool(name, input, ctx, None, false).await
 }
 
-async fn submit_call(
+async fn submit_with_budget(
     name: &str,
     input: Value,
     ctx: &ToolContext,
+    bash_terminal_v1: Option<u64>,
+) -> Result<transport::Request> {
+    submit_tool(name, input, ctx, bash_terminal_v1, false).await
+}
+
+async fn submit_tool(
+    name: &str,
+    input: Value,
+    ctx: &ToolContext,
+    bash_terminal_v1: Option<u64>,
     supervised_bash: bool,
 ) -> Result<transport::Request> {
     let call = |configured_dir: Option<PathBuf>| Frame::Call {
+        bash_terminal_v1,
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         name: name.into(),
         input,
@@ -651,24 +585,42 @@ async fn submit_call(
         read_only_checkout: super::session_policy::read_only_checkout(&ctx.session_id),
         supervised_bash,
     };
-    let (client, mut request) = if dispatch::native(&ctx.session_id) {
-        dispatch::submit_native(&ctx.session_id, call).await?
-    } else {
-        if sandbox::managed(&ctx.session_id) {
-            anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
-        }
-        let (client, configured_dir) = client_for(&ctx.session_id).await?;
-        let request = client.submit(call(configured_dir))?;
-        (client, request)
-    };
+    if sandbox::managed(&ctx.session_id) {
+        anyhow::ensure!(ROUTED.contains(&name), "unsupported Cloud workspace tool");
+    }
+    let (client, mut request) =
+        if sandbox::managed(&ctx.session_id) || dispatch::native(&ctx.session_id) {
+            dispatch::submit_native(&ctx.session_id, call).await?
+        } else if ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
+            environments::submit_swarm(&ctx.session_id, call).await?
+        } else {
+            let (client, configured_dir) = client_for(&ctx.session_id).await?;
+            let request = client.submit(call(configured_dir))?;
+            (client, request)
+        };
     request.activity = client.observe(&ctx.session_id, true);
     Ok(request)
 }
 
-async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
+async fn receive_call(request: transport::Request, session_id: &str) -> Result<ToolOutput> {
+    receive_watched(request, session_id, None).await
+}
+
+async fn receive_watched(
+    mut request: transport::Request,
+    session_id: &str,
+    watch: Option<legacy_bash::Watch>,
+) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
-    let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
+    let limit = if request.bash {
+        request
+            .terminal_ms
+            .map_or(TOOL_REPLY_TIMEOUT, bash_reply_timeout)
+    } else {
+        OTHER_TOOL_REPLY_TIMEOUT
+    };
+    let frame = request.recv(limit).await.map_err(|err| {
         let hint = if policy::scoped(session_id) {
             " A dispatched tool may have run. Do not replay it.".to_owned()
         } else {
@@ -687,10 +639,7 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
     else {
         return Err(UnknownToolOutcome::new("wrong tool result kind").into());
     };
-    if let Some(error) = error {
-        return Err(anyhow::Error::msg(error));
-    }
-    Ok(ToolOutput {
+    let receipt = ToolOutput {
         output,
         title,
         metadata,
@@ -703,7 +652,62 @@ async fn receive_call(mut request: transport::Request, session_id: &str) -> Resu
             })
             .collect(),
         structured: None,
-    })
+    };
+    if request.bash
+        && receipt
+            .metadata
+            .as_ref()
+            .is_some_and(|m| m["timeout_promoted"] == true)
+    {
+        if error.is_none()
+            && request.terminal_ms.is_none()
+            && let Some(watch) = watch
+        {
+            return watch
+                .finish(&request, session_id, &receipt)
+                .await
+                .map_err(|missing| missing.unknown().into());
+        }
+        return Err(legacy_bash::Missing::Promotion.unknown().into());
+    }
+    if request.bash
+        && (receipt.metadata.as_ref().is_some_and(|m| {
+            m["background"] == true
+                || ["task_id", "status_file", "output_file"]
+                    .iter()
+                    .any(|k| m.get(*k).is_some())
+        }) || (receipt.title.is_none()
+            && receipt.metadata.is_none()
+            && receipt
+                .output
+                .starts_with("Tool 'bash' was moved to background by user request (task_id: ")))
+    {
+        return Err(UnknownToolOutcome::new(
+            "Bash moved to background on the execution device without a final receipt. Check the original device and do not rerun the command.",
+        ).into());
+    }
+    if let Some(error) = error {
+        return Err(anyhow::Error::msg(error));
+    }
+    if let Some(ms) = request.terminal_ms {
+        let valid = receipt.metadata.as_ref().is_some_and(|m| {
+            let code = m.get("exit_code");
+            m["bash_outcome_unknown"] != true
+                && match m.get("timed_out") {
+                    Some(Value::Bool(true)) => m["timeout_ms"] == ms && code == Some(&Value::Null),
+                    Some(Value::Bool(false)) | None => code.is_some_and(|c| {
+                        c.is_null() || c.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
+                    }),
+                    _ => false,
+                }
+        });
+        if !valid {
+            return Err(UnknownToolOutcome::new(
+                "Bash did not return a confirmed terminal receipt. Check for partial effects on the original device and do not rerun the command.",
+            ).with_partial(receipt).into());
+        }
+    }
+    Ok(receipt)
 }
 
 pub use jcode_tool_types::UnknownToolOutcome;
@@ -756,9 +760,11 @@ pub async fn run_hook(
 mod worker;
 #[path = "remote_exec/worker_callbacks.rs"]
 mod worker_callbacks;
+#[cfg(unix)]
+pub(super) use worker::RequestGroup;
 #[cfg(test)]
 use worker::*;
-pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
+pub(crate) use worker::{WorkerLifecycle, WorkerTransport, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
 };
@@ -771,99 +777,5 @@ mod delivery_tests;
 mod tests;
 
 #[cfg(test)]
-mod swarm_binding_tests {
-    use super::*;
-
-    fn child_id() -> String {
-        format!("gateway-swarm:::{}", uuid::Uuid::new_v4())
-    }
-
-    async fn attach(
-        parent: &str,
-        name: &str,
-        dir: &str,
-    ) -> (tokio::io::DuplexStream, oneshot::Receiver<()>) {
-        let (stream, peer) = tokio::io::duplex(256);
-        let (reader, writer) = tokio::io::split(stream);
-        let disconnected = attach_named_session_worker_stream(
-            parent,
-            Some(name.into()),
-            None,
-            reader,
-            writer,
-            Some(dir.into()),
-        )
-        .await;
-        (peer, disconnected)
-    }
-
-    #[tokio::test]
-    async fn reserved_children_require_a_live_attached_parent() {
-        let parent = "tenant-sw-test::command";
-        let child = child_id();
-        assert!(routes("bash", &child));
-        assert!(has_remote_worker(&child));
-        assert!(client_for(&child).await.is_err());
-        assert!(bind_swarm_child(parent, &child).is_err());
-        register_session_worker(parent, "false", None);
-        assert!(bind_swarm_child(parent, &child).is_err());
-        let _peer = attach(parent, "device", "/workspace").await;
-        for invalid in [parent, "gateway-swarm:::bad", "tenant::gateway-swarm:::bad"] {
-            assert!(bind_swarm_child(parent, invalid).is_err());
-        }
-        let guard = bind_swarm_child(parent, &child).unwrap();
-        assert!(bind_swarm_child(parent, &child).is_err());
-        assert!(bind_swarm_child(&child, &child_id()).is_err());
-        drop(guard);
-        assert!(routes("read", &child));
-        assert!(client_for(&child).await.is_err());
-        assert!(client_for(parent).await.is_ok());
-        unregister_session_worker(parent).await;
-    }
-
-    #[tokio::test]
-    async fn child_follows_only_the_bound_slot_across_reconnect() {
-        let parent = "tenant-sw-a::shared";
-        let other = "tenant-sw-b::shared";
-        let child = child_id();
-        let (peer, disconnected) = attach(parent, "device", "/first").await;
-        let _other = attach(other, "device", "/other").await;
-        let guard = bind_swarm_child(parent, &child).unwrap();
-        let (original, _) = client_for(parent).await.unwrap();
-        let _second = attach(parent, "second", "/second").await;
-        switch_env(parent, "second").await.unwrap();
-        let (selected, dir) = client_for(&child).await.unwrap();
-        assert!(Arc::ptr_eq(&original, &selected));
-        assert_eq!(dir, Some(PathBuf::from("/first")));
-        drop(peer);
-        let _ = disconnected.await;
-        let waiting = client_for(&child);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        let (replacement, disconnected) = attach(parent, "device", "/new").await;
-        let (selected, dir) = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(dir, Some(PathBuf::from("/new")));
-        assert!(!Arc::ptr_eq(&original, &selected));
-        assert_eq!(
-            selected_worker_usage(&child, None).await.0.as_deref(),
-            Some("device")
-        );
-        drop(replacement);
-        let _ = disconnected.await;
-        let waiting = client_for(&child);
-        tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending());
-        drop(guard);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-                .await
-                .unwrap()
-                .is_err()
-        );
-        unregister_session_worker(parent).await;
-        unregister_session_worker(other).await;
-    }
-}
+#[path = "remote_exec/swarm_binding_tests.rs"]
+mod swarm_binding_tests;

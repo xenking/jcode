@@ -917,7 +917,18 @@ struct BodyCacheEntry {
 
 const BODY_CACHE_MAX_ENTRIES: usize = 8;
 const BODY_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
-const BODY_OVERSIZED_CACHE_MAX_ENTRIES: usize = 2;
+// A scrollbar toggle needs two hot widths. Larger LRU histories help small
+// chats, but a window drag must not pin a copy of a long transcript at every
+// intermediate size. Apply the same policy to full frames, which own body Arcs.
+const HOT_PREP_ENTRIES: usize = 2;
+
+fn prep_cache_budget(entries: usize, max_bytes: usize) -> usize {
+    if entries > HOT_PREP_ENTRIES {
+        512 * 1024
+    } else {
+        max_bytes
+    }
+}
 
 #[derive(Default)]
 struct BodyCacheState {
@@ -1005,7 +1016,7 @@ impl BodyCacheState {
                 prompt_offset,
                 prompt_color_count,
             });
-            while self.oversized_entries.len() > BODY_OVERSIZED_CACHE_MAX_ENTRIES {
+            while self.oversized_entries.len() > HOT_PREP_ENTRIES {
                 self.oversized_entries.pop_back();
             }
             return;
@@ -1039,7 +1050,7 @@ impl BodyCacheState {
             prompt_color_count,
         });
         while self.entries.len() > BODY_CACHE_MAX_ENTRIES
-            || self.total_bytes() > BODY_CACHE_MAX_BYTES
+            || self.total_bytes() > prep_cache_budget(self.entries.len(), BODY_CACHE_MAX_BYTES)
         {
             self.entries.pop_back();
         }
@@ -1089,7 +1100,6 @@ struct FullPrepCacheEntry {
 
 const FULL_PREP_CACHE_MAX_ENTRIES: usize = 4;
 const FULL_PREP_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
-const FULL_PREP_OVERSIZED_CACHE_MAX_ENTRIES: usize = 2;
 
 #[derive(Default)]
 struct FullPrepCacheState {
@@ -1171,7 +1181,7 @@ impl FullPrepCacheState {
                 prepared,
                 prepared_bytes,
             });
-            while self.oversized_entries.len() > FULL_PREP_OVERSIZED_CACHE_MAX_ENTRIES {
+            while self.oversized_entries.len() > HOT_PREP_ENTRIES {
                 self.oversized_entries.pop_back();
             }
             return;
@@ -1198,7 +1208,7 @@ impl FullPrepCacheState {
             prepared_bytes,
         });
         while self.entries.len() > FULL_PREP_CACHE_MAX_ENTRIES
-            || self.total_bytes() > FULL_PREP_CACHE_MAX_BYTES
+            || self.total_bytes() > prep_cache_budget(self.entries.len(), FULL_PREP_CACHE_MAX_BYTES)
         {
             self.entries.pop_back();
         }

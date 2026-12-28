@@ -7,6 +7,8 @@ impl RemoteConnection {
 
     pub fn mark_history_loaded(&mut self) {
         self.has_loaded_history = true;
+        self.composer_focus_after
+            .get_or_insert_with(|| Instant::now() + COMPOSER_FOCUS_INTERVAL);
     }
 }
 

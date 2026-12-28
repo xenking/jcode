@@ -15,6 +15,7 @@ mod menubar;
 mod provider_setup;
 mod report_info;
 mod restart;
+mod run_interrupt;
 mod run_prompt;
 mod titles;
 

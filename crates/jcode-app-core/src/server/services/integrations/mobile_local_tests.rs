@@ -8,6 +8,9 @@ use crate::mobile_runner::{LiveSession, LocalSessionHost};
 #[path = "../../mobile_actions_tests.rs"]
 mod actions;
 
+#[path = "mobile_hosted_tests.rs"]
+mod hosted;
+
 #[path = "../../mobile_quota_tests.rs"]
 mod quota;
 
@@ -32,7 +35,14 @@ async fn fixture() -> Fixture {
 // Quota and migration tests also need durable, non-debug sessions.
 async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
     let agent = test_agent(provider.fork_for_new_session()).await;
-    let session_id = agent.lock().await.session_id().to_owned();
+    fixture_for_agent(provider, agent).await
+}
+
+async fn fixture_for_agent<P: Provider + 'static>(
+    provider: Arc<P>,
+    agent: Arc<Mutex<Agent>>,
+) -> Fixture<P> {
+    let session_id = agent.lock().await.session_id().to_string();
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
     ));
@@ -365,12 +375,19 @@ async fn message_for_a_session_mid_turn_is_queued_behind_that_turn() {
         .await
         .insert(f.session_id.clone(), queue.clone());
     f.host
-        .deliver(&f.session_id, "phone: also update the docs")
+        .deliver_claimed_prompt(
+            &f.session_id,
+            "phone: also update the docs",
+            vec![],
+            false,
+            "3d39d64e-8db0-474b-8883-2c563d09624d",
+        )
         .await
         .unwrap();
     let queued = queue.lock().unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].content, "phone: also update the docs");
+    assert!(queued[0].client_id.is_none());
     assert_eq!(
         queued[0].source,
         jcode_agent_runtime::SoftInterruptSource::User

@@ -329,7 +329,9 @@ async fn run_on_thread(
     // would abort its siblings mid-dispatch and lose their receipts. Wait
     // only for host tasks, not JS continuations that could issue more calls.
     let settled = async {
-        let result = script.await;
+        let result = script
+            .await
+            .unwrap_or_else(|e| Err(format_js_error(&stripped, &e.to_string())));
         shared.host_tasks.close();
         shared.host_tasks.wait().await;
         result

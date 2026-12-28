@@ -24,6 +24,7 @@ fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<St
         history_base: None,
         allow_session_takeover: false,
         require_live: false,
+        relay_handoff: None,
         terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
         client_name: None,
     }

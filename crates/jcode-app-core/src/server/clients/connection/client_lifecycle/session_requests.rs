@@ -251,7 +251,7 @@ impl ClientConnection {
             Request::GetTodos { .. } => {
                 let event =
                     super::super::client_writer::todos_snapshot_event(&self.client_session_id);
-                self.last_pushed_todos = todos_event_key(&event);
+                self.bus_updates.last_pushed_todos = todos_event_key(&event);
                 send_client_event_best_effort(
                     &self.client_event_tx,
                     event,

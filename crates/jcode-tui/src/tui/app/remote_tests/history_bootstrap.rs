@@ -276,6 +276,7 @@ fn hosted_reload_rearms_held_input_on_quiet_socket_without_clobbering_draft() {
                 raw_input: prompt.into(),
                 expanded: prompt.into(),
                 images: vec![],
+                pasted_contents: Vec::new(),
             },
         ))
         .unwrap();

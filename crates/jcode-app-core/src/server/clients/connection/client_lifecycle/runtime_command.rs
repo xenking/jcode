@@ -112,7 +112,7 @@ impl ClientConnection {
                     if command == "acknowledge_turn" {
                         anyhow::ensure!(self.supports_turn_identity && self.current_client_instance_id.is_some() && !self.client_is_processing,
                             "Use the original idle desktop window to acknowledge the tool outcome.");
-                        return super::super::client_session::acknowledge_hosted_turn(&self.agent, &self.client_session_id, &args).await;
+                        return super::super::client_session::acknowledge_hosted_turn(&self.agent, &self.env.sessions, &self.client_session_id, &args).await;
                     }
                     let loop_busy = super::super::runtime_ssh_loops::handles(&command)
                         && (self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id));
@@ -286,6 +286,7 @@ impl ClientConnection {
                                     images: Vec::new(),
                                     system_reminder: None,
                                     active_skill: None,
+                                    pending_check: None,
                                     server_failover: true,
                                 },
                                 &self.client_session_id,

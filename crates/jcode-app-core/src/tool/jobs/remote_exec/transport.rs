@@ -10,6 +10,13 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 const MAX_FRAME: u64 = 128 * 1024 * 1024;
+// Retirement is best-effort, not a second I/O deadline. With 8 KiB reads a
+// full Tokio budget currently covers about 1 MiB. Allow enough cooperative
+// yields for a buffered 20 MiB image after base64 expansion and trailing
+// receipts. A real I/O Pending still stops the drain immediately.
+const FINAL_READ_POLLS: usize = 32;
+// Independently bound tiny replies sharing the same read buffer.
+const FINAL_READ_FRAMES: usize = 4096;
 pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(30);
 // A fresh upgrade or valid reply is sufficient for a burst of tools. Only
 // an idle native device needs an extra round trip before a new dispatch.
@@ -92,6 +99,9 @@ impl Frame {
 
 struct Slot {
     kind: Kind,
+    // Terminal delivery, cancellation and disconnect all retire the ticket
+    // here, even if a background task hasn't polled its queued receipt yet.
+    github: Option<jcode_serverless::gateway::GitHubCommand>,
     replies: mpsc::UnboundedSender<Frame>,
     closed: CancellationToken,
 }
@@ -118,26 +128,35 @@ pub(super) struct Client {
     pub(super) client_env: Option<String>,
     pub(super) frames: mpsc::UnboundedSender<Frame>,
     pub(super) alive: Arc<AtomicBool>,
-    pub(super) guest: std::sync::OnceLock<[u8; 32]>,
+    pub(super) guest: std::sync::OnceLock<sandbox::Guest>,
     probe_gate: std::sync::OnceLock<tokio::sync::Mutex<()>>,
+    terminal_bash: std::sync::OnceLock<()>,
     pending: StdMutex<Pending>,
     released: CancellationToken,
 }
 
 pub(super) struct Request {
     pub(super) id: u64,
+    // From the submitted call, never inferred from untrusted reply text.
+    pub(super) bash: bool,
+    pub(super) terminal_ms: Option<u64>,
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
-    client: Arc<Client>,
+    pub(super) client: Arc<Client>,
     pub(super) closed: CancellationToken,
     pub(super) activity: Option<jcode_serverless::gateway::ExecutionWork>,
     replies: mpsc::UnboundedReceiver<Frame>,
 }
 
 impl Client {
-    pub(super) fn enable_probes(&self) {
-        self.lock().last_response = Some(tokio::time::Instant::now());
-        self.probe_gate.get_or_init(Default::default);
+    pub(super) fn configure(&self, caps: jcode_serverless::gateway::WorkerCapabilities) {
+        if caps.probe {
+            self.lock().last_response = Some(tokio::time::Instant::now());
+            self.probe_gate.get_or_init(Default::default);
+        }
+        if caps.bash_terminal {
+            self.terminal_bash.get_or_init(Default::default);
+        }
     }
 
     pub(super) fn invalidate_probe(&self) {
@@ -201,7 +220,7 @@ impl Client {
     pub(super) fn activity_target(&self) -> Option<jcode_serverless::gateway::ExecutionTarget> {
         use jcode_serverless::gateway::ExecutionTarget;
         Some(match self.guest.get() {
-            Some(id) => ExecutionTarget::Sandbox(*id),
+            Some(guest) => ExecutionTarget::Sandbox(guest.id),
             None => ExecutionTarget::Device(self.announced_name.clone()?),
         })
     }
@@ -213,10 +232,13 @@ impl Client {
     ) -> Option<jcode_serverless::gateway::ExecutionWork> {
         use jcode_serverless::gateway::EnvironmentActivity;
         let target = self.activity_target()?;
-        let parent = session
-            .starts_with(SWARM_CHILD_PREFIX)
-            .then(|| swarm_target(session).ok())
-            .flatten();
+        // A binding can end after submission. Only attribute activity to
+        // the parent while the binding is still present.
+        let parent = if session.starts_with(SWARM_CHILD_PREFIX) {
+            bound_swarm_target(session)
+        } else {
+            None
+        };
         let scope = parent.as_ref().map_or(session, |p| p.parent.as_str());
         EnvironmentActivity::observe(scope, target, &self.alive, busy)
     }
@@ -270,7 +292,49 @@ impl Client {
         self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
+        self.submit_with_ticket(frame, None)
+    }
+
+    pub(super) fn submit_with_ticket(
+        self: &Arc<Self>,
+        mut frame: Frame,
+        github: Option<jcode_serverless::gateway::GitHubCommand>,
+    ) -> Result<Request> {
         let (id, kind) = frame.request().context("not a worker request")?;
+        let bash = matches!(&frame, Frame::Call { name, .. } if name == "bash");
+        // Negotiate only with the exact client accepting this Call. Never
+        // infer support from another socket or fields inside model input.
+        let terminal_ms = match &mut frame {
+            Frame::Call {
+                bash_terminal_v1,
+                input,
+                ..
+            } => {
+                let supported = self.terminal_bash.get().is_some();
+                if bash && bash_terminal_v1.is_some() {
+                    // Only an explicit background timeout is a hard request.
+                    // Foreground waits and omitted limits may still downgrade.
+                    if !supported
+                        && input["run_in_background"] == true
+                        && let Some(ms) = input["timeout"].as_u64()
+                    {
+                        anyhow::ensure!(
+                            ms <= BACKGROUND_COMMAND_TIMEOUT_MS,
+                            "Bash not dispatched: this worker cannot return a final result for a background timeout of {ms} ms (legacy limit: {BACKGROUND_COMMAND_TIMEOUT_MS} ms). Update and reconnect the worker for longer jobs, or request at most {BACKGROUND_COMMAND_TIMEOUT_MS} ms for a shorter job."
+                        );
+                    }
+                    if !supported {
+                        legacy_bash::silence_device_delivery(input)?;
+                    }
+                    worker_foreground(input);
+                }
+                if !bash || !supported {
+                    *bash_terminal_v1 = None;
+                }
+                *bash_terminal_v1
+            }
+            _ => None,
+        };
         let mut pending = self.lock();
         anyhow::ensure!(
             self.alive.load(Ordering::Acquire),
@@ -289,12 +353,15 @@ impl Client {
             id,
             Slot {
                 kind,
+                github,
                 replies,
                 closed: closed.clone(),
             },
         );
         Ok(Request {
             activity: None,
+            bash,
+            terminal_ms,
             id,
             client: Arc::clone(self),
             closed,
@@ -311,8 +378,14 @@ impl Client {
             }
             return Ok(());
         }
-        let slot = pending.active.get(&id).context("unknown worker reply ID")?;
+        let slot = pending
+            .active
+            .get_mut(&id)
+            .context("unknown worker reply ID")?;
         anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
+        if terminal && self.guest.get().is_some() {
+            drop(slot.github.take());
+        }
         if let Frame::OutputChunk { data, .. } = frame {
             crate::logging::debug(&format!(
                 "Execution worker chunk call={id} bytes={}",
@@ -335,9 +408,10 @@ impl Client {
     /// No new submissions or native callbacks can use a failed return path.
     /// Keep the reply queues until the final nonblocking read has completed.
     fn stop_writing(&self) {
-        let pending = self.lock();
+        let mut pending = self.lock();
         self.alive.store(false, Ordering::Release);
-        for slot in pending.active.values() {
+        for slot in pending.active.values_mut() {
+            drop(slot.github.take());
             slot.closed.cancel();
         }
     }
@@ -388,10 +462,14 @@ impl Request {
             .map_err(|_| anyhow::anyhow!("inference worker disconnected"))
     }
     pub(super) async fn recv(&mut self, limit: Duration) -> Result<Frame> {
-        timeout(limit, self.replies.recv())
+        let mut frame = timeout(limit, self.replies.recv())
             .await
             .context("worker reply deadline expired")?
-            .context("execution worker disconnected")
+            .context("execution worker disconnected")?;
+        if self.client.guest.get().is_some() {
+            frame.redact_git_tickets();
+        }
+        Ok(frame)
     }
 }
 
@@ -406,6 +484,65 @@ impl Drop for Request {
                 crate::logging::debug("Worker already disconnected during cancellation");
             }
             client.finish_draining(&pending);
+        }
+    }
+}
+
+fn redact_ticket_text(text: &mut String) {
+    static TICKETS: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"jcgit_[a-fA-F0-9]{32}").inspect_err(|_| {
+                crate::logging::warn(
+                    "Cannot initialize sandbox Git ticket matcher, withholding suspect fields",
+                );
+            })
+        });
+    if !text.contains("jcgit_") {
+        return;
+    }
+    let Ok(tickets) = TICKETS.as_ref() else {
+        *text = "[redacted]".into();
+        return;
+    };
+    if let std::borrow::Cow::Owned(clean) = tickets.replace_all(text, "[redacted]") {
+        *text = clean;
+    }
+}
+
+fn redact_ticket_metadata(value: &mut Value) {
+    match value {
+        Value::String(text) => redact_ticket_text(text),
+        Value::Array(items) => items.iter_mut().for_each(redact_ticket_metadata),
+        Value::Object(fields) => {
+            fields.values_mut().for_each(redact_ticket_metadata);
+            if fields.keys().any(|key| key.contains("jcgit_")) {
+                for (mut key, value) in std::mem::take(fields) {
+                    redact_ticket_text(&mut key);
+                    fields.insert(key, value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Frame {
+    pub(super) fn redact_git_tickets(&mut self) {
+        if let Frame::Result {
+            output,
+            title,
+            error,
+            metadata,
+            ..
+        } = self
+        {
+            redact_ticket_text(output);
+            for text in title.iter_mut().chain(error.iter_mut()) {
+                redact_ticket_text(text);
+            }
+            if let Some(value) = metadata {
+                redact_ticket_metadata(value);
+            }
         }
     }
 }
@@ -431,6 +568,7 @@ where
         alive: Arc::new(AtomicBool::new(true)),
         guest: Default::default(),
         probe_gate: Default::default(),
+        terminal_bash: Default::default(),
         pending: StdMutex::default(),
         released: CancellationToken::new(),
     });
@@ -441,11 +579,18 @@ where
         let _child = child;
         let read = async {
             let mut reader = BufReader::new(reader);
+            let mut trailing = 0;
             while let Some(frame) = read_frame(&mut reader).await? {
                 let Some(client) = weak.upgrade() else {
                     break;
                 };
                 client.deliver(frame)?;
+                if client.frames.is_closed() {
+                    trailing += 1;
+                    if trailing == FINAL_READ_FRAMES || released.is_cancelled() {
+                        break;
+                    }
+                }
             }
             Ok::<_, anyhow::Error>(())
         };
@@ -459,10 +604,21 @@ where
                     && let Some(client) = weak.upgrade()
                 {
                     client.stop_writing();
-                    // A later write can fail as earlier receipts arrive. Poll
-                    // the same decoder once, preserving partial-frame state and
-                    // all ID/kind checks. Never wait for more bytes or resend.
-                    drop(read.now_or_never());
+                    // An earlier receipt can be fully readable but yield partway
+                    // through decoding when Tokio runs out of cooperative budget.
+                    // Renew only that budget. Stop at an ordinary Pending, EOF,
+                    // protocol error or release. Never wait for input or resend.
+                    for poll in 0..FINAL_READ_POLLS {
+                        if poll != 0 {
+                            tokio::task::yield_now().await;
+                        }
+                        if released.is_cancelled()
+                            || read.as_mut().now_or_never().is_some()
+                            || tokio::task::coop::has_budget_remaining()
+                        {
+                            break;
+                        }
+                    }
                 }
                 result
             },

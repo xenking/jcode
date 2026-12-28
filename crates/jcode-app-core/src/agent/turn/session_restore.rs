@@ -6,6 +6,13 @@ enum RestoreMode {
     Persist,
     DeferSave,
     View,
+    Relay(Box<RelaySnapshot>),
+}
+
+/// A verified transcript whose presence marker this process already claimed.
+struct RelaySnapshot {
+    session: Session,
+    notices: Vec<jcode_agent_runtime::SoftInterruptMessage>,
 }
 
 impl Agent {
@@ -50,6 +57,21 @@ impl Agent {
         working_dir: Option<&str>,
     ) -> Result<SessionStatus> {
         self.restore_session_inner(session_id, working_dir, RestoreMode::DeferSave)
+    }
+
+    pub(crate) fn restore_relay_snapshot(
+        &mut self,
+        session: Session,
+        reader: &mut crate::serverless_client::continuity::Recovery,
+    ) -> Result<SessionStatus> {
+        let sid = session.id().to_owned();
+        let notices = crate::soft_interrupt_store::passive_snapshot(&sid)?;
+        // Last possible check after the authenticated GET, immediately
+        // before ownership. Never re-open via load_for_resume or take().
+        reader.recheck_relay(&session)?;
+        session.claim_relay_presence()?;
+        let snapshot = Box::new(RelaySnapshot { session, notices });
+        self.restore_session_inner(&sid, None, RestoreMode::Relay(snapshot))
     }
 
     pub(crate) fn restore_session_for_view(
@@ -105,7 +127,13 @@ impl Agent {
         let restore_start = Instant::now();
         let restore_cpu_start = crate::cpu_time::thread_cpu_ms();
         let load_start = Instant::now();
-        let mut session = Session::load_for_resume(session_id)?;
+        let persist = matches!(mode, RestoreMode::Persist);
+        let view = matches!(mode, RestoreMode::View);
+        let (mut session, relay_notices) = match mode {
+            RestoreMode::Relay(snapshot) => (snapshot.session, Some(snapshot.notices)),
+            _ => (Session::load_for_resume(session_id)?, None),
+        };
+        let preclaimed = relay_notices.is_some();
         if let Some(working_dir) = working_dir
             && session.working_dir() != Some(working_dir)
         {
@@ -159,9 +187,20 @@ impl Agent {
 
         let reset_start = Instant::now();
         self.reset_runtime_state_for_session_change();
-        self.attached_for_view = matches!(mode, RestoreMode::View);
+        self.attached_for_view = view;
         self.telemetry_session_deferred = self.attached_for_view;
-        let restored_soft_interrupts = self.restore_persisted_soft_interrupts();
+        let restored_soft_interrupts = if let Some(notices) = relay_notices {
+            // Keep the backing file until the next ordinary queue snapshot.
+            // A late human interrupt is neither removed nor armed by reload.
+            let count = notices.len();
+            self.soft_interrupt_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(notices);
+            count
+        } else {
+            self.restore_persisted_soft_interrupts()
+        };
         let reset_ms = reset_start.elapsed().as_millis();
 
         let model_start = Instant::now();
@@ -174,7 +213,12 @@ impl Agent {
         let mark_active_start = Instant::now();
         if !self.attached_for_view {
             self.session.mark_active_unregistered();
-            self.begin_concurrency_tracking();
+            if preclaimed {
+                self.finish_concurrency_tracking();
+                self.activate_concurrency_with_presence(true);
+            } else {
+                self.begin_concurrency_tracking();
+            }
         }
         let mark_active_ms = mark_active_start.elapsed().as_millis();
         self.sync_memory_dedup_state_from_session();
@@ -196,9 +240,7 @@ impl Agent {
         let env_snapshot_ms = env_snapshot_start.elapsed().as_millis();
 
         let save_start = Instant::now();
-        if matches!(mode, RestoreMode::Persist)
-            && let Err(err) = self.session.save()
-        {
+        if persist && let Err(err) = self.session.save() {
             logging::error(&format!(
                 "Failed to persist resumed session state for {}: {}",
                 session_id, err

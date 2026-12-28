@@ -6,6 +6,13 @@ fn usage_limits_and_router_prompts_want_failover() {
         "The usage limit has been reached (usage_limit_reached)"
     ));
     assert!(error_wants_failover("HTTP 429 Too Many Requests"));
+    assert!(error_wants_failover(
+        "403 Forbidden: Your account does not have access to this model"
+    ));
+    assert!(!error_wants_failover("413 context length exceeded"));
+    assert!(!error_wants_failover(
+        "OpenAI API error 403 Forbidden: Unable to verify model access right now. Please retry."
+    ));
     let prompt = jcode_provider_core::ProviderFailoverPrompt {
         from_provider: "openai".into(),
         from_label: "OpenAI (a)".into(),

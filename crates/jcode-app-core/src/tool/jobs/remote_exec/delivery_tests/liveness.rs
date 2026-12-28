@@ -2,6 +2,13 @@ use super::*;
 use serde_json::json;
 use tokio::time::advance;
 
+#[path = "liveness/admission.rs"]
+mod admission;
+#[path = "liveness/bash.rs"]
+mod bash;
+#[path = "liveness/legacy_receipt.rs"]
+mod legacy_receipt;
+
 fn context(session: &str) -> ToolContext {
     ToolContext {
         session_id: session.into(),
@@ -24,7 +31,10 @@ async fn capable(session: &str) -> (Arc<Client>, Peer) {
         r,
         w,
         Some("/device".into()),
-        true,
+        jcode_serverless::gateway::WorkerCapabilities {
+            probe: true,
+            bash_terminal: false,
+        },
     )
     .await;
     (client_for(session).await.unwrap().0, BufReader::new(peer))
@@ -45,6 +55,10 @@ async fn health_probe(peer: &mut Peer) -> u64 {
 async fn healthy(peer: &mut Peer, id: u64) {
     // Also accept a legacy probe-capable worker's full EnvInfo response. It
     // must not override the directory chosen at connection time.
+    env_info(peer, id, "/untrusted").await;
+}
+
+async fn env_info(peer: &mut Peer, id: u64, cwd: &str) {
     send(
         peer,
         Frame::EnvInfo {
@@ -53,7 +67,7 @@ async fn healthy(peer: &mut Peer, id: u64) {
                 os: "linux".into(),
                 arch: "test".into(),
                 hostname: None,
-                working_dir: Some("/untrusted".into()),
+                working_dir: Some(cwd.into()),
                 git_branch: None,
             },
         },
@@ -67,7 +81,7 @@ async fn fresh_replies_and_parallel_subcalls_share_one_idle_probe() -> Result<()
     let (client, mut peer) = capable(session).await;
     let ctx = context(session);
     // The upgrade is fresh. A normal command can run without a probe.
-    let mut first = submit_call("read", Value::Null, &ctx, false).await?;
+    let mut first = submit_call("read", Value::Null, &ctx).await?;
     let Frame::Call { id, .. } = read(&mut peer).await else {
         panic!()
     };
@@ -99,8 +113,8 @@ async fn fresh_replies_and_parallel_subcalls_share_one_idle_probe() -> Result<()
         }
     };
     let (one, two, ()) = tokio::join!(
-        submit_call("bash", Value::Null, &ctx, false),
-        submit_call("read", Value::Null, &ctx, false),
+        submit_call("bash", Value::Null, &ctx),
+        submit_call("read", Value::Null, &ctx),
         verify
     );
     drop((one?, two?));
@@ -114,7 +128,7 @@ async fn stalled_device_cannot_start_background_work_or_discard_an_earlier_recei
     let _turn = sandbox::enter(session, false, true, true);
     let (client, mut peer) = capable(session).await;
     let ctx = context(session);
-    let earlier = submit_call("write", Value::Null, &ctx, false).await?;
+    let earlier = submit_call("write", Value::Null, &ctx).await?;
     let Frame::Call { id, .. } = read(&mut peer).await else {
         panic!()
     };
@@ -178,7 +192,7 @@ async fn probing_does_not_borrow_a_new_turn_or_its_sandbox_guidance() -> Result<
         next
     };
     let ctx = context(session);
-    let (result, _next) = tokio::join!(submit_call("write", Value::Null, &ctx, false), later);
+    let (result, _next) = tokio::join!(submit_call("write", Value::Null, &ctx), later);
     let error = result.err().context("old turn dispatched a write")?;
     assert!(error.to_string().contains("not run"));
     assert!(!error.to_string().contains("action=sandbox"));
@@ -222,7 +236,7 @@ async fn probe_cannot_authorize_a_replacement_or_outlive_its_registration() -> R
             // The replacement did not negotiate probes. It must not inherit
             // probe support or the previous dispatch from the retired socket.
             advance(Duration::from_secs(10)).await;
-            let _explicit = submit_call("read", Value::Null, &ctx, false).await?;
+            let _explicit = submit_call("read", Value::Null, &ctx).await?;
             assert!(matches!(read(&mut next).await, Frame::Call { name, .. } if name == "read"));
         }
     }

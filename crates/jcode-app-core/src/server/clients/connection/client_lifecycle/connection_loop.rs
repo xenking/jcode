@@ -17,8 +17,12 @@ impl ClientConnection {
         ),
     ) -> Result<()> {
         let mut pending_request = Some(first);
+        let sessions = Arc::clone(&self.env.sessions);
+        let connection_id = self.client_connection_id.clone();
+        let mut mobile_view = None;
         let mut pending_line = Vec::new();
         loop {
+            let is_initial_request = pending_request.is_some();
             let mut resume_slot = None;
             let mut request = if let Some((request, slot)) = pending_request.take() {
                 resume_slot = slot;
@@ -77,51 +81,19 @@ impl ClientConnection {
                     }
                     continue;
                 }
-                _ = async {
-                    match self.model_catalog_retry.deadline {
-                        Some(deadline) => tokio::time::sleep_until(deadline).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                }, if self.client_subscribed => {
-                    match publish_available_models_for_client(
-                        &self.agent, &self.client_event_tx, &mut self.last_available_models_snapshot, &self.client_connection_id,
-                    ).await {
-                        Ok(true) => self.model_catalog_retry.complete(),
-                        Ok(false) => self.model_catalog_retry.busy(),
-                        Err(error) => {
-                            crate::logging::warn(&format!("Model catalog build task failed: {error}"));
-                            self.model_catalog_retry.failed();
-                        }
-                    }
+                _ = self.bus_updates.wait_for_catalog(), if self.client_subscribed => {
+                    self.bus_updates.refresh_catalog(&self.agent, &self.client_connection_id, &self.client_event_tx).await;
                     continue;
                 }
                 bus_event = self.bus_rx.recv(), if self.client_subscribed => {
                     match bus_event {
-                        Ok(BusEvent::ModelUsageUpdated(route)) => {
-                            if self.model_usage_updates_enabled {
-                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::ModelUsageUpdated { route }, "client_lifecycle: ModelUsageUpdated");
-                            }
-                        }
-                        Ok(BusEvent::ModelsUpdated) => {
-                            // One pending refresh per connection. Repeated events must
-                            // not reset the busy backoff or allocate waiting tasks.
-                            self.model_catalog_retry.queue();
-                        }
-                        // Push the todo card to windows showing this session, so
-                        // they do not each poll for it. One todo-tool call writes
-                        // todos, goals and plan in turn; identical snapshots are
-                        // not resent.
-                        Ok(BusEvent::TodoStateStored(session_id)) => {
-                            if session_id == self.client_session_id {
-                                let event = super::super::client_writer::todos_snapshot_event(&self.client_session_id);
-                                let key = todos_event_key(&event);
-                                if key != self.last_pushed_todos {
-                                    self.last_pushed_todos = key;
-                                    send_client_event_best_effort(&self.client_event_tx, event, "client_lifecycle: forwarded event");
-                                }
-                                // Todos can move a pinned mode to another state.
+                        event @ Ok(BusEvent::TodoStateStored(_)) => {
+                            if let Ok(BusEvent::TodoStateStored(session_id)) = &event
+                                && session_id == &self.client_session_id
+                            {
                                 self.push_skill_advice();
                             }
+                            self.forward_bus_update(event);
                         }
                         Ok(BusEvent::SkillAdviceUpdated(session_id)) => {
                             if session_id == self.client_session_id {
@@ -130,18 +102,11 @@ impl ClientConnection {
                         }
                         // Missed bus events may include a todo write. The client no
                         // longer polls, so resend the snapshot rather than guess.
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            // A catalog update may also have been lost.
-                            self.model_catalog_retry.queue();
+                        event @ Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             if !self.client_is_processing && !crate::turn_cancel_registry::has_active_turn(&self.client_session_id) {
                                 dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
                             }
-                            let event = super::super::client_writer::todos_snapshot_event(&self.client_session_id);
-                            let key = todos_event_key(&event);
-                            if key != self.last_pushed_todos {
-                                self.last_pushed_todos = key;
-                                send_client_event_best_effort(&self.client_event_tx, event, "client_lifecycle: forwarded event");
-                            }
+                            self.forward_bus_update(event);
                         }
                         Ok(BusEvent::TurnReleased(session_id)) => {
                             if session_id == self.client_session_id && !self.client_is_processing {
@@ -172,26 +137,8 @@ impl ClientConnection {
                                 }, "client_lifecycle: SettingChange");
                             }
                         }
-                        Ok(BusEvent::BatchProgress(progress)) if progress.session_id == self.client_session_id => {
-                            send_client_event_best_effort(&self.client_event_tx, ServerEvent::BatchProgress { progress }, "client_lifecycle: BatchProgress");
-                        }
                         Ok(BusEvent::ToolReceipts(receipts)) if receipts.session_id == self.client_session_id => {
                             send_client_event_best_effort(&self.client_event_tx, ServerEvent::ToolReceipts { id: receipts.tool_call_id, codemode: Box::new(receipts.summary) }, "client_lifecycle: ToolReceipts");
-                        }
-                        Ok(BusEvent::SidePanelUpdated(update)) if update.session_id == self.client_session_id => {
-                            send_client_event_best_effort(&self.client_event_tx, ServerEvent::SidePanelState {
-                                snapshot: super::super::client_writer::side_panel_for_client(
-                                    update.snapshot, self.supports_pdf_panels,
-                                ),
-                            }, "client_lifecycle: SidePanelState");
-                        }
-                        Ok(BusEvent::AppletsUpdated(update)) => {
-                            if update.session_id == self.client_session_id {
-                                send_client_event_best_effort(&self.client_event_tx, ServerEvent::AppletState {
-                                    session_id: update.session_id,
-                                    snapshot: update.snapshot,
-                                }, "client_lifecycle: AppletState");
-                            }
                         }
                         Ok(BusEvent::CompactionFinished) => {
                             let agent = Arc::clone(&self.agent);
@@ -221,7 +168,7 @@ impl ClientConnection {
                                 send_client_event_best_effort(&self.client_event_tx, ServerEvent::CompactionStarted { trigger, pre_tokens }, "client_lifecycle: CompactionStarted");
                             }
                         }
-                        _ => {}
+                        event => self.forward_bus_update(event),
                     }
                     continue;
                 }
@@ -266,8 +213,26 @@ impl ClientConnection {
                     }
                 }
             };
-            // A focus report only updates this connection's flag. It takes no
-            // admission reservation and gets no Ack: it exists to remove wakeups.
+            if !is_initial_request
+                && matches!(
+                    &request,
+                    Request::Subscribe {
+                        relay_handoff: Some(_),
+                        ..
+                    }
+                )
+            {
+                write_direct_event(
+                    &self.writer,
+                    &ServerEvent::Error {
+                        id: request.id(),
+                        message: crate::serverless_client::UNVERIFIED.to_owned(),
+                        retry_after_secs: None,
+                    },
+                )
+                .await?;
+                break;
+            }
             if let Request::ClientFocus {
                 focused, hidden, ..
             } = &request
@@ -278,6 +243,20 @@ impl ClientConnection {
                     *focused,
                     *hidden,
                 );
+                if *focused
+                    && !*hidden
+                    && self.client_subscribed
+                    && !self.client_is_processing
+                    && self.disconnect_rx.is_empty()
+                    && let Some(provider) = super::hosted_focus::idle_hosted_provider(
+                        &self.client_session_id,
+                        &self.session_control,
+                        &self.env.sessions,
+                        &self.agent,
+                    )
+                {
+                    provider.prewarm(&[], "").await;
+                }
                 continue;
             }
             // A Stop from the owner also fences the next automatic turn. A queue
@@ -408,6 +387,9 @@ impl ClientConnection {
                             | Request::Clear { .. }
                     );
                 let gate = crate::runtime_activity::global();
+                if identity_change {
+                    self.stopped_submission = None;
+                }
                 let activity = if identity_change || self.client_session_id.trim().is_empty() {
                     gate.try_enter()
                 } else {
@@ -482,6 +464,9 @@ impl ClientConnection {
             // behind outbound bytes instead of signalling the agent's lock-free cancel
             // handle. Queue the Ack through the event channel and signal cancellation first.
             if let Request::Cancel { id } = request {
+                let stopping_own_turn = self.processing_task.is_some()
+                    && self.processing_session_id.as_deref()
+                        == Some(self.client_session_id.as_str());
                 let ack_queued = self.client_event_tx.send(ServerEvent::Ack { id }).is_ok();
                 crate::logging::info(&format!(
                     "SERVER_INTERRUPT_CANCEL_PRE_ACK_DISPATCH id={} session={} ack_queued={} decoded_to_dispatch_ms={}",
@@ -512,6 +497,13 @@ impl ClientConnection {
                     Some(&self.env.sessions),
                 )
                 .await;
+                if stopping_own_turn && !self.client_is_processing {
+                    self.stopped_submission = super::super::run_blocking_io(|| {
+                        crate::serverless_client::continuity::StoppedSubmission::capture(
+                            &self.client_session_id,
+                        )
+                    });
+                }
                 crate::logging::info(&format!(
                     "SERVER_INTERRUPT_CANCEL_PRE_ACK_DONE id={} session={} dispatch_ms={} total_since_decode_ms={}",
                     id,
@@ -842,6 +834,15 @@ impl ClientConnection {
             {
                 self.connection_client_name = Some(name.clone());
             }
+            let view_change = match &request {
+                Request::Subscribe { client_name, .. }
+                | Request::ResumeSession { client_name, .. } => Some(client_name.clone()),
+                Request::Clear { .. } => Some(self.connection_client_name.clone()),
+                _ => None,
+            };
+            if view_change.is_some() {
+                mobile_view.take();
+            }
             let surface = crate::local_usage::Surface::from_client_name(
                 self.connection_client_name.as_deref(),
             );
@@ -866,6 +867,15 @@ impl ClientConnection {
                         dispatch_queued_prompt!(self, true);
                     }
                 }
+            }
+            if let Some(Some(name)) = view_change
+                && self.client_subscribed
+                && !self.continue_on_disconnect
+            {
+                mobile_view =
+                    sessions
+                        .mobile_views
+                        .attach(&connection_id, &self.client_session_id, &name);
             }
             if let Some(name) = self.connection_client_name.as_deref() {
                 crate::mobile_push::note_client_attached(&self.client_session_id, name);
@@ -896,6 +906,19 @@ impl ClientConnection {
 
 impl ClientConnection {
     /// Send this session's skill advice unless the client already has it.
+    fn forward_bus_update(
+        &mut self,
+        event: Result<BusEvent, tokio::sync::broadcast::error::RecvError>,
+    ) {
+        self.bus_updates.forward(
+            event,
+            &self.client_session_id,
+            &self.client_event_tx,
+            self.model_usage_updates_enabled,
+            self.supports_pdf_panels,
+        );
+    }
+
     fn push_skill_advice(&mut self) {
         let event = super::super::client_writer::skill_advice_event(&self.client_session_id);
         let ServerEvent::SkillAdvice { advice, .. } = &event else {

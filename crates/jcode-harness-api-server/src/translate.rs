@@ -8,6 +8,7 @@ mod creation_policy;
 mod credentials;
 mod desktop_state;
 mod event;
+mod mobile_close;
 #[path = "prompt_queue_translate.rs"]
 mod prompt_queue;
 mod request;
@@ -506,6 +507,7 @@ impl BridgeState {
             return frames;
         }
         match event["type"].as_str().unwrap_or("") {
+            "mobile_session_close_requested" => self.mobile_close_event(event),
             "turn_state" => {
                 let same_turn = self.turn_fence.accepts(event);
                 if self.turn_fence.state(event) {

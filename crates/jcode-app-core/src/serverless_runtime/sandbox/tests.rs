@@ -1,6 +1,8 @@
 use super::*;
 
+mod background;
 mod continuity;
+mod github;
 mod native;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::EventStream;
@@ -39,6 +41,7 @@ struct Fixture {
     reject: std::sync::atomic::AtomicBool,
     calls: AtomicUsize,
     messages: Mutex<Vec<String>>,
+    guest_commands: Arc<Mutex<Vec<String>>>,
     docker: bool,
 }
 
@@ -48,7 +51,7 @@ impl Connector for Fixture {
         &self,
         workspace: &MobileWorkspace,
         _key: Arc<PrivateKey>,
-    ) -> Result<(Box<dyn Stream>, [u8; 32])> {
+    ) -> Result<(Box<dyn Stream>, [u8; 32], std::net::Ipv4Addr)> {
         ensure!(
             !self.reject.load(Ordering::SeqCst),
             "fixture declined admission"
@@ -56,9 +59,14 @@ impl Connector for Fixture {
         self.opens.fetch_add(1, Ordering::SeqCst);
         ensure!(workspace.directory() == "/home/jcode");
         if self.docker {
-            return Ok((ssh::fixture().await?, [1; 32]));
+            return Ok((
+                ssh::fixture().await?,
+                [1; 32],
+                std::net::Ipv4Addr::new(192, 0, 2, 1),
+            ));
         }
         let (stream, peer) = tokio::io::duplex(65536);
+        let commands = self.guest_commands.clone();
         tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(peer);
             let mut lines = BufReader::new(reader).lines();
@@ -73,8 +81,19 @@ impl Connector for Fixture {
                     Some("call") => {
                         assert_eq!(frame["name"], "bash");
                         assert_eq!(frame["working_dir"], "/home/jcode");
+                        let command = frame["input"]["command"].as_str().unwrap();
+                        commands.lock().unwrap().push(command.to_owned());
                         sleep(Duration::from_millis(750)).await;
-                        json!({"type":"result","id":id,"output":"10001:/home/jcode"})
+                        // Model a shell listing its configuration. The relay
+                        // ticket must not survive into model-visible output.
+                        let output = match command.split_once("jcgit_") {
+                            Some((_, s)) => format!(
+                                "env: jcgit_{} jcgit_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                                &s[..32]
+                            ),
+                            None => "10001:/home/jcode".to_owned(),
+                        };
+                        json!({"type":"result","id":id,"output":output})
                     }
                     _ => panic!("bad worker request"),
                 };
@@ -84,7 +103,11 @@ impl Connector for Fixture {
                     .unwrap();
             }
         });
-        Ok((Box::new(stream), [1; 32]))
+        Ok((
+            Box::new(stream),
+            [1; 32],
+            std::net::Ipv4Addr::new(192, 0, 2, 1),
+        ))
     }
 }
 
@@ -190,7 +213,11 @@ async fn exercise(docker: bool) -> Result<()> {
     });
     let pool = Arc::new(Pool {
         connector: fixture.clone(),
-        idle: Duration::from_millis(250),
+        idle: if docker {
+            Duration::from_millis(250)
+        } else {
+            IDLE
+        },
         ..Default::default()
     });
     let provider = fixture.clone();
@@ -304,6 +331,15 @@ async fn exercise(docker: bool) -> Result<()> {
     assert!(seen[5].contains("Sandbox online"));
     assert!(seen[7].contains("10001:/home/jcode"), "{}", seen[7]);
     assert!(!seen.iter().any(|m| m.contains("account-bearer")));
+    if !docker {
+        assert_eq!(fixture.guest_commands.lock().unwrap().len(), 1);
+        assert!(remote_exec::list_envs(&scoped).iter().any(|env| env.online));
+        // Only skip the idle wait after the HTTP body has drained. Advancing
+        // time in the guest would consume the streaming client's deadline too.
+        tokio::time::pause();
+        tokio::time::advance(pool.idle).await;
+        tokio::time::resume();
+    }
     timeout(Duration::from_secs(3), async {
         while !remote_exec::list_envs(&scoped).is_empty() {
             sleep(Duration::from_millis(20)).await;

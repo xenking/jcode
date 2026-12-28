@@ -66,6 +66,7 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
             images: Vec::new(),
             system_reminder: None,
             active_skill: None,
+            pending_check: None,
             server_failover: false,
         },
         session_id,

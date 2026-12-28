@@ -9,15 +9,26 @@ use crate::session::Session;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod interleaves;
 pub(crate) mod notice;
 mod reopen;
 #[cfg(test)]
 pub(crate) mod tests;
-pub(crate) use reopen::{Check, Outcome, Recovery, Warning};
+pub(crate) use reopen::{Check, Outcome, Recovery, StoppedSubmission, Warning};
 
-pub(super) const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
+/// Sharing the *reader*, not a second file descriptor, serializes the
+/// periodic observer with a fresh witnessed check. Empty once settled.
+pub(crate) type RecoverySlot = tokio::sync::Mutex<Option<Recovery>>;
+
+// Grant renewal and an authenticated checkpoint may outlast the short idle
+// lock / bootstrap window. Never hold the agent across this network budget.
+pub(crate) const RECEIPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub const UNVERIFIED: &str = "hosted turn outcome unknown: Could not verify this session's last serverless turn. Reopen the original chat before sending another message. Nothing was resent.";
+pub const UNKNOWN_TOOL_OUTCOME: &str = "hosted turn outcome unknown: tool outcome unknown: The hosted turn stopped without a tool result. Check its effects in the original workspace before continuing.";
 const REVISION: &str = "X-Jcode-Continuity-Revision";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,13 +36,14 @@ const REVISION: &str = "X-Jcode-Continuity-Revision";
 struct Anchor {
     turn_id: String,
     message_id: String,
-    // Only progress confirmed by this turn may sit between its prompt and reply.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    interleaves: Vec<[u8; 32]>,
+    // Read only. Cursors saved before `interleaves::Receipts` keep their
+    // receipts here. Rejecting the field would block that session for good.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "interleaves")]
+    legacy_interleaves: Vec<[u8; 32]>,
 }
 
 impl Anchor {
-    fn fingerprint(&self, row: &crate::session::StoredMessage) -> Result<[u8; 32]> {
+    fn legacy_fingerprint(&self, row: &crate::session::StoredMessage) -> Result<[u8; 32]> {
         Ok(Sha256::digest(serde_json::to_vec(&(&self.turn_id, row))?).into())
     }
 
@@ -189,7 +201,7 @@ impl Cursor {
             pending: Some(Anchor {
                 turn_id: turn_id.to_owned(),
                 message_id: message_id.to_owned(),
-                interleaves: Vec::new(),
+                legacy_interleaves: Vec::new(),
             }),
             ..self.clone()
         })
@@ -261,9 +273,18 @@ fn local_cursor(session: &str) -> Option<Cursor> {
     if !jcode_serverless::gateway::valid_session_id(session) {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path(session).ok()?).ok()?)
-        .ok()
-        .filter(Cursor::valid)
+    // A desktop hint requires a readable, valid primary witness. Never
+    // substitute a backup or an empty cursor for a missing or damaged one.
+    let Ok(path) = path(session) else {
+        return None;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return None;
+    };
+    let Ok(cursor) = serde_json::from_slice::<Cursor>(&bytes) else {
+        return None;
+    };
+    cursor.valid().then_some(cursor)
 }
 
 // Hosted history has no operation that rolls the gateway revision back.
@@ -294,6 +315,16 @@ pub fn verified_history_refresh(session: &str, witness: &str) -> bool {
         })
 }
 
+/// The desktop has no grant. It can name the pending turn it saw when the
+/// user pressed Enter, but only the owning daemon can verify the outcome.
+pub fn pending_turn_id(session: &str) -> Option<String> {
+    let cursor = local_cursor(session)?;
+    match cursor.fence {
+        None | Some(Fence::Waiting) => Some(cursor.pending?.turn_id),
+        _ => None,
+    }
+}
+
 pub fn unknown_turn_code(session: &str) -> Option<String> {
     let Fence::Unknown { code, .. } = local_cursor(session)?.fence? else {
         return None;
@@ -313,15 +344,50 @@ pub fn unknown_turn_warning(session: &str) -> Option<String> {
 // resume token. A fork, helper or unrelated task cannot inherit the binding.
 tokio::task_local! { static INPUT: Tracking; }
 
+// This belongs to the initiating peer input, never the agent, provider or
+// durable cursor. Take it once when binding that row, before complete() spawns
+// the HTTP driver. A later input in the same task cannot inherit it.
+tokio::task_local! {
+    static MOBILE_COMMAND: (String, std::cell::Cell<Option<uuid::Uuid>>);
+}
+
+pub(crate) fn with_mobile_command<F: Future>(
+    session: &str,
+    command: Option<uuid::Uuid>,
+    turn: F,
+) -> impl Future<Output = F::Output> + use<F> {
+    MOBILE_COMMAND.scope((session.to_owned(), command.into()), turn)
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Tracking(Option<Arc<LocalInput>>);
 
 pub(super) struct LocalInput {
     session: String,
     message: String,
+    mobile_command: Option<uuid::Uuid>,
     before: Cursor,
     owner: in_flight::Guard,
     received: Mutex<Option<Received>>,
+    interleaves: Mutex<Option<interleaves::Receipts>>,
+}
+
+/// The HTTP driver can outlive the future awaiting its response. Only one
+/// side may claim the body: the transport, or the caller abandoning the POST.
+/// Once the transport wins, even a missing checkpoint is not proof of safety.
+#[must_use]
+pub(super) struct PendingBody<'a> {
+    input: &'a LocalInput,
+    turn: &'a str,
+    available: Arc<AtomicBool>,
+}
+
+impl Drop for PendingBody<'_> {
+    fn drop(&mut self) {
+        if self.available.swap(false, Ordering::AcqRel) {
+            self.input.rejected(self.turn, false);
+        }
+    }
 }
 
 struct Received {
@@ -347,10 +413,28 @@ impl Tracking {
         Ok(Self(Some(Arc::new(LocalInput {
             session: session.id().to_owned(),
             message: message.id.clone(),
+            mobile_command: MOBILE_COMMAND
+                .try_with(|(owner, command)| {
+                    if owner == session.id() {
+                        // A synthetic followup after an early failure is not
+                        // the peer's input, even in the same reserved task.
+                        command.take().filter(|_| message.display_role.is_none())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(None),
             before,
             received: Mutex::default(),
-            owner: permit.owner.duplicate().context(UNVERIFIED)?,
+            interleaves: Mutex::default(),
+            owner: permit.owner.clone(),
         }))))
+    }
+
+    /// A stopped hosted turn stays pending until its receipt is checked. Saving
+    /// partial output after its prompt would invalidate that check.
+    pub(crate) fn is_tracked(&self) -> bool {
+        self.0.is_some()
     }
 
     pub(crate) fn bind<F: Future>(&self, future: F) -> impl Future<Output = F::Output> + use<F> {
@@ -358,24 +442,8 @@ impl Tracking {
     }
 
     pub(super) fn current() -> Option<Arc<LocalInput>> {
-        INPUT.try_with(|input| input.0.clone()).ok().flatten()
-    }
-
-    pub(crate) fn record_interleave(&self, session: &Session) -> Result<()> {
-        let Some(input) = &self.0 else { return Ok(()) };
-        ensure!(
-            session.id() == input.session && writable(session),
-            UNVERIFIED
-        );
-        let mut cursor = input.pending_cursor()?;
-        let pending = cursor.pending.as_mut().context(UNVERIFIED)?;
-        let row = session.last_message().context(UNVERIFIED)?;
-        ensure!(
-            row.role == crate::message::Role::User && row.id != input.message,
-            UNVERIFIED
-        );
-        pending.interleaves.push(pending.fingerprint(row)?);
-        cursor.save(session.id())
+        // A task outside bind() has no local input by design.
+        INPUT.try_with(|input| input.0.clone()).unwrap_or(None)
     }
 
     pub(crate) fn reply_id(&self, session: &Session) -> Result<Option<String>> {
@@ -435,7 +503,7 @@ impl Tracking {
             head: received.revision_supported.then(|| Anchor {
                 turn_id: received.turn,
                 message_id: last.id.clone(),
-                interleaves: Vec::new(),
+                legacy_interleaves: Vec::new(),
             }),
             pending: None,
             declined: None,
@@ -451,31 +519,24 @@ impl Tracking {
 }
 
 impl LocalInput {
-    pub(super) fn owner(&self) -> Result<in_flight::Guard> {
-        self.owner.duplicate().context(UNVERIFIED)
+    pub(super) fn mobile_command(&self, session: &str) -> Option<uuid::Uuid> {
+        self.mobile_command
+            .filter(|_| self.session == session && reopen::native_session(session))
     }
 
-    fn pending_cursor(&self) -> Result<Cursor> {
-        ensure!(self.before.in_current_scope(&self.session), UNVERIFIED);
-        let cursor = Cursor::load(&self.session, self.before.scope)?;
-        let pending = cursor.pending.as_ref().context(UNVERIFIED)?;
-        let mut expected = self.before.submitting(&self.message, &pending.turn_id)?;
-        expected
-            .pending
-            .as_mut()
-            .context(UNVERIFIED)?
-            .interleaves
-            .clone_from(&pending.interleaves);
-        ensure!(cursor == expected, UNVERIFIED);
-        Ok(cursor)
+    pub(super) fn owner(&self) -> in_flight::Guard {
+        self.owner.clone()
     }
 
     fn pending(&self, turn: &str) -> bool {
-        self.pending_cursor().is_ok_and(|cursor| {
-            cursor
-                .pending
-                .is_some_and(|pending| pending.turn_id == turn)
-        })
+        self.before.in_current_scope(&self.session)
+            && self
+                .before
+                .submitting(&self.message, turn)
+                .is_ok_and(|pending| {
+                    Cursor::load(&self.session, self.before.scope)
+                        .is_ok_and(|current| current == pending)
+                })
     }
 
     pub(super) fn require_revision_support(&self, supported: bool) -> Result<()> {
@@ -499,7 +560,37 @@ impl LocalInput {
         Ok(())
     }
 
-    pub(super) fn submit(
+    pub(super) fn submit<'a>(
+        &'a self,
+        post: reqwest::RequestBuilder,
+        turn: &'a str,
+        request: &impl Serialize,
+    ) -> Result<(reqwest::RequestBuilder, PendingBody<'a>)> {
+        // Keep the normal fixed-length JSON wire format. Do not hand reqwest
+        // a reusable buffer: Stop during DNS/TCP/TLS must be able to revoke it.
+        let bytes = serde_json::to_vec(request)?;
+        let length = bytes.len();
+        let post = self.record_submission(post, turn)?;
+        let available = Arc::new(AtomicBool::new(true));
+        let guard = PendingBody {
+            input: self,
+            turn,
+            available: available.clone(),
+        };
+        let body = reqwest::Body::wrap_stream(futures::stream::once(async move {
+            if !available.swap(false, Ordering::AcqRel) {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            Ok(bytes)
+        }));
+        let post = post
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_LENGTH, length)
+            .body(body);
+        Ok((post, guard))
+    }
+
+    fn record_submission(
         &self,
         post: reqwest::RequestBuilder,
         turn_id: &str,
@@ -508,15 +599,18 @@ impl LocalInput {
         cursor
             .save(&self.session)
             .map_err(|_| anyhow::anyhow!(UNVERIFIED))?;
+        *self.interleaves.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(interleaves::Receipts::new(turn_id));
         Ok(match cursor.head {
             Some(head) => post.header(REVISION, head.turn_id),
             None => post,
         })
     }
 
-    pub(super) fn rejected(&self, turn: &str, conflict: bool) {
+    /// A replacement upload requires proof that we retired our exact witness.
+    pub(super) fn rejected(&self, turn: &str, conflict: bool) -> bool {
         if !self.pending(turn) {
-            return;
+            return false;
         }
         let mut cursor = self.before.clone();
         if conflict && cursor.head.is_some() {
@@ -525,7 +619,9 @@ impl LocalInput {
         }
         if cursor.save(&self.session).is_err() {
             crate::logging::warn("Could not clear a declined serverless submission");
+            return false;
         }
+        true
     }
 
     pub(super) fn received(

@@ -25,7 +25,7 @@ struct InvalidateOnDrop<'a>(&'a str);
 
 impl Drop for InvalidateOnDrop<'_> {
     fn drop(&mut self) {
-        super::anthropic_reset::invalidate_anthropic_usage_reset_state(Some(self.0));
+        super::anthropic_reset::invalidate_anthropic_reset_cache(Some(self.0));
     }
 }
 
@@ -272,6 +272,7 @@ pub(super) async fn redeem_with(
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
+    let probe_started = std::time::Instant::now();
     let Some(before) = status(client, base, token).await? else {
         return Ok(false);
     };
@@ -280,7 +281,12 @@ pub(super) async fn redeem_with(
         && !before.at_limit
         && before.exhausted.is_empty()
     {
-        super::anthropic_reset::invalidate_anthropic_usage_reset_state(Some(label));
+        super::anthropic_reset::invalidate_anthropic_reset_cache(Some(label));
+        crate::routing_availability::clear_quota_unavailability_after_probe(
+            "claude",
+            label,
+            probe_started,
+        );
         return Ok(true);
     }
     let marker = root.join(format!("{key}.pending"));
@@ -317,6 +323,7 @@ pub(super) async fn redeem_with(
     #[cfg(unix)]
     std::fs::File::open(root)?.sync_all()?;
     let _invalidate = InvalidateOnDrop(label);
+    let reset_started = std::time::Instant::now();
     let response = authorize(client.post(format!("{base}/api/organizations/{organization}/reset_rate_limits")), token)
         .json(&ResetRequest { grant_id: &grant_id, program: "cedar_ember", request_id: &request_id })
         .send().await.context("Fable reset outcome uncertain. Pending marker retained; check Claude Usage before reconciliation.")?;
@@ -366,6 +373,11 @@ pub(super) async fn redeem_with(
         return Ok(false);
     }
     std::fs::remove_file(&marker)?;
+    crate::routing_availability::clear_quota_unavailability_after_reset(
+        "claude",
+        Some(label),
+        reset_started,
+    );
     Ok(true)
 }
 
@@ -607,11 +619,27 @@ mod tests {
         let (base, seen, server) = mock(true, false).await;
         let dir = tempfile::tempdir().unwrap();
         let client = reset_client().unwrap();
+        let label = "fable-uncertain-claim";
+        crate::routing_availability::record_provider_unavailable_for_account_label(
+            "claude",
+            Some(label),
+            "weekly limit",
+        );
         assert!(
-            redeem(&client, &base, "pinned-token", "one", dir.path())
+            redeem(&client, &base, "pinned-token", label, dir.path())
                 .await
                 .is_err()
         );
+        assert!(
+            crate::routing_availability::provider_unavailability_detail_for_account_label(
+                "claude",
+                Some(label)
+            )
+            .is_some()
+        );
+        crate::routing_availability::clear_claude_provider_unavailability_for_account_label(Some(
+            label,
+        ));
         // A new client has no process-local attempt state. The durable marker wins.
         assert!(
             !redeem(

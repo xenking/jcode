@@ -30,6 +30,7 @@ pub(super) struct RestoredReloadInput {
     pub cursor: usize,
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
+    pub review_if_hosted: bool,
     // None distinguishes legacy snapshots which mixed sent and unsent input.
     pub hosted_drafts: Option<Vec<hosted_input::Draft>>,
     pub queued_messages: Vec<String>,
@@ -307,20 +308,55 @@ impl App {
     pub(super) fn restore_input_for_reload(session_id: &str) -> Option<RestoredReloadInput> {
         let jcode_dir = crate::storage::jcode_dir().ok()?;
         let path = jcode_dir.join(format!("client-input-{}", session_id));
-        let data = match std::fs::read_to_string(&path) {
-            Ok(data) => data,
-            Err(error) => {
+        if !std::fs::symlink_metadata(&path)
+            .inspect_err(|error| {
                 if error.kind() != std::io::ErrorKind::NotFound {
-                    crate::logging::warn(&format!(
-                        "Failed to read reload input {}: {error}",
-                        path.display()
-                    ));
+                    crate::logging::warn(&format!("Could not find reload input: {error}"));
                 }
-                return None;
+            })
+            .ok()?
+            .is_file()
+        {
+            return None;
+        }
+        let claim = tempfile::Builder::new()
+            .prefix(".client-input-claim-")
+            .tempdir_in(&jcode_dir)
+            .inspect_err(|error| {
+                crate::logging::warn(&format!("Could not prepare reload input claim: {error}"));
+            })
+            .ok()?;
+        let claimed = claim.path().join("input");
+        if let Err(error) = std::fs::rename(&path, &claimed) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::warn(&format!(
+                    "Could not claim restored input file {}: {error}",
+                    path.display()
+                ));
+            }
+            return None;
+        }
+        let restored = match std::fs::read_to_string(&claimed) {
+            Ok(data) => Self::parse_restored_reload_input(session_id, &data),
+            Err(error) => {
+                crate::logging::warn(&format!("Failed to read claimed reload input: {error}"));
+                None
             }
         };
+        if restored.is_none()
+            && let Err(error) = std::fs::hard_link(&claimed, &path)
+        {
+            let recovery = claim.keep().join("input");
+            crate::logging::warn(&format!(
+                "Could not return unparsed reload input: {error}. Preserved at {}",
+                recovery.display()
+            ));
+        }
+        restored
+    }
 
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
+    fn parse_restored_reload_input(session_id: &str, data: &str) -> Option<RestoredReloadInput> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
             let stashed_input =
                 match reload_field::<Option<input::ComposerDraft>>(&value, "stashed_input") {
                     Ok(stashed) => stashed,
@@ -545,18 +581,14 @@ impl App {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let cursor = cursor.min(input.len());
-            if let Err(error) = std::fs::remove_file(&path) {
-                crate::logging::warn(&format!(
-                    "Failed to consume reload input {}: {error}",
-                    path.display()
-                ));
-            }
             return Some(RestoredReloadInput {
                 input,
                 stashed_input,
                 cursor,
                 pending_images,
                 submit_on_restore,
+                review_if_hosted: value.get("review_if_hosted").and_then(|v| v.as_bool())
+                    == Some(true),
                 hosted_drafts: value.get("hosted_drafts").and_then(|drafts| {
                     let mut drafts: Vec<hosted_input::Draft> =
                         serde::Deserialize::deserialize(drafts).ok()?;
@@ -613,12 +645,6 @@ impl App {
         }
 
         let (cursor_str, input) = data.split_once('\n')?;
-        if let Err(error) = std::fs::remove_file(&path) {
-            crate::logging::warn(&format!(
-                "Failed to consume legacy reload input {}: {error}",
-                path.display()
-            ));
-        }
         let cursor = cursor_str.parse::<usize>().unwrap_or(0);
         let cursor = cursor.min(input.len());
         Some(RestoredReloadInput {

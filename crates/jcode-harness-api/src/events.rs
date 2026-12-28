@@ -848,6 +848,14 @@ pub enum ApiEvent {
         closure: jcode_session_types::AskClosure,
     },
 
+    /// A linked phone asked to close this session's current local views. This
+    /// is not a stop or archive. Ignore after the UNIX millisecond deadline,
+    /// on other attachments, or if the view has work or unsaved input.
+    MobileSessionCloseRequested {
+        session_id: String,
+        expires_at_ms: u64,
+    },
+
     /// The harness needs a permission decision from the user.
     PermissionRequest {
         session_id: String,

@@ -56,8 +56,14 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
             usage::hydrate_persisted_account_usage();
             assert_eq!(hydrated, usage::routing_usage_generation());
             assert!(usage::request_account_exhausted(OpenAI, "openai-otter"));
+            cooldown::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-otter"),
+                "quota exhausted",
+            );
             run("healthy");
             assert!(usage::account_known_exhausted(OpenAI, "openai-otter"));
+            assert!(cooldown::request_unavailability("openai", Some("openai-otter")).is_none());
             assert!(!usage::request_account_exhausted(OpenAI, "openai-otter"));
             assert_ne!(hydrated, usage::routing_usage_generation());
             assert_eq!(
@@ -72,6 +78,24 @@ fn startup_pool_cold_openai_pair_skips_enforced_primary_until_recovery() {
                 Some("openai-otter")
             );
             assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
+            cooldown::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-otter"),
+                "quota exhausted again",
+            );
+            assert!(cooldown::request_unavailability("openai", Some("openai-otter")).is_some());
+            cooldown::record_provider_unavailable_for_account_label(
+                "openai",
+                Some("openai-otter"),
+                "401 unauthorized",
+            );
+            run("healthy");
+            usage::hydrate_openai_quota();
+            assert!(
+                cooldown::request_unavailability("openai", Some("openai-otter"))
+                    .unwrap()
+                    .starts_with("401 unauthorized")
+            );
         }
         _ => with_clean_provider_test_env(|| {
             for label in ["openai-otter", "openai-fox"] {
@@ -814,6 +838,81 @@ fn startup_pool_compatible_aliases_rotate_only_enrolled_saved_logins() {
 }
 
 #[test]
+fn startup_pool_uses_latest_scoped_opus_without_retargeting_existing_sessions() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _guard = runtime.enter();
+        let _model = jcode_env::EnvVarGuard::remove("JCODE_ANTHROPIC_MODEL");
+        const PIN: &str = "claude-sonnet-5-6";
+        let label = auth::claude::upsert_account(auth::claude::AnthropicAccount {
+            label: "claude-1".into(),
+            access: "fixture-access".into(),
+            refresh: "fixture-refresh".into(),
+            expires: chrono::Utc::now().timestamp_millis() + 86_400_000,
+            email: None,
+            subscription_type: Some("max".into()),
+            scopes: vec![],
+        })
+        .unwrap();
+        auth::claude::set_active_account_override(Some(label.clone()));
+        crate::auth::account_pool::AccountPool {
+            members: vec![format!("claude:{label}")],
+            ..Default::default()
+        }
+        .save()
+        .unwrap();
+        external::register_external_provider(external::ANTHROPIC_RUNTIME, || {
+            Arc::new(StubExternalRuntime::new(
+                "anthropic",
+                "Anthropic",
+                "https",
+                &[PIN, "claude-opus-5-6", "claude-opus-72-10"],
+            )) as Arc<dyn Provider>
+        });
+        let discover = |latest: &str| {
+            let catalog = models::parse_anthropic_model_catalog(&serde_json::json!({
+                "data": [
+                    {"id": PIN, "type": "model"},
+                    {"id": latest, "type": "model"},
+                    {"id": "claude-opus-5-6", "type": "model"},
+                    {"id": "claude-sonnet-99", "type": "model"}
+                ],
+                "has_more": false
+            }));
+            models::populate_anthropic_models_for_scope(
+                &format!("oauth::{label}"),
+                catalog.available_models,
+            );
+        };
+        crate::config::Config::set_default_model(None, None).unwrap();
+        discover("claude-opus-5-6");
+        let existing = MultiProvider::new_fast();
+        assert_eq!(
+            existing.oauth_account_label().as_deref(),
+            Some(label.as_str())
+        );
+        assert_eq!(existing.model(), "claude-opus-5-6");
+        discover("claude-opus-72-10");
+        assert_eq!(existing.fork_for_new_session().model(), "claude-opus-72-10");
+        assert_eq!(existing.model(), "claude-opus-5-6");
+        {
+            let _model = jcode_env::EnvVarGuard::set("JCODE_ANTHROPIC_MODEL", PIN);
+            bump_catalog_generation();
+            for _ in 0..2 {
+                let pinned = existing.fork_for_new_session();
+                assert_eq!(pinned.model(), PIN);
+                assert_eq!(
+                    pinned.oauth_account_label().as_deref(),
+                    Some(label.as_str())
+                );
+            }
+        }
+        crate::config::Config::set_default_model(Some(PIN), Some("claude")).unwrap();
+        assert_eq!(existing.fork_for_new_session().model(), PIN);
+    });
+}
+
+#[test]
 fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_default() {
     with_clean_provider_test_env(|| {
         let runtime = enter_test_runtime();
@@ -847,6 +946,11 @@ fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_defau
             Some("openai-otter")
         );
         assert_eq!(router.model(), "gpt-6.2-astra");
+        {
+            let _model = jcode_env::EnvVarGuard::set("JCODE_OPENAI_MODEL", "gpt-6.1-sol");
+            bump_catalog_generation();
+            assert_eq!(router.fork_for_new_session().model(), "gpt-6.1-sol");
+        }
         crate::config::Config::set_default_model(Some("gpt-6.1-sol"), Some("openai")).unwrap();
         let explicit = MultiProvider::new_fast();
         assert_eq!(explicit.model(), "gpt-6.1-sol");

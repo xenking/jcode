@@ -1,4 +1,44 @@
 use super::*;
+
+#[test]
+fn redaction_covers_other_tickets_and_nested_keys_without_losing_the_receipt() {
+    let ticket = format!("jcgit_{}", "aB09".repeat(8));
+    let other = format!("jcgit_{}", "f".repeat(32));
+    let mut result = Frame::Result {
+        id: 1,
+        output: format!("α{ticket}{other}β"),
+        title: Some(format!("git {ticket}")),
+        error: Some(format!("failed {other}")),
+        images: Vec::new(),
+        metadata: Some(serde_json::json!({
+            "exit_code": 17,
+            "timeout_promoted": false,
+            "nested": [{ (ticket): other }, "jcgit_short", null],
+        })),
+    };
+    result.redact_git_tickets();
+    let Frame::Result {
+        output,
+        title,
+        error,
+        metadata,
+        ..
+    } = result
+    else {
+        unreachable!()
+    };
+    assert_eq!(output, "α[redacted][redacted]β");
+    assert_eq!(title.as_deref(), Some("git [redacted]"));
+    assert_eq!(error.as_deref(), Some("failed [redacted]"));
+    assert_eq!(
+        metadata,
+        Some(serde_json::json!({
+            "exit_code": 17,
+            "timeout_promoted": false,
+            "nested": [{ "[redacted]": "[redacted]" }, "jcgit_short", null],
+        }))
+    );
+}
 use tokio::io::DuplexStream;
 
 async fn device(session: &str, name: &str) -> DuplexStream {
@@ -37,7 +77,10 @@ async fn guest(session: &str, grace: Duration) -> Result<DuplexStream> {
         attach(
             session.to_owned(),
             "/guest".into(),
-            [1; 32],
+            Guest {
+                id: [1; 32],
+                github: None
+            },
             stream,
             grace,
             ()
@@ -178,7 +221,19 @@ async fn viewer_loss_rechecks_a_fresh_link_once_and_only_for_its_own_turn() -> R
     let first = enter(session, false, true, true);
     let (stream, peer) = tokio::io::duplex(1024);
     let (r, w) = tokio::io::split(stream);
-    let _closed = attach_gateway_worker_stream(session, None, None, r, w, None, true).await;
+    let _closed = attach_gateway_worker_stream(
+        session,
+        None,
+        None,
+        r,
+        w,
+        None,
+        jcode_serverless::gateway::WorkerCapabilities {
+            probe: true,
+            bash_terminal: false,
+        },
+    )
+    .await;
     let (client, _) = client_for(session).await?;
     let current = enter(session, false, true, true);
     recheck_after_detach(session, &Arc::downgrade(&first.permit));

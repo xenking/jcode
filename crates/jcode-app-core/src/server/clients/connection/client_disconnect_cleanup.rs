@@ -36,6 +36,17 @@ async fn release_editing_holds(
     }
 }
 
+/// A sleeping observer holds the hosted session's OS lock until its next poll,
+/// which stops an immediate reopen from watching the same turn. A reader that
+/// an in-flight check has borrowed stays with that check.
+fn release_hosted_reader(agent: &crate::agent::Agent) {
+    if let Some(watch) = agent.hosted_watch.upgrade()
+        && let Ok(mut reader) = watch.try_lock()
+    {
+        reader.take();
+    }
+}
+
 const RELOAD_DISCONNECT_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
 pub(super) const IDLE_RECONNECT_GRACE: Duration = Duration::from_secs(30);
 
@@ -251,6 +262,17 @@ pub(super) async fn cleanup_client_connection(
         if processing_task.is_some() {
             return Ok(Some(event_handle));
         }
+        if viewer {
+            let connections = client_connections.read().await;
+            if !connections
+                .values()
+                .any(|info| info.session_id == client_session_id)
+                && let Some(agent) = sessions.get(client_session_id).await
+                && let Ok(agent) = agent.try_lock()
+            {
+                release_hosted_reader(&agent);
+            }
+        }
         event_handle.abort();
         return Ok(None);
     }
@@ -364,6 +386,7 @@ pub(super) async fn cleanup_client_connection(
 
             match lock_result {
                 Ok(mut agent) => {
+                    release_hosted_reader(&agent);
                     agent.finish_concurrency_tracking_in_background();
                     match disposition {
                         DisconnectDisposition::Closed => {

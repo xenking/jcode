@@ -34,6 +34,11 @@ impl Session {
         self.last_active_at
     }
 
+    /// The exact runtime label stored with the session, such as `serverless`.
+    pub fn runtime(&self) -> Option<&str> {
+        self.runtime.as_deref()
+    }
+
     /// Autonomous run that is not a swarm worker.
     pub fn is_agent_started(&self) -> bool {
         self.agent_started

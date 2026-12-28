@@ -233,7 +233,7 @@ async fn account_switch_cross_provider_uses_target_oauth_catalog() {
         reasoning_efforts: None,
         model: "future-target-model".into(),
         provider: "Claude".into(),
-        api_method: "claude-oauth@work".into(),
+        api_method: "claude-oauth@personal".into(),
         available: true,
         detail: String::new(),
         usage: None,
@@ -249,6 +249,29 @@ async fn account_switch_cross_provider_uses_target_oauth_catalog() {
         selection.runtime_key,
         jcode_provider_core::RuntimeKey::ClaudeOAuth
     );
+}
+
+#[tokio::test]
+async fn account_switch_never_borrows_a_model_from_another_logins_catalog() {
+    let _guard = EnvGuard::save(&[]);
+    let provider = Arc::new(AuthChangeMockProvider::new());
+    *provider.state.routes_override.write().unwrap() = Some(vec![ModelRoute {
+        speed_options: Vec::new(),
+        reasoning_efforts: None,
+        model: "only-on-the-work-login".into(),
+        provider: "Claude".into(),
+        api_method: "claude-oauth@work".into(),
+        available: true,
+        detail: String::new(),
+        usage: None,
+        cheapness: None,
+        account: None,
+        icon: None,
+    }]);
+    let agent = Agent::new(provider, Registry::empty());
+    let selection = account_switch_selection(&agent, "anthropic", "personal").unwrap();
+    assert_eq!(selection.api_method, "claude-oauth@personal");
+    assert_eq!(selection.model, jcode_provider_core::DEFAULT_CLAUDE_MODEL);
 }
 
 impl AuthChangeMockProvider {

@@ -35,10 +35,12 @@ mod input_dispatch;
 mod key_handling;
 #[path = "remote/lifecycle/latency.rs"]
 mod latency;
+mod mobile_session_close;
 #[path = "remote/lifecycle/queue_recovery.rs"]
 mod queue_recovery;
 #[path = "remote/lifecycle/reconnect.rs"]
 mod reconnect;
+mod reload_dispatch;
 mod server_event_handlers;
 mod server_events;
 #[path = "remote/lifecycle/session_persistence.rs"]
@@ -73,6 +75,7 @@ pub(super) use reconnect::{
 };
 pub(crate) use reconnect::{announce_serverless_connected, serverless_quiet_startup_active};
 use reconnect::{format_disconnect_reason, reconnect_status_message};
+use reload_dispatch::{dispatch_pending_server_reload, hosted_reload_delay};
 use session_persistence::{
     persist_remote_session_metadata, persist_replay_display_message, persist_swarm_plan_snapshot,
     persist_swarm_status_snapshot,
@@ -181,6 +184,19 @@ pub(super) async fn handle_terminal_event(
     Ok(needs_redraw)
 }
 
+fn note_composer_edit(app: &App, remote: &mut RemoteConnection, previous_len: usize) {
+    // Check the draft after dispatch: overlays and shortcuts can consume a
+    // printable key or paste without editing the composer.
+    if app.input.len() != previous_len
+        && !app.input.is_empty()
+        && !app.remote_model_switch_in_flight
+        && let Some(session) = remote.session_id()
+        && server_events::hosted_viewer(app, remote, session)
+    {
+        remote.hint_hosted_composer_activity();
+    }
+}
+
 async fn apply_terminal_event<B: Backend>(
     app: &mut App,
     _terminal: &mut Terminal<B>,
@@ -224,6 +240,7 @@ async fn apply_terminal_event<B: Backend>(
             if !app.handle_voice_key_event(&key)
                 && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
             {
+                let previous_len = app.input.len();
                 handle_remote_key_event(app, key, remote).await?;
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
@@ -290,6 +307,12 @@ async fn apply_terminal_event<B: Backend>(
                         app.remote_account_management_notice();
                     }
                 }
+                if matches!(
+                    key.code,
+                    KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+                ) {
+                    note_composer_edit(app, remote, previous_len);
+                }
             }
             needs_redraw =
                 before_release.is_none_or(|before| before != app.key_release_visible_state());
@@ -298,7 +321,9 @@ async fn apply_terminal_event<B: Backend>(
         Some(Ok(Event::Paste(text))) => {
             input_attribution.event = Some(format!("paste:{}", text.len()));
             app.note_client_interaction();
+            let previous_len = app.input.len();
             app.handle_paste(text);
+            note_composer_edit(app, remote, previous_len);
             needs_redraw = true;
         }
         Some(Ok(Event::Mouse(mouse))) => {
@@ -572,6 +597,18 @@ pub(super) async fn handle_remote_event<B: Backend>(
     event: RemoteRead,
 ) -> Result<(RemoteEventOutcome, bool)> {
     match event {
+        // Only a live top-level request can close the client. Neither an
+        // accepted request nor a veto should wake the UI or drain its queues.
+        RemoteRead::Event(ServerEvent::MobileSessionCloseRequested {
+            session_id,
+            expires_at_ms,
+        }) => {
+            if mobile_session_close::can_close(app, remote, &session_id, expires_at_ms) {
+                app.should_quit = true;
+                return Ok((RemoteEventOutcome::Quit, false));
+            }
+            Ok((RemoteEventOutcome::Continue, false))
+        }
         RemoteRead::Event(ref event) if remote.handle_screen_control_event(event) => {
             Ok((RemoteEventOutcome::Continue, false))
         }
@@ -968,92 +1005,6 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     true
 }
 
-/// Older hosted daemons publish `Starting` before waiting for background
-/// jobs. They still serve History, but reject messages with `Reloading` and
-/// never disconnect while a job is active. Match their admission check, not
-/// `recent_reload_state`, which can delete another daemon's stale marker.
-fn hosted_reload_delay(app: &App, remote: &RemoteConnection) -> Option<Duration> {
-    if app.remote_provider_name.as_deref() != Some("serverless") || crate::tui::is_ssh_remote() {
-        return None;
-    }
-    let marker = crate::server::ReloadState::load()?;
-    if marker.phase != crate::server::ReloadPhase::Starting
-        || marker.pid != remote.local_peer_pid()?
-    {
-        return None;
-    }
-    let modified = match std::fs::metadata(crate::server::reload_marker_path())
-        .and_then(|metadata| metadata.modified())
-    {
-        Ok(modified) => modified,
-        // The daemon can finish reloading between loading and checking the marker.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(err) => {
-            crate::logging::warn(&format!("Cannot check hosted reload marker age: {err}"));
-            return None;
-        }
-    };
-    let age = modified.elapsed().unwrap_or_else(|err| {
-        crate::logging::debug(&format!("Hosted reload marker is in the future: {err}"));
-        Duration::ZERO
-    });
-    Some(RELOAD_MARKER_MAX_AGE.checked_sub(age)? + Duration::from_millis(100))
-}
-
-/// Fire a pending server reload (newer binary on disk, or a server/client
-/// runtime-identity mismatch that the History handler intentionally deferred).
-///
-/// Extracted so it can run BEFORE the `has_loaded_history` gate in
-/// `process_remote_followups`: the runtime-identity defer path never marks
-/// history as loaded, so the reload must be allowed to fire while history is
-/// still pending, otherwise the connection stalls indefinitely on
-/// "Loading session...".
-/// Returns true only when follow-ups must wait for a reload or admission.
-async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnection) -> bool {
-    app.pending_server_reload = false;
-    let mut requested = false;
-    if app.auto_server_reload {
-        // Defense-in-depth for issue #277: a correct reload only needs to
-        // happen once. If we keep being told a newer binary is available
-        // after several auto-reloads, treat it as a false-positive loop and
-        // stop hammering the server (which would otherwise flicker the UI).
-        if app.server_auto_reload_attempts >= MAX_AUTO_SERVER_RELOADS {
-            crate::logging::warn(&format!(
-                "Suppressing server auto-reload after {} attempts; server keeps reporting an update (possible reload loop, issue #277)",
-                app.server_auto_reload_attempts
-            ));
-            app.push_display_message(DisplayMessage::system(
-                "ℹ Server keeps reporting a newer binary after repeated reloads; auto-reload paused to avoid a loop. Use `/reload` manually if needed.".to_string(),
-            ));
-            app.set_status_notice("Server auto-reload paused (possible loop)");
-        } else {
-            app.server_auto_reload_attempts += 1;
-            requested = true;
-            app.append_reload_message("Reloading server with newer binary...");
-            if let Err(err) = remote.reload().await {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Failed to auto-reload server: {}. Use `/reload` to retry.",
-                    err
-                )));
-                app.set_status_notice("Server update available - auto reload failed");
-            }
-        }
-    } else {
-        app.push_display_message(DisplayMessage::system(
-            "ℹ Newer server binary detected. Auto-reload is disabled by `display.auto_server_reload = false`. Use `/reload` manually when you're ready.".to_string(),
-        ));
-        app.set_status_notice("Server update available - manual /reload recommended");
-    }
-    if remote.has_loaded_history()
-        && let Some(delay) = hosted_reload_delay(app, remote)
-    {
-        app.remote_queue_retry_not_before = Some(Instant::now() + delay);
-        app.set_status_notice("Waiting for server reload before sending");
-        return true;
-    }
-    requested
-}
-
 /// How long a queued follow-up may sit undispatched on an idle client before
 /// the starvation watchdog treats it as stranded.
 const QUEUED_FOLLOWUP_STARVATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1406,6 +1357,12 @@ fn queue_message_for_reconnect(app: &mut App) {
     }
 
     let prepared = input::take_prepared_input(app);
+    // The watcher may finish before History arrives. Once a receipt was
+    // known to be unresolved, never promote this offline Enter to a send.
+    if let Some(notice) = app.hosted_input_block() {
+        app.hold_deferred_hosted_input(prepared, notice);
+        return;
+    }
     input::stage_queued_input(app, prepared);
     if crate::tui::is_ssh_remote() {
         crate::tui::request_immediate_ssh_reconnect();
@@ -1428,7 +1385,19 @@ pub(super) fn handle_disconnected_key(
     handle_disconnected_key_internal(app, code, modifiers, None)
 }
 
+// A receipt can resolve between Ctrl+S and a repeated Enter. Review must
+// require a new key press even after the local witness is gone.
+fn ignore_hosted_enter_repeat(app: &App, event: &KeyEvent) -> bool {
+    event.kind == KeyEventKind::Repeat
+        && (event.code == KeyCode::Enter || input::is_alternate_enter(event.code, event.modifiers))
+        && app.hosted_input_guard()
+        && !crate::tui::is_ssh_remote()
+}
+
 pub(super) fn handle_disconnected_key_event(app: &mut App, event: KeyEvent) -> Result<()> {
+    if ignore_hosted_enter_repeat(app, &event) {
+        return Ok(());
+    }
     handle_disconnected_key_internal(
         app,
         event.code,

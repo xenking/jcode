@@ -414,11 +414,21 @@ impl Agent {
     }
 
     pub fn poll_compaction_completion_event(&mut self) -> Option<CompactionEvent> {
-        let provider_messages = self.session.messages_for_provider();
         let compaction = self.registry.compaction();
         let (event, decisions_updated) = match compaction.try_write() {
             Ok(mut manager) => {
-                let event = manager.poll_compaction_event_with(&provider_messages);
+                // Idle checkpoints and global completion notifications visit
+                // unrelated agents. Keep their provider caches cold unless there
+                // is a task or decision to apply, or an offset to clamp after a
+                // rewind.
+                let event = if manager.is_compacting()
+                    || manager.has_pending_decisions()
+                    || manager.compacted_count() > self.session.message_count()
+                {
+                    manager.poll_compaction_event_with(self.session.provider_messages())
+                } else {
+                    manager.take_compaction_event()
+                };
                 let decisions_updated = manager.take_decisions_updated();
                 if event.is_some() || decisions_updated {
                     self.sync_session_compaction_state_from_manager(&manager);

@@ -6,6 +6,12 @@ impl Server {
     pub(super) async fn recover_headless_sessions_on_startup(
         &self,
     ) -> recovery_owner::RecoveryPass {
+        // Relays share JCODE_HOME with local daemons but never resume their
+        // workers. Leave transcripts and pending intents to the owning daemon
+        // instead of publishing unrelated agents before deciding to skip them.
+        if self.handles.provider.name() == "serverless" {
+            return recovery_owner::RecoveryPass::default();
+        }
         let recovery = recovery_owner::RecoveryOwner::for_socket(&self.handles, &self.socket_path);
         match jcode_base::worker_budget::reset_after_restart() {
             Ok(0) => {}
@@ -68,7 +74,7 @@ impl Server {
                     .await;
                 continue;
             };
-            if session.has_serverless_route() || self.handles.provider.name() == "serverless" {
+            if session.has_serverless_route() {
                 recovery
                     .finish_unstarted_headless(session_id, "waiting", None)
                     .await;

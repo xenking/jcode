@@ -72,7 +72,9 @@ fn login(
         .chain_update(&token)
         .finalize()
         .into();
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {token}")).ok()?;
+    let Ok(mut bearer) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+        return None;
+    };
     bearer.set_sensitive(true);
     Some(Login {
         api_base,
@@ -82,6 +84,31 @@ fn login(
 }
 
 impl GrantLifecycle {
+    /// Called only after an anonymous probe advertised sandbox support. A
+    /// subscription must not sign in, renew a grant, or provision a sandbox.
+    pub(in crate::serverless_client) async fn prime_enrollment(
+        &self,
+        gateway: &str,
+        provider: &str,
+    ) {
+        if !trusted_gateway(gateway)
+            || self.gateway_url != gateway
+            || !matches!(provider, "openai" | "anthropic")
+            || jcode_serverless::TenantId::remote(&self.tenant_id).is_err()
+        {
+            return;
+        }
+        let current = self.current(provider);
+        if !current
+            .try_lock()
+            .is_ok_and(|grant| grant.expires_at > now_unix_s())
+        {
+            return;
+        }
+        self.enrollment_with(|tenant| active_login(tenant, gateway), discover)
+            .await;
+    }
+
     // This is a local scope check. Only the runtime verifies grant signatures
     // and the actual account behind the bearer.
     fn eligible(&self, gateway: &str, session: &str, grant: &str, request: &TurnRequest) -> bool {
@@ -124,7 +151,11 @@ impl GrantLifecycle {
         // Coalesce concurrent forks without blocking grant renewal. Load the
         // account after waiting so a queued turn cannot probe a stale login.
         let deadline = Instant::now() + DEADLINE;
-        let mut cache = timeout_at(deadline, self.enrollment.lock()).await.ok()?;
+        let Ok(mut cache) = timeout_at(deadline, self.enrollment.lock()).await else {
+            // Another discovery owns the cache. Don't delay ordinary chat or
+            // attempt a second probe after this turn's deadline.
+            return None;
+        };
         let login = load(&self.tenant_id)?;
         let identity = login.identity;
         if let Some(entry) = *cache
@@ -132,16 +163,15 @@ impl GrantLifecycle {
         {
             return entry.enabled.then_some(entry);
         }
-        let result = timeout_at(deadline, probe(login)).await.unwrap_or_default();
+        let (enabled, lifetime) = match timeout_at(deadline, probe(login)).await {
+            Ok(Some(enabled)) => (enabled, TTL),
+            // An unavailable probe is not an authoritative opt-out.
+            Ok(None) | Err(_) => (false, ERROR_COOLDOWN),
+        };
         let entry = Enrollment {
             identity,
-            enabled: result == Some(true),
-            expires: Instant::now()
-                + if result.is_some() {
-                    TTL
-                } else {
-                    ERROR_COOLDOWN
-                },
+            enabled,
+            expires: Instant::now() + lifetime,
         };
         *cache = Some(entry);
         entry.enabled.then_some(entry)
@@ -185,8 +215,13 @@ fn discovery_request(client: &reqwest::Client, login: Login) -> reqwest::Request
 }
 
 async fn discover(login: Login) -> Option<bool> {
-    let client = direct_client().ok()?;
-    let response = discovery_request(&client, login).send().await.ok()?;
+    // Never fall back to a less restrictive transport or log account data.
+    let Ok(client) = direct_client() else {
+        return None;
+    };
+    let Ok(response) = discovery_request(&client, login).send().await else {
+        return None;
+    };
     read_enrollment(response).await
 }
 
@@ -203,7 +238,13 @@ async fn read_enrollment(mut response: reqwest::Response) -> Option<bool> {
         return None;
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            // Even a syntactically valid prefix is not a complete decision.
+            Err(_) => return None,
+        };
         if chunk.len() > MAX_RESPONSE - body.len() {
             return None;
         }
@@ -213,7 +254,10 @@ async fn read_enrollment(mut response: reqwest::Response) -> Option<bool> {
     if !body.trim_ascii_start().starts_with(b"{") {
         return None;
     }
-    Some(serde_json::from_slice::<Status>(&body).ok()?.enabled)
+    match serde_json::from_slice::<Status>(&body) {
+        Ok(status) => Some(status.enabled),
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]

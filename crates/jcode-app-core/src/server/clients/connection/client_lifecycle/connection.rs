@@ -47,6 +47,8 @@ pub(super) struct ClientConnection {
     pub(super) initialization_activity: Option<crate::runtime_activity::ActivityReservation>,
     pub(super) active_terminal_env: Vec<(String, String)>,
     pub(super) client_is_processing: bool,
+    pub(super) stopped_submission: Option<crate::serverless_client::continuity::StoppedSubmission>,
+    existing_only: bool,
     pub(super) processing_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) account_retry: super::client_processing::account_retry::AccountRetry,
     pub(super) processing_message_id: Option<u64>,
@@ -66,8 +68,7 @@ pub(super) struct ClientConnection {
     pub(super) provider: Arc<dyn Provider>,
     pub(super) registry: Registry,
     pub(super) session_mcp: Option<crate::tool::SessionMcpLease>,
-    pub(super) last_available_models_snapshot: PublishedCatalog,
-    pub(super) model_catalog_retry: ModelCatalogRetry,
+    pub(super) bus_updates: ClientBusUpdates,
     pub(super) client_session_id: String,
     pub(super) friendly_name: Option<String>,
     pub(super) client_connection_id: String,
@@ -85,7 +86,6 @@ pub(super) struct ClientConnection {
     pub(super) client_subscribed: bool,
     pub(super) stdin_attachment: Option<crate::tool::interactive::Attachment>,
     pub(super) idle_precompact_tick: tokio::time::Interval,
-    pub(super) last_pushed_todos: Option<(String, String)>,
     /// Last skill advice snapshot sent on this connection.
     pub(super) last_pushed_skill_advice: Option<crate::protocol::SkillAdvice>,
     pub(super) provisional_session: bool,
@@ -138,13 +138,21 @@ impl ClientConnection {
 
         let client_start = std::time::Instant::now();
 
-        let resumes_persisted_session = match &initial_request {
+        let existing_only = matches!(
+            initial_request,
+            Request::Subscribe {
+                require_live: true,
+                ..
+            } | Request::Subscribe {
+                relay_handoff: Some(_),
+                ..
+            }
+        );
+        let resumes_persisted_session = match initial_request {
             Request::Subscribe {
                 target_session_id: Some(target),
                 ..
-            } => {
-                crate::session::session_exists(target) || crate::session::has_reload_handoff(target)
-            }
+            } => existing_only || super::subscribe_context::has_saved_target(target),
             _ => false,
         };
         let provider = if resumes_persisted_session {
@@ -158,8 +166,7 @@ impl ClientConnection {
         let registry_ms = t0.elapsed().as_millis();
 
         let swarm_enabled = crate::config::config().features.swarm;
-        let last_available_models_snapshot = PublishedCatalog::default();
-        let model_catalog_retry = ModelCatalogRetry::default();
+        let bus_updates = ClientBusUpdates::default();
 
         let t0 = std::time::Instant::now();
         let mut new_agent =
@@ -422,7 +429,6 @@ impl ClientConnection {
         let mut idle_precompact_tick = tokio::time::interval(IDLE_PRECOMPACT_TICK);
         idle_precompact_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         idle_precompact_tick.reset();
-        let last_pushed_todos: Option<(String, String)> = None;
         let provisional_session = true;
         Ok(Self {
             env,
@@ -436,6 +442,8 @@ impl ClientConnection {
             initialization_activity,
             active_terminal_env,
             client_is_processing,
+            stopped_submission: None,
+            existing_only,
             processing_task,
             account_retry: Default::default(),
             processing_message_id,
@@ -455,8 +463,7 @@ impl ClientConnection {
             provider,
             registry,
             session_mcp: None,
-            last_available_models_snapshot,
-            model_catalog_retry,
+            bus_updates,
             client_session_id,
             friendly_name,
             client_connection_id,
@@ -474,7 +481,6 @@ impl ClientConnection {
             client_subscribed,
             stdin_attachment,
             idle_precompact_tick,
-            last_pushed_todos,
             last_pushed_skill_advice: None,
             provisional_session,
             sdk_connection_guard,
@@ -535,7 +541,11 @@ impl ClientConnection {
                     &self.env.event_counter,
                     &self.env.swarm_event_tx,
                     &self.client_event_tx,
-                    super::super::client_disconnect_cleanup::IDLE_RECONNECT_GRACE,
+                    if self.existing_only && self.provisional_session {
+                        Duration::ZERO
+                    } else {
+                        super::super::client_disconnect_cleanup::IDLE_RECONNECT_GRACE
+                    },
                 ),
             )
             .await?;

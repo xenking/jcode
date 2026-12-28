@@ -982,7 +982,13 @@ impl Agent {
             provider_key: Some(selection.runtime_key.stable_id()),
             ..self.session.route()
         });
-        self.session.pin_route(selection.api_method.clone());
+        if self.provider.name() == "serverless" && self.provider.automatic_account_failover() {
+            // An implicit OAuth choice can resolve to a named vault login.
+            // Keep that source and its policy together for splits and resumes.
+            self.session.capture_route(self.provider.as_ref());
+        } else {
+            self.session.pin_route(selection.api_method.clone());
+        }
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
         if matches!(source, crate::provider::ProviderModelSelectionSource::Auth) {
             self.session

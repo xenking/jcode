@@ -32,9 +32,7 @@ use futures::FutureExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-#[cfg(test)]
-use tokio::sync::Mutex;
-use tokio::sync::{OwnedMutexGuard, RwLock, broadcast};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, broadcast};
 
 use super::SessionAgents;
 
@@ -47,6 +45,7 @@ pub(super) struct LiveTurnSwarmContext {
     pub event_history: Arc<RwLock<VecDeque<SwarmEvent>>>,
     pub event_counter: Arc<AtomicU64>,
     pub event_tx: broadcast::Sender<SwarmEvent>,
+    elapsed_review_task: Option<String>,
 }
 
 impl LiveTurnSwarmContext {
@@ -63,8 +62,28 @@ impl LiveTurnSwarmContext {
             event_history: Arc::clone(event_history),
             event_counter: Arc::clone(event_counter),
             event_tx: event_tx.clone(),
+            elapsed_review_task: None,
         }
     }
+
+    pub(super) fn for_elapsed_review(mut self, scope: String) -> Self {
+        self.elapsed_review_task = Some(scope);
+        self
+    }
+}
+
+// Match the gateway's complete terminal, not arbitrary 409s or provider text
+// quoting it. Tracked native sends may add a continuity fence. Leave that fence
+// intact: this receipt can only suppress another timer, never authorize replay.
+pub(super) fn hosted_login_denied(error: &anyhow::Error) -> bool {
+    const PREFIX: &str = "turn failed (409 Conflict): turn execution or persistence failed: ";
+    const UNCONFIRMED: &str = "hosted turn outcome unknown: could not confirm original turn";
+    let detail = match error.chain().count() {
+        1 => error.to_string(),
+        2 if error.to_string() == UNCONFIRMED => error.root_cause().to_string(),
+        _ => return false,
+    };
+    detail.strip_prefix(PREFIX) == Some(jcode_provider_core::recovery::HOSTED_LOGIN_REJECTED)
 }
 
 /// How long a wake waits for an agent that holds its lock but runs no turn.
@@ -197,6 +216,13 @@ async fn spawn_tracked_live_turn(
     .await
 }
 
+pub(super) enum LiveTurnError {
+    Unavailable,
+    // This is not lock contention. Only an explicit input may ask to check
+    // the earlier receipt, and only on the runtime that refused admission.
+    VerifyHosted(Arc<Mutex<Agent>>),
+}
+
 #[cfg(test)]
 pub(super) async fn spawn_tracked_live_turn_with_images(
     session_id: &str,
@@ -209,23 +235,69 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
 
 pub(super) async fn spawn_live_turn(
     session_id: &str,
+    agent: OwnedMutexGuard<Agent>,
+    input: LiveTurnInput,
+    swarm: LiveTurnSwarmContext,
+    delivery_id: Option<String>,
+    inline_html: bool,
+) -> bool {
+    spawn_turn(
+        session_id,
+        agent,
+        input,
+        swarm,
+        delivery_id,
+        inline_html,
+        None,
+    )
+    .await
+    .is_ok()
+}
+
+pub(super) async fn spawn_mobile_turn(
+    session_id: &str,
+    agent: OwnedMutexGuard<Agent>,
+    input: LiveTurnInput,
+    swarm: LiveTurnSwarmContext,
+    inline_html: bool,
+    mobile_command: Option<uuid::Uuid>,
+) -> Result<(), LiveTurnError> {
+    spawn_turn(
+        session_id,
+        agent,
+        input,
+        swarm,
+        None,
+        inline_html,
+        mobile_command,
+    )
+    .await
+}
+
+async fn spawn_turn(
+    session_id: &str,
     mut agent: OwnedMutexGuard<Agent>,
     mut input: LiveTurnInput,
     swarm: LiveTurnSwarmContext,
     delivery_id: Option<String>,
     inline_html: bool,
-) -> bool {
-    let Ok(_admission) = crate::runtime_activity::global().try_enter_session(session_id) else {
-        return false;
-    };
-    // A queued report may retry until it obtains a delivery receipt. Do
-    // not publish a failed turn (and another worker report) on each retry.
+    mobile_command: Option<uuid::Uuid>,
+) -> Result<(), LiveTurnError> {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+
+    let _admission = crate::runtime_activity::global()
+        .try_enter_session(session_id)
+        .map_err(|_| LiveTurnError::Unavailable)?;
     if !matches!(agent.cache_pause_status(), Ok(None)) {
-        return false;
+        return Err(LiveTurnError::Unavailable);
     }
-    let Ok(turn_lease) = agent.claim_server_turn() else {
-        return false;
-    };
+    let turn_lease = agent.claim_server_turn().map_err(|error| {
+        if turn_stop(&error.to_string()) == Some(TurnStop::Unknown) {
+            LiveTurnError::VerifyHosted(Arc::clone(OwnedMutexGuard::mutex(&agent)))
+        } else {
+            LiveTurnError::Unavailable
+        }
+    })?;
     if swarm
         .members
         .read()
@@ -261,20 +333,28 @@ pub(super) async fn spawn_live_turn(
     crate::runtime_activity::spawn_session(&session_id.clone(), async move {
         let _force_guard = force_guard;
         let start_message_index = agent.message_count();
+        let review = swarm.elapsed_review_task.as_deref().map(|task_id| {
+            (
+                task_id,
+                agent.provider_model_selection_generation(),
+                crate::auth::auth_status_generation(),
+            )
+        });
         let pending_queue = agent.soft_interrupt_queue();
         let outcome = futures::future::Abortable::new(catch_live_turn_panic(async {
             if input.display_role.is_none() && delivery_id.is_none() {
-                return crate::tool::inline_html::ISSUER
-                    .scope(
-                        inline_html.then(|| session_id.clone()),
-                        super::turn_failover::process_reserved_locked_message_with_server_failover(
+                let turn = super::turn_failover::process_reserved_locked_message_with_server_failover(
                     &mut agent,
                     &turn_lease,
                     &input.message,
                     input.images,
                     input.system_reminder,
                     event_tx.clone(),
-                        ),
+                );
+                return crate::serverless_client::continuity::with_mobile_command(
+                    &session_id,
+                    mobile_command,
+                    crate::tool::inline_html::ISSUER.scope(inline_html.then(|| session_id.clone()), turn),
                 )
                 .await;
             };
@@ -343,6 +423,14 @@ pub(super) async fn spawn_live_turn(
                 let _ = event_tx.send(ServerEvent::Done { id: 0 });
             }
             Err(error) => {
+                if let Some((task_id, selection, auth)) = review
+                    && reservation.provider_model_selection_generation() == selection
+                    && !turn_lease.was_interrupted(&reservation.graceful_shutdown_signal())
+                    && reservation.message_count() > start_message_index
+                    && hosted_login_denied(&error)
+                {
+                    reservation.record_elapsed_review_denial(task_id, auth);
+                }
                 let message = crate::util::format_error_chain(&error);
                 if let Err(persist_error) = reservation.persist_turn_error(&message) {
                     crate::logging::error(&format!(
@@ -382,7 +470,8 @@ pub(super) async fn spawn_live_turn(
         events.finish().await;
         drop(turn_lease);
     })
-    .is_some()
+    .map(|_| ())
+    .ok_or(LiveTurnError::Unavailable)
 }
 
 /// A reload closes admission and persists a recovery intent for every turn it

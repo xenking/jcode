@@ -1,4 +1,5 @@
 use super::*;
+use crate::message::provider_native::visible_text_parts;
 use jcode_routing_policy::AccountId;
 
 /// The Markdown of a turn at or after `start_index` that ended on a shown
@@ -19,15 +20,7 @@ fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -
         .rev()
         .filter(|message| message.role == Role::Assistant)
         .find_map(|message| {
-            let text = message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n");
+            let text = visible_text_parts(&message.content).join("\n\n");
             let verdict = jcode_base::request_usage::report_verdict(&text);
             let report = jcode_swarm_core::normalize_completion_report(Some(text))?;
             if let Some(verdict) = verdict
@@ -197,19 +190,7 @@ impl Agent {
             .iter_messages()
             .rev()
             .find(|msg| msg.role == Role::Assistant)
-            .map(|msg| {
-                msg.content
-                    .iter()
-                    .filter_map(|c| {
-                        if let ContentBlock::Text { text, .. } = c {
-                            Some(text.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+            .map(|msg| visible_text_parts(&msg.content).join("\n"))
     }
 
     /// Latest non-empty assistant text added at or after `start_index`.
@@ -226,15 +207,7 @@ impl Agent {
                     return None;
                 }
 
-                let text = message
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
+                let text = visible_text_parts(&message.content).join("\n\n");
                 let text = text.trim();
                 (!text.is_empty()).then(|| text.to_string())
             })
@@ -258,13 +231,9 @@ impl Agent {
             .rev()
             .filter(|message| message.role == Role::Assistant)
             .find_map(|message| {
-                let text = message
-                    .content
+                let text = visible_text_parts(&message.content)
                     .iter()
-                    .filter_map(|block| match block {
-                        ContentBlock::Text { text, .. } => Some(text.trim()),
-                        _ => None,
-                    })
+                    .map(|text| text.trim())
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n\n");
@@ -437,6 +406,22 @@ impl Agent {
             self.session.allow_account_failover,
         ) {
             Ok(restore) => {
+                // A legacy subscription method may have just bound an uploaded
+                // login. Persist that automatic source, not the unbound request.
+                if self.provider.automatic_account_failover()
+                    && restore.healed_route.is_none()
+                    && !model.contains([':', '@'])
+                    && let Some(bound) = self.provider.active_route_api_method()
+                    && jcode_provider_core::oauth_account_label(&bound).is_some()
+                    && let Some((base, _)) = bound.split_once('@')
+                    && let Some((requested, _)) = restore.request.split_once(':')
+                    && (requested == bound || requested == base)
+                {
+                    self.session.apply_route(crate::session::Route {
+                        route_api_method: Some(bound),
+                        ..self.session.route()
+                    });
+                }
                 if self.session.allow_model_fallback && restore.healed_route.is_none() {
                     self.provider
                         .set_automatic_model_fallback_for(&model, self.session.route_api_method());

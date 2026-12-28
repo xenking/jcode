@@ -122,10 +122,15 @@ macro_rules! dispatch_queued_prompt {
 pub(in crate::server) mod actions;
 #[path = "client_lifecycle/attach_requests.rs"]
 mod attach_requests;
+#[path = "client_lifecycle/client_bus_updates.rs"]
+mod client_bus_updates;
 #[path = "client_lifecycle/connection.rs"]
 mod connection;
 #[path = "client_lifecycle/connection_loop.rs"]
 mod connection_loop;
+#[path = "client_lifecycle/hosted_focus.rs"]
+mod hosted_focus;
+use client_bus_updates::ClientBusUpdates;
 #[path = "client_lifecycle/dispatch.rs"]
 mod dispatch;
 #[path = "client_lifecycle/outcome.rs"]
@@ -152,6 +157,7 @@ mod subscribe_context;
 use subscribe_context::*;
 
 struct ProcessingMessage {
+    pending_check: Option<Box<super::client_session::PendingCheck>>,
     inline_html: bool,
     attachment_data: Option<jcode_session_types::MessageAttachments>,
     jarvis_voice: bool,

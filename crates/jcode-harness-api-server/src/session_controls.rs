@@ -107,7 +107,12 @@ impl DaemonControl {
         let session_dirs = serde_json::from_value::<BTreeMap<String, String>>(
             reply["user_connected_session_dirs"].clone(),
         )
-        .unwrap_or_default()
+        .unwrap_or_else(|_| {
+            if !reply["user_connected_session_dirs"].is_null() {
+                eprintln!("Harness presence probe ignored malformed session directories");
+            }
+            BTreeMap::new()
+        })
         .into_iter()
         .filter(|(id, dir)| session_ids.contains(id) && !dir.trim().is_empty())
         .collect();

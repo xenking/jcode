@@ -6,13 +6,14 @@ async fn multi_wait_metadata_tracks_only_blocking_lifetime() {
     let dir = tempfile::tempdir().unwrap();
     let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
     let sid = "bg_multi_wait_metadata";
+    let ctx = test_ctx(sid);
     let task = manager
         .spawn("test", sid, |_| async {
             std::future::pending::<Result<background::TaskResult>>().await
         })
         .await;
     let ids = vec![task.task_id.clone()];
-    let result = wait_many(&manager, sid, &ids, Duration::ZERO, false, "all")
+    let result = wait_many(&manager, &ctx, &ids, Duration::ZERO, false, "all")
         .await
         .unwrap();
     assert_eq!(result.reason, "timeout");
@@ -20,7 +21,7 @@ async fn multi_wait_metadata_tracks_only_blocking_lifetime() {
 
     let mut future = Box::pin(wait_many(
         &manager,
-        sid,
+        &ctx,
         &ids,
         Duration::from_secs(30),
         false,
@@ -220,10 +221,17 @@ async fn multi_wait_returns_early_when_user_message_is_queued() {
         crate::incoming_message::notify(sid);
     });
     let started = Instant::now();
-    let reason = wait_many(&manager, sid, &ids, Duration::from_secs(120), false, "all")
-        .await
-        .unwrap()
-        .reason;
+    let reason = wait_many(
+        &manager,
+        &test_ctx(sid),
+        &ids,
+        Duration::from_secs(120),
+        false,
+        "all",
+    )
+    .await
+    .unwrap()
+    .reason;
     notifier.await.unwrap();
     assert_eq!(reason, "user_message");
     assert!(started.elapsed() < Duration::from_secs(5));

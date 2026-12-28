@@ -7,14 +7,14 @@ from tempfile import TemporaryDirectory
 import tomllib
 import unittest
 
-from check_fork_removals import inspect
+from check_fork_removals import MERMAID_MANIFEST, inspect
 
 
 HELPER = Path(__file__).with_name("keep_fork_cargo_sources.py")
 R1 = "1" * 40
 R2 = "2" * 40
-NAME = "mermaid-rs-renderer"
-MANIFEST = "crates/jcode-tui-mermaid/Cargo.toml"
+NAME = "agentgrep"
+MANIFEST = "crates/jcode-app-core/Cargo.toml"
 LOCK = "Cargo.lock"
 
 
@@ -125,7 +125,7 @@ name = "bad"
 source = "git+https://github.com/1jehuang/bad.git?rev=bad#bad"
 dependencies = ["other 1.0.0 (git+https://github.com/1jehuang/other?rev=bad#bad)"]
 ''')
-        for path in (MANIFEST, "crates/jcode-desktop-harness/Cargo.toml", "crates/jcode-desktop-ui/Cargo.toml"):
+        for path in (MERMAID_MANIFEST, "crates/jcode-desktop-harness/Cargo.toml", "crates/jcode-desktop-ui/Cargo.toml"):
             self.write(path, "[dependencies]\n")
         self.commit()
         self.write("vendor/fixture/Cargo.toml", "[dependencies]\n")
@@ -136,6 +136,30 @@ dependencies = ["other 1.0.0 (git+https://github.com/1jehuang/other?rev=bad#bad)
                 self.assertTrue(any("vendor/fixture/Cargo.toml still names" in p for p in problems))
                 self.assertTrue(any("vendor/fixture/Cargo.toml still names https://github.com/1jehuang/patched" in p for p in problems))
                 self.assertTrue(any("vendor/fixture/Cargo.lock still names https://github.com/1jehuang/other" in p for p in problems))
+
+    def mermaid_problems(self, renderer, vendored=True, lock="version = 4\n"):
+        self.write(MERMAID_MANIFEST, f"[dependencies]\n{renderer}\n")
+        self.write(LOCK, lock)
+        vendor = self.root / "vendor/form-mermaid/Cargo.toml"
+        if vendored:
+            self.write("vendor/form-mermaid/Cargo.toml", '[package]\nname = "form-mermaid"\n')
+        else:
+            vendor.unlink(missing_ok=True)
+        self.commit()
+        return [p for p in inspect(self.root, "jcode", "HEAD", []) if p.startswith("mermaid-form-owner:")]
+
+    def test_mermaid_renders_through_the_vendored_form_engine(self):
+        form = 'form-mermaid = { path = "../../vendor/form-mermaid", optional = true }'
+        retired = 'mermaid-rs-renderer = { git = "https://github.com/xenking/mermaid-rs-renderer.git", rev = "abc" }'
+        self.assertEqual(self.mermaid_problems(form), [])
+        self.assertEqual(self.mermaid_problems('form-mermaid = "0.1"'),
+                         [f"mermaid-form-owner: {MERMAID_MANIFEST} must render through vendor/form-mermaid"])
+        self.assertEqual(self.mermaid_problems(form, vendored=False),
+                         ["mermaid-form-owner: vendor/form-mermaid is missing"])
+        self.assertEqual(self.mermaid_problems(f"{form}\n{retired}"),
+                         [f"mermaid-form-owner: retired mermaid-rs-renderer returned in {MERMAID_MANIFEST}"])
+        self.assertEqual(self.mermaid_problems(form, lock='[[package]]\nname = "mermaid-rs-renderer"\n'),
+                         [f"mermaid-form-owner: retired mermaid-rs-renderer returned in {LOCK}"])
 
 
 if __name__ == "__main__":

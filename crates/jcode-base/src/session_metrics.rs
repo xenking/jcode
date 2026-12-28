@@ -36,11 +36,6 @@ fn checked_sum(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 }
 
 impl TokenCounts {
-    const UNKNOWN: Self = Self {
-        total: None,
-        output: None,
-    };
-
     fn combine(self, next: Self) -> Self {
         Self {
             total: checked_sum(self.total, next.total),
@@ -83,24 +78,26 @@ impl SessionMetrics {
         }
     }
 
-    fn recent(&self, now: Instant, lookback: Duration) -> TokenCounts {
+    fn recent(&self, now: Instant, lookback: Duration) -> Option<TokenCounts> {
         let in_window = |at| now.duration_since(at) <= lookback;
         if self.last_eviction.is_some_and(in_window) {
-            return TokenCounts::UNKNOWN;
+            return None;
         }
         self.samples
             .iter()
             .filter(|sample| in_window(sample.at))
             .map(|sample| sample.counts)
             .reduce(TokenCounts::combine)
-            .unwrap_or(TokenCounts::UNKNOWN)
     }
 }
 
 static REGISTRY: Mutex<Option<HashMap<String, SessionMetrics>>> = Mutex::new(None);
 
 fn with_registry<R>(f: impl FnOnce(&mut HashMap<String, SessionMetrics>) -> R) -> Option<R> {
-    let mut guard = REGISTRY.lock().ok()?;
+    // Metrics are advisory. A poisoned registry may contain partial updates.
+    let Ok(mut guard) = REGISTRY.lock() else {
+        return None;
+    };
     let map = guard.get_or_insert_with(HashMap::new);
     Some(f(map))
 }
@@ -243,8 +240,8 @@ pub fn snapshot(session_id: &str, lookback: Duration) -> Option<SessionMetricsSn
         entry.prune(now);
         let recent = entry.recent(now, lookback);
         Some(SessionMetricsSnapshot {
-            recent_total_tokens: recent.total,
-            recent_output_tokens: recent.output,
+            recent_total_tokens: recent.and_then(|counts| counts.total),
+            recent_output_tokens: recent.and_then(|counts| counts.output),
             cumulative_total_tokens: entry.cumulative.and_then(|counts| counts.total),
             cumulative_output_tokens: entry.cumulative.and_then(|counts| counts.output),
             has_responses: entry.cumulative.is_some(),
