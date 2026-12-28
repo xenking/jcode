@@ -12,7 +12,10 @@ from urllib.parse import urlencode
 
 
 DEPENDENCIES = {
-    "jcode": {"crates/jcode-app-core/Cargo.toml": "agentgrep"},
+    "jcode": {
+        "crates/jcode-app-core/Cargo.toml": "agentgrep",
+        "crates/jcode-tui-mermaid/Cargo.toml": "mermaid-rs-renderer",
+    },
     "desktop": {"crates/jcode-desktop-ui/Cargo.toml": "mermaid-rs-renderer"},
 }
 LOCK = "Cargo.lock"

@@ -90,4 +90,34 @@ fn deferred_form_png_uses_mobile_geometry_and_terminal_ink() {
     ));
     assert_eq!(mermaid::active_diagram_count(), count);
     assert_eq!(mermaid::debug_stats().deferred_pending, 0);
+
+    for (name, source) in [
+        (
+            "Russian",
+            "flowchart LR\n A[\u{41d}\u{430}\u{447}\u{430}\u{43b}\u{43e}] --> B[\u{41a}\u{43e}\u{43d}\u{435}\u{446}]",
+        ),
+        (
+            "subgraph",
+            "flowchart TD\n subgraph Group\n A --> B\n end\n B --> C",
+        ),
+        ("shapes", "flowchart LR\n A[(Database)] --> B((Circle))"),
+        ("label arrow", "flowchart LR\n A[\"Start → End\"] --> B"),
+        ("sequence", "sequenceDiagram\n Alice->>Bob: Hello"),
+        ("state", "stateDiagram-v2\n [*] --> Ready\n Ready --> [*]"),
+        ("ER", "erDiagram\n CUSTOMER ||--o{ ORDER : places"),
+    ] {
+        let result = render(source);
+        let mermaid::RenderResult::Image { ref path, .. } = result else {
+            panic!("{name} must render");
+        };
+        let png = image::open(path).unwrap().into_rgba8();
+        assert!(png.pixels().any(|p| p[3] != 0), "{name} must have ink");
+        if name == "Russian" {
+            assert_eq!(png.get_pixel(0, 0)[3], 0);
+            assert!(png.pixels().any(|p| p.0 == [49, 50, 68, 255]));
+            assert!(png.width() > png.height());
+        }
+        let lines = mermaid::result_to_lines(result, Some(100));
+        assert!(mermaid::parse_inline_image_placeholder(&lines[0]).is_some());
+    }
 }

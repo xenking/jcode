@@ -141,7 +141,7 @@ Run the guards from the root of the candidate checkout. Rows group tests and fil
 
 ## Upstream sync on 2026-12-28
 
-Integrated upstream through `3cfcccca6` (469 commits). Mermaid now renders through upstream's Form engine in `vendor/form-mermaid`, by owner decision. The fork's image IDs, terminal image protocol and cache accounting stay on top of it. Desktop draws flowcharts with the same engine and keeps the `xenking/mermaid-rs-renderer` pin for the diagram families that Form does not cover.
+Integrated upstream through `3cfcccca6` (469 commits). Terminal and Desktop prefer upstream's Form engine in `vendor/form-mermaid` for flowcharts it accepts. Both use the same pinned `xenking/mermaid-rs-renderer` for rejected flowcharts and every other diagram family. Mermaid stays as source only when neither renderer accepts it. The fork retains terminal image IDs, image protocols, and cache accounting.
 
 `agentgrep` moved to `5148afead` on the xenking fork.
 
@@ -286,7 +286,8 @@ The following removals are intentional. A path missing from the fork is not enou
 | jcode | `12e9de789`: Replaced the telemetry implementation with a stateless facade. | The facade reports disabled, does not keep an ID, and refuses to enable delivery. The upstream `telemetry-worker/` directory remains unused. | `telemetry-facade` |
 | jcode | `035792212`, `9d3632f71`: Removed automatic shell hotkeys and Claude/Codex SessionStart setup. | Manual `jcode setup-hotkey`, legacy cleanup, and Windows `-ConfigureHotkey` remain. | `automatic-setup` |
 | jcode | `402c31582`, `b1bc37f54`: Moved ownership without removing behavior. | Local swarm formatting belongs to `jcode-app-core`. Wire types stay in `jcode-protocol`. Both clients use `jcode-slash-command`. | `swarm-format-owner`, `slash-parser-owner` |
-| jcode | `1c871130d`: Built only the SVG path of `mermaid-rs-renderer`. The 2026-12-28 sync retired that dependency. | `jcode-tui-mermaid` renders through upstream's Form engine in `vendor/form-mermaid`. | `mermaid-form-owner` |
+| jcode | `1c871130d`: Built only the SVG path of `mermaid-rs-renderer`. The 2026-12-28 sync introduced Form rendering. | `jcode-tui-mermaid` gives Form the flowcharts it accepts and uses the pinned SVG renderer for everything else. | `mermaid-form-owner` |
+| jcode-desktop | `a1aa9cb6`: Took upstream's Form flowcharts and kept the fork's native scene renderer. | Form owns the flowcharts it accepts. The pinned fork renderer owns rejected flowcharts and all other diagrams. | `markdown::mermaid` tests |
 | jcode and jcode-desktop | `975412ab5`, `55ceda3bf`, `76a811ca6`, `19baf06ed`, and Desktop `855baf98`: Removed Open user requests and its repeated prompt reminders, snapshots, and `user_asks` tracking. | There is no replacement. Existing todos and messages remain readable, and session loading ignores the old `user_asks` field. | None. Evaluate any reintroduction as a new feature. |
 | jcode-desktop | `c256d495`: Removed recovery, update-matrix, screenshot, scheduled, and acceptance workflows. | Release workflows and local acceptance scripts remain. | `ci-prune` |
 | jcode-desktop | `912bc302`: Removed the standalone search screen and raw transcript scan. | Resume owns the Desktop entry point. The daemon owns full-text search. | `session-search-owner` |
