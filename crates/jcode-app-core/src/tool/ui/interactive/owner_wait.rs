@@ -34,16 +34,16 @@ impl Drop for Wait {
 
 pub(super) fn begin(entry: &Entry, requester: &str) -> Result<(), AskFailure> {
     let mut state = state();
+    let Some(pending) = state.pending.get_mut(&entry.request_id).filter(|pending| {
+        pending.generation == entry.generation
+            && !pending.chain.is_empty()
+            && pending.owner_wait.is_none()
+    }) else {
+        return Ok(());
+    };
     if crate::turn_activity::session_is_stopped(requester) {
         return Err(AskFailure::Withdrawn);
     }
-    let Some(pending) = state
-        .pending
-        .get_mut(&entry.request_id)
-        .filter(|pending| pending.generation == entry.generation && pending.owner_wait.is_none())
-    else {
-        return Ok(());
-    };
     let wait = Wait {
         requester: pending.requester.clone(),
         request_id: pending.request_id.clone(),
