@@ -578,8 +578,9 @@ pub enum ApiEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<jcode_session_types::MessageAuthor>,
         session_id: String,
-        /// Delivered human input, including steers from another attachment.
-        /// Absent on older bridges and for daemon-originated context. Check
+        /// Delivered human input, including steers from another attachment,
+        /// and prompts whose `author` is an agent or automation. Absent on
+        /// older bridges and for daemon-originated context. Check
         /// `client_ids`, not text equality, before settling a local preview.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<String>,

@@ -42,6 +42,7 @@ fn rendered_prompts(session: &Session) -> Vec<Row> {
             !row.ask_receipt
                 && is_owner_prompt_row(
                     &row.role,
+                    row.author.as_ref(),
                     row.tool_data.as_ref().map(|tool| tool.name.as_str()),
                     row.ask.is_some(),
                     &row.content,

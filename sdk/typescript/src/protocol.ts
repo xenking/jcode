@@ -1371,7 +1371,7 @@ export type ApiEvent =
       ev: "soft_interrupt_injected";
       author?: MessageAuthor;
       session_id: string;
-      /** Delivered human input only. Use client_ids, not text, to identify local pickups. */
+      /** Delivered human input, or a prompt from the agent or automation in `author`. Use client_ids, not text, to identify local pickups. */
       content?: string;
       /** UTC Unix milliseconds of the stored message. Older daemons omit it. */
       timestamp_ms?: number;

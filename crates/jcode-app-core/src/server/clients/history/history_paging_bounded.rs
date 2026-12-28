@@ -101,6 +101,9 @@ pub(super) fn records(
         if let Some(id) = &message.id {
             row["id"] = serde_json::json!(id);
         }
+        if let Some(author) = &message.author {
+            row["author"] = serde_json::json!(author);
+        }
         if !message.attachments.is_empty() {
             row["attachments"] = serde_json::json!(message.attachments);
         }
@@ -132,6 +135,7 @@ fn is_owner_prompt(message: &crate::session::RenderedMessage) -> bool {
     !message.ask_receipt
         && crate::session::is_owner_prompt_row(
             &message.role,
+            message.author.as_ref(),
             message.tool_data.as_ref().map(|t| t.name.as_str()),
             message.ask.is_some(),
             &message.content,

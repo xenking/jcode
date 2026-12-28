@@ -1755,6 +1755,9 @@ impl BridgeState {
                 self.observed_turn_active = true;
                 self.activity_version += 1;
                 let raw_content = event["content"].as_str();
+                let author: Option<jcode_session_types::MessageAuthor> =
+                    serde_json::from_value(event["author"].clone()).unwrap_or(None);
+                let named_sender = author.as_ref().is_some_and(|who| who.label().is_some());
                 let display_role =
                     event["display_role"]
                         .as_str()
@@ -1771,11 +1774,11 @@ impl BridgeState {
                         !text.trim().is_empty()
                             && self.pending_attach_id.is_none()
                             && self.session_id.as_deref().is_some_and(|id| !id.is_empty())
-                            && transcript::confirms_input(display_role.as_deref())
+                            && (named_sender || transcript::confirms_input(display_role.as_deref()))
                     })
                     .map(str::to_owned);
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
-                    author: serde_json::from_value(event["author"].clone()).unwrap_or(None),
+                    author,
                     session_id: session(self),
                     content,
                     timestamp_ms: event["timestamp_ms"].as_i64(),

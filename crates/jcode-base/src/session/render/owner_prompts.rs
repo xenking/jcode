@@ -63,9 +63,11 @@ const SERVICE_PREFIXES: [&str; 4] = [
 ];
 
 /// The paging classifier for one rendered row: a nonblank user row that is
-/// not a service notice, or an `ask` result carrying a decision.
+/// not a service notice or another sender's prompt, or an `ask` result
+/// carrying a decision.
 pub fn is_owner_prompt_row(
     role: &str,
+    author: Option<&jcode_session_types::MessageAuthor>,
     tool_name: Option<&str>,
     has_record: bool,
     content: &str,
@@ -78,6 +80,9 @@ pub fn is_owner_prompt_row(
         }
         "user" => {
             !text.is_empty()
+                && author
+                    .and_then(jcode_session_types::MessageAuthor::label)
+                    .is_none()
                 && !jcode_todo_policy::is_auto_poke_message(text)
                 && !SERVICE_PREFIXES
                     .iter()
@@ -141,8 +146,8 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
         self.total += 1;
     }
 
-    fn user_row(&mut self, content: &str) {
-        if is_owner_prompt_row("user", None, false, content) {
+    fn user_row(&mut self, msg: &crate::session::StoredMessage, content: &str) {
+        if is_owner_prompt_row("user", msg.author.as_ref(), None, false, content) {
             self.emit(false, content, None);
         }
     }
@@ -229,7 +234,7 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
             .settled_opens
             .classify(name, input, content, settled_open);
         let has_record = msg.ask.is_some() || settled_open;
-        if !receipt && is_owner_prompt_row("tool", Some(name), has_record, content) {
+        if !receipt && is_owner_prompt_row("tool", None, Some(name), has_record, content) {
             let stored = self
                 .open_asks
                 .as_ref()
@@ -251,15 +256,20 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
         }
     }
 
-    fn flush(&mut self, text: &mut String, reasoning: &mut String) {
+    fn flush(
+        &mut self,
+        msg: &crate::session::StoredMessage,
+        text: &mut String,
+        reasoning: &mut String,
+    ) {
         if text.is_empty() && reasoning.is_empty() {
             return;
         }
         if reasoning.is_empty() {
-            self.user_row(text);
+            self.user_row(msg, text);
         } else {
             reasoning.push_str(text);
-            self.user_row(reasoning);
+            self.user_row(msg, reasoning);
         }
         text.clear();
         reasoning.clear();
@@ -331,7 +341,7 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
                     content,
                     is_error,
                 } => {
-                    self.flush(text, reasoning);
+                    self.flush(msg, text, reasoning);
                     self.tool_result(msg, tool_use_id, content, *is_error);
                 }
                 ContentBlock::Reasoning { text: t } | ContentBlock::ReasoningTrace { text: t } => {
@@ -345,15 +355,15 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
                         )
                         .is_some_and(|display| display.output.is_some())
                     {
-                        self.flush(text, reasoning);
+                        self.flush(msg, text, reasoning);
                     }
                 }
                 _ => {}
             }
         }
         match &msg.attachment_data {
-            Some(metadata) => self.user_row(&metadata.display_content),
-            None => self.flush(text, reasoning),
+            Some(metadata) => self.user_row(msg, &metadata.display_content),
+            None => self.flush(msg, text, reasoning),
         }
     }
 }
