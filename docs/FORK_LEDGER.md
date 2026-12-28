@@ -238,6 +238,7 @@ This index records the fork changes catalogued in November 2026. The checks abov
 | jcode | Paired clients accept Harness messages up to 256 MiB and wait up to five minutes for long history replies. | `e0c2863dd`, `a6b205040` | `jcode-sdk` (`paired_harness.rs`) | `justrust test -p jcode-sdk --lib -- paired_harness` | origin |
 | jcode | Tool and provider errors retain diagnostics. Command risk recognizes local variables and read-only find actions. Subcalls inherit caller context. | `22774c334`, `f90393edf`, `dbab45972`, `5cd755229`, `57019ca9e`, `021772a44`, `649f3ec8a`, `c4d4a35d3`, `d16ce6137`, `26e0d87bd` | `jcode-command-risk`, `jcode-tool-core`, `jcode-app-core`, `jcode-harness-api-server`, provider runtimes | `justrust test -p jcode-command-risk --lib gate_tests` | origin |
 | jcode | CI checks isolated CLI and TUI workflows, ownership, test isolation, swarm lock order, and dependencies. | `938b9e43a`, `023a85578`, `87bd1d185`, `483d7848f`, `7f10ab755`, `1e14f0c70`, `13233e584`, `685bd3909`, `5ca14f335`, `7e22838f5` | `.jcode/skills`, `scripts/check_*`, `.github/workflows`, `Cargo.lock` | `python3 scripts/check_test_isolation.py` | origin |
+| jcode | A push of runtime code to jcode `master` or Desktop `main` needs a passing runtime receipt for the changed files. Upstream sync is exempt because its wrapper smokes the pair before installing it. | `fa3e675174` | `.githooks/pre-push`, `scripts/check_push_receipt.py` | `python3 scripts/test_check_push_receipt.py` | origin |
 
 ### Fork CI
 
