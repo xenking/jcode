@@ -1,6 +1,8 @@
 #![cfg(unix)]
 //! Native CLI boundary, using a fake daemon and fully isolated state/config.
-use jcode_harness_api::{API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ServerFrame};
+use jcode_harness_api::{
+    API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ServerFrame, TRANSCRIBE_CAPABILITY,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Stdio};
@@ -130,7 +132,13 @@ fn exercise_stdio(close_daemon_first: bool, cleanup_case: Option<(bool, bool)>) 
         .expect("CLI hello deadline");
     let hello: ServerFrame =
         serde_json::from_str(&hello).expect("stdout must contain only API JSON");
-    assert!(matches!(hello.event, ApiEvent::HelloOk { .. }));
+    let ApiEvent::HelloOk { capabilities, .. } = hello.event else {
+        panic!("expected hello_ok, got {:?}", hello.event);
+    };
+    assert!(
+        capabilities.iter().any(|cap| cap == TRANSCRIBE_CAPABILITY),
+        "the jcode binary must install its voice backend: {capabilities:?}"
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while connections.lock().unwrap().len() < 2 {
         assert!(Instant::now() < deadline, "daemon dial deadline");

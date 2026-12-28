@@ -64,6 +64,8 @@ async fn run_with_args(mut args: Args) -> Result<()> {
     // Data belongs to the executable, not to the application/TUI dependency
     // chain. Every entrypoint using this startup path gets version-matched docs.
     crate::register_bundled_docs();
+    #[cfg(unix)]
+    crate::voice_upload::install();
     // Interactive login prompts (masked secrets, QR codes) are a terminal
     // concern. The shared auth flows reach them through this presenter.
     super::login::install_terminal_login_presenter();

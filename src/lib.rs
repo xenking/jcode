@@ -34,8 +34,6 @@ fn register_bundled_docs() {
 }
 
 pub async fn run() -> Result<()> {
-    #[cfg(unix)]
-    voice_upload::install();
     cli::startup::run().await
 }
 
