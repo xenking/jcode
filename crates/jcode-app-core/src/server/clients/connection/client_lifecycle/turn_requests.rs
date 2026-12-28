@@ -72,6 +72,37 @@ impl ClientConnection {
         }
     }
 
+    /// A session that never ran a turn has no file yet. The replacement daemon
+    /// can deliver a parked prompt only to a session it can load by id. A locked
+    /// agent is running a turn, which persists the session itself.
+    fn persist_for_replacement_daemon(&self) {
+        if let Ok(mut agent) = self.agent.try_lock()
+            && let Err(error) = agent.persist_session_now()
+        {
+            crate::logging::warn(&format!(
+                "Could not persist session {} for a prompt parked behind an update: {error:#}",
+                self.client_session_id
+            ));
+        }
+    }
+
+    /// A prompt queued for an idle session while a runtime update drains must
+    /// start once a client reattaches to the new daemon. Prompts queued behind a
+    /// running, stopped or failed turn keep waiting for that turn or the user.
+    pub(super) fn start_queued_prompt_after_update(&self, client_id: &str) -> Result<()> {
+        if self.client_is_processing
+            || crate::turn_cancel_registry::has_active_turn(&self.client_session_id)
+            || !crate::turn_activity::global().new_turns_paused(&self.client_session_id)
+            || !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id)
+        {
+            return Ok(());
+        }
+        self.session_control
+            .interrupt_user_prompts(&[client_id.to_owned()])?;
+        self.persist_for_replacement_daemon();
+        Ok(())
+    }
+
     /// While a runtime update drains, a message for an idle session waits in the
     /// durable prompt queue instead of starting a turn the drain would have to
     /// wait for. The release, or a new daemon after the client reconnects,
@@ -119,17 +150,7 @@ impl ClientConnection {
             );
             return true;
         }
-        // A session that never ran a turn has no file yet. The replacement daemon
-        // can deliver this prompt only to a session it can load by id. A locked
-        // agent is running a turn, which persists the session itself.
-        if let Ok(mut agent) = self.agent.try_lock()
-            && let Err(error) = agent.persist_session_now()
-        {
-            crate::logging::warn(&format!(
-                "Could not persist session {} for a prompt parked behind an update: {error:#}",
-                self.client_session_id
-            ));
-        }
+        self.persist_for_replacement_daemon();
         if let Ok(prompts) = self.session_control.queued_user_prompts() {
             if crate::turn_activity::global()
                 .defer_if_held(&self.client_session_id, prompts.len())
