@@ -12,6 +12,7 @@ import tomllib
 
 WORKFLOWS = ".github/workflows/"
 MERMAID_MANIFEST = "crates/jcode-tui-mermaid/Cargo.toml"
+MERMAID_FORK = "https://github.com/xenking/mermaid-rs-renderer.git"
 JCODE_WORKFLOWS = {"ci.yml", "release.yml", "selfdev-linux.yml"}
 PR_JOBS = {"quality", "build"}
 MANUAL_JOBS = {
@@ -152,15 +153,31 @@ def retired_cargo_sources(read, paths, owner):
 
 
 def check_mermaid_owner(read, paths):
-    dependencies = tomllib.loads(read(MERMAID_MANIFEST)).get("dependencies", {})
-    renderer = dependencies.get("form-mermaid")
-    if not isinstance(renderer, dict) or renderer.get("path") != "../../vendor/form-mermaid":
-        yield f"mermaid-form-owner: {MERMAID_MANIFEST} must render through vendor/form-mermaid"
+    manifest = tomllib.loads(read(MERMAID_MANIFEST))
+    dependencies = manifest.get("dependencies", {})
+    form = dependencies.get("form-mermaid")
+    if not isinstance(form, dict) or form.get("path") != "../../vendor/form-mermaid":
+        yield f"mermaid-form-owner: {MERMAID_MANIFEST} must prefer vendor/form-mermaid for accepted flowcharts"
     if "vendor/form-mermaid/Cargo.toml" not in paths:
         yield "mermaid-form-owner: vendor/form-mermaid is missing"
-    for path in sorted(paths):
-        if path.rsplit("/", 1)[-1] in {"Cargo.toml", "Cargo.lock"} and "mermaid-rs-renderer" in read(path):
-            yield f"mermaid-form-owner: retired mermaid-rs-renderer returned in {path}"
+
+    fallback = dependencies.get("mermaid-rs-renderer")
+    if (not isinstance(fallback, dict) or fallback.get("git") != MERMAID_FORK
+            or not re.fullmatch(r"[0-9a-f]{40}", fallback.get("rev", ""))
+            or fallback.get("default-features") is not False):
+        yield f"mermaid-form-owner: {MERMAID_MANIFEST} must pin the SVG-only fork renderer for diagrams Form refuses"
+        return
+
+    enabled = set(manifest.get("features", {}).get("renderer", []))
+    if not {"dep:form-mermaid", "dep:mermaid-rs-renderer"} <= enabled:
+        yield f"mermaid-form-owner: {MERMAID_MANIFEST} must enable both engines in the renderer feature"
+
+    rev = fallback["rev"]
+    lock = tomllib.loads(read("Cargo.lock")) if "Cargo.lock" in paths else {}
+    sources = {package.get("source") for package in lock.get("package", [])
+               if package["name"] == "mermaid-rs-renderer"}
+    if sources != {f"git+{MERMAID_FORK}?rev={rev}#{rev}"}:
+        yield "mermaid-form-owner: Cargo.lock must use only the pinned fork renderer for fallback"
 
 
 def inspect(checkout, repo, tree, retired):

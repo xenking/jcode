@@ -1,9 +1,8 @@
 #![deny(unsafe_code)]
 //! Mermaid diagram rendering for terminal display
 //!
-//! Runs Mobile's Form filter on ASCII Mermaid flowcharts and graphs, then
-//! rasterizes the resulting SVG for Kitty, Sixel or iTerm2. Markdown keeps
-//! the source on unsupported terminals or when Form rejects the input.
+//! Renders with Form first and the fork renderer on rejection. Markdown keeps
+//! the source on unsupported terminals or when neither renderer accepts it.
 //!
 //! ## Optimizations
 //! - Adaptive PNG sizing based on terminal dimensions and diagram complexity
@@ -18,6 +17,9 @@ use jcode_tui_workspace::color_support::rgb;
 mod active;
 #[path = "mermaid_debug.rs"]
 mod debug_support;
+#[cfg(feature = "renderer")]
+#[path = "mermaid_fallback.rs"]
+mod fallback;
 #[path = "mermaid_svg.rs"]
 mod svg;
 use base64::Engine as _;
@@ -262,7 +264,7 @@ use widget_render::{BORDER_WIDTH, draw_left_border, render_stateful_image_safe};
 
 fn render_size_backend() -> &'static str {
     if cfg!(feature = "renderer") {
-        "form-mermaid"
+        "form-mermaid+mermaid-rs-renderer"
     } else {
         "disabled"
     }
@@ -1364,10 +1366,10 @@ fn hash_content(content: &str) -> u64 {
 }
 
 fn hash_for_theme(content: &str, light: bool) -> u64 {
-    // Namespace only Mermaid artifacts. Old source-only PNGs, even those for
-    // unsupported diagrams, must not bypass the new renderer on disk lookup.
+    // PNG lookups precede engine selection. Namespace by routing policy so
+    // old single-engine PNGs cannot bypass the current Form-first decision.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (render_size_backend(), 1u8, light, content).hash(&mut hasher);
+    (render_size_backend(), 2u8, light, content).hash(&mut hasher);
     hasher.finish()
 }
 

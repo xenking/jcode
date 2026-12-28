@@ -337,7 +337,7 @@ pub(super) fn parse_cache_filename(path: &Path) -> Option<(u64, u32, RenderProfi
 #[cfg(feature = "renderer")]
 #[derive(Default)]
 pub(super) struct LayoutCache {
-    pub(super) entries: VecDeque<(u64, Arc<str>)>,
+    entries: VecDeque<(u64, Arc<str>)>,
 }
 
 #[cfg(feature = "renderer")]
@@ -364,7 +364,7 @@ static LAYOUT_CACHE: LazyLock<Mutex<LayoutCache>> =
     LazyLock::new(|| Mutex::new(LayoutCache::default()));
 
 #[cfg(feature = "renderer")]
-fn form_svg(hash: u64, source: &str) -> anyhow::Result<(Arc<str>, f32)> {
+fn form_svg(hash: u64, source: &str) -> anyhow::Result<Option<(Arc<str>, f32)>> {
     let cached = LAYOUT_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -377,15 +377,13 @@ fn form_svg(hash: u64, source: &str) -> anyhow::Result<(Arc<str>, f32)> {
         }
     }
     if let Some(svg) = cached {
-        return Ok((svg, 0.0));
+        return Ok(Some((svg, 0.0)));
     }
 
     let start = Instant::now();
-    let bytes = form_mermaid::render(source).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Form couldn't render this diagram. Use a supported ASCII flowchart or graph."
-        )
-    })?;
+    let Some(bytes) = form_mermaid::render(source) else {
+        return Ok(None);
+    };
     let svg: Arc<str> = std::str::from_utf8(&bytes)?.into();
     let layout_ms = start.elapsed().as_secs_f32() * 1000.0;
     #[cfg(test)]
@@ -394,7 +392,7 @@ fn form_svg(hash: u64, source: &str) -> anyhow::Result<(Arc<str>, f32)> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(hash, Arc::clone(&svg));
-    Ok((svg, layout_ms))
+    Ok(Some((svg, layout_ms)))
 }
 
 pub(super) fn clear_layout_cache() {
@@ -1109,18 +1107,23 @@ fn render_mermaid_sized_internal(
 
         let render_start = Instant::now();
         let render_result = jcode_tui_style::catch_recoverable_panic(|| -> anyhow::Result<_> {
-            let (svg, layout_ms) = form_svg(hash, content)?;
             if let Some(parent) = png_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut stages = svg::write_form_png(
-                &svg,
-                &png_path,
-                (target_width_u32, target_height_u32),
-                light,
-            )?;
-            stages.layout_ms = layout_ms;
-            Ok(stages)
+            let target = (target_width_u32, target_height_u32);
+            if let Some((svg, layout_ms)) = form_svg(hash, content)? {
+                let mut stages = svg::write_form_png(&svg, &png_path, target, light)?;
+                stages.layout_ms = layout_ms;
+                Ok(stages)
+            } else {
+                super::fallback::render_png(
+                    content,
+                    &png_path,
+                    target,
+                    (node_count, edge_count),
+                    render_profile,
+                )
+            }
         })
         .unwrap_or_else(|payload| {
             Err(anyhow::anyhow!(

@@ -5670,6 +5670,7 @@ dependencies = [
  "jcode-plan",
  "jcode-tui-style",
  "jcode-tui-workspace",
+ "mermaid-rs-renderer",
  "ratatui 0.30.0",
  "ratatui-image",
  "resvg",
@@ -5928,6 +5929,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d302fe9761f19c4123edfe82b66be55a08e54012403cd7e27f8a176538737954"
 dependencies = [
  "escape-simd",
+]
+
+[[package]]
+name = "json5"
+version = "1.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d1672679379015593bb4adffc62d139851f65db627fafc8eb140efef83cfab6"
+dependencies = [
+ "serde",
+ "ucd-trie",
 ]
 
 [[package]]
@@ -6444,6 +6455,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mermaid-rs-renderer"
+version = "0.3.1"
+source = "git+https://github.com/xenking/mermaid-rs-renderer.git?rev=5566c46e500fe50b37f42639f353dcd29dc54756#5566c46e500fe50b37f42639f353dcd29dc54756"
+dependencies = [
+ "anyhow",
+ "fontdb",
+ "json5",
+ "once_cell",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "ttf-parser",
 ]
 
 [[package]]

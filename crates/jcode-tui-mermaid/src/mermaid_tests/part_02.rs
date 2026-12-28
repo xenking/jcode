@@ -104,7 +104,7 @@ fn form_fits_natural_aspect_into_target_canvas() {
     };
     let stats = super::debug_stats();
 
-    assert_eq!(stats.render_size_backend, "form-mermaid");
+    assert_eq!(stats.render_size_backend, "form-mermaid+mermaid-rs-renderer");
     let target_width = stats.last_target_width.expect("target width");
     let target_height = stats.last_target_height.expect("target height");
     let measured_width = stats.last_measured_width.expect("measured width");
@@ -653,12 +653,14 @@ fn layout_cache_refreshes_entries_and_evicts_lru() {
     assert!(cache.get(1).is_none(), "LRU entry is evicted");
     cache.insert(0, "updated".into());
     assert_eq!(cache.get(0).as_deref(), Some("updated"));
-    assert_eq!(cache.entries.len(), LAYOUT_CACHE_MAX);
+    cache.insert(LAYOUT_CACHE_MAX as u64 + 1, "newer".into());
+    assert!(cache.get(2).is_none());
+    assert_eq!(cache.get(3).as_deref(), Some("first"));
 }
 
 #[cfg(feature = "renderer")]
 #[test]
-fn form_cache_keys_exclude_legacy_images_and_distinguish_terminal_palettes() {
+fn dual_engine_cache_excludes_single_engine_images_and_distinguishes_palettes() {
     use std::hash::{Hash, Hasher};
     let source = "graph LR; A --> B";
     let mut legacy = std::collections::hash_map::DefaultHasher::new();
@@ -668,15 +670,19 @@ fn form_cache_keys_exclude_legacy_images_and_distinguish_terminal_palettes() {
     assert_ne!(legacy.finish(), dark);
     assert_ne!(legacy.finish(), light);
     assert_ne!(dark, light);
+    let mut form_only = std::collections::hash_map::DefaultHasher::new();
+    ("form-mermaid", 1u8, false, source).hash(&mut form_only);
+    assert_ne!(form_only.finish(), dark);
 }
 
 #[cfg(feature = "renderer")]
 #[test]
-fn form_rejection_is_never_a_partial_image_or_an_active_diagram() {
+fn rejection_by_both_engines_never_produces_an_image_or_an_active_diagram() {
     let _stats_guard = render_stats_test_lock();
     for source in [
         "graph TD; Start --> Finish; Finish -->",
-        "sequenceDiagram\nA->>B: Hi",
+        "flowchart TD\n Start[Начало] -->",
+        "flowchart LR\n A[unclosed --> B",
     ] {
         let hash = super::hash_content(source);
         assert!(matches!(

@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = ["renderer"]
-renderer = ["dep:form-mermaid", "dep:jcode-tui-style"]
+renderer = ["dep:form-mermaid", "dep:jcode-tui-style", "dep:mermaid-rs-renderer"]
 
 [dependencies]
 jcode-env = { path = "../jcode-env" }
@@ -17,6 +17,7 @@ form-mermaid = { path = "../../vendor/form-mermaid", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jcode-tui-style = { path = "../jcode-tui-style", optional = true }
 jcode-tui-workspace = { path = "../jcode-tui-workspace" }
+mermaid-rs-renderer = { git = "https://github.com/xenking/mermaid-rs-renderer.git", rev = "5566c46e500fe50b37f42639f353dcd29dc54756", optional = true, default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "10.0.6", default-features = false, features = ["crossterm"] }
 resvg = "0.46"

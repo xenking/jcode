@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import tomllib
 import unittest
 
-from check_fork_removals import MERMAID_MANIFEST, inspect
+from check_fork_removals import MERMAID_FORK, MERMAID_MANIFEST, inspect
 
 
 HELPER = Path(__file__).with_name("keep_fork_cargo_sources.py")
@@ -16,6 +16,14 @@ R2 = "2" * 40
 NAME = "agentgrep"
 MANIFEST = "crates/jcode-app-core/Cargo.toml"
 LOCK = "Cargo.lock"
+FORM = 'form-mermaid = { path = "../../vendor/form-mermaid", optional = true }'
+FALLBACK = (f'mermaid-rs-renderer = {{ git = "{MERMAID_FORK}", rev = "{R1}", '
+            'optional = true, default-features = false }')
+FALLBACK_LOCK = f'''version = 4
+[[package]]
+name = "mermaid-rs-renderer"
+source = "git+{MERMAID_FORK}?rev={R1}#{R1}"
+'''
 
 
 class GitFixture(unittest.TestCase):
@@ -137,8 +145,9 @@ dependencies = ["other 1.0.0 (git+https://github.com/1jehuang/other?rev=bad#bad)
                 self.assertTrue(any("vendor/fixture/Cargo.toml still names https://github.com/1jehuang/patched" in p for p in problems))
                 self.assertTrue(any("vendor/fixture/Cargo.lock still names https://github.com/1jehuang/other" in p for p in problems))
 
-    def mermaid_problems(self, renderer, vendored=True, lock="version = 4\n"):
-        self.write(MERMAID_MANIFEST, f"[dependencies]\n{renderer}\n")
+    def mermaid_problems(self, form=FORM, fallback=FALLBACK, vendored=True,
+                         lock=FALLBACK_LOCK, features='"dep:form-mermaid", "dep:mermaid-rs-renderer"'):
+        self.write(MERMAID_MANIFEST, f"[features]\nrenderer = [{features}]\n[dependencies]\n{form}\n{fallback}\n")
         self.write(LOCK, lock)
         vendor = self.root / "vendor/form-mermaid/Cargo.toml"
         if vendored:
@@ -148,18 +157,38 @@ dependencies = ["other 1.0.0 (git+https://github.com/1jehuang/other?rev=bad#bad)
         self.commit()
         return [p for p in inspect(self.root, "jcode", "HEAD", []) if p.startswith("mermaid-form-owner:")]
 
-    def test_mermaid_renders_through_the_vendored_form_engine(self):
-        form = 'form-mermaid = { path = "../../vendor/form-mermaid", optional = true }'
-        retired = 'mermaid-rs-renderer = { git = "https://github.com/xenking/mermaid-rs-renderer.git", rev = "abc" }'
-        self.assertEqual(self.mermaid_problems(form), [])
-        self.assertEqual(self.mermaid_problems('form-mermaid = "0.1"'),
-                         [f"mermaid-form-owner: {MERMAID_MANIFEST} must render through vendor/form-mermaid"])
-        self.assertEqual(self.mermaid_problems(form, vendored=False),
+    def test_mermaid_prefers_vendored_form_and_keeps_the_pinned_fallback(self):
+        self.assertEqual(self.mermaid_problems(), [])
+        self.assertEqual(self.mermaid_problems(form='form-mermaid = "0.1"'),
+                         [f"mermaid-form-owner: {MERMAID_MANIFEST} must prefer vendor/form-mermaid for accepted flowcharts"])
+        self.assertEqual(self.mermaid_problems(vendored=False),
                          ["mermaid-form-owner: vendor/form-mermaid is missing"])
-        self.assertEqual(self.mermaid_problems(f"{form}\n{retired}"),
-                         [f"mermaid-form-owner: retired mermaid-rs-renderer returned in {MERMAID_MANIFEST}"])
-        self.assertEqual(self.mermaid_problems(form, lock='[[package]]\nname = "mermaid-rs-renderer"\n'),
-                         [f"mermaid-form-owner: retired mermaid-rs-renderer returned in {LOCK}"])
+        for fallback in ("", FALLBACK.replace("xenking", "1jehuang"), FALLBACK.replace(R1, "main")):
+            self.assertEqual(self.mermaid_problems(fallback=fallback),
+                             [f"mermaid-form-owner: {MERMAID_MANIFEST} must pin the SVG-only fork renderer for diagrams Form refuses"])
+        self.assertEqual(self.mermaid_problems(features='"dep:form-mermaid"'),
+                         [f"mermaid-form-owner: {MERMAID_MANIFEST} must enable both engines in the renderer feature"])
+        self.assertEqual(self.mermaid_problems(lock=FALLBACK_LOCK.replace(R1, R2)),
+                         ["mermaid-form-owner: Cargo.lock must use only the pinned fork renderer for fallback"])
+
+    def test_form_in_upstream_does_not_replace_the_fork_fallback_pin(self):
+        def write_manifest(fallback):
+            self.write(MERMAID_MANIFEST, f"[dependencies]\n{FORM}\n{fallback}\n")
+
+        write_manifest("")
+        self.commit()
+        self.git("switch", "-qc", "incoming")
+        self.write("unrelated", "upstream change")
+        self.commit()
+        self.git("switch", "-q", "fork")
+        write_manifest(FALLBACK)
+        self.write(LOCK, FALLBACK_LOCK)
+        self.commit()
+        result = self.helper("incoming")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.git("merge", "--no-ff", "incoming")
+        self.assertEqual(tomllib.loads((self.root / MERMAID_MANIFEST).read_text())
+                         ["dependencies"]["mermaid-rs-renderer"]["rev"], R1)
 
 
 if __name__ == "__main__":
