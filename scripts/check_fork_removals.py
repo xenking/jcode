@@ -11,6 +11,7 @@ import tomllib
 
 
 WORKFLOWS = ".github/workflows/"
+MERMAID_MANIFEST = "crates/jcode-tui-mermaid/Cargo.toml"
 JCODE_WORKFLOWS = {"ci.yml", "release.yml", "selfdev-linux.yml"}
 PR_JOBS = {"quality", "build"}
 MANUAL_JOBS = {
@@ -150,6 +151,18 @@ def retired_cargo_sources(read, paths, owner):
                 yield f"fork-cargo-sources: {path} still names {url}; use a fork and pin its rev"
 
 
+def check_mermaid_owner(read, paths):
+    dependencies = tomllib.loads(read(MERMAID_MANIFEST)).get("dependencies", {})
+    renderer = dependencies.get("form-mermaid")
+    if not isinstance(renderer, dict) or renderer.get("path") != "../../vendor/form-mermaid":
+        yield f"mermaid-form-owner: {MERMAID_MANIFEST} must render through vendor/form-mermaid"
+    if "vendor/form-mermaid/Cargo.toml" not in paths:
+        yield "mermaid-form-owner: vendor/form-mermaid is missing"
+    for path in sorted(paths):
+        if path.rsplit("/", 1)[-1] in {"Cargo.toml", "Cargo.lock"} and "mermaid-rs-renderer" in read(path):
+            yield f"mermaid-form-owner: retired mermaid-rs-renderer returned in {path}"
+
+
 def inspect(checkout, repo, tree, retired):
     paths = set(git(checkout, "ls-tree", "-rz", "--name-only", tree).split("\0"))
     problems = [f"{rule}: retired path returned: {path}" for rule, path in retired if path in paths]
@@ -205,7 +218,7 @@ def inspect(checkout, repo, tree, retired):
             reject("automatic-setup", path, r'''^\s*(?:if\s+)?["$][^\n]*\bsetup-hotkey\b''')
         reject("automatic-setup", "crates/jcode-setup-hints/src/lib.rs",
                r"\b(?:install_cli_launch_hints_notice|auto_install_macos_hotkey_listener|reinstall_launch_hotkeys_after_config_change)\b")
-        require_no_defaults("mermaid-svg-only", "crates/jcode-tui-mermaid/Cargo.toml", "mermaid-rs-renderer")
+        problems.extend(check_mermaid_owner(read, paths))
     else:
         for path in ("crates/jcode-desktop-harness/Cargo.toml", "crates/jcode-desktop-ui/Cargo.toml"):
             require_no_defaults("desktop-provider-owner", path, "jcode-base")

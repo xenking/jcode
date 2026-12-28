@@ -22,7 +22,10 @@ impl App {
         {
             return false;
         }
-        let routes = self.fallback_candidate_routes();
+        let mut routes = self.fallback_candidate_routes();
+        if self.is_serverless_session() && !self.automatic_failover_targets.is_empty() {
+            routes.retain(|route| !self.exhausted_during_turn(&route.api_method));
+        }
         let current_model = self.current_model_for_fallback();
         let current_provider = self.current_provider_label_for_fallback();
         let current_api_method = self.fallback_source_method(&current_model);
@@ -43,7 +46,7 @@ impl App {
                     crate::provider::ModelRouteApiMethod::Antigravity => "antigravity",
                     _ => method,
                 };
-            Self::fallback_pool_identity(method)
+            crate::auth::account_pool::fallback_pool_identity(method, provider)
         };
         let source_identity = pool_identity(&current_api_method, &current_provider);
         if !self.is_remote
@@ -67,13 +70,7 @@ impl App {
         }
         let pool = crate::auth::account_pool::AccountPool::load();
         let source_is_pooled = match source_identity.as_ref() {
-            Some((key, api_key)) => {
-                !pool.excluded.contains(key)
-                    && pool.is_member(
-                        key,
-                        crate::auth::account_pool::default_member(key, *api_key),
-                    )
-            }
+            Some((key, default)) => !pool.excluded.contains(key) && pool.is_member(key, *default),
             // An unlabeled OAuth source (e.g. a remote session that does not
             // know the account label) is still a subscription login, which is
             // pooled by default. Treat it as pooled unless every account of
@@ -112,11 +109,16 @@ impl App {
             &current_provider,
             &current_api_method,
             options,
-            &pool.ordered_members(),
+            &pool.ordered_route_members(&routes),
         );
         if automatic {
             let config = crate::config::Config::load().provider;
             let approved = ranked.iter().map(|index| &routes[*index]).find(|route| {
+                if !config.same_provider_account_failover
+                    && self.same_provider_failover_target(&route.api_method)
+                {
+                    return false;
+                }
                 let selection = crate::provider::RouteSelection::from_model_route(route);
                 jcode_provider_core::failover::automatic_failover_model_allowed(
                     error,
@@ -194,6 +196,12 @@ impl App {
         {
             return;
         }
+        let config = crate::config::Config::load().provider;
+        let same_provider_blocked = !config.same_provider_account_failover
+            && prompt
+                .target_route
+                .as_deref()
+                .is_some_and(|target| self.same_provider_failover_target(target));
         super::commands::disable_auto_poke(self);
         self.overnight_auto_poke = None;
         self.clear_pending_remote_retry();
@@ -216,11 +224,11 @@ impl App {
             )
         };
 
-        let config = crate::config::Config::load().provider;
         // When the daemon's routing policy owns this session's account choice,
         // the client never runs its own rotation: the policy already tried the
         // eligible accounts, so the user only gets the manual suggestion.
         let mode = if self.routing_owns_failover
+            || same_provider_blocked
             || prompt.target_route.as_deref().is_some_and(|target| {
                 !jcode_provider_core::failover::automatic_failover_model_allowed(
                     &prompt.reason,
@@ -860,7 +868,7 @@ impl App {
             self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
                 &error,
             )));
-            self.stop_hosted_resend(Some(stop), &error);
+            self.stop_hosted_resend(Some(stop), &error, false);
             return;
         }
         self.refresh_openai_usage_after_quota_error(&error);

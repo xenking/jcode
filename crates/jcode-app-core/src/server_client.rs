@@ -57,6 +57,7 @@ impl Client {
             system_reminder: None,
             active_skill: None,
             no_reply: false,
+            reconcile_turn: None,
         };
         let json = serde_json::to_string(&request)? + "\n";
         self.writer.write_all(json.as_bytes()).await?;
@@ -99,6 +100,7 @@ impl Client {
             selfdev,
             target_session_id,
             require_live: false,
+            relay_handoff: None,
             client_instance_id: None,
             client_has_local_history,
             history_base: None,

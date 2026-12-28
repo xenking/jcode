@@ -193,12 +193,6 @@ pub fn loadavg_1m() -> Option<f64> {
     (n >= 1).then_some(load[0])
 }
 
-/// Android's supported NDK targets do not expose `getloadavg`.
-#[cfg(target_os = "android")]
-pub fn loadavg_1m() -> Option<f64> {
-    None
-}
-
 /// `(soft, hard)` limit on open files.
 pub fn nofile_limit() -> io::Result<(u64, u64)> {
     let mut limit = libc::rlimit {

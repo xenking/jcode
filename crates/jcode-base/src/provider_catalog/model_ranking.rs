@@ -1,16 +1,87 @@
 use super::*;
 
-pub(super) fn rank_newest_released_model(
+/// A local Ollama login is not consent to use its remote `:cloud` or
+/// `:<size>-cloud` routes. They remain selectable explicitly in the picker.
+pub(crate) fn local_model_requires_selection(profile_id: &str, model: &str) -> bool {
+    let ollama = profile_id.trim().eq_ignore_ascii_case(OLLAMA_PROFILE.id);
+    if !ollama && !profile_id.trim().eq_ignore_ascii_case(LMSTUDIO_PROFILE.id) {
+        return false;
+    }
+    model.chars().any(char::is_control)
+        || (ollama
+            && model
+                .trim()
+                .rsplit_once([':', '-'])
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("cloud")))
+}
+
+pub(super) fn newest_released_model_for_resolved_openai_compatible_profile(
     profile_id: &str,
     resolved: &ResolvedOpenAiCompatibleProfile,
-    cache: jcode_provider_openrouter::DiskCache,
+    candidates: Option<&[&str]>,
 ) -> Option<String> {
-    let source_matches = cache
+    let mut cache = jcode_provider_openrouter::load_disk_cache_entry_for_namespace(&resolved.id)?;
+    if cache
         .source_api_base
         .as_deref()
         .and_then(normalize_api_base)
-        == normalize_api_base(&resolved.api_base);
-    if !source_matches {
+        != normalize_api_base(&resolved.api_base)
+    {
+        return None;
+    }
+    if let Some(candidates) = candidates {
+        let eligible: HashSet<_> = candidates.iter().copied().collect();
+        cache
+            .models
+            .retain(|model| eligible.contains(model.id.trim()));
+    }
+    // Ranking is a pure function of the profile, its API base, and the cached
+    // catalog, but costs ~8ms for OpenRouter's catalog. Every provider fork
+    // (each client reconnect) resolves it, so remember the answer for this
+    // exact catalog content. The key hashes the ranked inputs (ids and release
+    // times), so two different catalogs never share an entry even if written
+    // within the same second; the hash is ~100x cheaper than the ranking.
+    type Key = (String, String, Option<String>, u64);
+    static MEMO: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let content_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for model in &cache.models {
+            model.id.hash(&mut hasher);
+            model.created.hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let key: Key = (
+        profile_id.to_string(),
+        resolved.api_base.clone(),
+        cache.source_api_base.clone(),
+        content_hash,
+    );
+    if let Some(hit) = MEMO
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return hit.clone();
+    }
+    let ranked = preferred_profile_catalog_model(profile_id, &cache.models);
+    let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if memo.len() > 64 {
+        memo.clear();
+    }
+    memo.insert(key, ranked.clone());
+    ranked
+}
+
+/// Rank the models returned by this exact built-in profile. Both fresh HTTP
+/// responses and source-checked disk snapshots use this policy.
+pub fn preferred_profile_catalog_model(
+    profile_id: &str,
+    models: &[jcode_provider_openrouter::ModelInfo],
+) -> Option<String> {
+    if !profile_uses_catalog_default(profile_id) {
         return None;
     }
 
@@ -18,35 +89,91 @@ pub(super) fn rank_newest_released_model(
     // under vendor prefixes) rank by quality first. Plain recency picks
     // whatever shipped last; live, that put OpenRouter on
     // `mistralai/mistral-large-4-0` over `anthropic/claude-opus-5.5`.
-    let chat_ids: Vec<&str> = cache
-        .models
+    let chat: Vec<_> = models
         .iter()
-        .map(|model| model.id.trim())
-        .filter(|id| is_listable_model_name(id))
+        .filter(|model| !local_model_requires_selection(profile_id, &model.id))
+        .map(|model| (model.id.trim(), model.created))
+        .filter(|(id, _)| !id.is_empty() && is_listable_model_name(id))
         .collect();
+    // Local servers can omit every release date and have no bundled model
+    // to anchor a version comparison. Never guess among multiple undated IDs.
+    if matches!(profile_id, "ollama" | "lmstudio")
+        && let [(id, None)] = chat.as_slice()
+    {
+        return Some((*id).to_owned());
+    }
+    let chat_ids: Vec<_> = chat.iter().map(|&(id, _)| id).collect();
     if let Some(flagship) = ranked_flagship_for_provider(profile_id, &chat_ids) {
         return Some(flagship);
     }
 
-    cache
-        .models
-        .into_iter()
+    let dated = chat
+        .iter()
         .enumerate()
-        .filter_map(|(index, model)| {
-            let id = model.id.trim().to_string();
-            let created = model.created?;
-            // Never auto-select an obviously non-chat model (TTS/speech/embeddings/
-            // rerankers/image/etc.) as a profile's default. Catalogs like Groq,
-            // NVIDIA NIM, and Chutes expose their entire model list, and the
-            // newest-released entry is frequently a non-chat model (e.g. Groq's
-            // `canopylabs/orpheus-*` TTS), which must not become the chat default.
-            if !is_listable_model_name(&id) {
-                return None;
-            }
-            let tier = openai_compatible_model_quality_tier(&id);
-            Some((tier, created, std::cmp::Reverse(index), id))
+        .filter_map(|(index, &(id, created))| {
+            let tier = openai_compatible_model_quality_tier(id);
+            Some((tier, created?, std::cmp::Reverse(index), id))
         })
         .max_by_key(|(tier, created, reverse_index, _)| (*tier, *created, *reverse_index))
+        .map(|(_, created, _, id)| (id, created));
+    // Many compatible /models responses do not contain a release timestamp.
+    // Follow an unambiguous numbered sibling, not catalog order or a number
+    // from a different family (often a parameter count or context size).
+    let anchor = dated
+        .map(|(id, _)| id)
+        .or_else(|| openai_compatible_profile_by_id(profile_id)?.default_model)?;
+    // A bigger number must not override a known, earlier release date. Some
+    // vendors stamp a whole batch alike, so allow numeric ties within a batch.
+    let siblings = chat
+        .into_iter()
+        .filter(|&(_, date)| date.is_none() || date == dated.map(|(_, created)| created));
+    newest_numbered_sibling(anchor, siblings)
+        .or_else(|| dated.map(|(id, _)| id))
+        .map(str::to_owned)
+}
+
+/// Only a terminal numeric release may change: glm-4.9 -> glm-4.10,
+/// MiniMax-M2.7 -> MiniMax-M3. Keep the full prefix (including the vendor)
+/// and return the endpoint's original wire spelling. Never strip a specialist
+/// suffix to manufacture a match or treat a snapshot date as a version.
+fn newest_numbered_sibling<'a>(
+    anchor: &str,
+    models: impl Iterator<Item = (&'a str, Option<u64>)>,
+) -> Option<&'a str> {
+    fn release(id: &str) -> Option<(&str, Vec<u32>)> {
+        let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if prefix.is_empty() || prefix.len() == id.len() {
+            return None;
+        }
+        let mut version = Vec::new();
+        for part in id[prefix.len()..].split('.') {
+            if part.len() > 3 {
+                return None;
+            }
+            // A malformed component disqualifies the entire release, not just that part.
+            let Ok(number) = part.parse::<u32>() else {
+                return None;
+            };
+            version.push(number);
+        }
+        while version.last() == Some(&0) {
+            version.pop();
+        }
+        Some((prefix, version))
+    }
+    let (family, _) = release(anchor)?;
+    models
+        .enumerate()
+        .filter_map(|(index, (id, created))| {
+            let (prefix, version) = release(id)?;
+            prefix.eq_ignore_ascii_case(family).then_some((
+                version,
+                created.is_some(),
+                std::cmp::Reverse(index),
+                id,
+            ))
+        })
+        .max()
         .map(|(_, _, _, id)| id)
 }
 
@@ -307,8 +434,12 @@ pub(crate) fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
     if normalized == "gpt-5.6" {
         return (1, 1);
     }
-    if normalized == claude_default {
-        return (2, 0);
+    let claude_default_generation =
+        jcode_provider_core::model_generation_rank(jcode_provider_core::DEFAULT_CLAUDE_MODEL);
+    if normalized == claude_default
+        || (normalized.starts_with("claude-opus-") && generation < claude_default_generation)
+    {
+        return (2, generation);
     }
     if let Some(position) =
         normalized_preference_order(jcode_provider_core::models::PROXIED_CLAUDE_MODELS)
@@ -329,7 +460,7 @@ pub(crate) fn globally_preferred_model_rank(model: &str) -> (u8, usize) {
 }
 
 /// Pick the highest-ranked recognized candidate without reading a model catalog.
-pub(crate) fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -> Option<String> {
+pub fn ranked_flagship_for_provider(provider_id: &str, models: &[&str]) -> Option<String> {
     let fallback;
     let provider_id = if let Some(id) = normalized_auth_provider_id(Some(provider_id)) {
         Some(id)
@@ -434,18 +565,23 @@ pub(crate) fn provider_preferred_model_orders(
         Some("openai") | Some("openai-api") => &[jcode_provider_core::ALL_OPENAI_MODELS],
         // OpenRouter also proxies both families (`anthropic/claude-opus-5.5`,
         // `openai/gpt-6-astra`); the vendor prefix is stripped before ranking.
-        Some("copilot") | Some("cursor") | Some("openrouter") => &[
+        Some("cursor") => &[
+            &[crate::provider_catalog::cursor::DEFAULT_MODEL],
             jcode_provider_core::models::PROXIED_CLAUDE_MODELS,
             jcode_provider_core::ALL_OPENAI_MODELS,
         ],
-        Some("grok-build") => &[ALL_GROK_MODELS],
+        Some("copilot") | Some("openrouter") => &[
+            jcode_provider_core::models::PROXIED_CLAUDE_MODELS,
+            jcode_provider_core::ALL_OPENAI_MODELS,
+        ],
+        Some("grok-build" | "xai") => &[ALL_GROK_MODELS],
         Some("bedrock") => &[ALL_BEDROCK_MODELS],
         // Azure hosts the OpenAI family.
         Some("azure-openai") => &[jcode_provider_core::ALL_OPENAI_MODELS],
         // Gemini (Code Assist OAuth) serves Gemini models; Antigravity defaults
         // to Gemini 4 Neon Low and falls back to the general Gemini order when
         // an account only exposes legacy Gemini 3/2.5 models.
-        Some("gemini") => &[ALL_GEMINI_MODELS],
+        Some("gemini" | "gemini-api") => &[ALL_GEMINI_MODELS],
         Some("antigravity") => &[ALL_ANTIGRAVITY_MODELS, ALL_GEMINI_MODELS],
         _ => &[],
     }
@@ -643,16 +779,21 @@ fn frontier_families(provider_id: Option<&str>) -> &'static [FrontierFamily] {
         prefix: "grok",
         flagship_token: None,
     };
+    const COMPOSER: FrontierFamily = FrontierFamily {
+        prefix: "composer",
+        flagship_token: None,
+    };
     match provider_id {
         Some("claude") | Some("claude-api") => &[CLAUDE, FABLE],
         Some("openai") | Some("openai-api") | Some("azure-openai") => &[GPT],
         // Copilot/Cursor proxy both families under canonical ids.
-        Some("copilot") | Some("cursor") | Some("openrouter") => &[CLAUDE, FABLE, GPT],
-        Some("grok-build") => &[GROK],
+        Some("cursor") => &[COMPOSER, CLAUDE, FABLE, GPT],
+        Some("copilot") | Some("openrouter") => &[CLAUDE, FABLE, GPT],
+        Some("grok-build" | "xai") => &[GROK],
         // Bedrock hosts Claude under `anthropic.claude-opus-...` (prefix stripped
         // by normalize), so the Claude family applies.
         Some("bedrock") => &[CLAUDE],
-        Some("gemini") => &[GEMINI],
+        Some("gemini" | "gemini-api") => &[GEMINI],
         Some("antigravity") => &[GEMINI_NEON, GEMINI],
         _ => &[],
     }
@@ -671,9 +812,9 @@ fn parse_frontier_version_for_family(
     if family.prefix == "gpt" && !allow_suffix {
         return model_routing_policy::parse_gpt_frontier_version(normalized_model);
     }
-    if !normalized_model.starts_with(family.prefix) {
-        return None;
-    }
+    let remainder = normalized_model
+        .strip_prefix(family.prefix)?
+        .strip_prefix(['-', '.'])?;
 
     match family.flagship_token {
         None => {
@@ -686,7 +827,6 @@ fn parse_frontier_version_for_family(
             {
                 return None;
             }
-            let remainder = normalized_model[family.prefix.len()..].trim_matches(['-', '.', ' ']);
             if !allow_suffix {
                 return parse_version_components(remainder);
             }
@@ -707,7 +847,6 @@ fn parse_frontier_version_for_family(
             // Flagship-token family (Gemini): the id must contain the flagship
             // token and nothing else but version numbers + that token. Reject any
             // other word (e.g. `flash`, `lite`).
-            let remainder = normalized_model[family.prefix.len()..].trim_matches(['-', '.', ' ']);
             if remainder.is_empty() {
                 return None;
             }
@@ -715,7 +854,7 @@ fn parse_frontier_version_for_family(
             let mut saw_flagship_token = false;
             for part in remainder.split(['.', '-']) {
                 if part.is_empty() {
-                    continue;
+                    return None;
                 }
                 if part == flagship_token {
                     saw_flagship_token = true;
@@ -726,6 +865,9 @@ fn parse_frontier_version_for_family(
                     && matches!(part, "low" | "medium" | "high" | "xhigh")
                 {
                     continue;
+                }
+                if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
                 }
                 let number: u64 = part.parse().ok()?;
                 version.push(number);
@@ -738,8 +880,7 @@ fn parse_frontier_version_for_family(
     }
 }
 
-#[path = "../auth/model_routing_policy.rs"]
-mod model_routing_policy;
+use jcode_provider_core::model_routing_policy;
 
 /// Parse a dash/dot-separated numeric version remainder (`4-8`, `5.5`) into a
 /// component vector. Returns `None` if any component is non-numeric or empty.
@@ -749,8 +890,8 @@ fn parse_version_components(remainder: &str) -> Option<Vec<u64>> {
     }
     let mut version = Vec::new();
     for part in remainder.split(['.', '-']) {
-        if part.is_empty() {
-            continue;
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
         }
         version.push(part.parse::<u64>().ok()?);
     }
@@ -870,6 +1011,31 @@ mod flagship_tests {
     }
 
     #[test]
+    fn specialized_gpt_suffixes_are_not_new_general_release_profiles() {
+        let candidates = [
+            "gpt-99-code",
+            "gpt-100-coder",
+            "gpt-101-embedding",
+            "gpt-102-moderation",
+            "gpt-72.2-aurora",
+            "gpt-6.3-astra",
+        ];
+        for provider in [
+            "openai",
+            "openai-api",
+            "azure-openai",
+            "copilot",
+            "openrouter",
+        ] {
+            assert_eq!(
+                ranked_flagship_for_provider(provider, &candidates).as_deref(),
+                Some("gpt-72.2-aurora"),
+                "{provider}"
+            );
+        }
+    }
+
+    #[test]
     fn frontier_version_parsing_and_compare() {
         let fams = &[
             FrontierFamily {
@@ -881,6 +1047,20 @@ mod flagship_tests {
                 flagship_token: None,
             },
         ];
+        for malformed in [
+            "gpt-invalid",
+            "gpt-+42",
+            "gpt-18446744073709551616",
+            "gpt-5-18446744073709551616",
+            "claude-opus99",
+            "claude-opus-+99",
+            "claude-opus-99--2",
+        ] {
+            assert!(
+                parse_frontier_model(malformed, fams).is_none(),
+                "{malformed}"
+            );
+        }
         let opus = parse_frontier_model("claude-opus-4-8", fams).expect("opus parses");
         assert_eq!(opus.family, "claude-opus");
         assert_eq!(opus.version, vec![4, 8]);

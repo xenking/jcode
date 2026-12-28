@@ -1,6 +1,71 @@
 use super::*;
 
 #[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn serverless_startup_leaves_local_headless_workers_for_their_owner() -> Result<()> {
+    use crate::server::reload_recovery;
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+        ServerlessGatewayProvider,
+    };
+
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let mut worker = crate::session::Session::create(None, Some("local".into()));
+    worker.save()?;
+    let mut pending = crate::session::Session::create(None, Some("pending".into()));
+    pending.save()?;
+    reload_recovery::persist_intent(
+        "reload-local",
+        pending.id(),
+        reload_recovery::ReloadRecoveryRole::Headless,
+        crate::tool::selfdev::ReloadRecoveryDirective {
+            reconnect_notice: None,
+            continuation_message: "Continue local work".into(),
+        },
+        "interrupted before shutdown",
+    )?;
+    let swarm_id = "swarm-local-workers";
+    let missing = crate::id::new_id("missing");
+    persist_swarm_state_snapshot(
+        swarm_id,
+        None,
+        None,
+        &[
+            persisted_headless_member(worker.id(), swarm_id, "running", "local work"),
+            persisted_headless_member(pending.id(), swarm_id, "ready", "aborted turn"),
+            persisted_headless_member(&missing, swarm_id, "running", "missing transcript"),
+        ],
+    );
+
+    let _relay_env = [
+        ScopedEnvVar::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+        ScopedEnvVar::set(SERVERLESS_TENANT_ENV, "test-relay"),
+        ScopedEnvVar::set(SERVERLESS_GRANT_ENV, "test-grant"),
+        ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "openai"),
+    ];
+    let relay = Server::new(Arc::new(ServerlessGatewayProvider::from_env()?));
+    let statuses = async || {
+        let members = relay.handles.swarm_state.members.read().await;
+        [worker.id(), pending.id(), missing.as_str()].map(|id| members[id].status.clone())
+    };
+    let restored = statuses().await;
+    relay.recover_headless_sessions_on_startup().await;
+
+    assert!(relay.handles.sessions.ids().await.is_empty());
+    assert!(relay.handles.mcp_pool.get().is_none());
+    assert!(relay.handles.shutdown_signals.read().await.is_empty());
+    assert!(relay.handles.soft_interrupt_queues.read().await.is_empty());
+    assert!(reload_recovery::has_pending_for_session(pending.id()));
+    assert_eq!(statuses().await, restored);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "known formal finding: running-before-restart bypasses coordinator ownership"]
 #[allow(clippy::await_holding_lock)]
 async fn formal_recovery_running_worker_requires_owner() -> Result<()> {
@@ -237,7 +302,7 @@ async fn startup_recovery_does_not_resume_cancelled_intent_or_open_lane_of_stopp
         "crashed before reload",
     );
     stale_crashed_member.report_back_to_session_id = Some(coordinator.id().to_owned());
-    super::super::reload_recovery::persist_intent(
+    crate::server::reload_recovery::persist_intent(
         "earlier-reload",
         worker.id(),
         super::super::reload_recovery::ReloadRecoveryRole::Headless,

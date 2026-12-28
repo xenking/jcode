@@ -5,48 +5,20 @@ use crate::auth::lifecycle::{AuthActivationRequest, AuthActivationResult};
 use crate::protocol::{AuthChanged, NotificationType, ServerEvent};
 use crate::provider::{ModelCatalogRefreshSummary, ModelRoute, Provider, RouteSelection};
 use jcode_provider_core::ModelCatalogSnapshot;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
 
 use super::SessionAgents;
-static AUTH_REFRESH_GENERATIONS: OnceLock<StdMutex<HashMap<String, u64>>> = OnceLock::new();
-static NEXT_AUTH_REFRESH_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[path = "provider_control/auth_refresh.rs"]
+mod auth_refresh;
+use auth_refresh::{auth_refresh_is_current, begin_auth_refresh, finish_auth_refresh};
 
 struct AuthRefreshTargets {
     providers: Vec<Arc<dyn Provider>>,
     session_providers: Vec<Arc<dyn Provider>>,
     deferred_agents: Vec<Arc<Mutex<Agent>>>,
-}
-
-fn begin_auth_refresh(session_id: &str) -> u64 {
-    let generation = NEXT_AUTH_REFRESH_GENERATION.fetch_add(1, Ordering::Relaxed);
-    let mut generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generations.insert(session_id.to_string(), generation);
-    generation
-}
-
-fn auth_refresh_is_current(session_id: &str, generation: u64) -> bool {
-    let generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    generations.get(session_id).copied() == Some(generation)
-}
-
-fn finish_auth_refresh(session_id: &str, generation: u64) {
-    let mut generations = AUTH_REFRESH_GENERATIONS
-        .get_or_init(|| StdMutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if generations.get(session_id).copied() == Some(generation) {
-        generations.remove(session_id);
-    }
 }
 
 fn available_models_snapshot_into_event(snapshot: ModelCatalogSnapshot) -> ServerEvent {
@@ -254,20 +226,24 @@ pub(super) fn switch_session_model(agent: &mut Agent, model: &str) -> anyhow::Re
     agent.switch_session_model(model)
 }
 
-/// The relay's same-provider pin is independent of cross-provider consent.
+/// Apply same-provider consent and the relay's additional vault pin.
 pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
+    use crate::auth::account_pool::failover_provider_family as family;
+    let same_provider_enabled = || {
+        crate::config::Config::load()
+            .provider
+            .same_provider_account_failover
+    };
     let provider = agent.provider_handle();
     if provider.name() != "serverless" {
-        return true;
+        return family(provider.name()).is_none_or(|source| family(spec) != Some(source))
+            || same_provider_enabled();
     }
     let Some(method) = agent.session_route_api_method() else {
         return false;
     };
     let Some((target, _)) = spec.split_once(':') else {
         return false;
-    };
-    let family = |method: &str| {
-        jcode_provider_core::AuthRoute::parse(method.split('@').next()?).map(|route| route.provider)
     };
     let (Some(source), Some(destination)) = (family(&method), family(target)) else {
         return false;
@@ -286,10 +262,7 @@ pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
     let unnamed_subscription = matches!(method.as_str(), "openai-oauth" | "claude-oauth")
         && provider.oauth_account_label().is_none()
         && jcode_provider_core::oauth_account_label(target).is_some();
-    (provider.automatic_account_failover() || unnamed_subscription)
-        && crate::config::Config::load()
-            .provider
-            .same_provider_account_failover
+    (provider.automatic_account_failover() || unnamed_subscription) && same_provider_enabled()
 }
 
 pub(super) fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
@@ -1477,7 +1450,7 @@ pub(super) async fn handle_invalidate_openai_usage(
     // Only local state changes here. A retry of this request is harmless and
     // cannot spend another reset. Acknowledge after invalidation so a following
     // prompt cannot be rejected by the pre-reset quota cooldown.
-    crate::usage::invalidate_openai_usage_reset_state(account_label.as_deref()).await;
+    crate::usage::apply_openai_usage_reset_notification(account_label.as_deref()).await;
     let _ = client_event_tx.send(ServerEvent::Done { id });
     super::account_usage::request_after_auth_change(0, client_event_tx.clone());
 }
@@ -1521,25 +1494,14 @@ fn account_switch_selection(
         // A same-provider account switch must not silently select another model.
         provider.model()
     } else {
-        let routes = crate::provider::model_subset::offered_routes(provider.model_routes());
-        let models: Vec<_> = routes
-            .iter()
-            .filter(|route| {
-                route.available
-                    && RouteSelection::from_model_route(route).runtime_key == runtime_key
-            })
-            .map(|route| route.model.as_str())
-            .collect();
-        crate::auth::lifecycle::preferred_model_for_provider(provider_id, &models)
-            .or_else(|| models.first().map(|model| (*model).to_string()))
-            .or_else(|| {
-                crate::auth::lifecycle::default_model_for_provider(provider_id)
-                    .filter(|model| {
-                        crate::provider::model_subset::allows_automatic(model, Some(provider_id))
-                    })
-                    .map(str::to_owned)
-            })
-            .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
+        crate::auth::lifecycle::default_model_for_saved_account(
+            provider_id,
+            account_label,
+            crate::config::config().provider.default_model.as_deref(),
+            &crate::provider::model_subset::offered_routes(provider.model_routes()),
+        )
+        .filter(|model| crate::provider::model_subset::allows_automatic(model, Some(provider_id)))
+        .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
     };
     Ok(RouteSelection {
         model,

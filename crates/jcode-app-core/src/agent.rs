@@ -91,6 +91,8 @@ mod streaming;
 #[path = "agent/session/swarm_reminder_tests.rs"]
 mod swarm_reminder_tests;
 mod tool_snapshot;
+#[path = "agent/tools/tool_transcript.rs"]
+mod tool_transcript;
 use tool_snapshot::ToolSnapshot;
 pub use tool_snapshot::enable_daemon_tool_sharing;
 #[path = "agent/tools/tool_handoff.rs"]
@@ -261,8 +263,18 @@ struct PinnedProvider {
     pin: jcode_session_types::routing::RoutingRoutePin,
     provider: Arc<dyn Provider>,
 }
+
+/// Runtime-only. Never retain an error, prompt, task output or credential.
+struct ElapsedReviewDenial {
+    scope: [u8; 32],
+    at: tokio::time::Instant,
+}
+
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
+    /// Only this runtime's idle receipt checks can borrow its reopen watcher.
+    /// The last viewer leaving must still release the hosted reservation.
+    pub(crate) hosted_watch: std::sync::Weak<crate::serverless_client::continuity::RecoverySlot>,
     provider: Arc<dyn Provider>,
     pub(crate) turn_failover: Option<TurnFailover>,
     turn_serving_model: Option<String>,
@@ -272,6 +284,7 @@ pub struct Agent {
     skills: Arc<SkillRegistry>,
     session: Session,
     auto_poke_guard: crate::todo::AutoPokeGuard,
+    elapsed_review_denial: Option<ElapsedReviewDenial>,
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
@@ -374,6 +387,57 @@ enum SessionHookState {
 }
 
 impl Agent {
+    fn elapsed_review_scope(&self, task_id: &str) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let tail = self.session.last_message()?;
+        if self.provider.name() != "serverless"
+            || task_id.is_empty()
+            || tail.id.is_empty()
+            || tail.role != Role::User
+            || !matches!(
+                tail.display_role,
+                Some(StoredDisplayRole::System | StoredDisplayRole::AutomaticWake(_))
+            )
+        {
+            return None;
+        }
+        // A later turn, a changed transcript (including rewind), a route selection
+        // or renewed credentials must allow another independent review.
+        let mut hash = Sha256::new();
+        for id in [self.session.id(), task_id, tail.id.as_str()] {
+            hash.update((id.len() as u64).to_le_bytes());
+            hash.update(id);
+        }
+        hash.update(self.server_turn_observer().snapshot().0.to_le_bytes());
+        hash.update(self.provider_model_selection_generation().to_le_bytes());
+        hash.update(crate::auth::auth_status_generation().to_le_bytes());
+        Some(hash.finalize().into())
+    }
+
+    pub(crate) fn record_elapsed_review_denial(&mut self, task_id: &str, initial_auth: u64) {
+        // Auth can change outside the agent lock. Compare *after* computing
+        // the scope so an intervening login cannot inherit an old rejection.
+        if let Some(scope) = self.elapsed_review_scope(task_id)
+            && crate::auth::auth_status_generation() == initial_auth
+        {
+            self.elapsed_review_denial = Some(ElapsedReviewDenial {
+                scope,
+                at: tokio::time::Instant::now(),
+            });
+        }
+    }
+
+    pub(crate) fn elapsed_review_denied(&self, task_id: &str) -> bool {
+        // Another device may have repaired the hosted login without notifying us.
+        const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+        self.elapsed_review_denial.as_ref().is_some_and(|denial| {
+            denial.at.elapsed() < MAX_AGE
+                && self.pending_alerts.is_empty()
+                && !self.has_soft_interrupts()
+                && self.elapsed_review_scope(task_id) == Some(denial.scope)
+        })
+    }
+
     pub(crate) fn server_turn_observer(&self) -> TurnObserver {
         self.turn_ownership.observer()
     }
@@ -457,6 +521,7 @@ impl Agent {
         crate::tool::install_creation_ceiling(session.id(), session.tool_allowlist.as_deref());
         let mut agent = Self {
             turn_ownership: Default::default(),
+            hosted_watch: Default::default(),
             provider,
             turn_failover: None,
             turn_serving_model: None,
@@ -466,6 +531,7 @@ impl Agent {
             skills,
             session,
             auto_poke_guard: Default::default(),
+            elapsed_review_denial: None,
             active_skill: None,
             allowed_tools,
             disabled_tools,
@@ -1356,172 +1422,6 @@ impl Agent {
         }
     }
 
-    pub(crate) fn seal_ended_turn_tools(&mut self) {
-        if !self.is_graceful_shutdown() {
-            self.reset_tool_output_tracking();
-            let session_id = self.session.id().to_string();
-            self.repair_missing_tool_outputs_with(
-                &|id| runtime_recovery::ended_turn_tool_text(&session_id, id),
-                false,
-            );
-        }
-    }
-
-    /// Called only after the stopped turn future has been dropped. Its
-    /// foreground tool has been aborted and cannot publish a result anymore.
-    pub(crate) fn repair_force_stopped_tools(
-        &mut self,
-        start_index: usize,
-    ) -> Vec<(String, String)> {
-        let results: std::collections::HashSet<String> = self
-            .session
-            .iter_messages()
-            .flat_map(|message| message.content.iter())
-            .filter_map(|block| match block {
-                ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
-                _ => None,
-            })
-            .collect();
-        let pending = self
-            .session
-            .iter_messages()
-            .skip(start_index)
-            .flat_map(|message| message.content.iter())
-            .filter_map(|block| match block {
-                ContentBlock::ToolUse { id, name, .. } if !results.contains(id) => {
-                    Some((id.clone(), name.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        self.reset_tool_output_tracking();
-        self.tool_output_scan_index = start_index.min(self.session.message_count());
-        if self.repair_missing_tool_outputs_with(&|_| "[Tool stopped by user]".to_string(), false)
-            == 0
-        {
-            self.persist_session_best_effort("force-stopped turn");
-        }
-        pending
-    }
-
-    fn repair_missing_tool_outputs_with(
-        &mut self,
-        text_for: &dyn Fn(&str) -> String,
-        skip_inflight: bool,
-    ) -> usize {
-        if self.tool_output_scan_index > self.session.message_count() {
-            self.reset_tool_output_tracking();
-        }
-
-        let scan_start = self.tool_output_scan_index;
-        let mut new_result_ids = Vec::new();
-        let mut assistant_tool_uses: Vec<(usize, Vec<String>)> = Vec::new();
-
-        for (index, msg) in self.session.iter_messages().enumerate().skip(scan_start) {
-            match msg.role {
-                Role::User => {
-                    for block in &msg.content {
-                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                            new_result_ids.push(tool_use_id.clone());
-                        }
-                    }
-                }
-                Role::Assistant => {
-                    let tool_uses = msg
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::ToolUse { id, .. } => Some(id.clone()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    if !tool_uses.is_empty() {
-                        assistant_tool_uses.push((index, tool_uses));
-                    }
-                }
-            }
-        }
-
-        self.tool_result_ids.extend(new_result_ids);
-
-        let mut missing_repairs: Vec<(usize, Vec<String>)> = Vec::new();
-        for (index, tool_uses) in assistant_tool_uses {
-            let mut missing_for_message = Vec::new();
-            for id in tool_uses {
-                self.tool_call_ids.insert(id.clone());
-                if self.tool_result_ids.contains(&id) {
-                    continue;
-                }
-                // A tool that is still executing is not an interrupted tool:
-                // its real result is on the way, and synthesizing a
-                // placeholder now produces a duplicate tool_result that
-                // Anthropic rejects outright. See `tool::inflight`.
-                if skip_inflight && crate::tool::inflight::is_tool_in_flight(self.session.id(), &id)
-                {
-                    logging::info(&format!(
-                        "Skipping missing tool-output repair for {id}: tool is still executing"
-                    ));
-                    continue;
-                }
-                missing_for_message.push(id);
-            }
-            if !missing_for_message.is_empty() {
-                missing_repairs.push((index, missing_for_message));
-            }
-        }
-
-        self.tool_output_scan_index = self.session.message_count();
-
-        let mut repaired = 0usize;
-        let mut inserted = 0usize;
-        for (index, missing_for_message) in missing_repairs {
-            for (offset, id) in missing_for_message.iter().enumerate() {
-                let tool_block = ContentBlock::ToolResult {
-                    tool_use_id: id.clone(),
-                    content: text_for(id),
-                    is_error: Some(true),
-                };
-                let stored_message = StoredMessage {
-                    memory: None,
-                    codemode: None,
-                    ask: None,
-                    attachment_data: None,
-                    id: id::new_id("message"),
-                    role: Role::User,
-                    content: vec![tool_block].into(),
-                    display_role: None,
-                    author: None,
-                    timestamp: Some(chrono::Utc::now()),
-                    tool_duration_ms: None,
-                    token_usage: None,
-                };
-                self.record_inserted_transcript_message(&stored_message);
-                self.session
-                    .insert_message(index + 1 + inserted + offset, stored_message);
-                self.tool_result_ids.insert(id.clone());
-                repaired += 1;
-            }
-            inserted += missing_for_message.len();
-        }
-
-        self.tool_output_scan_index = self.session.message_count();
-        if repaired > 0 {
-            self.persist_session_best_effort("missing tool-output repair");
-            self.cache_tracker.reset();
-            self.kv_cache_monitor.reset();
-            self.tool_lock.unlock();
-            self.tool_lock.rearm_late_register();
-        }
-
-        repaired
-    }
-
-    fn reset_tool_output_tracking(&mut self) {
-        self.tool_call_ids.clear();
-        self.tool_result_ids.clear();
-        self.tool_output_scan_index = 0;
-    }
-
     pub fn session_for_history(&self) -> &Session {
         &self.session
     }
@@ -1661,10 +1561,14 @@ impl Agent {
 
     /// Commit a provisional Agent to logical session ownership exactly once.
     pub(crate) fn activate_concurrency_tracking(&mut self) {
+        self.activate_concurrency_with_presence(false);
+    }
+
+    fn activate_concurrency_with_presence(&mut self, preclaimed: bool) {
         if self.concurrency_session.is_some() {
             return;
         }
-        if self.session.status() == crate::session::SessionStatus::Active {
+        if !preclaimed && self.session.status() == crate::session::SessionStatus::Active {
             self.session.register_presence_markers();
         }
         if self.telemetry_session_deferred {

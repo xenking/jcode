@@ -345,7 +345,7 @@ impl RecoveryOwner {
         let agent = self
             .sessions
             .get_or_start(session_id, || async {
-                let session = crate::session::Session::load(session_id)?;
+                let session = crate::session::Session::load_for_startup_recovery(session_id)?;
                 anyhow::ensure!(
                     session.migration_lease_block().is_none(),
                     "session migration in progress"

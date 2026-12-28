@@ -271,7 +271,10 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
         }
     }
 
-    if dispatch_due_remote_retry(app, remote).await {
+    if dispatch_due_remote_retry(app, remote).await
+        || ((!app.queued_commands.is_empty() || app.has_queued_followups())
+            && server_events::hold_for_hosted_receipt(app, remote))
+    {
         return true;
     }
 
@@ -350,6 +353,12 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                app.hold_hosted_input(combined, images);
+                let session = crate::tui::app::commands::active_session_id(app);
+                app.cloud_recovery.cancel_diagnosis(&session);
+                return true;
+            }
             // The send never reached the server (e.g. the socket died under a
             // reload handoff). Dropping the dequeued messages here would lose
             // them permanently (issue #391); put them back so the queue
@@ -394,6 +403,12 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
         .await
         .is_err()
         {
+            if app.hosted_input_guard() {
+                let session = crate::tui::app::commands::active_session_id(app);
+                app.cloud_recovery.cancel_diagnosis(&session);
+                app.set_status_notice("Continuation delivery unconfirmed. Not retrying.");
+                return true;
+            }
             crate::logging::error(
                 "Failed to send hidden continuation reminder; restoring it to the queue",
             );
@@ -443,6 +458,9 @@ pub(in super::super) async fn dispatch_due_remote_retry(
             app.recovery_log_fields(reason),
         );
         return false;
+    }
+    if server_events::hold_for_hosted_receipt(app, remote) {
+        return true;
     }
     let Some(pending) = app.rate_limit_pending_message.as_ref() else {
         app.log_recovery_event(
@@ -495,6 +513,7 @@ pub(in super::super) async fn dispatch_due_remote_retry(
         pending.auto_retry,
         pending.retry_attempts,
         pending.jarvis_voice,
+        None,
     )
     .await
     {

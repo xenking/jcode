@@ -6,7 +6,7 @@ use crate::message::{ContentBlock, Role};
 use crate::session::StoredMessage;
 
 use super::{
-    RunPrompt, run_command_mcp_enabled, run_single_message_with_agent,
+    RunPrompt, run_command_mcp_enabled, run_interrupt, run_single_message_with_agent,
     wait_for_cold_cache_mcp_tools,
 };
 
@@ -82,7 +82,19 @@ pub(in crate::cli) async fn run_single_message_command(
         return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
-    run_single_message_with_agent(&mut agent, provider, prompt, output).await
+    let hosted = run_interrupt::hosted_context(&agent, provider.name());
+    let ndjson = output.format == RunFormat::Ndjson;
+    let run = run_single_message_with_agent(&mut agent, provider, prompt, output);
+    let Some((session, shutdown)) = hosted else {
+        return run.await;
+    };
+    match run_interrupt::until_stop(&session, shutdown, run, tokio::signal::ctrl_c).await {
+        run_interrupt::Exit::Finished(result) => result,
+        run_interrupt::Exit::Interrupted { accepted } => {
+            agent.mark_closed();
+            run_interrupt::exit(&session, ndjson, accepted)
+        }
+    }
 }
 
 /// `-p`/`-m` are an explicit route choice that outranks the saved one. `-m` is

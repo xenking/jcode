@@ -33,6 +33,7 @@ pub(super) fn event_session(event: &ApiEvent) -> Option<&str> {
         | BackgroundProgress { session_id, .. }
         | BackgroundTasks { session_id, .. }
         | PeerUserMessage { session_id, .. }
+        | MobileSessionCloseRequested { session_id, .. }
         | AgentMessage { session_id, .. }
         | SwarmWorkerNotice { session_id, .. }
         | MessageAccepted { session_id, .. }

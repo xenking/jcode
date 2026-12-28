@@ -1,8 +1,9 @@
 # Upstream endpoints in the CLI fork
 
-The CLI workspace builds `agentgrep` and `mermaid-rs-renderer` from xenking GitHub
-forks. `Cargo.lock` changes their source IDs, not their versions or resolved
-commits. No other CLI source for either dependency was found in vendor
+The CLI workspace builds `agentgrep` from its xenking GitHub fork. `Cargo.lock`
+changes its source ID, not its version or resolved commit. Mermaid renders
+through the vendored `vendor/form-mermaid` and has no Git source. No other CLI
+source for `agentgrep` was found in vendor
 manifests, Cargo patches or config, workflows, Nix files, or packaging scripts.
 
 `check_fork_removals.py` rejects upstream Git sources in any tracked Cargo

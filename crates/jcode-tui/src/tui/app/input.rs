@@ -146,6 +146,13 @@ impl App {
         &mut self,
         result: ClipboardPasteCompleted,
     ) -> bool {
+        if let Some(index) = self
+            .pending_clipboard_pastes
+            .iter()
+            .position(|id| id == &result.session_id)
+        {
+            self.pending_clipboard_pastes.swap_remove(index);
+        }
         // An unassigned client has no server ID yet. Its private startup
         // target stays valid across the first attach, not a session switch.
         let startup = self.is_remote

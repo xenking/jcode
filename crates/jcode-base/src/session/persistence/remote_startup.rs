@@ -2,30 +2,51 @@ use super::*;
 
 impl Session {
     pub fn load_for_remote_startup(session_id: &str) -> Result<Self> {
-        Self::load_remote_snapshot(session_id, true)
+        Self::read_remote_startup(session_id, &mut PreviewTracker::default())
+            .map(|(session, _)| session)
     }
 
     pub(in crate::session) fn load_for_image_catalog(session_id: &str) -> Result<Self> {
-        Self::load_remote_snapshot(session_id, false)
+        Self::load_remote_snapshot(session_id, false, &mut PreviewTracker::default())
+            .map(|(session, _)| session)
     }
 
-    fn load_remote_snapshot(session_id: &str, hydrate_images: bool) -> Result<Self> {
+    pub(in crate::session) fn read_remote_startup(
+        session_id: &str,
+        preview: &mut PreviewTracker,
+    ) -> Result<(Self, usize)> {
+        Self::load_remote_snapshot(session_id, true, preview)
+    }
+
+    fn load_remote_snapshot(
+        session_id: &str,
+        hydrate_images: bool,
+        preview: &mut PreviewTracker,
+    ) -> Result<(Self, usize)> {
         let path = session_path(session_id)?;
         let load_start = Instant::now();
         let snapshot_bytes = file_len_or_zero(&path);
         let snapshot_start = Instant::now();
-        let bytes = std::fs::read(&path)?;
-        let snapshot: RemoteStartupSessionSnapshot = serde_json::from_slice(&bytes)?;
-        drop(bytes);
+        let snapshot = if let Some((mut snapshot, messages)) =
+            super::super::snapshot_reader::load_with::<RemoteStartupSessionSnapshot>(
+                &path,
+                snapshot_bytes,
+                |messages| preview.observe(messages),
+            ) {
+            snapshot.messages = messages;
+            snapshot
+        } else {
+            *preview = PreviewTracker::default();
+            serde_json::from_slice(&std::fs::read(&path)?)?
+        };
         let snapshot_ms = snapshot_start.elapsed().as_millis();
         let mut session = Self::session_from_remote_startup_snapshot(snapshot);
-        dedupe_messages_by_id(&mut session.messages);
+        let (mut dedupe, snapshot_duplicates) = JournalReplayDedupe::start(&mut session);
         session.refresh_agent_model_overrides()?;
         let journal_path = session_journal_path_from_snapshot(&path);
         let journal_bytes = file_len_or_zero(&journal_path);
         let journal_start = Instant::now();
         let mut journal_entries = 0usize;
-        let mut dedupe = JournalReplayDedupe::new(&session);
         replay_journal_lines(&journal_path, |entry| {
             journal_entries += 1;
             let Some(entry) = dedupe.filter(entry) else {
@@ -76,6 +97,6 @@ impl Session {
                 ("elapsed_ms", load_start.elapsed().as_millis().to_string()),
             ],
         );
-        Ok(session)
+        Ok((session, snapshot_duplicates))
     }
 }

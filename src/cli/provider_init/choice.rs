@@ -135,6 +135,21 @@ pub enum ProviderChoice {
 
 impl ProviderChoice {
     #[allow(deprecated)]
+    pub(in crate::cli) fn startup_model_spec(&self, model: &str, profile: Option<&str>) -> String {
+        let model = model.trim();
+        if model.contains(':') {
+            return model.to_owned();
+        }
+        if let Some(profile) = profile.map(str::trim).filter(|p| !p.is_empty()) {
+            return format!("{profile}:{model}");
+        }
+        match self {
+            Self::Auto => model.to_owned(),
+            Self::Copilot if model.contains('@') => model.to_owned(),
+            _ => format!("{}:{model}", self.as_arg_value()),
+        }
+    }
+
     pub fn as_arg_value(&self) -> &'static str {
         match self {
             Self::Jcode => "jcode",

@@ -137,6 +137,24 @@ pub(super) fn handle_todos(
     app.receive_remote_todos(session_id, payload)
 }
 
+fn tool_duration_secs(
+    name: &str,
+    output: &str,
+    error: Option<&str>,
+    observed: Option<f32>,
+) -> Option<f32> {
+    DisplayMessage::tool_duration_from_output(output)
+        .or_else(|| error.and_then(DisplayMessage::tool_duration_from_output))
+        .or_else(|| {
+            // A provider may send only the completed search. In that case a
+            // sub-millisecond interval measures event dispatch, not the search.
+            observed.filter(|&seconds| {
+                name != crate::message::provider_native::PROVIDER_NATIVE_WEB_SEARCH_TOOL
+                    || seconds >= 0.001
+            })
+        })
+}
+
 pub(super) fn handle_tool_done(
     app: &mut App,
     remote: &mut impl RemoteEventState,
@@ -148,22 +166,26 @@ pub(super) fn handle_tool_done(
 ) -> bool {
     use jcode_tui_tool_display::tool_receipt;
 
-    let duration_secs = DisplayMessage::tool_duration_from_output(&output).or_else(|| {
-        error
-            .as_deref()
-            .and_then(DisplayMessage::tool_duration_from_output)
-    });
     // The output can include completed batch siblings that the shorter error
     // omits. Use the error only if there's no body after the timing header.
     let failed = error.is_some();
-    let output = match error {
-        Some(reason) if tool_receipt(&name, &output).is_empty() => reason,
+    let fallback = error
+        .as_deref()
+        .filter(|_| tool_receipt(&name, &output).is_empty());
+    let completion =
+        remote
+            .tool_events()
+            .complete_tool(&id, &name, fallback.unwrap_or(&output), !failed);
+    let duration_secs = tool_duration_secs(
+        &name,
+        &output,
+        error.as_deref(),
+        completion.observed_duration,
+    );
+    let output = match (fallback.is_some(), error) {
+        (true, Some(reason)) => reason,
         _ => output,
     };
-    let completion = remote
-        .tool_events()
-        .complete_tool(&id, &name, &output, !failed);
-    let duration_secs = duration_secs.or(completion.observed_duration);
     let display_output = if failed {
         let receipt = tool_receipt(&name, &output);
         if receipt.is_empty() {
@@ -298,4 +320,30 @@ pub(super) fn handle_resume_all_result(app: &mut App, resumed: usize, message: S
         app.set_status_notice(format!("Resuming {} sessions", resumed));
     }
     false
+}
+
+#[test]
+fn native_search_duration_ignores_only_unmeasurable_client_timing() {
+    let dispatch = Some(0.000016);
+    assert_eq!(
+        tool_duration_secs("web_search", "done", None, dispatch),
+        None
+    );
+    assert_eq!(
+        tool_duration_secs("websearch", "done", None, dispatch),
+        dispatch
+    );
+    assert_eq!(
+        tool_duration_secs("web_search", "done", None, Some(0.001)),
+        Some(0.001)
+    );
+    assert_eq!(
+        tool_duration_secs(
+            "web_search",
+            "[tool timing: duration=0ms] done",
+            None,
+            dispatch
+        ),
+        Some(0.0)
+    );
 }

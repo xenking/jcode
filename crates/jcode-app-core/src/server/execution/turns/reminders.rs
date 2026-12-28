@@ -2,7 +2,7 @@ use super::live_turn::{LiveTurnSwarmContext, idle_live_agent, spawn_live_turn, w
 use crate::reminder_queue::{self as store, Queue, interval_ms, remove_subject, scan_queues};
 use crate::server::{ServerHandles, SessionAgents};
 use crate::todo::await_dependency::now_unix_ms as now_ms;
-use jcode_session_types::StoredDisplayRole;
+use jcode_session_types::{StoredDisplayRole, WakeKind};
 use std::time::Duration;
 
 const RELOAD_GRACE_MS: u64 = 2_000;
@@ -118,9 +118,29 @@ async fn flush(
                 .await
             }
             Some(agent) => {
+                let elapsed_review = if kinds.iter().eq([WakeKind::BackgroundElapsed]) {
+                    let scope = pending
+                        .elapsed_review_tasks()
+                        .collect::<Vec<_>>()
+                        .join("\0");
+                    (!scope.is_empty()).then_some(scope)
+                } else {
+                    None
+                };
+                if elapsed_review
+                    .as_deref()
+                    .is_some_and(|scope| agent.elapsed_review_denied(scope))
+                {
+                    pending.acknowledge(session, interval);
+                    return true;
+                }
+                let swarm = match elapsed_review {
+                    Some(scope) => swarm.clone().for_elapsed_review(scope),
+                    None => swarm.clone(),
+                };
                 let mut input = wake_input(&message, None);
                 input.display_role = Some(StoredDisplayRole::AutomaticWake(kinds));
-                spawn_live_turn(session, agent, input, swarm.clone(), None, false).await
+                spawn_live_turn(session, agent, input, swarm, None, false).await
             }
         };
         if !delivered {

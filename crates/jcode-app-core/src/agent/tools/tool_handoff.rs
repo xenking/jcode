@@ -1,5 +1,28 @@
 use super::*;
 use crate::tool::{BASH_HANDOFF, BashHandoff};
+use jcode_serverless::gateway::{LiveBashHandoff, LiveTurnProgress};
+
+/// Stops the tool when the turn drops its waiter, so a lost caller still
+/// cancels the exact remote request. Disarm it before the work outlives the wait.
+pub(super) struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+
+impl AbortOnDrop {
+    pub(super) fn new<T>(work: &tokio::task::JoinHandle<T>) -> Self {
+        Self(Some(work.abort_handle()))
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
 
 pub(super) fn foreground_budget() -> Duration {
     Duration::from_millis(crate::config::config().tools.auto_background_timeout_ms)
@@ -120,7 +143,8 @@ pub(crate) async fn execute_with_background_budget(
 ) -> Result<crate::tool::ToolOutput> {
     let session_id = ctx.session_id.clone();
     let tool_name = name.clone();
-    let bash_handoff = BashHandoff::for_tool(&name);
+    let bash_handoff =
+        BashHandoff::for_tool(Registry::resolve_tool_name_for_session(&session_id, &name));
     let bash_handoff_for_tool = bash_handoff.clone();
     let tool_ctx = ctx.clone();
     let prepared =
@@ -160,21 +184,9 @@ pub(in crate::agent) async fn wait_for_started_read(
     started: Instant,
     work: tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
 ) -> Result<crate::tool::ToolOutput> {
-    struct AbortOnDrop(Option<tokio::task::AbortHandle>);
-    impl Drop for AbortOnDrop {
-        fn drop(&mut self) {
-            if let Some(handle) = self.0.take() {
-                handle.abort();
-            }
-        }
-    }
-    let mut guard = AbortOnDrop(Some(work.abort_handle()));
     let handoff = handoff_budget(&name, &input, foreground_budget())
         .map(|budget| budget.saturating_sub(started.elapsed()));
-    let result =
-        wait_for_started_tool(name, handoff_display_name(&input), ctx, handoff, None, work).await;
-    guard.0 = None;
-    result
+    wait_for_started_tool(name, handoff_display_name(&input), ctx, handoff, None, work).await
 }
 
 async fn wait_for_started_tool(
@@ -185,6 +197,7 @@ async fn wait_for_started_tool(
     bash_handoff: Option<BashHandoff>,
     mut work: tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
 ) -> Result<crate::tool::ToolOutput> {
+    let mut abort_on_drop = AbortOnDrop::new(&work);
     let mut shutdown = ctx.graceful_shutdown_signal;
     let shutdown_requested = async {
         match shutdown.as_mut() {
@@ -204,8 +217,8 @@ async fn wait_for_started_tool(
             return match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
                 Ok(joined) => joined.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
                 Err(_) => {
-                    if crate::turn_cancel_registry::cancellation_stops_running_work(&ctx.session_id) {
-                        work.abort();
+                    if !crate::turn_cancel_registry::cancellation_stops_running_work(&ctx.session_id) {
+                        abort_on_drop.disarm();
                     }
                     Ok(interrupted_tool_output(&name))
                 }
@@ -223,24 +236,23 @@ async fn wait_for_started_tool(
         handoff.request.fire();
         return match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
             Ok(result) => result.map_err(|error| anyhow::anyhow!("Tool task panicked: {error}"))?,
-            Err(_) => {
-                work.abort();
-                anyhow::bail!("Bash did not acknowledge background handoff")
-            }
+            Err(_) => anyhow::bail!("Bash did not acknowledge background handoff"),
         };
     }
-    Ok(crate::tool::ToolOutput::new(
-        adopt_tool_call(
-            &name,
-            display_name,
-            &ctx.session_id,
-            &ctx.tool_call_id,
-            &reason,
-            work,
-        )
-        .await,
+    let handoff = adopt_tool_call(
+        &name,
+        display_name,
+        &ctx.session_id,
+        &ctx.tool_call_id,
+        &reason,
+        work,
     )
-    .with_metadata(serde_json::json!({"background": true})))
+    .await;
+    abort_on_drop.disarm();
+    Ok(
+        crate::tool::ToolOutput::new(handoff)
+            .with_metadata(serde_json::json!({"background": true})),
+    )
 }
 
 pub(super) async fn adopt_tool_call(
@@ -307,17 +319,37 @@ pub(super) async fn adopt_tool_call(
     handoff
 }
 
-pub(in crate::agent) async fn run_tool(
+/// Captures the turn's receipt observers now, on the executor's task. The
+/// returned future may run on a spawned task that cannot see them.
+pub(in crate::agent) fn run_tool(
     registry: Registry,
     name: String,
     input: serde_json::Value,
     ctx: ToolContext,
     bash_handoff: Option<BashHandoff>,
-) -> Result<crate::tool::ToolOutput> {
-    let execution = registry.execute(&name, input, ctx);
-    match bash_handoff {
-        Some(handoff) => BASH_HANDOFF.scope(handoff, execution).await,
-        None => execution.await,
+) -> impl std::future::Future<Output = Result<crate::tool::ToolOutput>> + Send + use<> {
+    let needs_receipt = registry.execution_requires_receipt(&ctx.session_id, &name);
+    // A foreground worker can lose its receipt before the parent joins it.
+    let report = needs_receipt
+        .then(LiveTurnProgress::failure_reporter)
+        .flatten()
+        .map(|report| Arc::new(report) as crate::tool::ReceiptReporter);
+    // A nested call never inherits a coordinator's right to hand off. Only
+    // the matching remote receipt can arm this listener after admission.
+    let remote_handoff = (needs_receipt
+        && ctx.execution_mode == ToolExecutionMode::AgentTurn
+        && Registry::resolve_tool_name_for_session(&ctx.session_id, &name) == "bash")
+        .then(|| LiveBashHandoff::capture(&ctx.session_id, &ctx.tool_call_id))
+        .flatten();
+    async move {
+        let execution = registry.execute(&name, input, ctx);
+        let execution = crate::tool::FOREGROUND_RECEIPTS.scope(report, execution);
+        let execution = crate::tool::remote_exec::LIVE_BASH_HANDOFF
+            .scope(std::cell::Cell::new(remote_handoff), execution);
+        match bash_handoff {
+            Some(handoff) => BASH_HANDOFF.scope(handoff, execution).await,
+            None => execution.await,
+        }
     }
 }
 

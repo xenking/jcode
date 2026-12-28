@@ -29,6 +29,7 @@ fn entry_points_neither_write_files_nor_start_threads() {
     telemetry::begin_session_with_parent("openai", "gpt", Some("parent".into()), false);
     telemetry::begin_resumed_session("openai", "gpt");
     telemetry::record_turn();
+    telemetry::record_relay_turn();
     telemetry::record_tool_call();
     telemetry::record_token_usage(1, 2, Some(3), None);
     telemetry::record_provider_usage_with_model_attribution(

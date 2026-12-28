@@ -1430,6 +1430,7 @@ export type ApiEvent =
     }
   | { ev: "ask_settled"; session_id: string; tool_call_id: string; record: AskRecord }
   | { ev: "ask_closed"; session_id: string; request_id: string; closure: AskClosure }
+  | { ev: "mobile_session_close_requested"; session_id: string; expires_at_ms: number }
   | {
       ev: "permission_request";
       session_id: string;
@@ -1669,6 +1670,7 @@ export const KNOWN_EVENT_KINDS = [
   "client_ask_resolved",
   "ask_settled",
   "ask_closed",
+  "mobile_session_close_requested",
   "permission_request",
   "session_status",
   "session_recovery",

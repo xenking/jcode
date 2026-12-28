@@ -90,8 +90,8 @@ RELEASE_COMMIT="$(git rev-parse HEAD)"
 if [[ -n "$PINNED_COMMIT" ]]; then
     RELEASE_COMMIT="$(git rev-parse --verify "$PINNED_COMMIT^{commit}")"
     [[ "$RELEASE_COMMIT" == "$PINNED_COMMIT" ]] || { echo "Error: --source-commit must identify a commit, not a tag object." >&2; exit 1; }
-    git merge-base --is-ancestor "$RELEASE_COMMIT" HEAD || {
-        echo "Error: pinned release source must be an ancestor of HEAD." >&2
+    [[ "$(git rev-parse HEAD)" == "$RELEASE_COMMIT" ]] || {
+        echo "Error: HEAD must match the pinned release source." >&2
         exit 1
     }
 fi
@@ -150,16 +150,9 @@ fi
 
 working_tree_changes="$(git status --porcelain)"
 if [[ -n "$working_tree_changes" ]]; then
-    case "$MODE" in
-        standard|fast-local|prepare-fast|fast-macos-local|prepare-fast-macos)
-            echo "Error: --$MODE requires a clean working tree so the binary matches committed source." >&2
-            printf '%s\n' "$working_tree_changes" >&2
-            exit 1
-            ;;
-        remote)
-            echo "Warning: working-tree changes are not included; only committed release source will be tagged."
-            ;;
-    esac
+    echo "Error: --$MODE requires a clean working tree." >&2
+    printf '%s\n' "$working_tree_changes" >&2
+    exit 1
 fi
 
 if [[ "$MODE" == "fast-local" || "$MODE" == "prepare-fast" ]]; then
@@ -190,15 +183,14 @@ elapsed() {
 
 tag_and_push() {
     local head_commit remote_tags remote_commit local_commit repository origin_url package_version
-    head_commit="$RELEASE_COMMIT"
-    if [[ -z "$PINNED_COMMIT" ]]; then
-        head_commit="$(git rev-parse HEAD)"
-    fi
+    local push_urls current_tags
+    head_commit="$(git rev-parse HEAD)"
     [[ "$head_commit" == "$RELEASE_COMMIT" ]] || {
         echo "Error: HEAD changed during release preparation. Start again at the intended release commit." >&2
         exit 1
     }
-    if [[ "$MODE" != "remote" && -n "$(git status --porcelain)" ]]; then
+    working_tree_changes="$(git status --porcelain)"
+    if [[ -n "$working_tree_changes" ]]; then
         echo "Error: working tree changed during release preparation." >&2
         exit 1
     fi
@@ -236,15 +228,26 @@ tag_and_push() {
         fi
         exit 1
     fi
-    [[ -n "$PINNED_COMMIT" || "$(git rev-parse HEAD)" == "$head_commit" ]] || {
+
+    push_urls="$(git remote get-url --push --all origin)"
+    if [[ "$push_urls" != "$origin_url" || "$(git remote get-url origin)" != "$origin_url" ]]; then
+        echo "Error: CI-verified origin must have exactly one matching push URL." >&2
+        exit 1
+    fi
+    current_tags="$(git ls-remote --tags origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")"
+    if [[ "$current_tags" != "$remote_tags" ]]; then
+        echo "Error: remote tag changed during CI preflight. Inspect the original run, do not retag." >&2
+        exit 1
+    fi
+    [[ "$(git rev-parse HEAD)" == "$head_commit" ]] || {
         echo "Error: HEAD changed during CI preflight. No tag was pushed." >&2
         exit 1
     }
-    if [[ "$MODE" != "remote" && -n "$(git status --porcelain)" ]]; then
+    working_tree_changes="$(git status --porcelain)"
+    if [[ -n "$working_tree_changes" ]]; then
         echo "Error: working tree changed during CI preflight. No tag was pushed." >&2
         exit 1
     fi
-
     if [[ -n "$remote_tags" ]]; then
         echo "  Remote tag already exists at the CI-verified commit"
         return

@@ -237,13 +237,9 @@ jobs:
     # Keep platform tests on their native runner, including secretless runs.
     # Hosted compilation does not make later local Cargo tests cross-runnable.
     runs-on: ${{ matrix.os }}
-    # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
-    # not a *rerun*, where the cache is cold: three consecutive reruns of a
-    # known-good commit were cancelled at the cap, each getting further through
-    # the same green steps (#693). A rerun is exactly what you reach for after a
-    # concurrency cancellation, so the old cap made healthy commits look red.
-    # 75 still bounds a genuinely hung job well under the windows job's 150.
-    timeout-minutes: 75
+    # 75 minutes covers a rerun with a cold cache (#693). The formal proofs, which the
+    # xenking fork does not run, add 35 minutes on Linux.
+    timeout-minutes: ${{ github.repository != 'xenking/jcode' && matrix.os == 'ubuntu-latest' && 110 || 75 }}
     # Some dependencies (e.g. convert_case 0.10.0 via derive_more/crossterm, and
     # proc-macro2/quote) accidentally ship a `rust-toolchain.toml` *inside their
     # published crate*. When cargo builds such a crate its CWD is that crate dir,
@@ -303,6 +299,14 @@ jobs:
       - name: Install hosted justrust client
         if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}
         run: bash scripts/install_justrust_hosted_ci.sh
+
+      # Check the exact same tree as the Rust, SMT and TLC consumers below.
+      - name: Check native Form workspace specification and generated bindings
+        if: runner.os == 'Linux' && github.repository != 'xenking/jcode'
+        timeout-minutes: 8
+        run: |
+          python3 -B -m unittest discover -s verification/hosted/form
+          python3 -B verification/hosted/form/verify.py
 
       - name: Install Linux test dependencies
         if: runner.os == 'Linux'
@@ -365,6 +369,22 @@ jobs:
             -p jcode-app-core --lib -- --nocapture \
             retention_readiness restored_active_bootstrap_context_is_not_an_interrupted_turn
 
+      # Exercise the exact release ref, not a previous successful formal run.
+      - name: Check owner-device and GitHub access proofs
+        if: runner.os == 'Linux' && github.repository != 'xenking/jcode'
+        shell: bash
+        # The scope harnesses are CPU intensive even before the fault controls.
+        timeout-minutes: 35
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+          python3 -m venv "$RUNNER_TEMP/workspace-solver"
+          "$RUNNER_TEMP/workspace-solver/bin/pip" install z3-solver==4.13.4.0
+          "$RUNNER_TEMP/workspace-solver/bin/python" verification/hosted/workspace.py
+          python3 -m unittest discover -s verification/kani -p 'test_*.py'
+          python3 verification/kani/hosted.py --workspace-only --artifacts "$RUNNER_TEMP/workspace-kani"
+          verification/tla/run.sh
+
       - name: Check shared hosted agent and reverse-worker isolation
         if: runner.os == 'Linux'
         shell: bash
@@ -373,7 +393,10 @@ jobs:
         run: |
           python3 .github/scripts/run_with_timeout.py 600 \
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
-            -p jcode-app-core --lib serverless
+            -p jcode-app-core --lib -- serverless tool::jobs::remote_exec::sandbox --test-threads=1
+          python3 .github/scripts/run_with_timeout.py 600 \
+            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
+            -p jcode-serverless --lib -- gateway::github --test-threads=1
           python3 .github/scripts/run_with_timeout.py 600 \
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
             -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress

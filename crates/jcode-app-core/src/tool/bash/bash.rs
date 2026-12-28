@@ -1,4 +1,5 @@
 use super::{BACKGROUND_WAIT_GUIDANCE, Tool, ToolContext, ToolOutput};
+use crate::background::BackgroundTaskInfo;
 #[cfg(windows)]
 use crate::background::TaskResult;
 use crate::bus::{
@@ -26,16 +27,17 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 #[cfg(any(windows, test))]
 use tokio::io::{AsyncBufReadExt, BufReader};
-#[cfg(any(windows, test))]
 use tokio::process::Command as TokioCommand;
 
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
-const PROGRESS_MARKER_PREFIX: &str = "JCODE_PROGRESS ";
-const CHECKPOINT_MARKER_PREFIX: &str = "JCODE_CHECKPOINT ";
+pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
+/// Worker-enforced maximum for a negotiated, gateway-owned Bash call.
+pub(crate) const MAX_TERMINAL_TIMEOUT_MS: u64 = 3_600_000;
 const BASH_TOOL_DESCRIPTION: &str = "Run Bash commands for builds, tests, Git, and other shell tasks. \
     Prefer agentgrep for code search and read for file views. Keep output focused.";
 const WINDOWS_SHELL_TOOL_DESCRIPTION: &str = "Run Windows cmd.exe commands (compatibility name `bash`) using cmd.exe syntax, not Bash. \
     Prefer agentgrep for code search and read for file views. Keep output focused.";
+const MAX_OUTPUT_LEN: usize = 30_000;
 
 tokio::task_local! {
     pub(crate) static BASH_HANDOFF: BashHandoff;
@@ -122,6 +124,13 @@ fn timeout_message(timeout_ms: u64) -> String {
     msg
 }
 
+/// Keep admission in the runtime and actual foreground execution in sync.
+pub(super) fn foreground_timeout_ms(requested: Option<u64>) -> u64 {
+    requested
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .min(MAX_FOREGROUND_TIMEOUT_MS)
+}
+
 /// Timeout applied to a background command.
 ///
 /// An explicit timeout is honored as given. The 10 minute cap only bounds how
@@ -174,36 +183,13 @@ fn progress_percent_regex() -> Result<&'static regex::Regex> {
         .map_err(|err| anyhow::anyhow!("invalid progress percent regex: {err}"))
 }
 
-#[derive(Deserialize)]
-struct ProgressMarker {
-    #[serde(default)]
-    percent: Option<f32>,
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    current: Option<u64>,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    unit: Option<String>,
-    #[serde(default)]
-    eta_seconds: Option<u64>,
-    #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
-    checkpoint: Option<bool>,
-}
+#[path = "bash_markers.rs"]
+mod markers;
+use markers::{parse_checkpoint_marker, parse_progress_marker_with_checkpoint};
 
 #[cfg(windows)]
 fn task_id_from_output_path(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()
-}
-
-fn parse_progress_kind(kind: Option<&str>) -> BackgroundTaskProgressKind {
-    match kind {
-        Some("indeterminate") => BackgroundTaskProgressKind::Indeterminate,
-        _ => BackgroundTaskProgressKind::Determinate,
-    }
 }
 
 fn summarize_background_command(description: Option<&str>, command: &str) -> String {
@@ -247,68 +233,9 @@ fn summarize_background_command(description: Option<&str>, command: &str) -> Str
     truncate_str(&label, 28).to_string()
 }
 
-fn parse_progress_marker_with_checkpoint(line: &str) -> Option<(BackgroundTaskProgress, bool)> {
-    let payload = line.trim().strip_prefix(PROGRESS_MARKER_PREFIX)?.trim();
-    let marker: ProgressMarker = serde_json::from_str(payload).ok()?;
-    let is_checkpoint =
-        marker.checkpoint.unwrap_or(false) || matches!(marker.kind.as_deref(), Some("checkpoint"));
-    let kind = if marker.percent.is_some()
-        || matches!((marker.current, marker.total), (_, Some(total)) if total > 0)
-    {
-        BackgroundTaskProgressKind::Determinate
-    } else {
-        parse_progress_kind(marker.kind.as_deref())
-    };
-
-    Some((
-        BackgroundTaskProgress {
-            kind,
-            percent: marker.percent,
-            message: marker.message,
-            current: marker.current,
-            total: marker.total,
-            unit: marker.unit,
-            eta_seconds: marker.eta_seconds,
-            updated_at: Utc::now().to_rfc3339(),
-            source: BackgroundTaskProgressSource::Reported,
-        }
-        .normalize(),
-        is_checkpoint,
-    ))
-}
-
 #[cfg(all(test, unix))]
 fn parse_progress_marker(line: &str) -> Option<BackgroundTaskProgress> {
     parse_progress_marker_with_checkpoint(line).map(|(progress, _)| progress)
-}
-
-fn parse_checkpoint_marker(line: &str) -> Option<BackgroundTaskProgress> {
-    let payload = line.trim().strip_prefix(CHECKPOINT_MARKER_PREFIX)?.trim();
-    let marker: ProgressMarker = serde_json::from_str(payload).unwrap_or_else(|_| ProgressMarker {
-        percent: None,
-        message: Some(payload.to_string()),
-        current: None,
-        total: None,
-        unit: None,
-        eta_seconds: None,
-        kind: Some("checkpoint".to_string()),
-        checkpoint: Some(true),
-    });
-
-    Some(
-        BackgroundTaskProgress {
-            kind: BackgroundTaskProgressKind::Indeterminate,
-            percent: marker.percent,
-            message: marker.message,
-            current: marker.current,
-            total: marker.total,
-            unit: marker.unit,
-            eta_seconds: marker.eta_seconds,
-            updated_at: Utc::now().to_rfc3339(),
-            source: BackgroundTaskProgressSource::Reported,
-        }
-        .normalize(),
-    )
 }
 
 fn progress_message_from_line(line: &str, matched_fragment: &str) -> Option<String> {
@@ -749,7 +676,7 @@ const NON_INTERACTIVE_ENV: &[(&str, &str)] = &[
     ("PIP_NO_INPUT", "1"),
 ];
 
-#[cfg(all(not(windows), test))]
+#[cfg(not(windows))]
 fn configure_non_interactive(command: &mut TokioCommand) {
     command.stdin(Stdio::null());
     command.envs(NON_INTERACTIVE_ENV.iter().copied());
@@ -772,7 +699,7 @@ fn configure_non_interactive(command: &mut TokioCommand) {
     }
 }
 
-#[cfg(all(not(windows), test))]
+#[cfg(not(windows))]
 fn configure_tool_scratch(command: &mut TokioCommand) {
     if let Some(dir) = tool_scratch_dir() {
         command.env("TMPDIR", &dir).env("JCODE_SCRATCH_DIR", dir);
@@ -804,7 +731,6 @@ impl Drop for ProcessGroupKillGuard {
     }
 }
 
-#[cfg(any(windows, test))]
 fn build_shell_command(cmd_str: &str) -> TokioCommand {
     #[cfg(windows)]
     {
@@ -939,6 +865,20 @@ async fn read_foreground_bash_output(info: &crate::background::BackgroundTaskInf
     String::from_utf8_lossy(&output).into_owned()
 }
 
+fn command_receipt(output: String, code: Option<i32>) -> ToolOutput {
+    let empty = output.trim().is_empty();
+    let mut text = format_command_output(output, code);
+    if code.is_none() {
+        if empty {
+            text.clear();
+        } else {
+            text.push_str("\n\n");
+        }
+        text.push_str("Command terminated without an exit code.");
+    }
+    ToolOutput::new(text).with_metadata(json!({"exit_code": code}))
+}
+
 #[cfg(test)]
 #[path = "bash_utf8_truncation_tests.rs"]
 mod utf8_truncation_tests;
@@ -947,6 +887,51 @@ pub struct BashTool {
     #[cfg(test)]
     manager: Option<std::sync::Arc<crate::background::BackgroundTaskManager>>,
 }
+
+tokio::task_local! {
+    pub(crate) static AGENT_HANDOFF: std::cell::Cell<Option<tokio::sync::oneshot::Receiver<String>>>;
+}
+
+async fn agent_handoff() -> String {
+    if let Ok(Some(request)) = AGENT_HANDOFF.try_with(std::cell::Cell::take)
+        && let Ok(reason) = request.await
+    {
+        return reason;
+    }
+    std::future::pending().await
+}
+
+fn background_metadata(info: &BackgroundTaskInfo, display_name: &str) -> Value {
+    json!({
+        "background": true,
+        "task_id": info.task_id,
+        "display_name": display_name,
+        "output_file": info.output_file.to_string_lossy(),
+        "status_file": info.status_file.to_string_lossy(),
+    })
+}
+
+#[cfg(windows)]
+fn agent_handoff_output(info: &BackgroundTaskInfo, display_name: &str, reason: &str) -> ToolOutput {
+    ToolOutput::new(format!(
+        "Tool 'bash' was moved to background {reason} (task_id: {}).\n\n{BACKGROUND_WAIT_GUIDANCE}",
+        info.task_id,
+    ))
+    .with_title(display_name)
+    .with_metadata(background_metadata(info, display_name))
+}
+
+// The reverse worker supplies both the budget and the admission-time deadline.
+// Neither a model argument nor local worker mode can enable this path.
+tokio::task_local! { pub(super) static TERMINAL_CALL: (u64, tokio::time::Instant); }
+#[cfg(windows)]
+pub(super) const TERMINAL_SUPPORTED: bool = jcode_sys::windows_job::SUPPORTED;
+#[cfg(not(windows))]
+pub(super) const TERMINAL_SUPPORTED: bool = cfg!(unix);
+
+#[cfg(any(unix, windows))]
+#[path = "bash_terminal.rs"]
+mod terminal;
 
 impl BashTool {
     pub fn new() -> Self {
@@ -990,6 +975,12 @@ struct BashInput {
     justification: Option<String>,
 }
 
+impl BashInput {
+    fn title(&self) -> &str {
+        self.intent.as_deref().unwrap_or(&self.command)
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -1008,7 +999,10 @@ where
 
 #[path = "bash_destructive_gate.rs"]
 mod destructive_gate;
-use destructive_gate::destructive_command_refusal;
+#[cfg(not(windows))]
+#[path = "bash_state_search.rs"]
+mod state_search;
+
 #[async_trait]
 impl Tool for BashTool {
     fn effect(&self, _input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
@@ -1040,14 +1034,10 @@ impl Tool for BashTool {
             None
         };
 
-        // Destructive-command gate (#604), before background dispatch.
-        if let Some(refusal) = destructive_command_refusal(
-            &params.command,
-            params.justification.as_deref(),
-            ctx.working_dir.clone(),
-        ) {
-            return Err(anyhow::anyhow!(refusal));
-        }
+        // Check the original command before wrapping or background dispatch.
+        destructive_gate::ensure_allowed(&params, &ctx)?;
+        #[cfg(not(windows))]
+        state_search::ensure_bounded(&params.command, ctx.working_dir.as_deref())?;
 
         #[cfg(unix)]
         if let Some(wrapped) = wrap_repo_cargo_commands(&params.command, ctx.working_dir.as_deref())
@@ -1196,13 +1186,46 @@ use bash_file_edit_hint::file_edit_hint;
 mod file_edit_hint_tests;
 
 impl BashTool {
-    #[cfg(windows)]
     async fn execute_foreground(
         &self,
         params: &BashInput,
         ctx: &ToolContext,
     ) -> Result<ToolOutput> {
-        let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(600000);
+        let timeout_ms = foreground_timeout_ms(params.timeout);
+        super::codemode::bash_start_deadline(Duration::from_millis(timeout_ms))?;
+        #[cfg(any(unix, windows))]
+        if let Ok((ms, deadline)) = TERMINAL_CALL.try_with(|budget| *budget) {
+            let mut command = build_shell_command(&params.command);
+            command.envs(cloud_command_environment(ctx.working_dir.as_deref())?);
+            command.envs(super::git_push_hook::session_env(&ctx.session_id));
+            command
+                .env("JCODE_SESSION_ID", &ctx.session_id)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(dir) = ctx.working_dir.as_ref() {
+                command.current_dir(dir);
+            }
+            return terminal::run(command, params.title(), ms, deadline).await;
+        }
+        #[cfg(unix)]
+        return self
+            .execute_detached_foreground(params, ctx, timeout_ms)
+            .await;
+        #[cfg(windows)]
+        return self
+            .execute_windows_foreground(params, ctx, timeout_ms)
+            .await;
+    }
+
+    #[cfg(windows)]
+    async fn execute_windows_foreground(
+        &self,
+        params: &BashInput,
+        ctx: &ToolContext,
+        timeout_ms: u64,
+    ) -> Result<ToolOutput> {
         let timeout_duration = Duration::from_millis(timeout_ms);
 
         let mut command = build_shell_command(&params.command);
@@ -1231,13 +1254,7 @@ impl BashTool {
         let stdout_handle = child.stdout.take();
         let stderr_handle = child.stderr.take();
 
-        // Owned copies so the work can outlive this call if it is promoted to a
-        // background task on timeout.
-        let title = params
-            .intent
-            .clone()
-            .unwrap_or_else(|| params.command.clone());
-        let title_for_work = title.clone();
+        let title_for_work = params.title().to_owned();
         let promoted_progress = std::sync::Arc::new(PromotedCommandProgress::default());
         let stdout_progress = std::sync::Arc::clone(&promoted_progress);
         let stderr_progress = std::sync::Arc::clone(&promoted_progress);
@@ -1322,40 +1339,38 @@ impl BashTool {
                         .with_title(title_for_work)
                         .with_metadata(json!({ "interrupted": true })));
                 }
-                let output = format_command_output(output, status.code());
-                Ok(ToolOutput::new(output).with_title(title_for_work))
+                Ok(command_receipt(output, status.code()).with_title(title_for_work))
             });
 
-        match tokio::time::timeout(timeout_duration, &mut work_handle).await {
-            Ok(join_result) => {
-                #[cfg(unix)]
-                process_group_guard.disarm();
-                match join_result {
-                    Ok(Ok(output)) => Ok(output),
-                    Ok(Err(e)) => Err(anyhow::anyhow!("Command failed: {}", e)),
-                    Err(join_err) => Err(anyhow::anyhow!("Command task panicked: {}", join_err)),
-                }
-            }
-            Err(_) => {
-                #[cfg(unix)]
-                process_group_guard.disarm();
-                let display_name =
-                    summarize_background_command(params.intent.as_deref(), &params.command);
-                let info = self
-                    .manager()
-                    .adopt_with_options(
-                        "bash",
-                        Some(display_name.clone()),
-                        &ctx.session_id,
-                        params.notify,
-                        params.wake,
-                        work_handle,
-                    )
-                    .await;
-                promoted_progress.attach_task(&info.task_id).await;
+        let request = tokio::select! {
+            biased;
+            join_result = &mut work_handle => return match join_result {
+                Ok(Ok(output)) => Ok(output),
+                Ok(Err(e)) => Err(anyhow::anyhow!("Command failed: {}", e)),
+                Err(join_err) => Err(anyhow::anyhow!("Command task panicked: {}", join_err)),
+            },
+            reason = agent_handoff() => Some(reason),
+            _ = tokio::time::sleep(timeout_duration) => None,
+        };
+        let display_name = summarize_background_command(params.intent.as_deref(), &params.command);
+        let info = self
+            .manager()
+            .adopt_with_options(
+                "bash",
+                Some(display_name.clone()),
+                &ctx.session_id,
+                params.notify,
+                params.wake,
+                work_handle,
+            )
+            .await;
+        promoted_progress.attach_task(&info.task_id).await;
+        if let Some(reason) = request {
+            return Ok(agent_handoff_output(&info, &display_name, &reason));
+        }
 
-                let output = format!(
-                    "Command exceeded the foreground timeout after {:.1}s and is continuing in background (not killed).\n\n\
+        let output = format!(
+            "Command exceeded the foreground timeout after {:.1}s and is continuing in background (not killed).\n\n\
                      Task ID: {}\n\
                      Name: {}\n\
                      Output file: {}\n\
@@ -1363,35 +1378,28 @@ impl BashTool {
                      {BACKGROUND_WAIT_GUIDANCE}\n\n\
                      The command is still running; do not rerun it unless you intentionally want a second copy.\n\
                      If you expected it to finish quickly and it did not, the `timeout` parameter is in MILLISECONDS; pass a larger value or omit it.",
-                    timeout_ms as f64 / 1000.0,
-                    info.task_id,
-                    display_name,
-                    info.output_file.display(),
-                    info.status_file.display(),
-                );
+            timeout_ms as f64 / 1000.0,
+            info.task_id,
+            display_name,
+            info.output_file.display(),
+            info.status_file.display(),
+        );
 
-                Ok(ToolOutput::new(output)
-                    .with_title(title)
-                    .with_metadata(json!({
-                        "background": true,
-                        "task_id": info.task_id,
-                        "display_name": display_name,
-                        "output_file": info.output_file.to_string_lossy(),
-                        "status_file": info.status_file.to_string_lossy(),
-                        "timeout_promoted": true,
-                        "foreground_timeout_ms": timeout_ms,
-                    })))
-            }
-        }
+        let mut metadata = background_metadata(&info, &display_name);
+        metadata["timeout_promoted"] = true.into();
+        metadata["foreground_timeout_ms"] = timeout_ms.into();
+        Ok(ToolOutput::new(output)
+            .with_title(params.title())
+            .with_metadata(metadata))
     }
 
     #[cfg(unix)]
-    async fn execute_foreground(
+    async fn execute_detached_foreground(
         &self,
         params: &BashInput,
         ctx: &ToolContext,
+        timeout_ms: u64,
     ) -> Result<ToolOutput> {
-        let timeout_ms = params.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(600000);
         let started = Instant::now();
         let started_at = Utc::now().to_rfc3339();
         let manager = self.manager();
@@ -1421,6 +1429,8 @@ impl BashTool {
             .unwrap_or_else(|| params.command.clone());
         let shutdown = ctx.graceful_shutdown_signal.as_ref();
         let stops_work = crate::turn_cancel_registry::capture_running_work_cancel(&ctx.session_id);
+        let mut agent_request = std::pin::pin!(agent_handoff());
+        let mut agent_reason = None;
         let (reason, reload, timed_out) = loop {
             if let Some(status) = child.try_wait()? {
                 guard.disarm();
@@ -1430,9 +1440,7 @@ impl BashTool {
                         .is_ok_and(|receipt| receipt.starts_with("timeout:"));
                 let output = read_foreground_bash_output(&info).await;
                 let exit_code = if timeout { Some(124) } else { status.code() };
-                return Ok(ToolOutput::new(format_command_output(output, exit_code))
-                    .with_title(title)
-                    .with_metadata(json!({"exit_code": exit_code})));
+                return Ok(command_receipt(output, exit_code).with_title(title));
             }
             if shutdown.is_some_and(|signal| signal.is_set()) {
                 if stops_work() {
@@ -1462,6 +1470,13 @@ impl BashTool {
                     false,
                 );
             }
+            if let Some(reason) = agent_reason.take() {
+                break (
+                    format!("Command moved to background {reason} and is still running."),
+                    false,
+                    false,
+                );
+            }
             if !supervised && started.elapsed() >= Duration::from_millis(timeout_ms) {
                 break (
                     format!(
@@ -1472,7 +1487,10 @@ impl BashTool {
                     true,
                 );
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::select! {
+                reason = &mut agent_request => agent_reason = Some(reason),
+                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+            }
         };
         let display_name = summarize_background_command(params.intent.as_deref(), &params.command);
         manager
@@ -1743,13 +1761,7 @@ impl BashTool {
 
         Ok(ToolOutput::new(output)
             .with_title(description.unwrap_or_else(|| format!("Background: {}", params.command)))
-            .with_metadata(json!({
-                "background": true,
-                "task_id": info.task_id,
-                "display_name": display_name,
-                "output_file": info.output_file.to_string_lossy(),
-                "status_file": info.status_file.to_string_lossy(),
-            })))
+            .with_metadata(background_metadata(&info, &display_name)))
     }
 }
 

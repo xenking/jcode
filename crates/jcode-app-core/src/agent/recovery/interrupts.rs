@@ -860,9 +860,7 @@ impl Agent {
             soft_interrupt_blocks(&content, images),
             role,
         );
-        if hosted.record_interleave(&self.session).is_err() {
-            logging::warn("Could not confirm hosted interleave for recovery");
-        }
+        hosted.record_interleave(&self.session, display_role.as_deref());
         self.persist_session_best_effort("relayed soft interrupt");
         ServerEvent::SoftInterruptInjected {
             content,

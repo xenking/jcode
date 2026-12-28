@@ -52,10 +52,14 @@ impl Args {
         argv: impl IntoIterator<Item = impl Into<std::ffi::OsString> + Clone>,
     ) -> Option<Self> {
         use clap::{CommandFactory, FromArgMatches};
-        let mut matches = ParsedArgs::<NoSubcommands>::command()
+        let Ok(args) = ParsedArgs::<NoSubcommands>::command()
             .try_get_matches_from(argv)
-            .ok()?;
-        Self::from_arg_matches_mut(&mut matches).ok()
+            .and_then(|mut matches| Self::from_arg_matches_mut(&mut matches))
+        else {
+            // Only the full parser can diagnose subcommands or render help.
+            return None;
+        };
+        Some(args)
     }
 }
 

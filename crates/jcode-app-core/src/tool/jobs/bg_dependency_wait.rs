@@ -1,4 +1,5 @@
 use super::*;
+use tokio::time::Instant;
 
 /// State of one durable `await-*` dependency inside a multi-target wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

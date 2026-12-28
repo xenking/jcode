@@ -122,7 +122,7 @@ tar = "0.4"
 tempfile = "3"
 jcode-serverless = { path = "../jcode-serverless" }
 jcode-provider-openai-runtime = { path = "../jcode-provider-openai-runtime" }
-agentgrep = { git = "https://github.com/xenking/agentgrep.git", rev = "ff7ba82913f4c3a1d69062767d7661de7de80e4b" }
+agentgrep = { git = "https://github.com/xenking/agentgrep.git", rev = "5148afeadb03b2642e2e86861b0450c32df801b7" }
 
 [features]
 default = ["pdf", "bedrock"]

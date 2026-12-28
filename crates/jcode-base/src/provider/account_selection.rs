@@ -36,11 +36,8 @@ impl MultiProvider {
             return Ok(());
         };
         let key = Self::provider_key(target);
-        let spent = crate::routing_availability::provider_unavailability_detail_for_account_label(
-            key,
-            Some(&label),
-        )
-        .is_some()
+        let spent = crate::routing_availability::request_unavailability(key, Some(&label))
+            .is_some()
             || account_failover::multi_account_provider_kind(target)
                 .is_some_and(|kind| crate::usage::request_account_exhausted(kind, &label));
         if implicit && !spent {

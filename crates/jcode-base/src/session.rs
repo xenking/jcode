@@ -65,6 +65,7 @@ mod prewarm_store;
 mod prompt_inputs;
 mod reload_handoff;
 mod render;
+mod snapshot_reader;
 mod storage_paths;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
@@ -90,6 +91,7 @@ use memory_profile::{
 pub(crate) use model::SESSION_CONTEXT_PREFIX;
 pub use model::{StoredReplayEvent, StoredReplayEventKind};
 pub use prompt_inputs::{PersistedPromptInputs, load_prompt_inputs, save_prompt_inputs};
+pub use render::preview::RemoteStartupPreview;
 pub use render::{
     CACHE_COLD_DIVIDER_METHOD, OwnerPrompt, RenderedCompactedHistoryInfo, RenderedImage,
     RenderedImageAnchor, RenderedImageSource, RenderedMessage, RenderedVideoBudget,
@@ -613,69 +615,6 @@ impl Session {
         session.rebuild_memory_profile_cache();
         session.reset_persist_state(true);
         session.persist_state.transcript_stripped = true;
-        session
-    }
-
-    fn session_from_remote_startup_snapshot(snapshot: RemoteStartupSessionSnapshot) -> Self {
-        let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
-        session.created_from_phone = snapshot.created_from_phone;
-        session.custom_title = snapshot.custom_title;
-        session.system_prompt = snapshot.system_prompt;
-        session.pinned_skill = snapshot.pinned_skill;
-        session.pinned_skills = snapshot.pinned_skills;
-        session.pinned_skill_arguments = snapshot.pinned_skill_arguments;
-        session.legacy_mode_prefix_len = snapshot.legacy_mode_prefix_len;
-        session.tool_allowlist = snapshot.tool_allowlist;
-        session.omitted_response_after = snapshot.omitted_response_after;
-        session.created_at = snapshot.created_at;
-        session.updated_at = snapshot.updated_at;
-        session.messages = snapshot.messages;
-        session.unknown_spend = snapshot.unknown_spend;
-        session.compaction = snapshot.compaction;
-        session.provider_session_id = snapshot.provider_session_id;
-        session.provider_key = snapshot.provider_key;
-        session.model = snapshot.model;
-        session.route_api_method = snapshot.route_api_method;
-        session.allow_account_failover = snapshot.allow_account_failover;
-        session.allow_model_fallback = snapshot.allow_model_fallback;
-        session.reasoning_effort = snapshot.reasoning_effort;
-        session.speed_selection = snapshot.speed_selection;
-        session.worker_speed = snapshot.worker_speed;
-        session.is_swarm_worker = snapshot.is_swarm_worker;
-        session.agent_started = snapshot.agent_started;
-        session.worker_model_approval = snapshot.worker_model_approval;
-        session.context_cap = snapshot.context_cap;
-        session.compaction_threshold = snapshot.compaction_threshold;
-        session.subagent_model = snapshot.subagent_model;
-        session.routed_key_account = snapshot.routed_key_account;
-        session.agent_model_overrides = snapshot.agent_model_overrides;
-        session.agent_profile = snapshot.agent_profile;
-        session.spawn_grant = snapshot.spawn_grant;
-        session.worker_isolation = snapshot.worker_isolation;
-        session.spawn_usage = snapshot.spawn_usage;
-        session.improve_mode = snapshot.improve_mode;
-        session.autoreview_enabled = snapshot.autoreview_enabled;
-        session.autojudge_enabled = snapshot.autojudge_enabled;
-        session.is_canary = snapshot.is_canary;
-        session.testing_build = snapshot.testing_build;
-        session.runtime = snapshot.runtime;
-        session.working_dir = snapshot.working_dir;
-        session.original_working_dir = snapshot.original_working_dir;
-        session.short_name = snapshot.short_name;
-        session.status = snapshot.status;
-        session.last_pid = snapshot.last_pid;
-        session.last_active_at = snapshot.last_active_at;
-        session.is_debug = snapshot.is_debug;
-        session.hidden = snapshot.hidden;
-        session.side_question_message_start = snapshot.side_question_message_start;
-        session.saved = snapshot.saved;
-        session.save_label = snapshot.save_label;
-        session.replay_events = snapshot.replay_events;
-        session.env_snapshots.clear();
-        session.memory_injections.clear();
-        session.mark_memory_profile_dirty();
-        session.reset_persist_state(true);
-        session.reset_provider_messages_cache();
         session
     }
 

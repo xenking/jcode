@@ -8,6 +8,7 @@ impl ClientConnection {
         request: Request,
         ctx: RequestContext<'_>,
     ) -> Result<Outcome> {
+        use super::super::client_session::ResumeTarget;
         let RequestContext { resume_slot, .. } = ctx;
         match request {
             Request::Subscribe {
@@ -25,6 +26,7 @@ impl ClientConnection {
                 selfdev,
                 target_session_id,
                 require_live,
+                relay_handoff,
                 client_instance_id,
                 client_has_local_history,
                 history_base,
@@ -95,8 +97,8 @@ impl ClientConnection {
                     // different session and every subsequent command reports a
                     // wrong-session attachment.
                     if require_live
-                        || crate::session::session_exists(&target_session_id)
-                        || crate::session::has_reload_handoff(&target_session_id)
+                        || relay_handoff.is_some()
+                        || super::subscribe_context::has_saved_target(&target_session_id)
                         || self.env.sessions.contains(&target_session_id).await
                     {
                         let pre_resume_session_id = self.client_session_id.clone();
@@ -106,7 +108,17 @@ impl ClientConnection {
                                 id,
                                 target_session_id.clone(),
                                 resume_slot,
-                                require_live,
+                                if let Some(digest) = relay_handoff {
+                                    ResumeTarget::RelayHandoff {
+                                        digest,
+                                        selfdev: selfdev.unwrap_or(false),
+                                    }
+                                } else if require_live {
+                                    ResumeTarget::LiveOnly
+                                } else {
+                                    ResumeTarget::Normal
+                                },
+                                subscribe_working_dir.as_deref(),
                                 client_instance_id.as_deref(),
                                 client_has_local_history,
                                 history_base,
@@ -143,6 +155,9 @@ impl ClientConnection {
                             ),
                         )
                         .await?;
+                        if relay_handoff.is_some() && self.client_session_id != target_session_id {
+                            return Ok(Outcome::Close);
+                        }
                         self.session_control = refresh_session_control_handle(
                             &self.client_session_id,
                             &self.agent,
@@ -180,7 +195,7 @@ impl ClientConnection {
                             .await;
                             record_available_models(
                                 &self.agent,
-                                &mut self.last_available_models_snapshot,
+                                &mut self.bus_updates.last_available_models_snapshot,
                             )
                             .await;
                         } else {
@@ -275,7 +290,7 @@ impl ClientConnection {
                     // records the baseline right after). Building the snapshot
                     // here cost ~200ms on a cold server and sat directly in
                     // front of the client's GetHistory, delaying first paint.
-                    self.last_available_models_snapshot.forget();
+                    self.bus_updates.last_available_models_snapshot.forget();
                 }
                 if requested_continuation {
                     super::super::runtime_ssh_loops::initialize_remote_session(
@@ -328,8 +343,11 @@ impl ClientConnection {
                     &self.env.swarm_plans,
                 )
                 .await;
-                record_available_models(&self.agent, &mut self.last_available_models_snapshot)
-                    .await;
+                record_available_models(
+                    &self.agent,
+                    &mut self.bus_updates.last_available_models_snapshot,
+                )
+                .await;
             }
             Request::GetModelCatalog {
                 id,
@@ -348,8 +366,11 @@ impl ClientConnection {
                 {
                     return Ok(Outcome::Close);
                 }
-                record_available_models(&self.agent, &mut self.last_available_models_snapshot)
-                    .await;
+                record_available_models(
+                    &self.agent,
+                    &mut self.bus_updates.last_available_models_snapshot,
+                )
+                .await;
             }
             Request::GetHistoryPage {
                 id,
@@ -522,7 +543,8 @@ impl ClientConnection {
                         id,
                         session_id,
                         None,
-                        false,
+                        ResumeTarget::Normal,
+                        None,
                         client_instance_id.as_deref(),
                         client_has_local_history,
                         self.recent_history_messages
@@ -570,8 +592,11 @@ impl ClientConnection {
                     &self.env.soft_interrupt_queues,
                 )
                 .await;
-                record_available_models(&self.agent, &mut self.last_available_models_snapshot)
-                    .await;
+                record_available_models(
+                    &self.agent,
+                    &mut self.bus_updates.last_available_models_snapshot,
+                )
+                .await;
                 super::super::background_tasks::schedule_detached_completion_replay(
                     &self.client_session_id,
                 );

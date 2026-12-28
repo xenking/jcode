@@ -1,6 +1,32 @@
 //! Provider fallback and context recovery.
 
 use super::*;
+use crate::auth::account_pool::failover_provider_family;
+
+pub(super) fn hosted_unknown_notice(reason: &str) -> Option<&'static str> {
+    use crate::network_retry::{HostedTurnStop::Unknown, hosted_turn_stop};
+    use crate::serverless_client::{UNKNOWN_TOOL_OUTCOME, UNVERIFIED};
+    if let Some(notice) = hosted_input::busy_notice(reason) {
+        return Some(notice);
+    }
+    let message = reason.trim();
+    match message.strip_prefix("Stream error: ").unwrap_or(message) {
+        UNVERIFIED => Some("Last turn unverified. Reopen the original chat. Nothing resent."),
+        UNKNOWN_TOOL_OUTCOME => {
+            Some("No tool result. Check the original workspace before continuing.")
+        }
+        _ if hosted_result_unconfirmed(reason) => Some(
+            "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.",
+        ),
+        // Only a local receipt can supply an acknowledgement command.
+        _ if message.contains("/acknowledge-turn")
+            && matches!(hosted_turn_stop(message), Some(Unknown)) =>
+        {
+            Some("Turn outcome unknown. Check the workspace and reopen the original chat.")
+        }
+        _ => None,
+    }
+}
 
 impl App {
     pub(super) fn exhausted_during_turn(&self, method: &str) -> bool {
@@ -111,6 +137,34 @@ impl App {
         })
     }
 
+    /// Native providers report their own family. A relay reports the
+    /// transport instead, so consult the serving account's method there.
+    pub(super) fn same_provider_failover_target(&self, target: &str) -> bool {
+        let source =
+            failover_provider_family(&self.current_provider_label_for_fallback()).or_else(|| {
+                failover_provider_family(
+                    &self.fallback_source_method(&self.current_model_for_fallback()),
+                )
+            });
+        source.is_some() && source == failover_provider_family(target)
+    }
+
+    pub(in super::super) fn hosted_cause_notice(error: &str) -> Option<String> {
+        use crate::network_retry::{HostedTurnStop::*, hosted_turn_stop};
+        // Already actionable client notices (such as an unsent draft) keep
+        // their exact wording. Only compact a real gateway envelope.
+        jcode_provider_core::recovery::hosted_turn_status(error)?;
+        let cause = jcode_provider_core::recovery::hosted_cause(error)?;
+        let receipt = match hosted_turn_stop(error) {
+            Some(Unknown | Cancelled) => return None,
+            Some(CommittedWork) => {
+                " The turn made progress. Check completed tools before continuing. Jcode did not resend the prompt."
+            }
+            Some(RetryBudget) | None => "",
+        };
+        Some(format!("{} {}{receipt}", cause.summary(), cause.action()))
+    }
+
     /// Stop this dispatch, not the user's poke preference for future turns.
     pub(in super::super) fn stop_turn_resend(&mut self) {
         self.cancel_pending_provider_failover("Automatic resend stopped");
@@ -128,25 +182,49 @@ impl App {
         &mut self,
         stop: Option<crate::network_retry::HostedTurnStop>,
         cause: &str,
+        unknown_explained: bool,
     ) {
         use crate::network_retry::{HostedTurnStop::*, SERVERLESS_RECONNECT_EXHAUSTED};
+        let upload_timeout = crate::network_retry::serverless_upload_exhausted(cause);
+        // Normal restoration puts the submitted prompt back in an empty
+        // composer. Never attach its images to a newer draft. Queued sends
+        // also need the held-input path because they are marked as system.
+        if upload_timeout
+            && self.is_serverless_session()
+            && let Some(pending) = self.rate_limit_pending_message.as_mut()
+            && (pending.is_system || !self.input.is_empty() || !self.pending_images.is_empty())
+        {
+            if !pending.is_system
+                && let Some(raw) = self.last_submitted_input.take()
+            {
+                pending.content = raw;
+            }
+            self.hold_hosted_sends(true);
+        }
         self.stop_turn_resend();
         if !matches!(stop, Some(RetryBudget | CommittedWork)) {
             crate::tui::app::commands::disable_auto_poke(self);
         }
         let notice = match stop {
-            // The compact quota notice already explains the completed work.
-            Some(CommittedWork) if crate::network_retry::committed_hosted_quota_error(cause) => {
+            // The compact notice already explains the completed work.
+            Some(CommittedWork)
+                if crate::network_retry::committed_hosted_quota_error(cause)
+                    || Self::hosted_cause_notice(cause).is_some() =>
+            {
                 return;
             }
             Some(CommittedWork) => {
                 "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
             }
-            Some(RetryBudget) if cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) => return,
+            Some(RetryBudget)
+                if upload_timeout || cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) =>
+            {
+                return;
+            }
             Some(RetryBudget) => {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }
-            Some(Unknown) if hosted_result_unconfirmed(cause) => return,
+            Some(Unknown) if unknown_explained || hosted_unknown_notice(cause).is_some() => return,
             Some(Unknown) => {
                 "The action may still be running or may have completed. Check the session and verify its effects before resending. Nothing was retried automatically."
             }
@@ -202,7 +280,7 @@ impl App {
             },
             &pool.ordered_members(),
         );
-        let Some(selection) = ranked
+        let Some((selection, target_label)) = ranked
             .into_iter()
             .map(|i| &routes[i])
             .filter(|route| {
@@ -213,19 +291,19 @@ impl App {
                     && !self.exhausted_during_turn(&route.api_method)
             })
             .map(crate::provider::RouteSelection::from_model_route)
-            .find(|selection| {
-                selection.account_label().is_some()
-                    && crate::provider::MultiProvider::is_failover_route_pool_approved(
-                        &selection.routed_model_spec(),
-                    )
+            .find_map(|selection| {
+                let account = selection.account_label()?;
+                if !crate::provider::MultiProvider::is_failover_route_pool_approved(
+                    &selection.routed_model_spec(),
+                ) {
+                    return None;
+                }
+                let target_label = format!("{} on {account}", selection.model);
+                Some((selection, target_label))
             })
         else {
             return;
         };
-        let Some(label) = selection.account_label() else {
-            return;
-        };
-        let target_label = format!("{} on {label}", selection.model);
         self.offer_manual_fallback(selection, target_label, source.into(), Some(payload));
     }
 
@@ -256,8 +334,6 @@ impl App {
         });
     }
 }
-
-impl App {}
 
 impl App {
     /// Attempt automatic compaction and retry when context limit is exceeded.

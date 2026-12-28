@@ -233,8 +233,10 @@ pub(super) fn handle_history_event(
     let hosted = provider_name
         .as_deref()
         .map_or_else(|| app.is_serverless_session(), |name| name == "serverless");
-    if std::mem::take(&mut app.legacy_reload_unclassified) && hosted {
-        app.hold_legacy_hosted_reload();
+    if (std::mem::take(&mut app.reload_input_unclassified) || app.reload_recovery_blocks_queue())
+        && hosted
+    {
+        app.hold_hosted_reload_input();
     }
     let busy_hosted = hosted && (local_busy || app.remote_turn_fence.has_active_turn());
     if busy_hosted && session_changed {
@@ -286,6 +288,15 @@ pub(super) fn handle_history_event(
 
     if session_changed {
         if !preserve_startup_send {
+            if hosted
+                && prev_session_id.is_none()
+                && app.resume_session_id.as_deref() == Some(session_id.as_str())
+                && app.rate_limit_pending_message.is_some()
+                && !crate::tui::is_ssh_remote()
+                && !app.is_replay
+            {
+                app.hold_hosted_sends(true);
+            }
             app.rate_limit_pending_message = None;
         }
         app.rate_limit_reset = None;
@@ -700,7 +711,7 @@ pub(super) fn handle_history_event(
             }
         }
 
-        if history_matches_pending_startup_prompt(app) {
+        if !hold_for_hosted_receipt(app, remote) && history_matches_pending_startup_prompt(app) {
             crate::logging::info(
                 "Reload-restored startup prompt already present in server history; skipping client resubmit",
             );

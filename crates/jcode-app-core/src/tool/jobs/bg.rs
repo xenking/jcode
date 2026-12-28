@@ -12,7 +12,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use tokio::time::Instant;
+
+#[path = "bg_wait.rs"]
+mod wait;
+use wait::wait_many;
 
 #[path = "bg_dependency_wait.rs"]
 mod dependency_wait;
@@ -265,10 +271,27 @@ fn is_terminal(status: &BackgroundTaskStatus) -> bool {
     !matches!(status, BackgroundTaskStatus::Running)
 }
 
-fn is_success(status: &BackgroundTaskStatus, exit_code: Option<i32>) -> Option<bool> {
-    match status {
+fn unreported_bash_exit(task: &background::TaskStatusFile) -> bool {
+    task.tool_name == "bash"
+        && task.status == BackgroundTaskStatus::Completed
+        && task.exit_code.is_none()
+}
+
+fn display_status(task: &background::TaskStatusFile) -> &'static str {
+    if unreported_bash_exit(task) {
+        "completed (exit code not reported)"
+    } else {
+        status_label(&task.status)
+    }
+}
+
+fn is_success(task: &background::TaskStatusFile) -> Option<bool> {
+    if task.outcome_unknown() || unreported_bash_exit(task) {
+        return None;
+    }
+    match task.status {
         BackgroundTaskStatus::Running | BackgroundTaskStatus::Interrupted => None,
-        BackgroundTaskStatus::Completed => Some(exit_code.unwrap_or(0) == 0),
+        BackgroundTaskStatus::Completed => Some(task.exit_code.is_none_or(|code| code == 0)),
         BackgroundTaskStatus::Superseded => Some(true),
         BackgroundTaskStatus::Failed => Some(false),
     }
@@ -336,7 +359,7 @@ fn task_metadata(
         "status": status_label(&task.status),
         "is_terminal": is_terminal(&task.status),
         "outcome_unknown": task.outcome_unknown(),
-        "is_success": if task.outcome_unknown() { None } else { is_success(&task.status, task.exit_code) },
+        "is_success": is_success(task),
         "exit_code": task.exit_code,
         "error": task.error,
         "session_id": task.session_id,
@@ -368,7 +391,7 @@ fn format_task_details(task: &background::TaskStatusFile) -> String {
             task.display_name.as_deref()
         ),
         task.tool_name,
-        status_label(&task.status),
+        display_status(task),
         task.session_id,
         task.started_at,
     );
@@ -449,10 +472,12 @@ fn missing_receipt_notice(ctx: &ToolContext, task: &background::TaskStatusFile) 
     (ctx.execution_mode == super::ToolExecutionMode::AgentTurn
         && task.session_id == ctx.session_id
         && task.outcome_unknown())
-        .then(|| format!(
-            "Task: {}\nStatus: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically.\n",
-            task.task_id
-        ))
+        .then(|| {
+            let reason = task.error.as_deref().filter(|_| task.tool_name == "bash")
+                .and_then(super::remote_exec::receipt_hint)
+                .unwrap_or("The command may have completed.");
+            format!("Task: {}\nStatus: unknown (no receipt). {reason} Check the workspace and logs on the original device. Do not rerun it automatically.\n", task.task_id)
+        })
 }
 
 /// Waiting for completion gates further execution on the original receipt.
@@ -600,164 +625,6 @@ fn task_wait_reason(task: &background::TaskStatusFile) -> String {
 
 const USER_MESSAGE_NOTE: &str = "A user message arrived while waiting, so the wait ended early. The user's message is delivered right after this result: handle it first. The task keeps running; resume the wait later if still needed.";
 
-#[derive(Debug)]
-struct WaitManyOutcome {
-    reason: String,
-    tasks: Vec<background::TaskStatusFile>,
-    dependencies: Vec<AwaitWaitState>,
-    /// Ids that matched neither a task nor a durable dependency.
-    unknown: Vec<String>,
-}
-
-async fn wait_many(
-    manager: &background::BackgroundTaskManager,
-    session_id: &str,
-    task_ids: &[String],
-    max_wait: Duration,
-    return_on_progress: bool,
-    mode: &str,
-) -> Result<WaitManyOutcome> {
-    let incoming = crate::incoming_message::watch(session_id);
-    let deadline = Instant::now() + max_wait;
-    let mut last_progress = std::collections::HashMap::new();
-    let mut wait_guard = None;
-    let mut task_changes = manager.subscribe_status_changes();
-    let mut await_completions = crate::await_members_state::subscribe_await_completion();
-    for task_id in task_ids {
-        if let Some(task) = manager.status(task_id).await {
-            last_progress.insert(task_id.clone(), task.progress.clone());
-        }
-    }
-
-    loop {
-        let mut tasks = Vec::new();
-        let mut dependencies = Vec::new();
-        let mut unknown = Vec::new();
-        for task_id in task_ids {
-            // A durable `await-*` dependency has no process-backed status.
-            // Dropping it would let `all` report a pending swarm wait as
-            // finished because the list of status files came back empty.
-            if is_await_dependency_id(task_id) {
-                match AwaitWaitState::observe(task_id) {
-                    Some(state) => dependencies.push(state),
-                    None => unknown.push(task_id.clone()),
-                }
-                continue;
-            }
-            match manager.status(task_id).await {
-                Some(task) => tasks.push(task),
-                None => unknown.push(task_id.clone()),
-            }
-        }
-
-        let outcome = |reason: &str| WaitManyOutcome {
-            reason: reason.to_string(),
-            tasks: tasks.clone(),
-            dependencies: dependencies.clone(),
-            unknown: unknown.clone(),
-        };
-        if tasks.is_empty() && dependencies.is_empty() {
-            return Ok(outcome("missing"));
-        }
-        if mode == "first_failure"
-            && (tasks
-                .iter()
-                .any(|task| matches!(task.status, BackgroundTaskStatus::Failed))
-                || dependencies
-                    .iter()
-                    .any(|dependency| dependency.status.is_failure()))
-        {
-            return Ok(outcome("first_failure"));
-        }
-        if mode == "all"
-            && tasks.iter().all(|task| is_terminal(&task.status))
-            && dependencies
-                .iter()
-                .all(|dependency| dependency.status.is_terminal())
-        {
-            return Ok(outcome("all_finished"));
-        }
-        if mode != "all"
-            && (tasks.iter().any(|task| is_terminal(&task.status))
-                || dependencies
-                    .iter()
-                    .any(|dependency| dependency.status.is_terminal()))
-        {
-            return Ok(outcome("any_finished"));
-        }
-        if return_on_progress {
-            for task in &tasks {
-                let previous = last_progress.get(&task.task_id).cloned().unwrap_or(None);
-                if task.progress != previous {
-                    return Ok(outcome("progress"));
-                }
-            }
-        }
-
-        if max_wait > Duration::ZERO && incoming.is_pending() {
-            return Ok(outcome("user_message"));
-        }
-        if Instant::now() >= deadline {
-            return Ok(outcome("timeout"));
-        }
-        for task in &tasks {
-            last_progress.insert(task.task_id.clone(), task.progress.clone());
-        }
-        wait_guard.get_or_insert_with(|| {
-            let running: Vec<_> = tasks
-                .iter()
-                .filter(|task| !is_terminal(&task.status))
-                .collect();
-            let running_dependencies: Vec<_> = dependencies
-                .iter()
-                .filter(|dependency| !dependency.status.is_terminal())
-                .collect();
-            let reason = match running.as_slice() {
-                [task] if running_dependencies.is_empty() => task_wait_reason(task),
-                _ => format!(
-                    "Waiting for {} background tasks: {}",
-                    running.len() + running_dependencies.len(),
-                    running
-                        .iter()
-                        .map(|task| task_label(task))
-                        .chain(
-                            running_dependencies
-                                .iter()
-                                .map(|dependency| format!("swarm members ({})", dependency.id))
-                        )
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            };
-            crate::wait_registry::register_background(
-                session_id,
-                &reason,
-                running.iter().map(|task| task.task_id.clone()).collect(),
-            )
-        });
-        // External writers and detached process exits cannot signal our watches.
-        let reconcile_external = !unknown.is_empty()
-            || !dependencies.is_empty()
-            || tasks.iter().any(|task| {
-                !is_terminal(&task.status)
-                    && (task.detached || !manager.is_live_task(&task.task_id))
-            });
-        let wake_at = if reconcile_external {
-            deadline.min(Instant::now() + Duration::from_secs(1))
-        } else {
-            deadline
-        };
-        tokio::select! {
-            _ = async {
-                while matches!(task_changes.recv().await, Ok(id) if !task_ids.contains(&id)) {}
-            } => {}
-            _ = await_completions.changed(), if !dependencies.is_empty() => {}
-            _ = incoming.arrived() => {}
-            _ = tokio::time::sleep_until(wake_at.into()) => {}
-        }
-    }
-}
-
 #[async_trait]
 impl Tool for BgTool {
     fn effect(&self, input: &Value, _ctx: &ToolContext) -> jcode_tool_core::ToolEffect {
@@ -864,6 +731,8 @@ impl BgTool {
                         task.tool_name,
                         if task.outcome_unknown() {
                             "unknown"
+                        } else if unreported_bash_exit(task) {
+                            "completed*"
                         } else {
                             status_label(&task.status)
                         },
@@ -873,6 +742,9 @@ impl BgTool {
                     ));
                 }
 
+                if tasks.iter().any(unreported_bash_exit) {
+                    output.push_str("\n* Bash exit code not reported. Check the output before assuming success.\n");
+                }
                 if tasks.iter().any(|task| task.outcome_unknown()) {
                     output.push_str("\nUnknown: no receipt. Check the workspace and logs before taking further action. Do not rerun these tasks.\n");
                 }
@@ -963,11 +835,8 @@ impl BgTool {
                 } else if let Some(ref info) = status
                     && info.status != crate::bus::BackgroundTaskStatus::Running
                 {
-                    let mut header = format!(
-                        "[task {} · status: {}",
-                        task_id,
-                        format!("{:?}", info.status).to_lowercase()
-                    );
+                    let mut header =
+                        format!("[task {} · status: {}", task_id, display_status(info));
                     if let Some(code) = info.exit_code {
                         header.push_str(&format!(" · exit: {}", code));
                     }
@@ -999,11 +868,16 @@ impl BgTool {
                     .await?
                     .remove(0);
                 let grace = Duration::from_millis(params.graceful_timeout_ms.unwrap_or(400));
-                match manager.cancel_with_grace(&task_id, grace).await? {
-                    true => Ok(ToolOutput::new(format!("Task {} cancelled.", task_id))
+                match manager.cancel_outcome_with_grace(&task_id, grace).await? {
+                    background::CancelOutcome::StoppedWaiting => Ok(ToolOutput::new(format!(
+                        "Stopped waiting for task {task_id}. Its outcome is unknown. The command may still be running on the device. Check the workspace and logs. Do not rerun it."
+                    ))
+                    .with_title(format!("bg cancel {task_id}: outcome unknown"))
+                    .with_metadata(json!({"task_id": task_id, "cancelled": false, "outcome_unknown": true}))),
+                    background::CancelOutcome::Cancelled => Ok(ToolOutput::new(format!("Task {} cancelled.", task_id))
                         .with_title(format!("bg cancel {}", task_id))
                         .with_metadata(json!({"task_id": task_id, "cancelled": true, "graceful_timeout_ms": grace.as_millis()}))),
-                    false => Err(anyhow::anyhow!(
+                    background::CancelOutcome::NotRunning => Err(anyhow::anyhow!(
                         "Task {} not found or already completed.",
                         task_id
                     )),
@@ -1058,7 +932,7 @@ impl BgTool {
                         Ok(ToolOutput::new(format!(
                             "Updated background task delivery for {}.\nStatus: {}\nNotify: {}\nWake: {}{}",
                             task_id,
-                            status_label(&task.status),
+                            display_status(&task),
                             task.notify,
                             task.wake,
                             stall_line
@@ -1079,13 +953,14 @@ impl BgTool {
 
             "wait" => {
                 let requested_wait = params.max_wait_seconds.unwrap_or(DEFAULT_WAIT_SECONDS);
-                let capped_wait = requested_wait.min(MAX_WAIT_SECONDS);
+                let capped_wait =
+                    super::codemode::cap_wait_seconds(requested_wait.min(MAX_WAIT_SECONDS));
                 let intent_path = WaitIntent::path(&ctx);
                 let intent = intent_path
                     .as_deref()
                     .and_then(|path| crate::storage::read_json::<WaitIntent>(path).ok());
                 let (task_ids, wait_duration) = if let Some(intent) = intent {
-                    let remaining = intent.remaining();
+                    let remaining = intent.remaining().min(Duration::from_secs(capped_wait));
                     (intent.task_ids, remaining)
                 } else {
                     let task_ids = resolve_task_ids(manager, &ctx, &params, "wait", true).await?;
@@ -1123,7 +998,7 @@ impl BgTool {
                     };
                     let outcome = wait_many(
                         manager,
-                        &ctx.session_id,
+                        &ctx,
                         &task_ids,
                         wait_duration,
                         params
@@ -1135,6 +1010,11 @@ impl BgTool {
                     let reason = outcome.reason.clone();
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if capped_wait < requested_wait.min(MAX_WAIT_SECONDS) {
+                        output.push_str(&format!(
+                            "Wait capped at {capped_wait}s by the script time limit.\n"
+                        ));
+                    }
                     if reason == "user_message" {
                         output.push_str(USER_MESSAGE_NOTE);
                         output.push_str("\n\n");
@@ -1148,7 +1028,7 @@ impl BgTool {
                                 &task.tool_name,
                                 task.display_name.as_deref()
                             ),
-                            status_label(&task.status)
+                            display_status(task)
                         ));
                     }
                     for dependency in &outcome.dependencies {
@@ -1279,10 +1159,10 @@ impl BgTool {
                             ),
                         };
                         output.push_str(&format_task_details(&task));
-                        if requested_wait > MAX_WAIT_SECONDS {
+                        if requested_wait > capped_wait {
                             output.push_str(&format!(
                                 "Requested wait was capped from {}s to {}s.\n",
-                                requested_wait, MAX_WAIT_SECONDS
+                                requested_wait, capped_wait
                             ));
                         }
 
@@ -1351,7 +1231,20 @@ impl BgTool {
 mod tests;
 
 #[cfg(test)]
-#[path = "../bg_ownership_tests.rs"]
+fn ctx(session: &str) -> ToolContext {
+    ToolContext {
+        session_id: session.into(),
+        message_id: "test".into(),
+        tool_call_id: "bg".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    }
+}
+
+#[cfg(test)]
+#[path = "bg_ownership_tests.rs"]
 mod ownership_tests;
 
 /// `swarm await_members` hands back an `await-<key>-<generation>` dependency id.

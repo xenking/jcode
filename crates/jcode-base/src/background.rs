@@ -12,7 +12,6 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::fs::{self, File};
 use tokio::io::AsyncWriteExt;
@@ -44,6 +43,46 @@ use model::{
     EXIT_MARKER_PREFIX, RunningTask, normalize_delivery, progress_equivalent,
     progress_event_record, progress_wait_reason, push_task_event, task_dir, terminal_event_record,
 };
+
+/// Stopping the owner of a receipt need not stop the underlying process.
+pub enum CancelOutcome {
+    NotRunning,
+    Cancelled,
+    StoppedWaiting,
+}
+
+// For in-process tasks the gateway owns a receipt, not the device shell.
+fn is_hosted_bash(tool_name: &str, session_id: &str) -> bool {
+    tool_name == "bash" && session_id.contains("::")
+}
+
+fn lost_bash_receipt(reason: &str) -> String {
+    jcode_tool_types::UnknownToolOutcome::new(format!(
+        "{reason} The command may still be running on the device. Do not rerun it."
+    ))
+    .to_string()
+}
+
+impl TaskStatusFile {
+    // Publish the same snapshot we persisted, including any decision to
+    // suppress a wake when the gateway lost the command receipt.
+    fn publish_completion(&self, output_file: PathBuf, output_preview: String) {
+        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
+            task_id: self.task_id.clone(),
+            tool_name: self.tool_name.clone(),
+            display_name: self.display_name.clone(),
+            session_id: self.session_id.clone(),
+            status: self.status.clone(),
+            exit_code: self.exit_code,
+            output_preview,
+            output_file,
+            // Reconciled tasks may have no usable start time.
+            duration_secs: self.duration_secs.unwrap_or(0.0),
+            notify: self.notify,
+            wake: self.wake,
+        }));
+    }
+}
 
 /// Manages background task execution
 #[derive(Clone)]
@@ -261,7 +300,7 @@ impl BackgroundTaskManager {
         status.completion_delivered = Some(false);
         push_task_event(
             &mut status,
-            terminal_event_record(final_status.clone(), exit_code, final_error.as_deref()),
+            terminal_event_record(final_status, exit_code, final_error.as_deref()),
         );
 
         if let Err(error) = self.save_status_file(status_path, &status).await {
@@ -272,25 +311,11 @@ impl BackgroundTaskManager {
             return self.read_status_file(status_path).await.unwrap_or(status);
         }
 
-        self.publish_status_completion(&status, output);
+        status.publish_completion(
+            self.output_path_for(&status.task_id),
+            status.completion_preview(output),
+        );
         status
-    }
-
-    fn publish_status_completion(&self, status: &TaskStatusFile, output: String) {
-        let output_preview = status.completion_preview(output);
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-            task_id: status.task_id.clone(),
-            tool_name: status.tool_name.clone(),
-            display_name: status.display_name.clone(),
-            session_id: status.session_id.clone(),
-            status: status.status.clone(),
-            exit_code: status.exit_code,
-            output_preview,
-            output_file: self.output_path_for(&status.task_id),
-            duration_secs: status.duration_secs.unwrap_or_default(),
-            notify: status.notify,
-            wake: status.wake,
-        }));
     }
 
     pub async fn detached_completion_delivered(&self, task_id: &str) -> Option<bool> {
@@ -315,7 +340,10 @@ impl BackgroundTaskManager {
     pub async fn replay_detached_completions_for(&self, session_id: &str) {
         for status in self.unacknowledged_completions(session_id).await {
             let output = self.output(&status.task_id).await.unwrap_or_default();
-            self.publish_status_completion(&status, output);
+            status.publish_completion(
+                self.output_path_for(&status.task_id),
+                status.completion_preview(output),
+            );
         }
     }
 
@@ -375,9 +403,13 @@ impl BackgroundTaskManager {
 
         let completed_at = Utc::now();
         let duration_secs = Self::status_duration_secs(&status.started_at, completed_at);
-        let error =
+        let error = if is_hosted_bash(&status.tool_name, &status.session_id) {
+            status.wake = false;
+            lost_bash_receipt("The gateway exited before receiving the command result.")
+        } else {
             "Task orphaned: the owning server process exited (reloaded or crashed) before the task finished"
-                .to_string();
+                .to_string()
+        };
         status.status = BackgroundTaskStatus::Failed;
         status.exit_code = None;
         status.error = Some(error.clone());
@@ -391,20 +423,7 @@ impl BackgroundTaskManager {
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
-        let output_preview = status.completion_preview(output);
-        Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-            task_id: status.task_id.clone(),
-            tool_name: status.tool_name.clone(),
-            display_name: status.display_name.clone(),
-            session_id: status.session_id.clone(),
-            status: BackgroundTaskStatus::Failed,
-            exit_code: None,
-            output_preview,
-            output_file: output_path,
-            duration_secs: duration_secs.unwrap_or_default(),
-            notify: status.notify,
-            wake: status.wake,
-        }));
+        status.publish_completion(output_path, status.completion_preview(output));
 
         status
     }
@@ -605,18 +624,18 @@ impl BackgroundTaskManager {
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let manager = self.clone();
         let tasks_for_prune = Arc::clone(&self.tasks);
-        let terminal_claimed = Arc::new(AtomicBool::new(false));
-        let claim_for_task = Arc::clone(&terminal_claimed);
         let (published_tx, published_rx) = tokio::sync::oneshot::channel::<()>();
 
         let mut tasks = self.tasks.write().await;
+        let terminal = model::TerminalClaim::default();
+        let completion = terminal.clone();
         let handle = tokio::spawn(runtime_activity.scope(async move {
             manager
                 .publish_started(&status_path_clone, &initial_status)
                 .await;
             let _ = published_tx.send(());
             let result = execute_fn(output_path_clone.clone()).await;
-            if claim_for_task.swap(true, Ordering::Relaxed) {
+            if !completion.take() {
                 return result;
             }
 
@@ -647,9 +666,9 @@ impl BackgroundTaskManager {
 
             let mut final_status = TaskStatusFile {
                 task_id: task_id_clone.clone(),
-                tool_name: tool_name_owned.clone(),
-                display_name: display_name_owned.clone(),
-                session_id: session_id_owned.clone(),
+                tool_name: tool_name_owned,
+                display_name: display_name_owned,
+                session_id: session_id_owned,
                 status: status.clone(),
                 exit_code,
                 error: error.clone(),
@@ -670,7 +689,7 @@ impl BackgroundTaskManager {
             };
             push_task_event(
                 &mut final_status,
-                terminal_event_record(status.clone(), exit_code, error.as_deref()),
+                terminal_event_record(status, exit_code, error.as_deref()),
             );
             manager
                 .write_status_file(&status_path_clone, &final_status)
@@ -689,26 +708,14 @@ impl BackgroundTaskManager {
             let output = tokio::fs::read_to_string(&output_path_clone)
                 .await
                 .unwrap_or_default();
-            let output_preview = final_status.completion_preview(output);
-
-            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-                task_id: task_id_clone,
-                tool_name: tool_name_owned,
-                display_name: display_name_owned,
-                session_id: session_id_owned,
-                status,
-                exit_code,
-                output_preview,
-                output_file: output_path_clone,
-                duration_secs,
-                notify: notify_flag,
-                wake: wake_flag,
-            }));
+            final_status
+                .publish_completion(output_path_clone, final_status.completion_preview(output));
 
             result
         }));
 
         let running_task = RunningTask {
+            terminal,
             task_id: task_id.clone(),
             tool_name: tool_name.to_string(),
             display_name,
@@ -717,7 +724,6 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
-            terminal_claimed,
             handle,
         };
 
@@ -810,10 +816,10 @@ impl BackgroundTaskManager {
         let (delivery_flags_tx, delivery_flags_rx) = watch::channel((notify, wake));
         let manager = self.clone();
         let tasks_for_prune = Arc::clone(&self.tasks);
-        let terminal_claimed = Arc::new(AtomicBool::new(false));
-        let claim_for_task = Arc::clone(&terminal_claimed);
         let (published_tx, published_rx) = tokio::sync::oneshot::channel::<()>();
         let mut tasks = self.tasks.write().await;
+        let terminal = model::TerminalClaim::default();
+        let completion = terminal.clone();
         let wrapper_handle = tokio::spawn(runtime_activity.scope(async move {
             manager
                 .publish_started(&status_path_clone, &initial_status)
@@ -828,12 +834,15 @@ impl BackgroundTaskManager {
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(output) => (
-                    BackgroundTaskStatus::Completed,
-                    Some(0),
-                    None,
-                    output.output,
-                ),
+                Ok(output) => {
+                    let result = TaskResult::adopted(&tool_name_owned, &output);
+                    (
+                        result.status.unwrap_or(BackgroundTaskStatus::Failed),
+                        result.exit_code,
+                        result.error,
+                        output.output,
+                    )
+                }
                 Err(error) => {
                     let reason = match error.downcast_ref::<jcode_tool_types::UnknownToolOutcome>()
                     {
@@ -849,7 +858,7 @@ impl BackgroundTaskManager {
                 }
             };
 
-            if claim_for_task.swap(true, Ordering::Relaxed) {
+            if !completion.take() {
                 return Ok(TaskResult {
                     exit_code,
                     error,
@@ -877,9 +886,9 @@ impl BackgroundTaskManager {
 
             let mut final_status = TaskStatusFile {
                 task_id: task_id_clone.clone(),
-                tool_name: tool_name_owned.clone(),
-                display_name: display_name_owned.clone(),
-                session_id: session_id_owned.clone(),
+                tool_name: tool_name_owned,
+                display_name: display_name_owned,
+                session_id: session_id_owned,
                 status: status.clone(),
                 exit_code,
                 error: error.clone(),
@@ -901,7 +910,6 @@ impl BackgroundTaskManager {
             if final_status.outcome_unknown() {
                 final_status.wake = false;
             }
-            let wake_flag = final_status.wake;
             push_task_event(
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
@@ -916,21 +924,10 @@ impl BackgroundTaskManager {
             drop(status_guard);
             tasks_for_prune.write().await.remove(&task_id_clone);
 
-            let output_preview = final_status.completion_preview(output_text);
-
-            Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
-                task_id: task_id_clone,
-                tool_name: tool_name_owned,
-                display_name: display_name_owned,
-                session_id: session_id_owned,
-                status: status.clone(),
-                exit_code,
-                output_preview,
-                output_file: output_path_clone,
-                duration_secs,
-                notify: notify_flag,
-                wake: wake_flag,
-            }));
+            final_status.publish_completion(
+                output_path_clone,
+                final_status.completion_preview(output_text),
+            );
 
             Ok(TaskResult {
                 exit_code,
@@ -940,6 +937,7 @@ impl BackgroundTaskManager {
         }));
 
         let running_task = RunningTask {
+            terminal,
             task_id: task_id.clone(),
             tool_name: tool_name.to_string(),
             display_name: None,
@@ -948,7 +946,6 @@ impl BackgroundTaskManager {
             started_at,
             started_at_rfc3339,
             delivery_flags: delivery_flags_tx,
-            terminal_claimed,
             handle: wrapper_handle,
         };
 
@@ -990,6 +987,18 @@ impl BackgroundTaskManager {
             .await
             .values()
             .any(|task| task.session_id == session_id)
+    }
+
+    /// IDs only include the last six digits of epoch milliseconds and wrap
+    /// every 1,000 seconds. Use the actual start instant for list and latest,
+    /// including across offsets, with ID as a deterministic tiebreaker.
+    fn newest_first(tasks: &mut [TaskStatusFile]) {
+        tasks.sort_by_cached_key(|task| {
+            std::cmp::Reverse((
+                DateTime::parse_from_rfc3339(&task.started_at).ok(),
+                task.task_id.clone(),
+            ))
+        });
     }
 
     /// Discover tasks written by other processes, then reconcile only running
@@ -1109,7 +1118,8 @@ impl BackgroundTaskManager {
         Ok(Some(status))
     }
 
-    /// Cancel a running task
+    /// Stop tracking a running task. A true result is not proof that a
+    /// remote shell stopped. Use cancel_outcome_with_grace for user feedback.
     pub async fn cancel(&self, task_id: &str) -> Result<bool> {
         self.cancel_with_grace(task_id, std::time::Duration::from_millis(400))
             .await
@@ -1120,17 +1130,26 @@ impl BackgroundTaskManager {
     pub async fn cancel_with_grace(
         &self,
         task_id: &str,
-        _graceful_timeout: std::time::Duration,
+        graceful_timeout: std::time::Duration,
     ) -> Result<bool> {
+        Ok(!matches!(
+            self.cancel_outcome_with_grace(task_id, graceful_timeout)
+                .await?,
+            CancelOutcome::NotRunning
+        ))
+    }
+
+    pub async fn cancel_outcome_with_grace(
+        &self,
+        task_id: &str,
+        _graceful_timeout: std::time::Duration,
+    ) -> Result<CancelOutcome> {
         let task = {
             let mut tasks = self.tasks.write().await;
-            // Once natural completion claims the result, only that task may
-            // commit the status and emit the event, even if it has not pruned yet.
-            if tasks
-                .get(task_id)
-                .is_some_and(|task| task.terminal_claimed.swap(true, Ordering::Relaxed))
+            if let Some(task) = tasks.get(task_id)
+                && !task.terminal.take()
             {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             }
             tasks.remove(task_id)
         };
@@ -1139,6 +1158,13 @@ impl BackgroundTaskManager {
             let _ = (&mut task.handle).await;
             let _status_guard = self.progress_updates.lock().await;
 
+            let (notify, _) = *task.delivery_flags.borrow();
+            let remote_bash = is_hosted_bash(&task.tool_name, &task.session_id);
+            let message = if remote_bash {
+                lost_bash_receipt("Stopped waiting.")
+            } else {
+                "Cancelled by user".to_owned()
+            };
             let mut final_status = TaskStatusFile {
                 task_id: task.task_id,
                 tool_name: task.tool_name,
@@ -1146,7 +1172,7 @@ impl BackgroundTaskManager {
                 session_id: task.session_id,
                 status: BackgroundTaskStatus::Failed,
                 exit_code: None,
-                error: Some("Cancelled by user".to_string()),
+                error: Some(message.clone()),
                 started_at: task.started_at_rfc3339,
                 completed_at: Some(chrono::Utc::now().to_rfc3339()),
                 duration_secs: Some(task.started_at.elapsed().as_secs_f64()),
@@ -1155,7 +1181,7 @@ impl BackgroundTaskManager {
                 owner_instance: Some(model::process_instance_token().to_string()),
                 detached: false,
                 completion_delivered: None,
-                notify: false,
+                notify: remote_bash && notify,
                 wake: false,
                 progress: None,
                 event_history: Vec::new(),
@@ -1171,25 +1197,30 @@ impl BackgroundTaskManager {
             );
             self.write_status_file(&task.status_path, &final_status)
                 .await;
-            self.publish_status_completion(&final_status, "Cancelled by user".into());
+            let output_path = self.output_path_for(&final_status.task_id);
+            final_status.publish_completion(output_path, message);
 
-            Ok(true)
+            Ok(if remote_bash {
+                CancelOutcome::StoppedWaiting
+            } else {
+                CancelOutcome::Cancelled
+            })
         } else {
             let _status_guard = self.progress_updates.lock().await;
 
             let status_path = self.status_path_for(task_id);
             let Some(mut status) = self.read_status_file(&status_path).await else {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             };
             status = self
                 .finalize_detached_status_locked(status, &status_path)
                 .await;
             if status.status != BackgroundTaskStatus::Running || !status.detached {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             }
 
             let Some(pid) = status.pid else {
-                return Ok(false);
+                return Ok(CancelOutcome::NotRunning);
             };
 
             #[cfg(unix)]
@@ -1220,8 +1251,9 @@ impl BackgroundTaskManager {
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
             self.write_status_file(&status_path, &status).await;
-            self.publish_status_completion(&status, "Cancelled by user".into());
-            Ok(true)
+            let output_path = self.output_path_for(&status.task_id);
+            status.publish_completion(output_path, "Cancelled by user".to_string());
+            Ok(CancelOutcome::Cancelled)
         }
     }
 
@@ -1233,7 +1265,9 @@ impl BackgroundTaskManager {
         };
 
         let mut rows: Vec<RunningBackgroundProgress> = Vec::new();
-        for task in tasks.values() {
+        let mut running: Vec<_> = tasks.values().collect();
+        running.sort_unstable_by_key(|task| std::cmp::Reverse((task.started_at, &task.task_id)));
+        for task in running {
             let status = self.running_status_snapshot(&task.task_id);
             let progress = status.as_ref().and_then(|status| status.progress.clone());
             let label = status
@@ -1250,7 +1284,6 @@ impl BackgroundTaskManager {
             });
         }
 
-        rows.sort_by(|a, b| b.task_id.cmp(&a.task_id));
         let latest = rows.iter().find(|row| row.detail.is_some()).cloned();
 
         (

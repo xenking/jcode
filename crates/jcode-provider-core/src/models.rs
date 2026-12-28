@@ -1,6 +1,13 @@
 /// Quality-first default for Claude-capable routes.
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
 
+/// OpenRouter uses a vendor path and a dotted release number.
+pub const DEFAULT_OPENROUTER_MODEL: &str = "anthropic/claude-opus-5.6";
+
+/// A local profile has no configured or discovered chat model. This exact
+/// pre-dispatch diagnostic also crosses the worker boundary as plain text.
+pub const LOCAL_CHAT_MODEL_REQUIRED: &str = "No local chat model is selected. Load or install a model on the inference device, then run /refresh-model-list and choose its exact ID with /model.";
+
 /// Quality-first default for OpenAI-capable routes.
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.2-sol";
 
@@ -84,15 +91,14 @@ pub fn is_openai_api_only_pro_model(model: &str) -> bool {
 }
 
 pub const ALL_OPENAI_MODELS: &[&str] = &[
-    // GPT-6 Astra: newest OpenAI flagship (live on api.openai.com and
-    // OpenRouter as of 2026-09). Listed explicitly because the frontier
-    // auto-promoter only accepts bare numeric ids and would skip the suffix.
-    // GPT-6.2 Sol: latest generation and the default (also the failover
-    // target when a Claude route drops). GPT-6.1 Sol stays selectable.
     DEFAULT_OPENAI_MODEL,
     "gpt-6.3-astra",
+    "gpt-6.2-astra",
     "gpt-6.1-sol",
+    "gpt-6.1-terra",
     "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
     "gpt-5.6-sol",
     "gpt-5.6-pro",
     // ChatGPT web-only route. The `[web]` suffix is intentionally part of the
@@ -146,7 +152,8 @@ mod gpt_5_6_catalog_tests {
         assert!(is_openai_api_only_pro_model("gpt-5.6-pro"));
         assert!(!is_openai_api_only_pro_model("gpt-5.6-sol"));
         assert_eq!(DEFAULT_OPENAI_MODEL, "gpt-6.2-sol");
-        assert_eq!(ALL_OPENAI_MODELS[0], "gpt-6.2-sol");
+        assert_eq!(ALL_OPENAI_MODELS[0], DEFAULT_OPENAI_MODEL);
+        assert!(ALL_OPENAI_MODELS.contains(&"gpt-6.3-astra"));
         assert!(ALL_OPENAI_MODELS.contains(&"gpt-6.1-sol"));
     }
 }
@@ -655,6 +662,8 @@ mod tests {
             Some(DEFAULT_CLAUDE_MODEL)
         );
         assert_eq!(DEFAULT_CLAUDE_MODEL, "claude-opus-5-6");
+        assert!(PROXIED_CLAUDE_MODELS.contains(&"claude-opus-5"));
+        assert!(!ALL_CLAUDE_MODELS.contains(&"claude-opus-5-5[1m]"));
         assert!(
             !ALL_CLAUDE_MODELS
                 .iter()
@@ -666,13 +675,12 @@ mod tests {
         );
     }
 
-    /// Regression: a live Claude model missing from the bundled list has no
-    /// Claude OAuth/API route until the account catalog has been fetched, so
-    /// the picker could only offer it through some other provider that lists
-    /// the same id (a user picking Fable 5.2 landed on an OpenAI-compatible
-    /// endpoint instead of their Claude subscription).
     #[test]
     fn bundled_claude_list_covers_live_generations() {
+        for model in ["claude-opus-5-5", "claude-sonnet-5-5"] {
+            assert!(!ALL_CLAUDE_MODELS.contains(&model));
+            assert!(PROXIED_CLAUDE_MODELS.contains(&model));
+        }
         for model in [
             "claude-opus-5-6",
             "claude-sonnet-5-6",

@@ -1,5 +1,5 @@
 use super::{Session, SessionStatus};
-use crate::storage::{register_active_pid, unregister_active_pid};
+use crate::storage::{active_pids_dir, register_active_pid, unregister_active_pid};
 use chrono::Utc;
 
 impl Session {
@@ -16,7 +16,7 @@ impl Session {
     /// Mark session as closed normally
     pub fn mark_closed(&mut self) {
         self.status = SessionStatus::Closed;
-        if !self.is_ephemeral() {
+        if !self.is_ephemeral() && !self.externally_stored {
             unregister_active_pid(&self.id);
         }
     }
@@ -35,7 +35,7 @@ impl Session {
     /// Mark session as crashed
     pub fn mark_crashed(&mut self, message: Option<String>) {
         self.status = SessionStatus::Crashed { message };
-        if !self.is_ephemeral() {
+        if !self.is_ephemeral() && !self.externally_stored {
             unregister_active_pid(&self.id);
         }
     }
@@ -48,7 +48,7 @@ impl Session {
     /// Why this in-memory copy may not run turns or persist on this machine
     /// because the session migrated (see `jcode_storage::session_lease`).
     pub fn migration_lease_block(&self) -> Option<crate::storage::SessionLeaseBlock> {
-        if self.is_ephemeral() {
+        if self.is_ephemeral() || self.externally_stored {
             return None;
         }
         crate::storage::session_lease_block(&self.id, self.migration_epoch)
@@ -75,12 +75,31 @@ impl Session {
 
     /// Write this session's on-disk presence markers for its owning PID.
     pub fn register_presence_markers(&self) {
-        if self.is_ephemeral() {
+        if self.is_ephemeral() || self.externally_stored {
             return;
         }
         let pid = self.last_pid.unwrap_or_else(std::process::id);
         register_active_pid(&self.id, pid);
         self.sync_internal_presence_flag();
+    }
+
+    /// A viewer leaving an older daemon must not replace another owner's marker.
+    pub fn claim_relay_presence(&self) -> anyhow::Result<()> {
+        use std::io::Write;
+        anyhow::ensure!(
+            !self.is_ephemeral() && !self.externally_stored,
+            "Expected a local relay snapshot"
+        );
+        let dir = active_pids_dir().ok_or_else(|| anyhow::anyhow!("Missing presence directory"))?;
+        std::fs::create_dir_all(&dir)?;
+        anyhow::ensure!(
+            std::fs::symlink_metadata(&dir)?.is_dir(),
+            "Invalid presence directory"
+        );
+        let mut marker = std::fs::File::create_new(dir.join(&self.id))?;
+        write!(marker, "{}", std::process::id())?;
+        self.sync_internal_presence_flag();
+        Ok(())
     }
 
     /// Mark session as active for a specific PID

@@ -206,6 +206,8 @@ pub fn anthropic_default_effort(model: &str) -> Option<&'static str> {
 /// prefixes, so Opus 5 and Fable 5 keep their existing optional-thinking behavior.
 /// Verified against the Opus 5.5 migration guide (2026-09-22). Fable 5.2 was
 /// probed live on 2026-11-11: `thinking: {type: disabled}` is a 400.
+/// Opus 5.6 advertises adaptive-only thinking and requires binding controls
+/// when replaying a signed block after a changed prefix (2026-12-22).
 pub fn anthropic_thinking_always_on(model: &str) -> bool {
     let base = normalized_claude_caps_key(model);
     if !base.starts_with("claude-") {
@@ -433,10 +435,21 @@ mod tests {
                     && caps.max_effort
             );
         }
-        assert!(anthropic_thinking_always_on("claude-fable-5-1"));
-        assert!(anthropic_thinking_always_on("claude-fable-5.1-20260828"));
-        assert!(anthropic_thinking_always_on("claude-fable-5-2"));
-        assert!(anthropic_thinking_always_on("claude-fable-5.2"));
+    }
+
+    #[test]
+    fn mandatory_thinking_matches_exact_normalized_versions() {
+        for model in [
+            "claude-opus-5-6",
+            "claude-opus-5.6",
+            "CLAUDE-OPUS-5-6-20261222[1m]",
+            "claude-fable-5-1",
+            "claude-fable-5.1-20260828",
+            "claude-fable-5-2",
+            "claude-fable-5.2",
+        ] {
+            assert!(anthropic_thinking_always_on(model), "{model}");
+        }
         for model in [
             "claude-opus-5",
             "claude-fable-5",
@@ -444,6 +457,7 @@ mod tests {
             "claude-sonnet-5-5",
             "claude-opus-5-60",
             "claude-opus-5-50",
+            "claude-opus-5-60",
             "other-opus-5-5",
         ] {
             assert!(!anthropic_thinking_always_on(model), "{model}");

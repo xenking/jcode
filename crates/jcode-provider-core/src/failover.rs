@@ -97,6 +97,9 @@ pub fn parse_failover_prompt_message(message: &str) -> Option<ProviderFailoverPr
 pub enum FailoverDecision {
     None,
     RetryNextProvider,
+    /// A different enrolled login may serve this model. The rejected login
+    /// is still usable for other models and must not acquire a cooldown.
+    RetryAlternateAccount,
     RetryAndMarkUnavailable,
 }
 
@@ -109,10 +112,18 @@ impl FailoverDecision {
         matches!(self, Self::RetryAndMarkUnavailable)
     }
 
+    pub fn should_try_another_account(self) -> bool {
+        matches!(
+            self,
+            Self::RetryAlternateAccount | Self::RetryAndMarkUnavailable
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::RetryNextProvider => "retry-next-provider",
+            Self::RetryAlternateAccount => "retry-alternate-account",
             Self::RetryAndMarkUnavailable => "retry-and-mark-unavailable",
         }
     }
@@ -315,6 +326,7 @@ fn is_account_refusal(lower: &str) -> bool {
         "account is suspended",
         "account suspended",
         "account banned",
+        "account disabled",
         "organization has been disabled",
         "not accessible by integration",
         "provider not configured",
@@ -396,6 +408,10 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
 
+    let forbidden = (lower.contains("forbidden")
+        || contains_independent_status_code(&lower, "403"))
+        && !jcode_tool_types::recovery::model_access_check_failed_lowercase(&lower);
+
     let provider_unavailable = [
         "provider unavailable",
         "provider not available",
@@ -404,7 +420,32 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     ]
     .iter()
     .any(|needle| lower.contains(needle));
-    if provider_unavailable || is_auth_or_access_failure(&lower) {
+    if provider_unavailable || is_account_refusal(&lower) || is_credential_rejecting_403(&lower) {
+        return FailoverDecision::RetryAndMarkUnavailable;
+    }
+
+    if forbidden
+        && !crate::transport::should_refresh_oauth(403, &lower)
+        && !crate::fallback_pick::error_looks_like_credential_failure(&lower)
+        && [
+            "does not have access to this model",
+            "does not have access to model",
+            "do not have access to this model",
+            "do not have access to model",
+            "model access denied",
+            "access denied for model",
+            "model_not_in_account",
+            "model_not_in_accessible_catalog",
+            "model_not_found",
+            "model_access_denied",
+            "not supported when using codex with a chatgpt account",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+    {
+        return FailoverDecision::RetryAlternateAccount;
+    }
+    if forbidden || lower.contains("access denied") {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
 
@@ -477,7 +518,6 @@ mod tests {
             );
         }
         for message in [
-            "OpenAI API error 403 Forbidden: Your account does not have access to this model",
             "403 Forbidden: unable to verify credentials, please retry",
             "401 Unauthorized: could not verify model access",
             "403 Forbidden: account suspended, unable to verify model access",
@@ -521,6 +561,44 @@ mod tests {
         ] {
             assert!(is_exhausted_account_limit(message, None), "{message}");
         }
+    }
+
+    #[test]
+    fn denied_model_can_rotate_but_cannot_cool_the_login() {
+        for detail in [
+            "Your account does not have access to this model",
+            "Your account does not have access to model gpt-future-2077",
+            "model access denied",
+            r#"{"error":{"code":"model_not_found"}}"#,
+        ] {
+            let message = format!("OpenAI API error 403 Forbidden: {detail}");
+            let decision = classify_failover_error_message(&message);
+            assert!(decision.should_try_another_account(), "{detail}");
+            assert!(!decision.should_mark_provider_unavailable(), "{detail}");
+            for cause in [
+                "account suspended",
+                "invalid_token",
+                "401 unauthorized",
+                "quota exhausted",
+            ] {
+                assert!(
+                    classify_failover_error_message(&format!("{message}: {cause}"))
+                        .should_mark_provider_unavailable()
+                );
+            }
+            assert!(
+                !classify_failover_error_message(&format!("hosted turn not replayable: {message}"))
+                    .should_failover()
+            );
+        }
+        assert!(
+            !classify_failover_error_message("413 context length exceeded")
+                .should_try_another_account()
+        );
+        assert!(
+            classify_failover_error_message("403 Forbidden: account disabled for model requests")
+                .should_mark_provider_unavailable()
+        );
     }
 
     #[test]

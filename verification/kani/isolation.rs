@@ -1,5 +1,127 @@
 #[path = "../../crates/jcode-serverless/src/isolation.rs"]
 mod policy;
+use policy as isolation; // The production access module uses crate::isolation.
+
+#[path = "../../crates/jcode-serverless/src/gateway/workspace_access.rs"]
+mod access;
+
+// Checked-in oracle from the certified Form truth table. Only the harness
+// imports it. No production function is replaced by the reference model.
+mod form_gates;
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_account_matches_verified_remote() {
+    let (a, b) = (kani::any(), kani::any());
+    let (owner, verified) = (device_account(&a), device_account(&b));
+    let present: bool = kani::any();
+    let admitted = access::authenticated(owner, present.then_some(verified));
+    assert!(
+        admitted == form_gates::account(present, owner != "local", owner == verified),
+        "both account checks require the authenticated remote tenant"
+    );
+}
+
+fn turn() -> access::Turn<'static> {
+    access::Turn {
+        tenant: if kani::any() { "local" } else { label() },
+        session: label(),
+        live: kani::any(),
+        expires: kani::any(),
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_turn_requires_current_selection() {
+    let selected = turn();
+    let current = turn();
+    let (env, request, now) = (kani::any(), kani::any(), kani::any());
+    let same = selected.same(&current, request);
+    let exact = form_gates::turn(
+        request,
+        selected.tenant == current.tenant,
+        selected.session == current.session,
+    );
+    assert!(
+        same == exact,
+        "turn identity includes request, tenant and session"
+    );
+    let live = form_gates::active(
+        selected.live,
+        selected.tenant != "local",
+        selected.expires > now,
+    );
+    let permit = selected.permits_selection(env, same, now);
+    assert!(
+        permit == form_gates::selection(live, env, exact),
+        "selection requires the current live env permit"
+    );
+}
+
+fn ipv4() -> Ipv4Addr {
+    Ipv4Addr::from(kani::any::<[u8; 4]>())
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_git_source_is_independent() {
+    let forwarded = kani::any::<bool>().then(ipv4);
+    let (peer, proxy) = if kani::any() {
+        let addr = ipv4();
+        (IpAddr::V4(addr), addr.octets() == [127, 0, 0, 1])
+    } else {
+        let addr = Ipv6Addr::from(kani::any::<[u8; 16]>());
+        (IpAddr::V6(addr), addr.to_bits() == 1)
+    };
+    let result = access::guest_source(peer, forwarded);
+    assert!(
+        result
+            == if form_gates::source(proxy, forwarded.is_some()) {
+                forwarded
+            } else {
+                None
+            },
+        "only the local ingress can attest a source"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn hosted_git_needs_own_live_guest() {
+    let origin = turn();
+    let (tenant, session, address) = (label(), label(), ipv4());
+    let (now, same_command) = (kani::any(), kani::any());
+    let observed = kani::any::<bool>().then(ipv4);
+    let guest = access::Guest {
+        tenant,
+        session,
+        address,
+    };
+    let live = form_gates::active(origin.live, origin.tenant != "local", now < origin.expires);
+    let eligible = form_gates::guest(live, origin.tenant == tenant, origin.session == session);
+    assert!(
+        origin.permits_guest(tenant, session, now) == eligible,
+        "Git issuance requires a live matching tenant and session"
+    );
+    let allowed = origin.permits_git(guest, observed, same_command, now);
+    assert!(
+        allowed == form_gates::git(eligible, same_command, observed == Some(address)),
+        "Git release requires the original command and independent guest address"
+    );
+}
+
+fn device_account(bytes: &[u8; 4]) -> &str {
+    if kani::any() {
+        return "local";
+    }
+    kani::assume(bytes.iter().all(|&b| policy::valid_byte(b)));
+    let n: usize = kani::any();
+    kani::assume((1..=bytes.len()).contains(&n));
+    &std::str::from_utf8(bytes).unwrap()[..n]
+}
 
 #[kani::proof]
 #[kani::unwind(132)]

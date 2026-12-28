@@ -44,6 +44,7 @@ fn submitted_serverless_turn(
             raw_input: "check @file".into(),
             expanded: "check expanded file".into(),
             images: vec![],
+            pasted_contents: Vec::new(),
         },
     ))
     .unwrap();

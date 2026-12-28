@@ -11,32 +11,51 @@ struct Message {
     session_id: String,
     revision: String,
     content: String,
+    #[serde(default)]
+    images: Vec<(String, String)>,
 }
 
-pub(in crate::gateway) fn message(
+pub(in crate::gateway) async fn message(
     provider: &str,
     body: &[u8],
 ) -> Result<(String, TurnRequest, String)> {
     let Message {
         session_id,
         revision,
-        content,
+        mut content,
+        images,
     } = serde_json::from_slice(body)?;
     ensure!(
         native_id(&session_id) && uuid(&revision),
         "invalid native session or revision"
     );
     ensure!(
-        !content.trim().is_empty() && content.len() <= 200_000,
+        content.len() <= 200_000 && images.len() <= 4,
         "invalid native message"
     );
-    let current = jcode_message_types::Message::user_with_images(&content, vec![]);
+    // Desktop reconciliation needs a nonempty caption even for a photo-only
+    // turn. Keep the actual media in the gateway's authoritative history.
+    if content.trim().is_empty() {
+        ensure!(!images.is_empty(), "empty native message");
+        content = "Media attached.".into();
+    }
+    let (content, current) = tokio::task::spawn_blocking(move || -> Result<_> {
+        ensure!(
+            images
+                .iter()
+                .all(|(mime, data)| mobile::valid_media(mime, data)),
+            "invalid native attachment"
+        );
+        let message = jcode_message_types::Message::user_with_images(&content, images);
+        Ok((content, serde_json::to_value(message)?))
+    })
+    .await??;
     let req = TurnRequest {
         provider: provider.to_owned(),
         prompt: content,
         plan_title: None,
         context: Some(TurnContext {
-            current_message: Some(serde_json::to_value(current)?),
+            current_message: Some(current),
             ..mobile::turn_context()
         }),
     };
@@ -52,12 +71,16 @@ pub(in crate::gateway) fn admit(
     id: &str,
     token: &str,
     expected: Option<&str>,
+    previous: Option<TurnCheckpoint>,
     saved: &mut StoredTranscript,
     req: &mut TurnRequest,
 ) -> Result<Option<Vec<Value>>> {
     let rev = revision(saved)?;
     ensure!(
-        !saved.native_commits.iter().any(|c| c.turn_id == token),
+        !saved
+            .native_commits
+            .iter()
+            .any(|c| c.turn_id.eq_ignore_ascii_case(token)),
         "turn already committed"
     );
     if let Some(asked) = ctx
@@ -65,7 +88,7 @@ pub(in crate::gateway) fn admit(
         .and_then(|w| w.continuation_revision())
     {
         ensure!(Some(asked) == rev && uuid(token), "stale phone");
-        let cp = checkpoint(ctx, id)?.context("no hosted session")?;
+        let cp = previous.context("no hosted session")?;
         ensure!(
             blocked(&cp, saved, rev).is_none() && cp.provider == req.provider,
             "not ready"
@@ -87,18 +110,6 @@ pub(in crate::gateway) fn admit(
             .context("missing hosted history")?
             .history;
         return Ok(None);
-    }
-    // A lost receipt has no committed row. Reject an identical dispatch ID
-    // even if the caller lost the original failure response too. The explicit
-    // handoff and boot-resume paths have separate single-use proofs.
-    if uuid(token)
-        && let Some(cp) = checkpoint(ctx, id)?
-    {
-        ensure!(
-            cp.pending_turn_id.as_deref() != Some(token)
-                && !cp.continuity.is_some_and(|s| s.turn_id == token),
-            "duplicate attempt"
-        );
     }
     let returning = saved.native_commits.last().is_some_and(|c| c.mobile);
     if returning || expected.is_some() {

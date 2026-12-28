@@ -352,6 +352,7 @@ impl DaemonSession {
             system_reminder: None,
             active_skill,
             no_reply: false,
+            reconcile_turn: None,
         })
         .await?;
         Ok(id)

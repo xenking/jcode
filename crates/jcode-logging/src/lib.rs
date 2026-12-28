@@ -1,6 +1,7 @@
 //! Logging infrastructure for jcode
 //!
-//! Logs to ~/.jcode/logs/, rolling by local date or at 64 MiB per segment.
+//! Logs to `~/.jcode/logs/jcode-YYYY-MM-DD.log`. Follow it with `tail -F`.
+//! Rolls rolling by local date or at 64 MiB per segment.
 //! Retains up to seven calendar dates within a 256 MiB budget for Jcode log
 //! files. Concurrent appenders refresh their file handles on the write path,
 //! so brief overshoot is possible without waking an idle process.
@@ -11,7 +12,8 @@
 mod log_file;
 pub mod watchdog;
 
-use chrono::Local;
+use chrono::{DateTime, Local};
+use jcode_core::util::truncate_str;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -23,6 +25,9 @@ static LOGGER: Mutex<Option<Logger>> = Mutex::new(None);
 static CLEANUP_STARTED: AtomicBool = AtomicBool::new(false);
 static TASK_LOG_CONTEXTS: OnceLock<Mutex<HashMap<String, TaskLogContext>>> = OnceLock::new();
 static RATE_LIMITS: OnceLock<Mutex<HashMap<String, RateLimitState>>> = OnceLock::new();
+
+const MAX_RECORD_BYTES: usize = 64 * 1024;
+const TRUNCATED: &str = "… [truncated]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
@@ -110,11 +115,8 @@ pub fn set_provider_info(provider: &str, model: &str) {
 
 /// Get the current context as a prefix string
 fn context_prefix() -> String {
-    if let Some(task_ctx) = task_context_snapshot() {
-        return context_prefix_for(&task_ctx);
-    }
-
-    LOG_CONTEXT.with(|c| context_prefix_for(&c.borrow()))
+    with_task_context(context_prefix_for)
+        .unwrap_or_else(|| LOG_CONTEXT.with(|c| context_prefix_for(&c.borrow())))
 }
 
 fn current_task_id() -> Option<String> {
@@ -161,39 +163,40 @@ fn evict_stale_task_contexts(contexts: &mut HashMap<String, TaskLogContext>) {
     contexts.retain(|_, entry| entry.last_used > cutoff);
 }
 
-fn task_context_snapshot() -> Option<LogContext> {
+fn with_task_context<T>(read: impl FnOnce(&LogContext) -> T) -> Option<T> {
     let task_id = current_task_id()?;
     let store = TASK_LOG_CONTEXTS.get()?;
-    let mut contexts = store.lock().ok()?;
+    let Ok(mut contexts) = store.lock() else {
+        // Match the writer's thread-local fallback. Logging a poisoned
+        // context lock here would recurse into the same lookup.
+        return None;
+    };
     let entry = contexts.get_mut(&task_id)?;
     entry.last_used = Instant::now();
-    Some(entry.context.clone())
+    Some(read(&entry.context))
 }
 
 /// Snapshot the current logging context for diagnostics that need stable,
 /// session-scoped in-memory keys in addition to the rendered log prefix.
 pub fn current_context_snapshot() -> LogContext {
-    task_context_snapshot().unwrap_or_else(|| LOG_CONTEXT.with(|c| c.borrow().clone()))
+    with_task_context(Clone::clone).unwrap_or_else(|| LOG_CONTEXT.with(|c| c.borrow().clone()))
 }
 
 fn context_prefix_for(ctx: &LogContext) -> String {
+    const FIELD_BYTES: usize = 1024;
     let mut parts = Vec::new();
 
     if let Some(ref server) = ctx.server {
-        parts.push(format!("srv:{}", server));
+        parts.push(format!("srv:{}", truncate_str(server, FIELD_BYTES)));
     }
     if let Some(ref session) = ctx.session {
-        let short = if session.len() > 20 {
-            &session[..20]
-        } else {
-            session
-        };
-        parts.push(format!("ses:{}", short));
+        parts.push(format!("ses:{}", truncate_str(session, 20)));
     }
     if let Some(ref provider) = ctx.provider {
-        parts.push(format!("prv:{}", provider));
+        parts.push(format!("prv:{}", truncate_str(provider, FIELD_BYTES)));
     }
     if let Some(ref model) = ctx.model {
+        let model = truncate_str(model, FIELD_BYTES);
         let short = model.split('-').next().unwrap_or(model);
         parts.push(format!("mod:{}", short));
     }
@@ -218,16 +221,30 @@ impl Logger {
         let log_dir = std::path::absolute(log_dir()?).ok()?;
         jcode_storage::ensure_dir(&log_dir).ok()?;
 
-        let file = log_file::LogFile::open(log_dir, Local::now().date_naive()).ok()?;
+        Self::open(log_dir, Local::now()).ok()
+    }
 
-        Some(Self { file })
+    fn open(dir: PathBuf, now: DateTime<Local>) -> std::io::Result<Self> {
+        Ok(Self {
+            file: log_file::LogFile::open(dir, now.date_naive())?,
+        })
     }
 
     fn write(&mut self, level: &str, message: &str) {
-        let now = Local::now();
+        self.write_at(Local::now(), level, message);
+    }
+
+    fn write_at(&mut self, now: DateTime<Local>, level: &str, message: &str) {
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.3f");
-        let ctx = context_prefix();
-        let line = format!("[{}] [{}] {}{}\n", timestamp, level, ctx, message);
+        let mut line = format!("[{timestamp}] [{level}] {}", context_prefix());
+        let available = MAX_RECORD_BYTES - line.len() - 1;
+        if message.len() > available {
+            line.push_str(truncate_str(message, available - TRUNCATED.len()));
+            line.push_str(TRUNCATED);
+        } else {
+            line.push_str(message);
+        }
+        line.push('\n');
         if let Err(err) = self.file.append(now, line.as_bytes()) {
             eprintln!("jcode logger write failed: {err}");
         }
@@ -546,7 +563,7 @@ pub fn auth_event(event: &str, provider: &str, fields: &[(&str, &str)]) {
 pub fn tool_call(name: &str, input: &str, output: &str) {
     let msg = format!(
         "TOOL[{}] input={} output={}",
-        name,
+        truncate_str(name, MAX_RECORD_BYTES),
         truncate(input, 200),
         truncate(output, 500)
     );
@@ -563,7 +580,11 @@ pub fn tool_call(name: &str, input: &str, output: &str) {
     reason = "Logger lock + optional logger branching is intentionally straightforward"
 )]
 pub fn crash(error: &str, context: &str) {
-    let msg = format!("CRASH: {} | Context: {}", error, context);
+    let msg = format!(
+        "CRASH: {} | Context: {}",
+        truncate_str(error, MAX_RECORD_BYTES),
+        truncate_str(context, MAX_RECORD_BYTES)
+    );
     if let Ok(mut guard) = LOGGER.lock() {
         if let Some(logger) = guard.as_mut() {
             logger.write("CRASH", &msg);
@@ -573,10 +594,8 @@ pub fn crash(error: &str, context: &str) {
 
 /// Get the session ID from the current logging context (thread-local or task-local).
 pub fn current_session() -> Option<String> {
-    if let Some(ctx) = task_context_snapshot() {
-        return ctx.session;
-    }
-    LOG_CONTEXT.with(|c| c.borrow().session.clone())
+    with_task_context(|ctx| ctx.session.clone())
+        .unwrap_or_else(|| LOG_CONTEXT.with(|c| c.borrow().session.clone()))
 }
 
 /// Get path to today's log file
@@ -594,7 +613,7 @@ pub fn cleanup_old_logs() {
 
 fn truncate(s: &str, max_len: usize) -> String {
     if s.len() > max_len {
-        format!("{}...", jcode_core::util::truncate_str(s, max_len))
+        format!("{}...", truncate_str(s, max_len))
     } else {
         s.to_string()
     }
@@ -755,6 +774,41 @@ mod tests {
     }
 
     #[test]
+    fn bounds_complete_records_at_utf8_boundaries() {
+        let dir = std::env::temp_dir().join(format!(
+            "jcode-log-utf8-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 12, 31, 23, 59, 59).unwrap();
+        let mut logger = Logger::open(dir.clone(), now).unwrap();
+        let prefix = "[2026-12-31 23:59:59.000] [INFO] ";
+        let fit = MAX_RECORD_BYTES - prefix.len() - 1;
+        let exact = "a".repeat(fit);
+        logger.write_at(now, "INFO", &exact);
+        let kept = "b".repeat(fit - TRUNCATED.len() - 1);
+        let huge = format!("{kept}🦀{}", "c".repeat(4 * MAX_RECORD_BYTES));
+        logger.write_at(now, "INFO", &huge);
+        logger.write_at(now, "INFO", "after");
+        assert_eq!(
+            std::fs::read_to_string(log_file::daily_path(&dir, now.date_naive())).unwrap(),
+            format!("{prefix}{exact}\n{prefix}{kept}{TRUNCATED}\n{prefix}after\n")
+        );
+        let context = LogContext {
+            session: Some(format!("{}🦀", "s".repeat(19))),
+            provider: Some(huge),
+            ..LogContext::default()
+        };
+        let prefix = context_prefix_for(&context);
+        assert!(prefix.starts_with(&format!("[ses:{}|prv:", "s".repeat(19))));
+        assert!(prefix.len() < MAX_RECORD_BYTES);
+        drop(logger);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cleanup_removes_only_old_jcode_logs() {
         use std::fs::{self, File, OpenOptions};
         use std::io::Write;
@@ -783,8 +837,11 @@ mod tests {
         };
 
         let old_log = write("jcode-2000-01-01.log", true);
+        let old_backup = write("jcode-2000-01-01.1.log", true);
+        let old_compacted = write("jcode-2000-01-01.zst.log", true);
         let old_desktop = write("jcode-desktop-2000-01-01.log", true);
         let new_log = write("jcode-2099-01-01.log", false);
+        let new_backup = write("jcode-2099-01-02.1.log", false);
         let old_memory = write("memory-events-2000-01-01.jsonl", true);
         let old_other = write("notes-2000-01-01.txt", true);
         let oldest_recent = write("jcode-2099-01-01.log.001", false);
@@ -803,13 +860,17 @@ mod tests {
                 .set_len(mb * 1024 * 1024)
                 .unwrap();
         }
-        // A subdirectory (e.g. `memory/`) must never be removed.
         let subdir = dir.join("memory");
         fs::create_dir_all(&subdir).expect("create subdir");
 
         log_file::cleanup(&dir, chrono::NaiveDate::from_ymd_opt(2099, 1, 1).unwrap());
 
         assert!(!old_log.exists(), "old jcode log should be deleted");
+        assert!(!old_backup.exists(), "old backup should be deleted");
+        assert!(
+            !old_compacted.exists(),
+            "old compacted log should be deleted"
+        );
         assert!(!old_desktop.exists(), "old desktop log should be deleted");
         assert!(new_log.exists(), "recent jcode log must survive");
         assert!(middle_recent.exists(), "newest archive must survive");
@@ -821,6 +882,7 @@ mod tests {
             !oldest_recent.exists(),
             "oldest archive must yield to the size budget"
         );
+        assert!(new_backup.exists(), "recent backup must survive");
         assert!(old_memory.exists(), "memory-events jsonl must survive");
         assert!(old_other.exists(), "unrelated files must survive");
         assert!(subdir.is_dir(), "subdirectories must survive");

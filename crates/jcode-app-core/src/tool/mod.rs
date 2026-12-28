@@ -18,7 +18,7 @@ pub(crate) use ask::compile_body as compile_ask_body;
 pub(crate) use ask::output_record as ask_output_record;
 pub(crate) use memory::output_display as memory_output_display;
 #[path = "bash/bash.rs"]
-mod bash;
+pub(crate) mod bash;
 #[path = "fs/line_anchor.rs"]
 mod line_anchor;
 pub(crate) use bash::{BASH_HANDOFF, BashHandoff};
@@ -159,6 +159,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+mod foreground_receipts;
+pub(crate) use foreground_receipts::{FOREGROUND_RECEIPTS, ReceiptReporter};
 
 #[path = "registry/host.rs"]
 mod host;
@@ -822,6 +825,20 @@ impl Registry {
             || remote_exec::routes(name, session)
     }
 
+    fn check_builtin_policy(&self, session: &str, name: &str) -> Result<()> {
+        if let Some(policy) = session_tool_policy(session) {
+            if let Some(allowed) = policy.allowed_tools.as_ref()
+                && !self.tool_is_allowed(allowed, name)
+            {
+                anyhow::bail!("Tool '{}' is not allowed", name);
+            }
+            if self.tool_is_disabled(&policy.disabled_tools, name) {
+                anyhow::bail!("Tool '{}' is disabled", name);
+            }
+        }
+        Ok(())
+    }
+
     /// Execute a tool by name
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         self.execute_inner(name, input, ctx, Dispatch::Direct, None)
@@ -1190,7 +1207,7 @@ impl Registry {
             );
         }
         let result = if routed {
-            remote_exec::execute(resolved_name, input.clone(), &ctx).await
+            remote_exec::execute_registered(self, resolved_name, input.clone(), &ctx).await
         } else if resolved_name == "macos_computer_use" && !is_custom {
             let (result, note) =
                 interactive::capture_computer_reasoning(tool.execute(input.clone(), ctx.clone()))
@@ -1200,6 +1217,12 @@ impl Registry {
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
+        if let Err(error) = &result
+            && error.is::<remote_exec::UnknownToolOutcome>()
+            && let Some(report) = foreground_receipts::current()
+        {
+            report(error);
+        }
         let latency_ms = dispatch.finish();
         if let Some((ledger, seq)) = codemode {
             ledger.finished(seq, latency_ms, &input, &result);

@@ -675,6 +675,15 @@ pub enum ServerEvent {
     /// Server requests that this client/session close itself.
     SessionCloseRequested { reason: String },
 
+    /// An opted-in foreground client may close only this idle attachment,
+    /// without losing drafts or queued work. Expiry is in Unix milliseconds.
+    /// Never downgrade to the unconditional coordinator close for old clients.
+    #[serde(rename = "mobile_session_close_requested")]
+    MobileSessionCloseRequested {
+        session_id: String,
+        expires_at_ms: u64,
+    },
+
     /// Session display title changed.
     SessionRenamed {
         session_id: String,

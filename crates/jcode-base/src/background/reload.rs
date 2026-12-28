@@ -42,7 +42,7 @@ impl BackgroundTaskManager {
         let mut pending_completions = Vec::new();
 
         for task in tasks {
-            let interrupted = !task.terminal_claimed.swap(true, Ordering::Relaxed);
+            let interrupted = task.terminal.take();
             if interrupted {
                 task.handle.abort();
             }
@@ -73,7 +73,13 @@ impl BackgroundTaskManager {
             {
                 continue;
             }
-            let error = "Interrupted by server reload: the owning server process was replaced before the task finished".to_string();
+            let remote_bash = is_hosted_bash(&task.tool_name, &task.session_id);
+            let wake_flag = wake_flag && !remote_bash;
+            let error = if remote_bash {
+                lost_bash_receipt("The gateway reloaded before receiving the command result.")
+            } else {
+                "Interrupted by server reload: the owning server process was replaced before the task finished".to_string()
+            };
             let mut final_status = TaskStatusFile {
                 task_id: task.task_id,
                 tool_name: task.tool_name,
@@ -239,6 +245,9 @@ impl BackgroundTaskManager {
             if status.status == BackgroundTaskStatus::Running {
                 continue;
             }
+            // The snapshot predates the receipt loss and can still request a wake.
+            let wake =
+                wake && !(is_hosted_bash(&tool_name, &session_id) && status.outcome_unknown());
             let output_file = self.output_dir.join(format!("{task_id}.output"));
             let output = match tokio::fs::read_to_string(&output_file).await {
                 Ok(output) => output,

@@ -10,6 +10,7 @@ const TOTAL_BYTES: u64 = 256 * MIB;
 const RETAIN_DAYS: Days = Days::new(6);
 const CHECK_BYTES: u64 = MIB;
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
+const ROTATION_LOCK: &str = ".rotation.lock";
 
 pub(super) struct LogFile {
     dir: PathBuf,
@@ -72,14 +73,23 @@ impl LogFile {
                 let mut serial = now.timestamp_micros().unsigned_abs();
                 let archive = loop {
                     let candidate = path.with_extension(format!("log.{serial:020}"));
-                    if !candidate.try_exists()? {
-                        break candidate;
+                    match candidate.symlink_metadata() {
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => break candidate,
+                        Err(err) => return Err(err),
+                        Ok(_) => {}
                     }
                     serial += 1;
                 };
                 drop(file);
-                fs::rename(&path, archive)?;
-                file = open_append(&path)?;
+                fs::rename(&path, &archive)?;
+                file = match open_append(&path) {
+                    Ok(file) => file,
+                    Err(err) => {
+                        fs::hard_link(&archive, &path)?;
+                        fs::remove_file(&archive)?;
+                        return Err(err);
+                    }
+                };
                 len = file.metadata()?.len();
             }
             prune(&self.dir, day, SEGMENT_BYTES.saturating_sub(len));
@@ -97,7 +107,17 @@ pub(super) fn daily_path(dir: &Path, day: NaiveDate) -> PathBuf {
 }
 
 fn open_append(path: &Path) -> io::Result<File> {
+    check_log_path(path)?;
     OpenOptions::new().create(true).append(true).open(path)
+}
+
+// Never follow a symlink or block on a FIFO in place of a log or lock file.
+fn check_log_path(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => Err(io::Error::other("expected a regular log file")),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
 }
 
 fn check_budget(file: &File) -> io::Result<u64> {
@@ -107,12 +127,14 @@ fn check_budget(file: &File) -> io::Result<u64> {
 }
 
 fn rotation_lock(dir: &Path) -> io::Result<Option<File>> {
+    let path = dir.join(ROTATION_LOCK);
+    check_log_path(&path)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(dir.join(".rotation.lock"))?;
+        .open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -200,14 +222,18 @@ fn parse_name(name: &str) -> Option<(NaiveDate, Option<u64>, bool)> {
         Some(rest) => (rest, true),
         None => (name.strip_prefix("jcode-")?, false),
     };
-    let (date, suffix) = rest.split_once(".log")?;
+    let (date, suffix) = rest.split_at_checked(10)?;
     let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
-    let archive = if suffix.is_empty() {
-        None
-    } else if !desktop {
-        Some(suffix.strip_prefix('.')?.parse().ok()?)
-    } else {
-        return None;
+    let archive = match suffix {
+        ".log" => None,
+        ".zst.log" => Some(0),
+        _ => Some(
+            suffix
+                .strip_prefix(".log.")
+                .or_else(|| suffix.strip_prefix('.')?.strip_suffix(".log"))?
+                .parse()
+                .ok()?,
+        ),
     };
     Some((date, archive, desktop))
 }
@@ -227,7 +253,98 @@ fn remove(path: &Path) -> bool {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn full_log(case: &str) -> (PathBuf, DateTime<Local>) {
+        let now = Local.with_ymd_and_hms(2026, 12, 31, 23, 59, 59).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "jcode-log-{case}-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap(),
+        ));
+        fs::create_dir(&dir).unwrap();
+        File::create(daily_path(&dir, now.date_naive()))
+            .unwrap()
+            .set_len(SEGMENT_BYTES)
+            .unwrap();
+        (dir, now)
+    }
+
+    fn archives(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .and_then(parse_name)
+                    .is_some_and(|(_, serial, _)| serial.is_some())
+            })
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    #[test]
+    fn racing_writers_rotate_the_same_full_file_once() {
+        let (dir, now) = full_log("racing");
+        let writers: Vec<_> = (0..4)
+            .map(|_| LogFile::open(dir.clone(), now.date_naive()).unwrap())
+            .collect();
+        let start = std::sync::Barrier::new(writers.len());
+        std::thread::scope(|scope| {
+            for (id, mut writer) in writers.into_iter().enumerate() {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    writer
+                        .append(now, format!("writer-{id}\n").as_bytes())
+                        .unwrap();
+                });
+            }
+        });
+        let archived = archives(&dir);
+        assert_eq!(archived.len(), 1);
+        let mut contents = fs::read_to_string(daily_path(&dir, now.date_naive())).unwrap();
+        let mut old = File::open(&archived[0]).unwrap();
+        old.seek(SeekFrom::Start(SEGMENT_BYTES)).unwrap();
+        old.read_to_string(&mut contents).unwrap();
+        for id in 0..4 {
+            assert_eq!(contents.matches(&format!("writer-{id}\n")).count(), 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn busy_rotation_lock_allows_append_and_next_write_rotates() {
+        let (dir, now) = full_log("busy");
+        let active = daily_path(&dir, now.date_naive());
+        let mut log = LogFile::open(dir.clone(), now.date_naive()).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&active, dir.join(ROTATION_LOCK)).unwrap();
+            assert!(rotation_lock(&dir).is_err());
+            fs::remove_file(dir.join(ROTATION_LOCK)).unwrap();
+            let redirected = dir.join("jcode-2027-01-01.log");
+            std::os::unix::fs::symlink(&active, &redirected).unwrap();
+            assert!(open_append(&redirected).is_err());
+        }
+        let lock = rotation_lock(&dir).unwrap().unwrap();
+        let (release, done) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let result = done.recv_timeout(Duration::from_secs(1));
+            drop(lock);
+            result
+        });
+        log.append(now, b"busy\n").unwrap();
+        let _ = release.send(());
+        holder.join().unwrap().expect("logger blocked on rotation");
+        assert_eq!(active.metadata().unwrap().len(), SEGMENT_BYTES + 5);
+        log.append(now, b"recovered\n").unwrap();
+        assert_eq!(fs::read(active).unwrap(), b"recovered\n");
+        assert_eq!(archives(&dir).len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn failed_rollover_keeps_writing_and_retries_on_the_next_line() {

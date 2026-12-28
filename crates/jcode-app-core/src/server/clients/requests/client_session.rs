@@ -1,8 +1,6 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 use super::client_state::{handle_get_history, send_resume_todos, spawn_model_prefetch_update};
-#[cfg(test)]
-use super::reload_transcript::message_has_reload_interruption;
 use super::swarm::notify_owner_of_unrestored_idle_workers;
 use super::{
     ClientConnectionInfo, ClientDebugState, FileTouchService, SessionInterruptQueues, SwarmEvent,
@@ -15,8 +13,6 @@ use super::{
     unregister_session_event_sender, update_member_status,
 };
 use crate::agent::Agent;
-#[cfg(test)]
-use crate::agent::last_turn_message_for_recovery;
 use crate::protocol::{NotificationType, ServerEvent};
 use crate::provider::Provider;
 use crate::tool::Registry;
@@ -30,7 +26,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
-use super::SessionAgents;
+use super::{ChannelSubscriptions, SessionAgents};
 
 #[path = "client_session/detached_source.rs"]
 mod detached_source;
@@ -41,28 +37,20 @@ mod resume_membership;
 use resume_membership::{ResumeMembership, bookkeep_resume_membership};
 #[path = "hosted_reopen.rs"]
 mod hosted_reopen;
-pub(in crate::server) use hosted_reopen::acknowledge_hosted_turn;
+pub(in crate::server) use hosted_reopen::{
+    PendingCheck, acknowledge_hosted_turn, idle_recovery, recovery_notice,
+};
 
-type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
-
+#[path = "session_startup.rs"]
+mod session_startup;
+pub(in crate::server) use session_startup::persist_new_execution_session;
+use session_startup::restored_session_was_interrupted;
 #[cfg(test)]
-pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
-    last_turn_message_for_recovery(agent.iter_messages())
-        .is_some_and(message_has_reload_interruption)
-}
+pub(in crate::server) use session_startup::session_was_interrupted_by_reload;
 
 #[path = "session_reload_signals.rs"]
 mod session_reload_signals;
 use session_reload_signals::*;
-
-/// An idle execution container can disappear before the first prompt. Commit
-/// the root and its working directory before the phone learns its session ID.
-pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
-    if crate::serverless_client::mobile_execution() {
-        super::run_blocking_io(|| agent.persist_session_now())?;
-    }
-    Ok(())
-}
 
 // Retire the old SDK owner before publishing the new session to this client.
 // Once History or Done is visible, a peer can immediately start a turn on
@@ -1015,12 +1003,20 @@ pub(super) fn not_live_message(id: &str) -> String {
     format!("Unknown session '{id}': not live on this server")
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::server) enum ResumeTarget {
+    Normal,
+    LiveOnly,
+    RelayHandoff { digest: [u8; 32], selfdev: bool },
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_resume_session(
     id: u64,
     session_id: String,
     resume_slot: Option<super::session_manager::SessionReservation<'_>>,
-    require_live: bool,
+    target: ResumeTarget,
+    working_dir_override: Option<&str>,
     client_instance_id: Option<&str>,
     client_has_local_history: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -1088,20 +1084,28 @@ pub(super) async fn handle_resume_session(
     // Migration may replace the transcript on disk, but not runtime ownership.
     // Refresh the canonical idle owner in place instead of restoring a second
     // Agent into this connection's temporary placeholder.
-    resume_guard.refresh_stale(None).await?;
-    let live_target_agent = claim_live_target_agent(
-        &session_id,
-        client_connection_id,
-        incoming_client_instance_id.as_deref(),
-        agent,
-        sessions,
-        client_connections,
-    )
-    .await;
+    let live_target_agent = if matches!(target, ResumeTarget::RelayHandoff { .. }) {
+        anyhow::ensure!(
+            !allow_session_takeover,
+            crate::serverless_client::UNVERIFIED
+        );
+        None
+    } else {
+        resume_guard.refresh_stale(working_dir_override).await?;
+        claim_live_target_agent(
+            &session_id,
+            client_connection_id,
+            incoming_client_instance_id.as_deref(),
+            agent,
+            sessions,
+            client_connections,
+        )
+        .await
+    };
 
     // The target can disappear after cwd resolution. Only the claim under
     // the connection lock authorizes a live-only attach, never a saved file.
-    if require_live && live_target_agent.is_none() {
+    if matches!(target, ResumeTarget::LiveOnly) && live_target_agent.is_none() {
         drop(resume_guard);
         super::client_writer::write_direct_event(
             writer,
@@ -1475,7 +1479,14 @@ pub(super) async fn handle_resume_session(
         "[TIMING] resume pre-restore: session={}, pre_lock={}ms",
         session_id, pre_lock_ms
     ));
-    let restored = resume_guard.restore_new(detached, *client_selfdev).await;
+    let restored = match target {
+        ResumeTarget::RelayHandoff { digest, selfdev } => {
+            resume_guard
+                .restore_relay(detached, working_dir_override, digest, selfdev)
+                .await
+        }
+        _ => resume_guard.restore_new(detached, *client_selfdev).await,
+    };
     let (restored_agent, result, is_canary, restore_lease) = match restored {
         Ok((restored_agent, previous, canary, lease)) => {
             (restored_agent, Ok(previous), canary, Some(lease))
@@ -1491,7 +1502,7 @@ pub(super) async fn handle_resume_session(
 
     let restored_ms = resume_start.elapsed().as_millis();
     match result {
-        Ok(_prev_status) => {
+        Ok(previous_status) => {
             // Snapshot everything needed by the remainder of attachment before
             // publishing this agent. Recovery/background work can start a turn
             // as soon as it is registered and hold its mutex for minutes. The
@@ -1640,15 +1651,11 @@ pub(super) async fn handle_resume_session(
                 ));
             }
             let pre_history_ms = resume_start.elapsed().as_millis();
-            let hosted = hosted_reopen::Reopen::start(
-                agent,
-                matches!(
-                    _prev_status,
-                    crate::session::SessionStatus::Active
-                        | crate::session::SessionStatus::Crashed { .. }
-                ),
-            )
-            .await;
+            let interrupted = {
+                let guard = agent.lock().await;
+                restored_session_was_interrupted(&session_id, &previous_status, &guard)
+            };
+            let hosted = hosted_reopen::Reopen::start(agent, interrupted).await;
             let history_result = async {
                 send_resume_todos(&session_id, writer).await?;
                 handle_get_history(
@@ -1727,14 +1734,28 @@ pub(super) async fn handle_resume_session(
             );
         }
         Err(error) => {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: format!(
-                    "Failed to restore session: {}",
-                    crate::util::format_error_chain(&error)
-                ),
-                retry_after_secs: None,
-            });
+            if matches!(target, ResumeTarget::RelayHandoff { .. }) {
+                // The provisional connection closes immediately, before the
+                // ordinary event writer would necessarily drain its queue.
+                super::client_writer::write_direct_event(
+                    writer,
+                    &ServerEvent::Error {
+                        id,
+                        message: crate::serverless_client::UNVERIFIED.to_owned(),
+                        retry_after_secs: None,
+                    },
+                )
+                .await?;
+            } else {
+                let _ = client_event_tx.send(ServerEvent::Error {
+                    id,
+                    message: format!(
+                        "Failed to restore session: {}",
+                        crate::util::format_error_chain(&error)
+                    ),
+                    retry_after_secs: None,
+                });
+            }
             crate::logging::event_warn(
                 "SESSION_LIFECYCLE",
                 vec![

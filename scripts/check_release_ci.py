@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Authorize releases using exact-commit CI.
 
-Stable releases require successful CI. Explicit --preview mode tolerates only
+Stable releases require successful CI, including every job added outside the
+mandatory list. Explicit --preview mode tolerates only
 named formatting, warning-budget, size and dependency-hygiene step failures.
 It still requires all other steps and jobs to succeed, including Clippy, tests,
 safety ratchets and lockfile checks. Missing evidence is never a waiver.
@@ -228,11 +229,12 @@ def check_event(base, sha, event, mandatory_jobs, api, preview=False):
         if run.get("conclusion") == "failure" and not any(
                 job.get("conclusion") == "failure" for job in jobs):
             raise Rejected("Failed CI run has no failed-job evidence")
-        for job in jobs:
-            if job.get("name") not in mandatory_jobs:
-                job_reason = preview_job_status(job, job.get("name", "unnamed job"))
-                if job_reason:
-                    pending.append(job_reason)
+    for job in jobs:
+        if job.get("name") not in mandatory_jobs:
+            label = f"CI run {run['id']}: {job.get('name', 'unnamed job')}"
+            job_reason = preview_job_status(job, label) if preview else status_reason(job, label)
+            if job_reason:
+                pending.append(job_reason)
     if reason or pending:
         return "; ".join(([reason] if reason else []) + pending)
     # A concurrent rerun must not allow stale attempt success to authorize.

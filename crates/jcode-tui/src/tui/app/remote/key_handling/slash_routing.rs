@@ -29,13 +29,19 @@ pub(super) async fn submit_remote_slash_after_dispatch(
         prepared.expanded.split_whitespace().next(),
         Some("/mode" | "/acct" | "/finish-now")
     ) {
-        return Box::pin(submit_prepared_remote_enter_input(app, remote, prepared)).await;
+        return Box::pin(submit_prepared_remote_enter_input(
+            app, remote, prepared, false,
+        ))
+        .await;
     }
 
     if crate::tui::is_ssh_remote() {
         // Box the shared dispatcher because its non-SSH fallback can call
         // this entry point. The SSH branch terminates in a wire send instead.
-        return Box::pin(submit_prepared_remote_enter_input(app, remote, prepared)).await;
+        return Box::pin(submit_prepared_remote_enter_input(
+            app, remote, prepared, false,
+        ))
+        .await;
     }
 
     // Text that merely starts with `/` is not necessarily a command. A terminal

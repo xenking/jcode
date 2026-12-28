@@ -86,6 +86,8 @@ elif "/jobs?" in endpoint:
         jobs[2]["conclusion"] = "skipped"
     elif manual and scenario == "manual_missing_native":
         jobs.pop(2)
+    elif scenario in ('skipped', 'cancelled', 'neutral'):
+        jobs[-1]['conclusion'] = scenario
     print(json.dumps([{"jobs": jobs}]))
 else:
     marker = Path(os.environ["TEST_CONFIRMATION_MARKER"])
@@ -198,7 +200,8 @@ class QuickReleaseTests(unittest.TestCase):
 
     def test_non_green_or_incorrect_ci_never_creates_or_pushes_tag(self):
         for scenario in ("missing", "pending", "failure", "other_sha", "pull_request",
-                         "missing_job", "failed_job", "api_error", "repo_error", "rerun"):
+                         "missing_job", "failed_job", "skipped", "cancelled",
+                         "neutral", "api_error", "repo_error", "rerun"):
             with self.subTest(scenario=scenario):
                 result = self.release(scenario)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -222,10 +225,11 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertTrue(any(f"head_sha={self.sha}&event=workflow_dispatch" in part for part in endpoints))
         self.assertIn(f"repos/xenking/jcode/compare/{self.sha}...master", endpoints)
 
-    def test_failed_ci_does_not_push_existing_local_tag(self):
+    def test_failed_ci_preserves_existing_local_tag_without_push(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         result = self.release("failure")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
         self.assertEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
 
     def test_wrong_committed_package_version_never_tags(self):
@@ -240,19 +244,22 @@ class QuickReleaseTests(unittest.TestCase):
         self.assert_no_tag()
         self.assertFalse(self.log.exists())
 
-    def test_remote_checks_committed_version_not_dirty_manifest(self):
+    def test_remote_requires_clean_manifest(self):
         manifest = self.repo / "Cargo.toml"
         manifest.write_text(manifest.read_text().replace("1.2.3", "9.9.9"))
         result = self.release()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.git("rev-parse", f"refs/tags/{TAG}^{{commit}}").stdout.strip(), self.sha)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('requires a clean working tree', result.stderr)
+        self.assert_no_tag()
 
-    def test_existing_remote_tag_still_requires_ci(self):
+    def test_red_ci_rejected_for_existing_remote_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         self.git("push", "origin", f"refs/tags/{TAG}")
+        refs = self.git('ls-remote', '--tags', 'origin').stdout
         result = self.release("failure")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release blocked", result.stderr)
+        self.assertEqual(self.git('ls-remote', '--tags', 'origin').stdout, refs)
 
     def test_existing_green_tag_is_idempotent(self):
         self.git("tag", "-a", TAG, "-m", TAG)
@@ -285,26 +292,21 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertIn("HEAD changed during CI preflight", result.stderr)
         self.assert_no_tag()
 
-    def test_explicit_source_tags_verified_ancestor_not_newer_head(self):
+    def test_explicit_source_requires_checkout_at_pin_not_newer_head(self):
         manifest = self.repo / "Cargo.toml"
         manifest.write_text(manifest.read_text().replace("1.2.3", "9.9.9"))
         self.git("add", "Cargo.toml")
         self.git("commit", "-m", "Unrelated next release")
         newer = self.git("rev-parse", "HEAD").stdout.strip()
         result = self.release("success", "--source-commit", self.sha)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('HEAD must match', result.stderr)
         self.assertEqual(self.git("rev-parse", "HEAD").stdout.strip(), newer)
-        self.assertIn(self.sha, self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}^{{}}").stdout)
+        self.assert_no_tag()
 
-    def test_explicit_source_remains_immutable_when_head_moves_during_ci(self):
-        result = self.release("head_changed", "--source-commit", self.sha)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual(self.git("rev-parse", "HEAD").stdout.strip(), self.sha)
-        self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
-
-    def test_explicit_source_still_requires_exact_green_ci(self):
-        for scenario in ("failure", "pending", "other_sha", "pull_request", "failed_job", "rerun"):
+    def test_explicit_source_needs_green_ci_and_unchanged_checkout(self):
+        for scenario in ("failure", "pending", "other_sha", "pull_request", "failed_job", "rerun",
+                         "head_changed", "dirty_during_ci"):
             with self.subTest(scenario=scenario):
                 result = self.release(scenario, "--source-commit", self.sha)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -330,7 +332,7 @@ class QuickReleaseTests(unittest.TestCase):
         self.git("commit", "-m", "Unrelated source")
         result = self.release("success", "--source-commit", self.sha)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must be an ancestor", result.stderr)
+        self.assertIn("HEAD must match", result.stderr)
         self.assert_no_tag()
 
     def test_explicit_source_rejects_conflicting_existing_tag(self):

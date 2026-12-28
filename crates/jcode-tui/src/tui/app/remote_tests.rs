@@ -12,8 +12,12 @@ use crate::tui::info_widget::{MemoryState, StepStatus};
 use anyhow::Result;
 use std::sync::Arc;
 
+#[path = "remote_tests/focus.rs"]
+mod focus;
 #[path = "remote_tests/korean_input.rs"]
 mod korean_input;
+
+include!("remote_tests/auth_mapping.rs");
 
 struct MockProvider;
 
@@ -151,87 +155,6 @@ fn ensure_test_jcode_home_if_unset() {
     });
     crate::env::set_var("JCODE_HOME", path);
 }
-
-#[test]
-fn idle_donut_pauses_while_unfocused() {
-    let mut app = create_test_app();
-
-    // Whether the donut runs while focused depends on the machine's perf tier
-    // and `display.idle_animation` config, so we do not assert the focused case
-    // absolutely. We only assert the invariant that matters for the swarm CPU
-    // regression: it must never run while the terminal is unfocused.
-    let redraw = app.set_client_focused(false);
-    assert!(
-        !redraw,
-        "losing focus should not request an immediate redraw"
-    );
-    assert!(!app.client_focused());
-    assert!(
-        !crate::tui::idle_donut_active(&app),
-        "idle animation must pause while the terminal is unfocused"
-    );
-
-    // Regaining focus requests a differential redraw so the window catches up
-    // without clearing and retransmitting every terminal cell.
-    app.force_full_redraw = false;
-    let redraw = app.set_client_focused(true);
-    assert!(redraw, "regaining focus should request a redraw");
-    assert!(app.client_focused());
-    assert!(
-        !app.force_full_redraw,
-        "focus changes must not force an expensive full-terminal repaint"
-    );
-}
-
-#[test]
-fn unfocused_redraw_warranted_tracks_live_activity() {
-    crate::tui::app::tests::with_temp_jcode_home(|| {
-        let _render = crate::tui::ui::render_state_test_lock();
-        crate::tui::ui::clear_test_render_state_for_tests();
-        let mut app = create_test_app();
-        app.set_client_focused(false);
-
-        assert!(
-            !app.unfocused_redraw_warranted(),
-            "an idle unfocused session has nothing changing worth a full-rate redraw"
-        );
-
-        app.is_processing = true;
-        assert!(
-            app.unfocused_redraw_warranted(),
-            "a processing session should keep redrawing while unfocused"
-        );
-    });
-}
-
-#[test]
-fn client_interaction_restores_focus_so_scroll_redraws_at_full_rate() {
-    // Regression for the intermittent "can't scroll" bug. If a FocusGained is
-    // dropped (flaky under tiling WMs / multiplexers) the window can get stuck
-    // as "unfocused idle", which the run loop throttles to ~1 Hz. Any terminal
-    // input (key/mouse/scroll) is only delivered to the focused window, so it
-    // must restore the focused state and full-rate redraws immediately.
-    crate::tui::app::tests::with_temp_jcode_home(|| {
-        let _render = crate::tui::ui::render_state_test_lock();
-        crate::tui::ui::clear_test_render_state_for_tests();
-        let mut app = create_test_app();
-
-        app.set_client_focused(false);
-        assert!(!app.client_focused());
-        assert!(
-            !app.unfocused_redraw_warranted(),
-            "an idle unfocused session is throttled to ~1 Hz redraws"
-        );
-
-        app.note_client_interaction();
-        assert!(
-            app.client_focused(),
-            "interaction must restore focus so scrolling repaints at full rate"
-        );
-    });
-}
-
-include!("remote_tests/auth_mapping.rs");
 
 #[test]
 fn dead_server_respawn_waits_for_repeated_failures_and_throttles() {
@@ -1009,7 +932,7 @@ fn handle_post_connect_preserves_daemon_activity_without_dispatching_reload_inpu
     assert!(matches!(outcome, super::PostConnectOutcome::Ready));
     assert!(
         app.hidden_queued_system_messages.is_empty(),
-        "reload continuation should dispatch instead of staying hidden"
+        "a busy daemon must not receive or queue a duplicate reload continuation"
     );
     assert!(matches!(
         app.status,

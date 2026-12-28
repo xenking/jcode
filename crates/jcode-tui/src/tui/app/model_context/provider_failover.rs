@@ -30,11 +30,17 @@ impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if crate::network_retry::serverless_upload_exhausted(reason) {
+            return crate::network_retry::SERVERLESS_UPLOAD_EXHAUSTED.into();
+        }
         if crate::network_retry::committed_hosted_quota_error(reason) {
             return Self::HOSTED_COMMITTED_QUOTA_NOTICE.into();
         }
-        if hosted_result_unconfirmed(reason) {
-            return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
+        if let Some(notice) = super::fallback_recovery::hosted_unknown_notice(reason) {
+            return notice.into();
+        }
+        if let Some(notice) = Self::hosted_cause_notice(reason) {
+            return notice;
         }
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         let compact = reason.find('{').and_then(|start| {
@@ -475,10 +481,14 @@ impl App {
         if self.is_processing {
             return false;
         }
-        if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
+        let config = crate::config::Config::load().provider;
+        if config.cross_provider_failover != crate::config::CrossProviderFailoverMode::Countdown
+            || (!config.same_provider_account_failover
+                && pending
+                    .prompt
+                    .target_route
+                    .as_deref()
+                    .is_some_and(|target| self.same_provider_failover_target(target)))
         {
             self.cancel_pending_provider_failover("Auto-switch disabled");
             return true;
@@ -487,11 +497,7 @@ impl App {
             .prompt
             .target_route
             .as_deref()
-            .is_some_and(|target| {
-                crate::config::Config::load()
-                    .provider
-                    .failover_model_excluded(target)
-            })
+            .is_some_and(|target| config.failover_model_excluded(target))
         {
             self.cancel_pending_provider_failover("Automatic failover target excluded by provider.failover_excluded_models. Use /model to choose explicitly.");
             return true;
@@ -733,26 +739,6 @@ impl App {
             None
         };
         self.offer_fallback_after_error_with_payload(error, remote_resend)
-    }
-
-    /// The pool identity is independent of model availability. A failed source
-    /// may be cooling down, but its explicit membership still governs consent.
-    pub(super) fn fallback_pool_identity(api_method: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key(api_method)?;
-        let api_key = if key.ends_with("-api") {
-            true
-        } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
-            false
-        } else {
-            crate::provider_catalog::login_providers()
-                .iter()
-                .find(|login| login.id == key)
-                .map(|login| {
-                    login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
-                })
-                .unwrap_or(true)
-        };
-        Some((key, api_key))
     }
 
     pub(in super::super) fn clear_pending_fallback_offer(&mut self) {

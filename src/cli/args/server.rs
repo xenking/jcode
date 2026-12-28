@@ -22,7 +22,8 @@ pub(crate) enum ServerCommand {
         /// Local workspace directory to expose to the remote runtime
         #[arg(long)]
         workdir: Option<std::path::PathBuf>,
-        /// Execution environment name (default: JCODE_EXEC_ENV_NAME or the hostname)
+        /// Execution environment name shown to the agent's `env` tool
+        /// (default: JCODE_EXEC_ENV_NAME or the hostname), e.g. `jcode-cloud`
         #[arg(long)]
         env_name: Option<String>,
         /// Reconnect after disconnects instead of exiting

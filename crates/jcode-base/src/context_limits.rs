@@ -88,7 +88,14 @@ fn config_cache_keys(profile_id: &str, model_id: &str) -> Vec<String> {
 }
 
 /// Run `f` on the cache, for tests that must inspect or clear entries.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) fn with_cache<R>(f: impl FnOnce(&mut HashMap<String, usize>) -> R) -> R {
     f(&mut CACHE.write().unwrap_or_else(|err| err.into_inner()))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn clear() {
+    let mut cache = CACHE.write().unwrap_or_else(|err| err.into_inner());
+    cache.clear();
+    CACHE.clear_poison();
 }

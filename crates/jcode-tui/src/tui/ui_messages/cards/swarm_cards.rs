@@ -863,6 +863,17 @@ pub(super) fn render_compact_swarm_await(content: &str, width: u16) -> Vec<Line<
     lines
 }
 
+fn compact_plan_header(detail: &str, color: Color, width: u16) -> Line<'static> {
+    super::super::truncate_line_with_ellipsis_to_width(
+        &Line::from(vec![
+            Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
+            Span::styled("Plan", Style::default().fg(rgb(186, 139, 255)).bold()),
+            Span::styled(format!(" · {detail}"), Style::default().fg(color)),
+        ]),
+        width.max(1) as usize,
+    )
+}
+
 pub(super) fn render_compact_plan_graph(
     title: &str,
     content: &str,
@@ -871,14 +882,7 @@ pub(super) fn render_compact_plan_graph(
     let version = title.strip_prefix("Plan graph · ")?.trim();
     let centered = markdown::center_code_blocks();
     let body_width = width.saturating_sub(3).max(1) as usize;
-    let mut lines = vec![Line::from(vec![
-        Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
-        Span::styled("Plan", Style::default().fg(rgb(186, 139, 255)).bold()),
-        Span::styled(
-            format!(" · {version}"),
-            Style::default().fg(rgb(150, 150, 160)),
-        ),
-    ])];
+    let mut lines = vec![compact_plan_header(version, rgb(150, 150, 160), width)];
     let mut fill_rows = 0usize;
     for mut line in markdown::render_markdown_with_width(content.trim(), Some(body_width)) {
         if let Some((_, rows, _)) = mermaid::parse_inline_image_placeholder(&line) {
@@ -907,16 +911,10 @@ pub(super) fn render_compact_plan_update(
     width: u16,
 ) -> Option<Vec<Line<'static>>> {
     title.strip_prefix("Plan · ")?;
-    let mut lines = vec![super::super::truncate_line_with_ellipsis_to_width(
-        &Line::from(vec![
-            Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
-            Span::styled("Plan", Style::default().fg(rgb(186, 139, 255)).bold()),
-            Span::styled(
-                format!(" · {}", content.trim()),
-                Style::default().fg(rgb(225, 225, 235)),
-            ),
-        ]),
-        width.max(1) as usize,
+    let mut lines = vec![compact_plan_header(
+        content.trim(),
+        rgb(225, 225, 235),
+        width,
     )];
     if markdown::center_code_blocks() {
         left_pad_lines_for_centered_mode(&mut lines, width);

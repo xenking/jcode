@@ -38,7 +38,7 @@ impl Pool {
     ) -> Result<Option<worker::Turn>> {
         let session = ctx.execution_scope(id);
         let workspace = ctx.sandbox_workspace(id).cloned();
-        let (selection, permit) = if ctx.mobile_workspace(id).is_some() {
+        let (selection, permit) = if let Some(mobile) = ctx.mobile_workspace(id) {
             for name in registry.tool_names().await {
                 if !worker::allowed(&name) {
                     registry.unregister(&name).await;
@@ -46,10 +46,9 @@ impl Pool {
             }
             (
                 None,
-                Some(worker::enter(
-                    &session,
+                Some(worker::enter_workspace(
+                    mobile,
                     false,
-                    true,
                     registry.turn_allows("env"),
                 )),
             )
@@ -62,12 +61,11 @@ impl Pool {
             if workspace.is_none() && !selected && !worker::selected(&session) {
                 return Ok(None);
             }
-            let permit = worker::enter(
-                &session,
-                selected,
-                workspace.is_some(),
-                registry.turn_allows("env"),
-            );
+            let allowed = registry.turn_allows("env");
+            let permit = match &workspace {
+                Some(verified) => worker::enter_workspace(verified, selected, allowed),
+                None => worker::enter(&session, selected, false, allowed),
+            };
             (Some(selection), Some(permit))
         };
         registry
@@ -107,10 +105,21 @@ impl CloudEnv {
             .find(|e| e.name == worker::NAME && e.online);
         match slot {
             Some(slot) if slot.active => ToolOutput::new(format!(
-                "Sandbox online (active). Workspace tools run there, cwd {}. Device files are not copied. Idle connections close automatically.",
+                "Sandbox online (active). Workspace tools run there, cwd {}. Device files are not copied. Idle connections close automatically.{}",
                 self.workspace
                     .as_ref()
-                    .map_or("/home/jcode", MobileWorkspace::directory)
+                    .map_or("/home/jcode", MobileWorkspace::directory),
+                if self
+                    .workspace
+                    .as_ref()
+                    .is_some_and(MobileWorkspace::github_enabled)
+                {
+                    " GitHub is linked for this turn. Use normal git with https://github.com/OWNER/REPO.git for allowed repos. Only push when authorized. Never ask for, inspect or print credentials."
+                } else if self.selection.is_none() {
+                    " No mobile GitHub connection for this turn. If private access or a push is needed, the user can connect in Mobile Settings > GitHub and send a new message. Never request a token in chat."
+                } else {
+                    ""
+                }
             )),
             Some(_) => ToolOutput::new(
                 "Sandbox online (not selected). Use env action=sandbox to select it.",
@@ -122,7 +131,7 @@ impl CloudEnv {
         }
     }
 
-    async fn mobile(&self, action: &str, input: &Value) -> Result<ToolOutput> {
+    async fn mobile(&self, action: Option<&str>, input: &Value) -> Result<ToolOutput> {
         let workspace = self
             .workspace
             .as_ref()
@@ -137,15 +146,16 @@ impl CloudEnv {
                 .is_some_and(
                     |fields| fields.iter().all(|(key, value)| match key.as_str() {
                         "action" | "intent" => true,
-                        "name" => value.is_null() || action != "list",
-                        "timeout_seconds" => value.is_null() || action == "wait" && value.is_u64(),
+                        "name" => value.is_null() || action != Some("list"),
+                        "timeout_seconds" =>
+                            value.is_null() || action == Some("wait") && value.is_u64(),
                         "operation" => value.is_null(),
                         _ => false,
                     })
                 ),
             "Unexpected Cloud environment arguments."
         );
-        ensure!(action == "list", CONTINUATION);
+        ensure!(action == Some("list"), CONTINUATION);
         Ok(ToolOutput::new(format!(
             "{}\n{CONTINUATION}",
             self.status().output
@@ -242,16 +252,17 @@ impl Tool for CloudEnv {
         if self.workspace.is_none() {
             return schema;
         }
-        schema["properties"]["action"]["enum"] = json!(["list", "switch", "wait", "sandbox"]);
         if self.sandbox_only() {
-            let properties = schema["properties"]
-                .as_object_mut()
-                .expect("env properties");
-            properties.remove("name");
-            properties.remove("timeout_seconds");
-            properties["action"]["enum"] = json!(["list", "sandbox"]);
-            properties["action"]["description"] =
-                json!("List sandbox status or manage the isolated sandbox.");
+            schema["properties"] = json!({
+                "intent": schema["properties"]["intent"],
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "sandbox"],
+                    "description": "List sandbox status or manage the isolated sandbox."
+                }
+            });
+        } else {
+            schema["properties"]["action"]["enum"] = json!(["list", "switch", "wait", "sandbox"]);
         }
         schema["additionalProperties"] = false.into();
         schema["properties"]["operation"] = json!({"type":"string", "enum":["connect","status","release"],
@@ -261,20 +272,20 @@ impl Tool for CloudEnv {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         ensure!(self.session == ctx.session_id, "Cloud session changed");
-        let action = input["action"].as_str().unwrap_or_default();
+        let action = input["action"].as_str();
         let operation = input["operation"].as_str();
         // Serialize route changes *before* validating arguments. A malformed
         // switch or sandbox connect must not leave the prior Cloud route live.
         // Status, list and wait are read-only and never wait on a startup.
         let _change = match action {
-            "switch" => Some(self.change.lock().await),
-            "sandbox" if operation != Some("status") => Some(self.change.lock().await),
+            Some("switch") => Some(self.change.lock().await),
+            Some("sandbox") if operation != Some("status") => Some(self.change.lock().await),
             _ => None,
         };
         if self.sandbox_only() {
-            ensure!(matches!(action, "list" | "sandbox"), CONTINUATION);
+            ensure!(matches!(action, Some("list" | "sandbox")), CONTINUATION);
         }
-        if action == "sandbox" {
+        if action == Some("sandbox") {
             return self.sandbox(&input).await;
         }
         ensure!(
@@ -284,7 +295,7 @@ impl Tool for CloudEnv {
         let Some(selection) = &self.selection else {
             return self.mobile(action, &input).await;
         };
-        if action == "switch" {
+        if action == Some("switch") {
             let was_sandbox = worker::selected(&self.session);
             let result = EnvTool::new().execute(input, ctx).await?;
             if was_sandbox && let Err(error) = selection.save(false) {
@@ -295,11 +306,11 @@ impl Tool for CloudEnv {
         }
         if self.workspace.is_some() {
             ensure!(
-                matches!(action, "list" | "wait"),
+                matches!(action, Some("list" | "wait")),
                 "Use env action=list, switch, wait, or sandbox."
             );
         }
-        if action == "list" && worker::native_recovery(&self.session) {
+        if action == Some("list") && worker::native_recovery(&self.session) {
             worker::refresh_device(&self.session).await;
             let mut result = EnvTool::new().execute(input, ctx).await?;
             let envs = remote_exec::list_envs(&self.session);

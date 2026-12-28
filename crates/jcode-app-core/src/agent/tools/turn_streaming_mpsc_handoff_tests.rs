@@ -283,6 +283,118 @@ async fn callback_paths_honor_custom_and_disabled_budgets() {
     }
 }
 
+#[cfg(unix)]
+async fn check_bash_handoff(explicit: bool, persist: bool) {
+    let registry = Registry::empty();
+    registry
+        .register("bash".into(), Arc::new(crate::tool::TestBashTool::new()))
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ToolContext {
+        session_id: format!("bash-handoff-{}", uuid::Uuid::new_v4()),
+        message_id: "message".into(),
+        tool_call_id: "command".into(),
+        working_dir: Some(dir.path().to_owned()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: persist.then(InterruptSignal::new),
+        execution_mode: ToolExecutionMode::AgentTurn,
+    };
+    // The command outlives both the agent budget and Bash's foreground timeout.
+    // An explicit background timeout would be a hard limit, so omit it there.
+    let mut input = serde_json::json!({
+        "command": "echo once >> launches; sleep 0.35; echo original-output; (exit 7)",
+        "intent": "Check a local command",
+        "run_in_background": explicit,
+        "wake": true,
+    });
+    if !explicit {
+        input["timeout"] = 100.into();
+    }
+    let result = execute_with_background_budget(
+        registry,
+        if explicit { "functions.Bash" } else { "bash" }.into(),
+        input,
+        ctx,
+        Duration::from_millis(5),
+    )
+    .await
+    .unwrap();
+    let metadata = result.metadata.expect("Bash returned its own task");
+    let id = metadata["task_id"].as_str().unwrap();
+    let manager = crate::background::global();
+    let saved = manager
+        .wait(id, Duration::from_secs(10), false)
+        .await
+        .unwrap()
+        .task;
+    let output = manager.output(id).await.unwrap();
+    let _ = std::fs::remove_file(manager.output_path_for(id));
+    let _ = std::fs::remove_file(manager.status_path_for(id));
+    assert!(result.output.contains(id));
+    assert_eq!(saved.exit_code, Some(7), "{saved:?}: {output}");
+    assert!(!saved.outcome_unknown() && saved.wake && saved.notify);
+    assert!(output.contains("original-output"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("launches")).unwrap(),
+        "once\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_background_bash_keeps_its_own_task() {
+    check_bash_handoff(true, false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agent_budget_keeps_bash_handoff_past_its_timeout() {
+    for persist in [false, true] {
+        check_bash_handoff(false, persist).await;
+    }
+}
+
+#[tokio::test]
+async fn dropping_the_waiter_stops_a_tool_that_was_not_handed_off() {
+    struct Dropped(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            let _ = self.0.take().unwrap().send(());
+        }
+    }
+    let (dropped, stopped) = tokio::sync::oneshot::channel();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let work = tokio::spawn(async move {
+        let _dropped = Dropped(Some(dropped));
+        started.send(()).unwrap();
+        std::future::pending().await
+    });
+    let ctx = ToolContext {
+        session_id: "dropped-waiter".into(),
+        message_id: "message".into(),
+        tool_call_id: "dropped".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: ToolExecutionMode::AgentTurn,
+    };
+    let mut waiter = Box::pin(wait_for_started_tool(
+        "read".into(),
+        None,
+        ctx,
+        None,
+        None,
+        work,
+    ));
+    running.await.unwrap();
+    assert!(futures::poll!(&mut waiter).is_pending());
+    drop(waiter);
+    tokio::time::timeout(Duration::from_secs(5), stopped)
+        .await
+        .expect("the abandoned tool must stop")
+        .unwrap();
+}
+
 struct WaitProbe;
 
 #[cfg(unix)]

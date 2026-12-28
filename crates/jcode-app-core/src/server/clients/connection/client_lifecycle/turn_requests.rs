@@ -177,6 +177,26 @@ impl ClientConnection {
         let RequestContext {
             request_decoded_at, ..
         } = ctx;
+        let pending_check = match super::super::client_session::PendingCheck::prepare(
+            &request,
+            self.client_is_processing,
+            &mut self.stopped_submission,
+            &self.client_session_id,
+            &self.agent,
+            &self.env.sessions,
+        )
+        .await
+        {
+            Ok(check) => check,
+            Err(message) => {
+                let _ = self.client_event_tx.send(ServerEvent::Error {
+                    id: request.id(),
+                    message: message.into(),
+                    retry_after_secs: None,
+                });
+                return Ok(Outcome::SkipEpilogue);
+            }
+        };
         match request {
             Request::Message {
                 jarvis_voice,
@@ -188,8 +208,10 @@ impl ClientConnection {
                 system_reminder,
                 active_skill,
                 no_reply,
+                reconcile_turn: _,
             } => {
-                if !no_reply
+                if pending_check.is_none()
+                    && !no_reply
                     && !self.client_is_processing
                     && !attachments.is_empty()
                     && crate::turn_activity::global().new_turns_paused(&self.client_session_id)
@@ -304,7 +326,18 @@ impl ClientConnection {
                 }
                 let start_reservation = (!self.client_is_processing)
                     .then(|| crate::turn_activity::global().admit_turn(&self.client_session_id));
-                if matches!(start_reservation, Some(Err(_)))
+                if pending_check.is_some()
+                    && let Some(Err(error)) = &start_reservation
+                {
+                    let _ = self.client_event_tx.send(ServerEvent::Error {
+                        id,
+                        message: error.to_string(),
+                        retry_after_secs: None,
+                    });
+                    return Ok(Outcome::SkipEpilogue);
+                }
+                if pending_check.is_none()
+                    && matches!(start_reservation, Some(Err(_)))
                     && self
                         .park_behind_update(
                             id,
@@ -380,6 +413,7 @@ impl ClientConnection {
                         images,
                         system_reminder,
                         active_skill,
+                        pending_check,
                         server_failover: self.supports_server_failover,
                     },
                     &self.client_session_id,
@@ -406,6 +440,16 @@ impl ClientConnection {
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.
+                if !self.client_is_processing
+                    && let Some(info) = self
+                        .env
+                        .client_connections
+                        .write()
+                        .await
+                        .get_mut(&self.client_connection_id)
+                {
+                    info.is_processing = false;
+                }
                 if !reused_input
                     && self.processing_message_id == Some(id)
                     && !peer_content.trim().is_empty()
@@ -548,6 +592,21 @@ impl ClientConnection {
                 // user message instead. The connection-map claim is atomic
                 // with the cross-client busy check, so two attachments cannot
                 // both decide that the same session is idle.
+                let receipt_reservation = if pending_check.is_some() {
+                    match crate::turn_activity::global().admit_turn(&self.client_session_id) {
+                        Ok(reservation) => Some(reservation),
+                        Err(error) => {
+                            let _ = self.client_event_tx.send(ServerEvent::Error {
+                                id,
+                                message: error.to_string(),
+                                retry_after_secs: None,
+                            });
+                            return Ok(Outcome::SkipEpilogue);
+                        }
+                    }
+                } else {
+                    None
+                };
                 let start_idle_turn = {
                     let mut connections = self.env.client_connections.write().await;
                     let active_turn_registered =
@@ -567,6 +626,7 @@ impl ClientConnection {
                     start
                 };
                 if start_idle_turn
+                    && pending_check.is_none()
                     && self
                         .park_behind_update(
                             id,
@@ -584,7 +644,9 @@ impl ClientConnection {
                     }
                 } else if start_idle_turn {
                     let accepted_content = content.clone();
-                    start_processing_message(
+                    super::client_processing::start_processing_message_with_retry(
+                        Some(&self.env.sessions),
+                        None,
                         ProcessingMessage {
                             inline_html: crate::tool::inline_html::advertised(
                                 self.connection_client_name.as_deref(),
@@ -598,6 +660,7 @@ impl ClientConnection {
                             images,
                             system_reminder: None,
                             active_skill: None,
+                            pending_check,
                             server_failover: self.supports_server_failover,
                         },
                         &self.client_session_id,
@@ -645,6 +708,12 @@ impl ClientConnection {
                             info.is_processing = false;
                         }
                     }
+                } else if pending_check.is_some() {
+                    let _ = self.client_event_tx.send(ServerEvent::Error {
+                        id,
+                        message: crate::serverless_client::UNVERIFIED.into(),
+                        retry_after_secs: None,
+                    });
                 } else {
                     queue_soft_interrupt(
                         id,
@@ -657,6 +726,7 @@ impl ClientConnection {
                         &self.client_event_tx,
                     );
                 }
+                drop(receipt_reservation);
             }
             Request::CancelSoftInterrupts { id, .. }
                 if self.session_control.needs_queue_refresh() =>

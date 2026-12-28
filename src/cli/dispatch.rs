@@ -16,6 +16,7 @@ use crate::{
     agent, auth, build, provider_catalog, server, session, setup_hints, startup_profile, tui,
 };
 
+use super::tui_launch::boxed_command;
 use super::{
     account, acp, commands, debug, hot_exec, login, output, provider_init, selfdev, terminal,
     tui_launch,
@@ -59,9 +60,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.ssh.is_some() {
         // A remote session ID and working directory belong to the remote host.
         // Do not run local resume lookup, provider bootstrap, or self-dev setup.
-        // Keep the large SSH, replay and ambient UI futures out of the
-        // dispatcher frame retained by every terminal and daemon.
-        return Box::pin(super::ssh::run(args)).await;
+        return boxed_command(|| super::ssh::run(args)).await;
     }
     // Import is a narrow stdin-only credential operation. Do not trigger config
     // migrations, provider discovery, or unrelated credential imports first.
@@ -699,10 +698,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } => commands::run_session_rename_command(&session, name.as_deref(), clear, json)?,
         },
         Some(Command::Ambient(subcmd)) => {
-            Box::pin(commands::run_ambient_command(map_ambient_subcommand(
-                subcmd,
-            )))
-            .await?;
+            boxed_command(|| commands::run_ambient_command(map_ambient_subcommand(subcmd))).await?;
         }
         Some(Command::Cloud(CloudCommand::Sessions { action })) => {
             commands::run_cloud_command(commands::CloudSubcommand::Sessions(
@@ -800,19 +796,21 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             } else {
                 None
             };
-            Box::pin(tui_launch::run_replay_command(
-                &session,
-                swarm,
-                export,
-                auto_edit,
-                speed,
-                timeline.as_deref(),
-                video.as_deref(),
-                cols,
-                rows,
-                fps,
-                centered_override,
-            ))
+            boxed_command(|| {
+                tui_launch::run_replay_command(
+                    &session,
+                    swarm,
+                    export,
+                    auto_edit,
+                    speed,
+                    timeline.as_deref(),
+                    video.as_deref(),
+                    cols,
+                    rows,
+                    fps,
+                    centered_override,
+                )
+            })
             .await?;
         }
         Some(Command::Model(subcmd)) => match subcmd {
@@ -1061,178 +1059,8 @@ use resume::{ResumeResolutionFailureAction, resolve_resume_id, resume_resolution
 mod subcommand_mapping;
 use subcommand_mapping::*;
 
-async fn run_default_command(
-    args: Args,
-    use_serverless: bool,
-    serverless_pending: bool,
-) -> Result<()> {
-    startup_profile::mark("run_main_none_branch");
-    // The TUI's first frame reads the auth snapshot (welcome/onboarding gate).
-    // Probe it now on a side thread so it overlaps the setup work below.
-    crate::auth::AuthStatus::prewarm_fast_in_background();
-
-    let explicit_provider_or_model = args.provider != ProviderChoice::Auto
-        || args.model.is_some()
-        || args.provider_profile.is_some();
-    let explicit_tool_options = args.tool_profile.is_some()
-        || args.tools.is_some()
-        || args.disabled_tools.is_some()
-        || args.disable_base_tools;
-    if !use_serverless
-        && args.resume.is_none()
-        && args.worktree.is_none()
-        && !explicit_provider_or_model
-        && !explicit_tool_options
-        && commands::maybe_run_pending_restart_restore_on_startup().await?
-    {
-        return Ok(());
-    }
-
-    let startup_hints = if args.fresh_spawn {
-        None
-    } else {
-        setup_hints::maybe_show_setup_hints()
-            .or_else(|| {
-                setup_hints::maybe_show_keymap_conflict_hint(&crate::config::config().keybindings)
-            })
-            .or_else(setup_hints::maybe_show_glyph_safe_notice)
-    };
-    startup_profile::mark("setup_hints");
-
-    // Best-effort: make sure the macOS menu bar session-count indicator is
-    // running so it shows up automatically for every macOS user.
-    commands::ensure_menubar_helper_running();
-
-    if args.resume.is_none() {
-        terminal::show_crash_resume_hint();
-    }
-    startup_profile::mark("crash_resume_hint");
-
-    let cwd = std::env::current_dir()?;
-    let in_jcode_repo = build::is_jcode_repo(&cwd);
-    startup_profile::mark("is_jcode_repo");
-    let already_in_selfdev = crate::cli::selfdev::client_selfdev_requested();
-
-    // Record where this interactive launch happened so the system-wide launch
-    // hotkeys can reopen jcode in the last project directory (Cmd+') and the
-    // last jcode repo for self-dev (Cmd+Shift+'). Best-effort; ignored unless a
-    // real TTY and not a fresh-spawn re-entry.
-    if !args.fresh_spawn && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        let repo_dir = build::get_repo_dir();
-        setup_hints::record_launch_dirs(&cwd, repo_dir.as_deref());
-    }
-
-    if in_jcode_repo && !already_in_selfdev && !args.no_selfdev {
-        output::stderr_info("📍 Detected jcode repository - enabling self-dev mode");
-        output::stderr_info("   Using shared server with self-dev session mode");
-        output::stderr_info("   (use --no-selfdev to disable auto-detection)");
-        output::stderr_blank_line();
-
-        crate::env::set_var(selfdev::CLIENT_SELFDEV_ENV, "1");
-        crate::cli::proctitle::set_initial_title(&args);
-    }
-
-    startup_profile::mark("client_mode_start");
-    let mut server_running = if args.fresh_spawn {
-        true
-    } else if serverless_pending {
-        false
-    } else {
-        server_is_running().await
-    };
-    startup_profile::mark("server_check");
-
-    if !server_running && !serverless_pending {
-        server_running = wait_for_existing_reload_server("client startup").await;
-    }
-
-    if !server_running && !serverless_pending && jcode_env::var("JCODE_RESUMING").is_ok() {
-        server_running = wait_for_resuming_server(
-            "client startup without reload marker",
-            std::time::Duration::from_secs(5),
-        )
-        .await;
-    }
-
-    let initial_model_spec = if serverless_pending {
-        // The same model spec the gateway would have consumed at serve
-        // startup now goes to this session's provider fork only.
-        args.model.clone()
-    } else if server_running {
-        client_initial_model_spec(
-            &args.provider,
-            args.model.as_deref(),
-            args.provider_profile.as_deref(),
-        )
-    } else {
-        None
-    };
-
-    if server_running && explicit_provider_or_model && initial_model_spec.is_none() {
-        output::stderr_info(
-            "Server already running; provider-only flags without --model only apply when starting a new server.",
-        );
-        output::stderr_info(format!(
-            "Current server settings control `/model`. Pass `--model <id>` or restart server to apply: --provider {}",
-            args.provider.as_arg_value(),
-        ));
-    }
-
-    if server_running && explicit_tool_options {
-        output::stderr_info(
-            "Server already running; tool flags only apply when starting a new server. Restart server or edit [tools] in config.toml to change the active toolset.",
-        );
-    }
-
-    if !server_running && !serverless_pending {
-        // No live server and no in-flight reload/resume. If a dead socket was
-        // left behind by a crashed or upgraded daemon, reap it now so the spawn
-        // below binds cleanly instead of wedging the client in a connect-retry
-        // loop against a stale socket (issues #277/#291). This only removes a
-        // socket that has no live listener AND whose daemon lock is free, so it
-        // can never disturb a running server.
-        if server::reap_stale_socket_if_dead(&server::socket_path()).await {
-            output::stderr_info("Removed a stale jcode socket from a previous server.");
-        }
-        // Dead servers leave their registry entries behind, the Windows analog
-        // of a stale socket file (issue #1887). Prune them before the spawn so
-        // this cannot race the new server's own registration.
-        if let Ok(mut registry) = crate::registry::ServerRegistry::load().await
-            && let Err(error) = registry.cleanup_stale().await
-        {
-            crate::logging::warn(&format!(
-                "Cannot clean stale server registry entries: {error}"
-            ));
-        }
-
-        maybe_prompt_server_bootstrap_login(&args.provider).await?;
-        spawn_server(
-            &args.provider,
-            args.model.as_deref(),
-            args.provider_profile.as_deref(),
-        )
-        .await?;
-    }
-
-    startup_profile::mark("pre_tui_client");
-    if jcode_env::var("JCODE_RESUMING").is_err() && server_running {
-        output::stderr_info("Connecting to server...");
-    }
-    tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
-        resume_session: args.resume,
-        local_resume_from: None,
-        startup_hints,
-        server_spawning: !server_running,
-        fresh_spawn: args.fresh_spawn,
-        remote_working_dir: args.remote_working_dir,
-        onboarding_sim: args.onboarding_sim,
-        update_sim: args.update_sim,
-        initial_model_spec,
-    })
-    .await?;
-
-    Ok(())
-}
+mod default_command;
+use default_command::run_default_command;
 
 fn client_initial_model_spec(
     provider: &ProviderChoice,
@@ -1240,16 +1068,7 @@ fn client_initial_model_spec(
     provider_profile: Option<&str>,
 ) -> Option<String> {
     let model = model.map(str::trim).filter(|m| !m.is_empty())?;
-    if model.contains(':') {
-        return Some(model.to_string());
-    }
-    if let Some(profile) = provider_profile.map(str::trim).filter(|p| !p.is_empty()) {
-        return Some(format!("{profile}:{model}"));
-    }
-    if *provider != ProviderChoice::Auto {
-        return Some(format!("{}:{model}", provider.as_arg_value()));
-    }
-    Some(model.to_string())
+    Some(provider.startup_model_spec(model, provider_profile))
 }
 
 fn print_provider_test_coverage_report(report: &str, colorize: bool) {
@@ -1287,6 +1106,8 @@ use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
 mod dispatch_tests;
 
 mod serverless_transport;
+#[cfg(test)]
+use serverless_transport::serverless_exchange_network_error;
 use serverless_transport::{prepare_serverless_transport, serverless_default_enabled};
 /// Whether a launch should opt into serverless because the user's default
 /// (`features.serverless` or `JCODE_SERVERLESS`) is on. An explicit
@@ -1306,4 +1127,19 @@ fn should_default_to_serverless(
         has_socket,
         default_enabled,
     )
+}
+
+#[cfg(test)]
+mod serverless_exchange_network_tests {
+    use super::serverless_exchange_network_error;
+
+    #[test]
+    fn timeouts_are_network_errors_but_gateway_answers_are_not() {
+        let timeout = anyhow::anyhow!("timed out reaching https://gateway.test.invalid")
+            .context("serverless grant exchange failed");
+        assert!(serverless_exchange_network_error(&timeout));
+        let denied = anyhow::anyhow!("401 Unauthorized: invalid token")
+            .context("serverless grant exchange failed");
+        assert!(!serverless_exchange_network_error(&denied));
+    }
 }

@@ -423,6 +423,12 @@ pub(crate) struct PendingReminders {
 }
 
 impl PendingReminders {
+    pub(crate) fn elapsed_review_tasks(&self) -> impl Iterator<Item = &str> {
+        self.snapshots
+            .keys()
+            .filter_map(|subject| subject.strip_prefix("bg-elapsed:"))
+    }
+
     pub(crate) fn needs_turn(&self) -> bool {
         // Plan maintenance may ride along with actionable news. It is not by
         // itself a reason to reopen an idle session and spend another request.

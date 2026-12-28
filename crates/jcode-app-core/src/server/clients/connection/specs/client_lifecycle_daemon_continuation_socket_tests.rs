@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
     continuation_started: Arc<tokio::sync::Notify>,
@@ -523,6 +523,9 @@ async fn receive_session_id(reader: &mut BufReader<crate::transport::ReadHalf>) 
 
 #[path = "client_lifecycle_tests/hosted_reopen.rs"]
 mod hosted_reopen;
+
+#[path = "client_lifecycle_tests/mobile_close.rs"]
+mod mobile_close;
 
 #[path = "client_lifecycle_tests/video_delivery.rs"]
 mod video_delivery;

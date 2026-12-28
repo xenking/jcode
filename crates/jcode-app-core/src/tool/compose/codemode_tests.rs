@@ -2,6 +2,9 @@ use super::*;
 use crate::tool::Registry;
 use std::collections::HashSet;
 
+#[path = "codemode_receipt_tests.rs"]
+mod receipts;
+
 #[test]
 fn description_is_compact_and_preserves_execution_contract() {
     let registry = Registry::empty();
@@ -22,6 +25,7 @@ fn description_is_compact_and_preserves_execution_contract() {
         "load(key)",
         "storedKeys()",
         "console.log",
+        "bg/env waits are capped",
         "No direct filesystem, network, timers, or modules",
         "64 MB heap, 30 min, 2000 tool calls",
     ] {
@@ -106,6 +110,9 @@ impl Tool for JsonTool {
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if input["panic"] == true {
+            panic!("test panic after dispatch");
+        }
         if input["lost"] == true {
             return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
         }

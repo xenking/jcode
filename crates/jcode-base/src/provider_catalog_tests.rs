@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "provider_catalog/model_ranking_tests.rs"]
+mod model_ranking_tests;
+
 struct EnvGuard {
     vars: Vec<(String, Option<String>)>,
 }

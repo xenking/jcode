@@ -30,6 +30,7 @@ pub(in crate::tui::app) async fn begin_remote_send(
         auto_retry,
         retry_attempts,
         MessageOrigin::Runtime,
+        None,
     )
     .await
 }
@@ -48,6 +49,7 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
     auto_retry: bool,
     retry_attempts: u8,
     jarvis_voice: bool,
+    reconcile_turn: Option<String>,
 ) -> Result<u64> {
     begin_remote_send_with_attachments(
         app,
@@ -65,6 +67,7 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
         } else {
             MessageOrigin::Runtime
         },
+        reconcile_turn,
     )
     .await
 }
@@ -85,6 +88,7 @@ async fn begin_remote_send_with_attachments(
     auto_retry: bool,
     retry_attempts: u8,
     origin: MessageOrigin,
+    reconcile_turn: Option<String>,
 ) -> Result<u64> {
     if let Err(error) = app.prepare_local_tools(remote).await {
         crate::logging::info(&format!(
@@ -133,6 +137,7 @@ async fn begin_remote_send_with_attachments(
             system_reminder.clone(),
             app.active_skill.clone(),
             origin,
+            reconcile_turn,
         )
         .await;
     let msg_id = match msg_id {
@@ -265,7 +270,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
-    submit_prepared_input(app, remote, prepared, MessageOrigin::Runtime).await
+    submit_prepared_input(app, remote, prepared, MessageOrigin::Runtime, None).await
 }
 
 pub(super) async fn submit_explicit_remote_input(
@@ -273,7 +278,23 @@ pub(super) async fn submit_explicit_remote_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
-    submit_prepared_input(app, remote, prepared, MessageOrigin::Composer).await
+    submit_with_receipt_check(app, remote, prepared, None).await
+}
+
+pub(super) async fn submit_with_receipt_check(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    reconcile_turn: Option<String>,
+) -> Result<()> {
+    submit_prepared_input(
+        app,
+        remote,
+        prepared,
+        MessageOrigin::Composer,
+        reconcile_turn,
+    )
+    .await
 }
 
 async fn submit_prepared_input(
@@ -281,7 +302,17 @@ async fn submit_prepared_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
     origin: MessageOrigin,
+    reconcile_turn: Option<String>,
 ) -> Result<()> {
+    if (!remote.has_loaded_history()
+        || app.remote_model_switch_in_flight
+        || app.auth_catalog_refresh_pending
+        || app.submit_input_on_startup)
+        && let Some(notice) = app.hosted_input_block()
+    {
+        app.hold_deferred_hosted_input(prepared, notice);
+        return Ok(());
+    }
     if app.remote_model_switch_in_flight || app.auth_catalog_refresh_pending {
         crate::logging::info(&format!(
             "RECOVERY_SUBMISSION_DEFERRED session_id={:?} request_id={:?} reason=model_setup content_bytes={} images={} replacing_pending={}",
@@ -327,6 +358,10 @@ async fn submit_prepared_input(
     if app.remote_server_has_update == Some(true)
         && let Some(delay) = hosted_reload_delay(app, remote)
     {
+        if let Some(notice) = app.hosted_input_block() {
+            app.hold_deferred_hosted_input(prepared, notice);
+            return Ok(());
+        }
         app.remote_queue_retry_not_before = Some(Instant::now() + delay);
         if app.pending_prompt_before_history.is_some() || app.has_queued_followups() {
             restore_prepared_remote_input(app, prepared);
@@ -371,6 +406,7 @@ async fn submit_prepared_input(
         false,
         0,
         origin,
+        reconcile_turn,
     )
     .await
     {

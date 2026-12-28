@@ -100,6 +100,11 @@ impl OpenAIProvider {
             Self::is_chatgpt_mode(&credentials),
             tier.as_deref(),
         );
+        self.auto_compaction_suspended.store(
+            self.native_compaction_mode == OpenAINativeCompactionMode::Auto
+                && request.get("context_management").is_none(),
+            AtomicOrdering::Relaxed,
+        );
         Ok((request, route, persistent, fallback))
     }
 

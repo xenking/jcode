@@ -25,58 +25,62 @@ fn api_method_is_oauth(api_method: &ModelRouteApiMethod) -> bool {
     )
 }
 
-/// Rank a model by generation/quality. Lower is better. Curated ordering is
-/// retained for known models, but discovered future GPT frontier generations
-/// must not lose to every bundled model simply because they shipped later.
+/// Lower is better. Insert a discovered flagship immediately ahead of the
+/// first older release in its family, even when both are bundled. Preserve
+/// curated profile preferences on ties and the order of specialist models.
 pub fn model_generation_rank(model: &str) -> usize {
-    let canonical = crate::model_id::canonical(crate::model_id::slash_base(model));
-    let normalized = crate::model_id::strip_date_suffix(&canonical);
-    // Reserve a bounded range before curated ranks for future GPT generations.
-    // Parse numeric components, not lexicographic strings (6.10 > 6.2).
-    const CURATED_BASE: usize = 1_000_000;
-    if let (Some(version), Some(default)) = (
-        frontier_gpt_version(normalized),
-        frontier_gpt_version(crate::DEFAULT_OPENAI_MODEL),
-    ) && version > default
-    {
-        return CURATED_BASE - 1 - (version.0 * 1000 + version.1);
-    }
-    let position = |catalog: &[&str]| {
-        catalog.iter().position(|candidate| {
-            crate::model_id::strip_date_suffix(&crate::model_id::canonical(candidate))
-                .eq_ignore_ascii_case(normalized)
-        })
+    let normalized = crate::model_routing_policy::normalize_model_for_preference(model);
+    let is_claude = normalized.starts_with("claude-");
+    let catalog = if is_claude {
+        crate::models::PROXIED_CLAUDE_MODELS
+    } else {
+        crate::ALL_OPENAI_MODELS
     };
-    if let Some(position) = position(crate::models::PROXIED_CLAUDE_MODELS)
-        .or_else(|| position(crate::ALL_OPENAI_MODELS))
-    {
-        return CURATED_BASE + position;
+    let release = |id: &str| {
+        if is_claude {
+            frontier_claude_version(id)
+        } else {
+            frontier_gpt_version(id)
+        }
+    };
+    let position = catalog.iter().position(|candidate| {
+        crate::model_routing_policy::normalize_model_for_preference(candidate) == normalized
+    });
+    const STRIDE: usize = 1_000_000;
+    if let Some(version) = release(&normalized) {
+        let older = catalog
+            .iter()
+            .position(|id| release(id).is_some_and(|v| v < version));
+        if let Some(slot) = position.into_iter().chain(older).min() {
+            return slot * STRIDE + (STRIDE - 1 - (version.0 * 1000 + version.1));
+        }
     }
-    usize::MAX
+    position.map_or(usize::MAX, |slot| slot * STRIDE + STRIDE - 1)
 }
 
-/// Only versioned GPT frontier routes are promoted. A newer mini/nano or
-/// specialized modality is not a quality upgrade over a flagship. Unrecognized
-/// providers and non-versioned aliases retain their stable catalog order.
-fn frontier_gpt_version(model: &str) -> Option<(usize, usize)> {
-    let rest = model.strip_prefix("gpt-")?;
-    let (version, suffix) = rest.split_once('-').unwrap_or((rest, ""));
-    if suffix.split('-').any(|part| {
-        matches!(
-            part,
-            "mini" | "nano" | "spark" | "audio" | "image" | "realtime" | "search"
-        )
-    }) || version.contains('[')
-        || suffix.contains('[')
+fn frontier_claude_version(model: &str) -> Option<(usize, usize)> {
+    let version = model.strip_prefix("claude-opus-")?;
+    let (major, minor) = version.split_once('-').unwrap_or((version, "0"));
+    if [major, minor]
+        .iter()
+        .any(|part| !part.bytes().all(|byte| byte.is_ascii_digit()))
     {
         return None;
     }
-    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
-    let version = match (major.parse::<usize>(), minor.parse::<usize>()) {
-        (Ok(major), Ok(minor)) => (major, minor),
-        _ => return None,
-    };
-    (version.0 < 1000 && version.1 < 1000).then_some(version)
+    bounded_version(major.parse().ok()?, minor.parse().ok()?)
+}
+
+fn bounded_version(major: u64, minor: u64) -> Option<(usize, usize)> {
+    (major < 1000 && minor < 1000).then_some((major as usize, minor as usize))
+}
+
+fn frontier_gpt_version(model: &str) -> Option<(usize, usize)> {
+    let version = crate::model_routing_policy::parse_gpt_frontier_version(model)?;
+    match *version.as_slice() {
+        [major] => bounded_version(major, 0),
+        [major, minor] => bounded_version(major, minor),
+        _ => None,
+    }
 }
 
 fn models_match(a: &str, b: &str) -> bool {
@@ -452,6 +456,7 @@ mod generation_tests {
         for model in [
             "gpt-latest",
             "gpt-6.x",
+            "gpt-+9.8",
             "gpt-184467440737095516160.1",
             "gpt-6.1000",
         ] {
@@ -693,6 +698,46 @@ mod unified_rank_tests {
     }
 
     #[test]
+    fn claude_fallback_ranks_live_releases_on_the_same_account() {
+        let routes = [
+            route("claude-opus-5-5", "claude-oauth@work"),
+            route("claude-opus-5-6", "claude-oauth@work"),
+            route("claude-opus-99-1-fast", "claude-oauth@work"),
+            route("claude-opus-6-2", "claude-oauth@work"),
+            route("claude-opus-6-10-20991201", "claude-oauth@work"),
+        ];
+        assert_eq!(
+            rank_fallback_routes(
+                &routes,
+                "gpt-6.3-astra",
+                "OpenAI",
+                "openai-oauth",
+                FallbackPickOptions::default(),
+                &["claude:work".into()]
+            ),
+            vec![4, 3, 1, 0, 2]
+        );
+        assert_eq!(
+            pick_next_fallback_route(&routes, "gpt-6.3-astra", "OpenAI", "openai-oauth"),
+            Some(4)
+        );
+        for id in [
+            "anthropic/claude-opus-6.10",
+            "eu.anthropic.claude-opus-6-10-v1:0",
+            "CLAUDE-OPUS-6-10[1m]",
+        ] {
+            assert_eq!(
+                model_generation_rank(id),
+                model_generation_rank(&routes[4].model)
+            );
+        }
+        assert_ne!(
+            model_generation_rank("claude-sonnet-4-20250514"),
+            usize::MAX
+        );
+    }
+
+    #[test]
     fn serverless_keeps_astra_on_the_next_account_when_available() {
         let mut routes = vec![
             route("gpt-6.3-astra", "openai-oauth@spent"),
@@ -742,6 +787,14 @@ mod unified_rank_tests {
         for model in [
             "gpt-99-mini",
             "gpt-99-nano",
+            "gpt-99-pro",
+            "gpt-99-healthcare",
+            "gpt-99-astra-healthcare",
+            "gpt-99-code",
+            "gpt-99-coder",
+            "gpt-99-moderation",
+            "gpt-99-rerank",
+            "gpt-99-codex",
             "gpt-99-codex-spark",
             "gpt-99-audio",
             "gpt-99-image",

@@ -455,6 +455,7 @@ pub struct AnthropicProvider {
     tenant: Option<jcode_base::provider::external::TenantNativeProviderSpec>,
     client: Client,
     model: Arc<std::sync::RwLock<String>>,
+    catalog_default: jcode_provider_core::CatalogDefault,
     reasoning_effort: Arc<std::sync::RwLock<Option<String>>>,
     fast: fast_mode::FastState,
     /// Cached OAuth credentials (None if using API key)
@@ -483,28 +484,28 @@ impl AnthropicProvider {
         usage.five_hour >= 0.99 && usage.seven_day >= 0.99
     }
 
-    fn best_available_opus_model(exclude: &str) -> Option<String> {
+    fn best_available_opus_model(exclude: &str, scope: &str) -> Option<String> {
         let config = jcode_base::config::Config::load().provider;
-        let mut models = jcode_base::provider::cached_anthropic_model_ids()
-            .unwrap_or_else(jcode_base::provider::known_anthropic_model_ids);
-        models.retain(|model| {
-            let key = strip_1m_suffix(model).to_ascii_lowercase();
-            key.contains("claude-opus")
-                && !config.failover_model_excluded(model)
-                && strip_1m_suffix(model) != strip_1m_suffix(exclude)
-                && !anthropic_model_is_retired(model)
-        });
-        models.sort_by_key(|model| anthropic_model_quality_rank(model));
-        models.into_iter().next()
+        jcode_base::provider::known_anthropic_model_ids_for_scope(scope)
+            .into_iter()
+            .filter(|model| {
+                let key = strip_1m_suffix(model).to_ascii_lowercase();
+                key.contains("claude-opus")
+                    && !config.failover_model_excluded(model)
+                    && strip_1m_suffix(model) != strip_1m_suffix(exclude)
+                    && !anthropic_model_is_retired(model)
+            })
+            .min_by_key(|model| anthropic_model_quality_rank(model))
     }
 
     fn fallback_for_model_scoped_usage(
         selected_model: &str,
         usage: &jcode_base::usage::UsageData,
+        scope: &str,
     ) -> Option<String> {
         (selected_model.to_ascii_lowercase().contains("fable")
             && usage.model_scoped_exhausted(selected_model))
-        .then(|| Self::best_available_opus_model(selected_model))
+        .then(|| Self::best_available_opus_model(selected_model, scope))
         .flatten()
     }
 
@@ -528,7 +529,9 @@ impl AnthropicProvider {
         else {
             return selected_model;
         };
-        let Some(fallback) = Self::fallback_for_model_scoped_usage(&selected_model, &usage) else {
+        let scope = self.catalog_scope_for_route(true);
+        let Some(fallback) = Self::fallback_for_model_scoped_usage(&selected_model, &usage, &scope)
+        else {
             return selected_model;
         };
         jcode_base::logging::warn(&format!(
@@ -584,13 +587,26 @@ impl AnthropicProvider {
     }
 
     pub fn new() -> Self {
-        let model = jcode_env::var("JCODE_ANTHROPIC_MODEL").unwrap_or_else(|_| {
-            if Self::is_usage_exhausted() {
-                "claude-sonnet-5-6".to_string()
-            } else {
-                DEFAULT_MODEL.to_string()
-            }
-        });
+        let credential_mode = AnthropicCredentialMode::from_runtime_env(
+            jcode_provider_core::DualAuthProvider::Anthropic,
+        );
+        let direct_transport = DirectTransportConfig::from_env();
+        let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
+            .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
+        let profile_models = active_anthropic_profile_models();
+        let override_model = jcode_env::var("JCODE_ANTHROPIC_MODEL")
+            .ok()
+            .or_else(|| Self::is_usage_exhausted().then(|| "claude-sonnet-5-6".to_owned()));
+        let automatic = override_model.is_none()
+            && direct_transport.api_url == API_URL
+            && profile_api_key.is_none()
+            && profile_models.is_none();
+        let model = if automatic {
+            catalog::cached_default_model(credential_mode)
+        } else {
+            override_model
+        }
+        .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
 
         // Trigger background usage fetch so extra_usage is known before first API call
         match tokio::runtime::Handle::try_current() {
@@ -613,22 +629,16 @@ impl AnthropicProvider {
             .as_deref()
             .and_then(Self::normalize_reasoning_effort);
 
-        let direct_transport = DirectTransportConfig::from_env();
-        let profile_api_key = jcode_env::var_os("JCODE_ANTHROPIC_API_BASE")
-            .map(|_| load_anthropic_api_key().map_err(|err| format!("{err:#}")));
-        let profile_models = active_anthropic_profile_models();
-
         Self {
             tenant: None,
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(std::sync::RwLock::new(model)),
+            catalog_default: jcode_provider_core::CatalogDefault::new(automatic),
             reasoning_effort: Arc::new(std::sync::RwLock::new(reasoning_effort)),
             fast: fast_mode::FastState::default(),
             oauth_account: std::sync::RwLock::new(None),
             credentials: Arc::new(RwLock::new(None)),
-            credential_mode: Arc::new(RwLock::new(AnthropicCredentialMode::from_runtime_env(
-                jcode_provider_core::DualAuthProvider::Anthropic,
-            ))),
+            credential_mode: Arc::new(RwLock::new(credential_mode)),
             request_credential: Arc::new(AtomicU8::new(0)),
             max_tokens_override,
             oauth_session_id: Uuid::new_v4().to_string(),
@@ -812,11 +822,7 @@ impl AnthropicProvider {
         if self.tenant.is_some() {
             return format!("tenant-session::{}", self.oauth_session_id);
         }
-        if oauth && let Some(label) = self.oauth_account_label() {
-            format!("oauth::{label}")
-        } else {
-            jcode_base::provider::anthropic_catalog_scope_for_route(oauth)
-        }
+        catalog::local_scope_for_route(oauth, self.oauth_account_label().as_deref())
     }
 
     async fn get_oauth_access_token(&self) -> Result<(String, bool)> {
@@ -1071,65 +1077,7 @@ fn anthropic_canonical_payload(request: &ApiRequest) -> serde_json::Result<Value
 }
 
 #[cfg(test)]
-mod canonical_input_tests {
-    use super::*;
-
-    #[test]
-    fn canonical_payload_preserves_schema_hash_and_nulls() {
-        for present in [false, true] {
-            let request = ApiRequest {
-                model: "fixture-model".into(),
-                max_tokens: 100,
-                system: present.then(|| jcode_provider_anthropic::ApiSystem::Blocks(vec![])),
-                messages: vec![ApiMessage {
-                    role: "user".into(),
-                    content: vec![ApiContentBlock::Text {
-                        text: "hello 雪".into(),
-                        cache_control: None,
-                    }],
-                }],
-                tools: present.then(Vec::new),
-                tool_choice: None,
-                metadata: None,
-                thinking: None,
-                output_config: None,
-                temperature: Some(0.5),
-                service_tier: None,
-                speed: None,
-                stream: true,
-                effort_record: None,
-            };
-            let messages = serde_json::to_value(&request.messages).unwrap();
-            let system = request
-                .system
-                .as_ref()
-                .map(|v| serde_json::to_value(v).unwrap());
-            let tools = request
-                .tools
-                .as_ref()
-                .map(|v| serde_json::to_value(v).unwrap());
-            let legacy = json!({"model": request.model, "max_tokens": request.max_tokens,
-                "system": system, "messages": messages, "tools": tools,
-                "thinking": request.thinking, "output_config": request.output_config,
-                "temperature": request.temperature});
-            let payload = anthropic_canonical_payload(&request).unwrap();
-            assert_eq!(payload, legacy);
-            assert_eq!(
-                serde_json::to_vec(&payload).unwrap(),
-                serde_json::to_vec(&legacy).unwrap()
-            );
-            assert_eq!(
-                jcode_provider_core::fingerprint::stable_hash_json(&payload),
-                jcode_provider_core::fingerprint::stable_hash_json(&legacy)
-            );
-            assert_eq!(payload["messages"].as_array().unwrap().len(), 1);
-            assert_eq!(payload["system"].is_null(), !present);
-            assert_eq!(payload["tools"].is_null(), !present);
-            assert_eq!(request.tools.as_ref().map(Vec::len), present.then_some(0));
-            assert_eq!(payload.as_object().unwrap().len(), 8);
-        }
-    }
-}
+mod canonical_input_tests;
 
 #[async_trait]
 impl Provider for AnthropicProvider {
@@ -1149,9 +1097,10 @@ impl Provider for AnthropicProvider {
         messages: &[Message],
         tools: &[ToolDefinition],
         system: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        self.stream_messages(messages, tools, system, None).await
+        self.stream_messages(messages, tools, system, None, resume_session_id)
+            .await
     }
 
     fn model(&self) -> String {
@@ -1159,6 +1108,17 @@ impl Provider for AnthropicProvider {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    fn catalog_default_pending(&self) -> bool {
+        self.catalog_default.pending()
+    }
+
+    fn mark_catalog_default_for(&self, model: &str) {
+        let current = self.model.read().unwrap_or_else(|p| p.into_inner());
+        if *current == model {
+            self.catalog_default.set_pending(true);
+        }
     }
 
     fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
@@ -1307,10 +1267,11 @@ impl Provider for AnthropicProvider {
         self.direct_transport
             .tenant_model_fallback
             .store(false, Ordering::Release);
-        *self
-            .model
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = model.to_string();
+        {
+            let mut current = self.model.write().unwrap_or_else(|p| p.into_inner());
+            self.catalog_default.set_pending(false);
+            *current = model.to_string();
+        }
         Ok(())
     }
 
@@ -1493,15 +1454,15 @@ impl Provider for AnthropicProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
+        let selected = self.model.read().unwrap_or_else(|p| p.into_inner());
+        let catalog_default = self.catalog_default.clone();
+        let model = selected.clone();
+        drop(selected);
         Arc::new(Self {
             tenant: self.tenant.clone(),
             client: self.client.clone(),
-            model: Arc::new(std::sync::RwLock::new(
-                self.model
-                    .read()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone(),
-            )),
+            model: Arc::new(std::sync::RwLock::new(model)),
+            catalog_default,
             reasoning_effort: Arc::new(std::sync::RwLock::new(self.stored_reasoning_effort())),
             fast: self.fast.fork(),
             credentials: Arc::new(RwLock::new(None)),
@@ -1544,10 +1505,16 @@ impl Provider for AnthropicProvider {
         tools: &[ToolDefinition],
         system_static: &str,
         system_dynamic: &str,
-        _resume_session_id: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        self.stream_messages(messages, tools, system_static, Some(system_dynamic))
-            .await
+        self.stream_messages(
+            messages,
+            tools,
+            system_static,
+            Some(system_dynamic),
+            resume_session_id,
+        )
+        .await
     }
 }
 
@@ -1558,6 +1525,7 @@ impl AnthropicProvider {
         tools: &[ToolDefinition],
         system_static: &str,
         system_dynamic: Option<&str>,
+        resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let (token, is_oauth) = self.get_access_token().await?;
         // Fails closed when the credential's required egress proxy is down.
@@ -1572,8 +1540,9 @@ impl AnthropicProvider {
             )
             .await?;
         }
+        let selected_model = self.model_for_submission(is_oauth, messages, resume_session_id);
         let model = self
-            .model_after_oauth_quota_check(&token, is_oauth, self.model())
+            .model_after_oauth_quota_check(&token, is_oauth, selected_model)
             .await;
         let fast = self.fast_request(&model, &token, is_oauth)?;
         let api_model = strip_1m_suffix(&model).to_string();

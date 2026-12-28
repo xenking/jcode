@@ -92,6 +92,7 @@ impl Agent {
         let mut guardrail_retry_prompt = None;
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut receipts = super::streaming::ToolReceipts::default();
+        let mut preview_omission_recorded = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
         let mut worker_budget = WorkerBudget::for_turn(&self.session, &turn_cancel_guard)?;
@@ -502,8 +503,8 @@ impl Agent {
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
             let provider_name = self.provider.name().to_string();
-            let store_reasoning_content =
-                crate::provider::stores_reasoning_content_for_context(&provider_name);
+            let store_reasoning_content = !self.provider.relays_remote_agent_activity()
+                && crate::provider::stores_reasoning_content_for_context(&provider_name);
             let mut reasoning =
                 crate::message::TurnReasoning::new(&provider_name, store_reasoning_content);
             // Whether a live reasoning region is currently streaming to the client.
@@ -722,8 +723,7 @@ impl Agent {
                         }
                         if !executed_native_tool
                             && !saw_message_end
-                            && let Some(reason) =
-                                crate::network_retry::classify_network_interruption(e.as_ref())
+                            && let Some(reason) = self.stream_interruption(&e)
                         {
                             let has_partial_output = !text_content.is_empty()
                                 || !tool_calls.is_empty()
@@ -1191,6 +1191,21 @@ impl Agent {
                         });
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        // A headless phone session has no TUI to surface this
+                        // notice. Project it in the provisional status slot,
+                        // never as a new message in the model conversation.
+                        if detail == crate::message::video::PREVIEW_OMITTED
+                            && !preview_omission_recorded
+                            && self.provider.owns_agent_loop()
+                        {
+                            preview_omission_recorded = true;
+                            self.session.record_replay_display_message(
+                                "system",
+                                None,
+                                crate::message::video::PREVIEW_OMITTED,
+                            );
+                            self.persist_session_best_effort("video preview omission");
+                        }
                         self.last_status_detail = Some(detail.clone());
                         let _ = event_tx.send(ServerEvent::StatusDetail { detail });
                     }
@@ -1360,8 +1375,7 @@ impl Agent {
                         encrypted_content,
                         status,
                     } => {
-                        if store_reasoning_content && !self.provider.relays_remote_agent_activity()
-                        {
+                        if store_reasoning_content {
                             provider_native_items.push_openai_reasoning(
                                 text_content.len(),
                                 id,
@@ -1602,7 +1616,11 @@ impl Agent {
                 &mut sdk_tool_results,
                 Some(&event_tx),
             )?;
-            if !self.is_graceful_shutdown() {
+            if self.is_graceful_shutdown() {
+                if hosted.is_tracked() {
+                    break 'turn_loop;
+                }
+            } else {
                 receipts.finish_attempt(
                     self.provider.as_ref(),
                     &mut tool_calls,

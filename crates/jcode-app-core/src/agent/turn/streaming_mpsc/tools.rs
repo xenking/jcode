@@ -37,16 +37,6 @@ pub(super) struct StreamedToolRound<'a> {
     pub(super) consecutive_malformed_tool_rounds: &'a mut u32,
 }
 
-struct ForegroundToolAbortGuard(Option<tokio::task::AbortHandle>);
-
-impl Drop for ForegroundToolAbortGuard {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
-
 impl Agent {
     /// Graceful shutdown arrived after the model asked for tools. Answer every
     /// call (the API requires a result for each `tool_use`) without running it.
@@ -370,12 +360,10 @@ impl Agent {
             }
             let tool_start = Instant::now();
 
-            let registry_clone = self.registry.clone();
             let prepared = approvals.remove(&tc.id);
-            let tool_name_for_spawn = tc.name.clone();
-            let tool_input_for_spawn = tc.input.clone();
-            let bash_handoff = crate::tool::BashHandoff::for_tool(&tc.name);
-            let bash_handoff_for_tool = bash_handoff.clone();
+            let resolved_name =
+                Registry::resolve_tool_name_for_session(self.session.id(), &tc.name);
+            let bash_handoff = crate::tool::BashHandoff::for_tool(resolved_name);
             let sole_rollout_wait = tc.name == crate::tool::rollout_wait::NAME && tool_count == 1;
             let awaits_owner = crate::tool::applet::awaits_owner_input(&tc.name, &tc.input);
             let wait_for_receipt = self
@@ -391,20 +379,18 @@ impl Agent {
                 if let Some((handle, started)) = parallel_reads.take(&tc.id) {
                     (handle, Some(started))
                 } else {
+                    let run = tool_handoff::run_tool(
+                        self.registry.clone(),
+                        tc.name.clone(),
+                        tc.input.clone(),
+                        ctx,
+                        bash_handoff.clone(),
+                    );
                     (
                         crate::runtime_activity::spawn_session(self.session.id(), async move {
                             let execution = crate::tool::mcp_approval::PREPARED.scope(
                                 std::cell::RefCell::new(prepared),
-                                crate::tool::inline_html::ISSUER.scope(
-                                    inline_html_issuer,
-                                    tool_handoff::run_tool(
-                                        registry_clone,
-                                        tool_name_for_spawn,
-                                        tool_input_for_spawn,
-                                        ctx,
-                                        bash_handoff_for_tool,
-                                    ),
-                                ),
+                                crate::tool::inline_html::ISSUER.scope(inline_html_issuer, run),
                             );
                             if sole_rollout_wait {
                                 crate::tool::rollout_wait::SOLE_CALL
@@ -452,11 +438,11 @@ impl Agent {
             let handoff = foreground_limit.map(|budget| {
                 started.map_or(budget, |started| budget.saturating_sub(started.elapsed()))
             });
-            let allow_reload_handoff = tc.name == "bash";
+            let allow_reload_handoff = resolved_name == "bash";
             let tool_result;
             let mut automatic_background = false;
             let mut tool_handle = tool_handle;
-            let mut abort_tool_on_drop = ForegroundToolAbortGuard(Some(tool_handle.abort_handle()));
+            let mut abort_tool_on_drop = tool_handoff::AbortOnDrop::new(&tool_handle);
             let running_tool_guard =
                 crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name);
             tokio::select! {
@@ -787,7 +773,7 @@ impl Agent {
                     tool_handle,
                 )
                 .await;
-                abort_tool_on_drop.0 = None;
+                abort_tool_on_drop.disarm();
                 self.dedup_background_guidance(&mut bg_msg);
 
                 let _ = event_tx.send(ServerEvent::ToolDone {

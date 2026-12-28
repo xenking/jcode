@@ -30,6 +30,27 @@ pub(super) fn wire_range<'a>(
     messages: impl Iterator<Item = &'a crate::session::StoredMessage> + 'a,
     offset: usize,
 ) -> impl Iterator<Item = WireMessage> + 'a {
+    render_range(messages, offset, true)
+}
+
+/// Never consult external files for an unvalidated snapshot. A complete
+/// image destination invalidates the speculative read, even if missing.
+pub(super) fn projected_row(
+    message: &crate::session::StoredMessage,
+    seq: usize,
+) -> Option<Option<WireMessage>> {
+    let row = render_range(std::iter::once(message), seq, false).next();
+    if incremental_cache::external_images(row.as_slice()) {
+        return None;
+    }
+    Some(row)
+}
+
+fn render_range<'a>(
+    messages: impl Iterator<Item = &'a crate::session::StoredMessage> + 'a,
+    offset: usize,
+    resolve_images: bool,
+) -> impl Iterator<Item = WireMessage> + 'a {
     messages.enumerate().filter_map(move |(index, message)| {
         if message
             .content
@@ -96,7 +117,7 @@ pub(super) fn wire_range<'a>(
             Some((prose, calls, results)) => (Some(prose), calls, results),
             None => (None, Vec::new(), Vec::new()),
         };
-        if role == "assistant" && images.len() < MAX_ATTACHMENTS {
+        if resolve_images && role == "assistant" && images.len() < MAX_ATTACHMENTS {
             images.extend(
                 generated_images(&text.text)
                     .into_iter()
@@ -141,10 +162,20 @@ pub(super) fn message_chunks(messages: &[WireMessage], row_limit: usize) -> Vec<
     chunks
 }
 
+// Keep cache invalidation and the renderer on the exact same grammar. A
+// bare Rust macro like vec![...] is not an external dependency. A complete
+// destination, even a missing file, always requires a fresh render.
+pub(super) fn image_destinations(text: &str) -> impl Iterator<Item = &str> {
+    text.split("![").skip(1).take(64).filter_map(|fragment| {
+        let (_, destination) = fragment.split_once("](")?;
+        Some(destination.split_once(')')?.0)
+    })
+}
+
 // Only explicit markdown image destinations under the generated-image store
 // are eligible. Canonicalization rejects traversal and symlink escapes.
 pub(super) fn generated_images(text: &str) -> Vec<WireImage> {
-    let mut fragments = text.split("![").skip(1).take(64).peekable();
+    let mut fragments = image_destinations(text).peekable();
     if fragments.peek().is_none() {
         return Vec::new();
     }
@@ -155,13 +186,7 @@ pub(super) fn generated_images(text: &str) -> Vec<WireImage> {
     };
     let mut seen = BTreeSet::new();
     let mut images = Vec::new();
-    for fragment in fragments {
-        let Some((_, destination)) = fragment.split_once("](") else {
-            continue;
-        };
-        let Some((destination, _)) = destination.split_once(')') else {
-            continue;
-        };
+    for destination in fragments {
         let path = Path::new(destination.trim().trim_start_matches("file://"));
         let Ok(path) = path.canonicalize() else {
             continue;

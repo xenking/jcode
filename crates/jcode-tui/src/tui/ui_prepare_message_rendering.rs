@@ -156,7 +156,7 @@ pub(in super::super) fn render_message_into(
             };
             let raw_line = acc.raw_plain_lines.len();
             acc.raw_plain_lines.push(content.clone());
-            let raw_width = unicode_width::UnicodeWidthStr::width(content.as_str());
+            let raw_width = ui::line_display_width(&content);
             let prefix_width = if centered {
                 0
             } else {
@@ -352,7 +352,7 @@ pub(in super::super) fn render_message_into(
                 let plain = ui::line_plain_text(&line);
                 let (semantic, prefix_width) = semantic_swarm_line_text(plain.as_str());
                 let raw_line = acc.raw_plain_lines.len();
-                let raw_width = unicode_width::UnicodeWidthStr::width(semantic.as_str());
+                let raw_width = ui::line_display_width(&semantic);
                 acc.raw_plain_lines.push(semantic);
                 acc.lines.push(line);
                 acc.line_raw_overrides.push(Some(WrappedLineMap {
@@ -448,7 +448,7 @@ pub(in super::super) fn render_message_into(
             for (index, text) in msg.content.lines().enumerate() {
                 let raw_line = acc.raw_plain_lines.len();
                 acc.raw_plain_lines.push(text.to_string());
-                let raw_width = unicode_width::UnicodeWidthStr::width(text);
+                let raw_width = ui::line_display_width(text);
                 acc.lines.push(
                     Line::from(vec![
                         Span::styled(

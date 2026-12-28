@@ -243,6 +243,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
                 working_dir: Some(runtime.path().to_string_lossy().into_owned()),
                 selfdev: None,
                 target_session_id: None,
+                relay_handoff: None,
                 client_instance_id: None,
                 client_has_local_history: false,
                 history_base: None,
@@ -361,6 +362,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
                 images: vec![],
                 system_reminder: None,
                 active_skill: None,
+                reconcile_turn: None,
                 no_reply: false,
             })?)
             .await?;

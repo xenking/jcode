@@ -11,33 +11,15 @@ fn resolved_search_scope(
     file: Option<&str>,
     glob: Option<&str>,
 ) -> ResolvedSearchScope {
-    let path = path.or(file);
-    let Some(path) = path else {
-        return ResolvedSearchScope {
-            root: None,
-            glob: normalized_agentgrep_glob_owned(glob),
-        };
+    let root = path.or(file).map(|path| resolve_path_arg(ctx, path));
+    let glob = if root.as_deref().is_some_and(Path::is_file) {
+        None
+    } else {
+        normalized_agentgrep_glob_owned(glob)
     };
-
-    let resolved = resolve_path_arg(ctx, path);
-    if resolved.is_file() {
-        let root = resolved
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .display()
-            .to_string();
-        let glob = resolved
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-        return ResolvedSearchScope {
-            root: Some(root),
-            glob,
-        };
-    }
-
     ResolvedSearchScope {
-        root: Some(resolved.display().to_string()),
-        glob: normalized_agentgrep_glob_owned(glob),
+        root: root.map(|path| path.display().to_string()),
+        glob,
     }
 }
 

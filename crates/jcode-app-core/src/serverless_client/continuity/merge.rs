@@ -1,6 +1,6 @@
 //! Validate the entire local/remote suffix before adding a single row. A
 //! divergent tail is not a draft to upload, truncate or replace with phone data.
-use super::{Anchor, Commit, UNVERIFIED};
+use super::{Anchor, Commit, Recovery, UNVERIFIED, interleaves};
 use crate::message::{ContentBlock, Role};
 use crate::session::{Session, StoredMessage};
 use anyhow::{Context, Result, ensure};
@@ -35,6 +35,7 @@ fn row(turn: &str, role: Role, text: &str) -> StoredMessage {
 pub(super) fn after_receipts<'a>(
     session: &'a Session,
     pending: &Anchor,
+    recovery: &Recovery,
 ) -> Result<&'a [StoredMessage]> {
     let index = pending.position(session)?;
     ensure!(
@@ -42,41 +43,113 @@ pub(super) fn after_receipts<'a>(
         UNVERIFIED
     );
     let mut tail = session.iter_messages_from(index + 1).as_slice();
-    let mut interleaves = pending.interleaves.iter();
-    while let Some((next, rest)) = tail.split_first() {
-        if next.role == Role::User {
+    if !pending.legacy_interleaves.is_empty() {
+        return after_legacy_receipts(tail, pending);
+    }
+    let mut confirmed = recovery.interleaves.iter();
+    loop {
+        // The relay also journals machine notices between rounds. Preserve
+        // them in place. Never infer their provenance from the message text.
+        while let [notice, rest @ ..] = tail
+            && notice.role == Role::User
+            && notice.has_context_display_role()
+            && matches!(&notice.content[..], [ContentBlock::Text { .. }])
+        {
+            tail = rest;
+        }
+        // A user row, even between successful tools, is *not* a receipt
+        // unless this exact submission witnessed the injection. Do not
+        // reinterpret a legacy prompt or a held follow-up by its text.
+        if let [row, rest @ ..] = tail
+            && row.role == Role::User
+        {
+            let proof = confirmed.next().context(UNVERIFIED)?;
+            let position = session.message_count() - tail.len();
             ensure!(
-                interleaves.next() == Some(&pending.fingerprint(next)?),
+                *proof
+                    == interleaves::fingerprint(
+                        &recovery.cursor.scope,
+                        pending,
+                        session,
+                        index,
+                        position
+                    )?
+                    && session.iter_messages().filter(|m| m.id == row.id).count() == 1,
                 UNVERIFIED
             );
             tail = rest;
-        } else if let Some((results, rest)) = rest.split_first()
-            && next.role == Role::Assistant
+            continue;
+        }
+        if let [calls, results, rest @ ..] = tail
+            && calls.role == Role::Assistant
             && results.role == Role::User
-            && next
+            && calls
                 .content
                 .iter()
                 .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
-            && results
-                .content
-                .iter()
-                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
         {
+            let mut ids = calls.content.iter().filter_map(|b| match b {
+                ContentBlock::ToolUse { id, .. } => Some(id),
+                _ => None,
+            });
+            for block in results.content.iter() {
+                if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                    ensure!(
+                        !tool_use_id.is_empty() && ids.next() == Some(tool_use_id),
+                        UNVERIFIED
+                    );
+                }
+            }
+            ensure!(ids.next().is_none(), UNVERIFIED);
             tail = rest;
         } else {
-            break;
+            ensure!(confirmed.next().is_none(), UNVERIFIED);
+            return Ok(tail);
         }
     }
-    Ok(tail)
+}
+
+/// Every injected user row had a proof in the cursor, machine notices included.
+fn after_legacy_receipts<'a>(
+    mut tail: &'a [StoredMessage],
+    pending: &Anchor,
+) -> Result<&'a [StoredMessage]> {
+    let mut proofs = pending.legacy_interleaves.iter();
+    loop {
+        match tail {
+            [row, rest @ ..] if row.role == Role::User => {
+                ensure!(
+                    proofs.next() == Some(&pending.legacy_fingerprint(row)?),
+                    UNVERIFIED
+                );
+                tail = rest;
+            }
+            [calls, results, rest @ ..]
+                if results.role == Role::User
+                    && calls
+                        .content
+                        .iter()
+                        .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
+                    && results
+                        .content
+                        .iter()
+                        .any(|b| matches!(b, ContentBlock::ToolResult { .. })) =>
+            {
+                tail = rest;
+            }
+            _ => return Ok(tail),
+        }
+    }
 }
 
 pub(super) fn plan(
     session: &Session,
     anchor: &Anchor,
-    pending: bool,
-    declined: Option<&str>,
+    recovery: &Recovery,
     commits: &[Commit],
 ) -> Result<(Vec<StoredMessage>, Anchor)> {
+    let pending = recovery.cursor.pending.is_some();
+    let declined = recovery.cursor.declined.as_deref();
     let offset = commits
         .iter()
         .position(|c| c.turn_id == anchor.turn_id)
@@ -85,7 +158,7 @@ pub(super) fn plan(
     ensure!(later.iter().all(|c| c.mobile), UNVERIFIED);
     let mut tail = if pending {
         ensure!(!first.mobile, UNVERIFIED);
-        after_receipts(session, anchor)?
+        after_receipts(session, anchor, recovery)?
     } else {
         let index = anchor.position(session)?;
         let saved = session.message_at(index).context(UNVERIFIED)?;
@@ -109,7 +182,7 @@ pub(super) fn plan(
         head = Anchor {
             turn_id: commit.turn_id.clone(),
             message_id: next.id.clone(),
-            interleaves: Vec::new(),
+            legacy_interleaves: Vec::new(),
         };
         if let Some((saved, rest)) = tail.split_first() {
             // Only exact IDs establish identity. The additional content check

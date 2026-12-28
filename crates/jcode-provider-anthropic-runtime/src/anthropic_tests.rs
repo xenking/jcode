@@ -18,6 +18,12 @@ impl EnvVarGuard {
         }
         Some(Self::set(key, value))
     }
+
+    fn remove(key: &'static str) -> Self {
+        let previous = jcode_env::var_os(key);
+        jcode_base::env::remove_var(key);
+        Self { key, previous }
+    }
 }
 
 impl Drop for EnvVarGuard {
@@ -1070,13 +1076,16 @@ fn detects_anthropic_model_not_found_errors() {
     ));
 }
 
+// Keep offline recovery tests independent of any actual credential's cache.
+const OFFLINE_SCOPE: &str = "test::anthropic-offline";
+
 #[test]
 fn anthropic_fallback_prefers_best_available_and_skips_tried_and_retired() {
-    // The fallback logic reads the process-global model catalog; lock and
-    // reset it so fixture models hydrated by other tests cannot leak in.
-    let _guard = jcode_base::storage::lock_test_env();
-    jcode_base::provider::models::reset_model_catalog_services_for_tests();
-    let known = jcode_base::provider::known_anthropic_model_ids();
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut config = jcode_base::config::Config::default();
+    config.provider.failover_excluded_models.clear();
+    config.save().unwrap();
+    let known = jcode_base::provider::known_anthropic_model_ids_for_scope(OFFLINE_SCOPE);
     assert!(
         !known.is_empty(),
         "expected a non-empty Anthropic model catalog"
@@ -1086,7 +1095,8 @@ fn anthropic_fallback_prefers_best_available_and_skips_tried_and_retired() {
     // model, NOT merely the first catalog entry. The curated order ranks Opus
     // ahead of Haiku, so the chosen model must not be a Haiku/retired tier when
     // a stronger one exists.
-    let first = anthropic_fallback_model(&[], "").expect("a fallback should exist");
+    let first = anthropic_fallback_model(&[], "", OFFLINE_SCOPE).expect("a fallback should exist");
+    assert_eq!(first, DEFAULT_MODEL);
     let first_key = AnthropicProvider::normalized_model_key(&first);
     assert!(
         !first_key.contains("haiku"),
@@ -1099,11 +1109,11 @@ fn anthropic_fallback_prefers_best_available_and_skips_tried_and_retired() {
 
     // A retired model in `tried` must never be re-offered, and the result must
     // skip retired families entirely.
-    let next = anthropic_fallback_model(&["claude-mythos-1".to_string()], "")
+    let next = anthropic_fallback_model(&["claude-mythos-1".to_string()], "", OFFLINE_SCOPE)
         .expect("another fallback should exist");
     assert!(!anthropic_model_is_retired(&next));
 
-    let exhausted = anthropic_fallback_model(&known, "");
+    let exhausted = anthropic_fallback_model(&known, "", OFFLINE_SCOPE);
     assert!(
         exhausted.is_none(),
         "no fallback should remain once all known models are tried, got {exhausted:?}"
@@ -1112,34 +1122,58 @@ fn anthropic_fallback_prefers_best_available_and_skips_tried_and_retired() {
 
 #[test]
 fn anthropic_fallback_honors_server_recommendation() {
-    // The recommendation matcher scores hints against the process-global model
-    // catalog; lock and reset it so fixture models hydrated by other tests
-    // (e.g. claude-opus-5-preview) cannot outrank the real catalog entries.
-    let _guard = jcode_base::storage::lock_test_env();
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     jcode_base::provider::models::reset_model_catalog_services_for_tests();
+    let recommendation = |error: &str| anthropic_recommended_model_from_error(error, OFFLINE_SCOPE);
     let body = "anthropic api error (404 not found): {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"claude fable 5 is not available. please use opus 5.6. learn more: https://anthropic.com\"}}";
-    let recommended =
-        anthropic_recommended_model_from_error(body).expect("should parse a recommendation");
+    let recommended = recommendation(body).expect("should parse a recommendation");
     assert_eq!(
         AnthropicProvider::normalized_model_key(&recommended),
         "claude-opus-5-6",
         "server recommendation 'Opus 5.6' should map to claude-opus-5-6"
     );
 
-    // A server recommendation cannot override automatic failover exclusions.
-    let fallback = anthropic_fallback_model(&["claude-mythos-1".to_string()], body)
+    let fallback = anthropic_fallback_model(&["claude-mythos-1".to_string()], body, OFFLINE_SCOPE)
         .expect("a fallback should exist");
     assert!(!AnthropicProvider::normalized_model_key(&fallback).contains("opus"));
-
-    let retired_rec = "model x not available. please use mythos 1.";
-    assert!(
-        anthropic_recommended_model_from_error(retired_rec).is_none()
-            || !anthropic_model_is_retired(
-                &anthropic_recommended_model_from_error(retired_rec).unwrap()
-            )
+    let mut config = jcode_base::config::Config::default();
+    config.provider.failover_excluded_models.clear();
+    config.save().unwrap();
+    assert_eq!(
+        anthropic_fallback_model(&[], body, OFFLINE_SCOPE)
+            .map(|model| AnthropicProvider::normalized_model_key(&model))
+            .as_deref(),
+        Some("claude-opus-5-6")
     );
 
-    assert!(anthropic_recommended_model_from_error("429 too many requests").is_none());
+    let haiku_55 = recommendation("please use haiku 5.5. learn more")
+        .expect("decimal release recommendation should resolve");
+    assert_eq!(
+        AnthropicProvider::normalized_model_key(&haiku_55),
+        "claude-haiku-5-5"
+    );
+    assert!(
+        recommendation("please use opus 5.5. learn more").is_none_or(|model| {
+            AnthropicProvider::normalized_model_key(&model).starts_with("claude-opus-")
+                && !anthropic_model_is_retired(&model)
+        })
+    );
+
+    let retired_rec = "model x not available. please use mythos 1.";
+    assert!(recommendation(retired_rec).is_none_or(|model| !anthropic_model_is_retired(&model)));
+
+    assert!(recommendation("429 too many requests").is_none());
+}
+
+#[test]
+fn anthropic_quality_rank_promotes_discovered_opus_releases_numerically() {
+    let rank = anthropic_model_quality_rank;
+    assert!(rank("claude-opus-5-6") < rank("claude-opus-5-5"));
+    assert!(rank("claude-opus-5-9") < rank("claude-opus-5-6"));
+    assert!(rank("claude-opus-5-10-20270101") < rank("claude-opus-5-9"));
+    assert!(rank("claude-opus-5-10") < rank("claude-opus-6-mini"));
+    assert!(rank("claude-opus-5-10") < rank("gpt-99"));
+    assert!(rank("claude-unknown") < rank("claude-mythos-1"));
 }
 
 #[test]
@@ -1171,13 +1205,15 @@ fn anthropic_quality_rank_orders_opus_before_haiku_and_retired_last() {
 
 #[test]
 fn fable_quota_fallback_excludes_opus_by_default() {
-    let _guard = jcode_base::storage::lock_test_env();
-    assert!(AnthropicProvider::best_available_opus_model("claude-fable-5").is_none());
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    assert!(
+        AnthropicProvider::best_available_opus_model("claude-fable-5", OFFLINE_SCOPE).is_none()
+    );
 }
 
 #[test]
 fn model_scoped_usage_does_not_route_exhausted_fable_to_opus() {
-    let _guard = jcode_base::storage::lock_test_env();
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let usage = jcode_base::usage::UsageData {
         model_scoped: vec![jcode_base::usage::ModelScopedUsageWindow {
             model_name: "Fable".to_string(),
@@ -1186,9 +1222,20 @@ fn model_scoped_usage_does_not_route_exhausted_fable_to_opus() {
         }],
         ..Default::default()
     };
-    assert!(AnthropicProvider::fallback_for_model_scoped_usage("claude-fable-5", &usage).is_none());
     assert!(
-        AnthropicProvider::fallback_for_model_scoped_usage("claude-opus-5", &usage).is_none(),
+        AnthropicProvider::fallback_for_model_scoped_usage("claude-fable-5", &usage, OFFLINE_SCOPE)
+            .is_none()
+    );
+    let mut config = jcode_base::config::Config::default();
+    config.provider.failover_excluded_models.clear();
+    config.save().unwrap();
+    assert!(
+        AnthropicProvider::fallback_for_model_scoped_usage("claude-fable-5", &usage, OFFLINE_SCOPE)
+            .is_some_and(|model| model.starts_with("claude-opus-"))
+    );
+    assert!(
+        AnthropicProvider::fallback_for_model_scoped_usage("claude-opus-5", &usage, OFFLINE_SCOPE)
+            .is_none(),
         "an exhausted Fable scope must not reroute an explicitly selected Opus"
     );
 
@@ -1201,7 +1248,12 @@ fn model_scoped_usage_does_not_route_exhausted_fable_to_opus() {
         ..Default::default()
     };
     assert!(
-        AnthropicProvider::fallback_for_model_scoped_usage("claude-fable-5", &available).is_none(),
+        AnthropicProvider::fallback_for_model_scoped_usage(
+            "claude-fable-5",
+            &available,
+            OFFLINE_SCOPE
+        )
+        .is_none(),
         "Fable must remain selected while its scoped quota is available"
     );
 }

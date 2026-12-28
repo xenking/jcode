@@ -260,6 +260,8 @@ pub fn begin_session_with_parent(
 }
 pub fn begin_resumed_session(_provider: &str, _model: &str) {}
 pub fn record_turn() {}
+
+pub fn record_relay_turn() {}
 pub fn record_assistant_response() {}
 pub fn record_memory_injected(_count: usize, _age_ms: u64) {}
 pub fn record_tool_call() {}

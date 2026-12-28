@@ -84,6 +84,7 @@ pub use anthropic_saved_reset::{
     prepare_saved_claude_reset,
 };
 use api_keys::enqueue_api_key_usage_tasks;
+pub(crate) use cache::forget_openai_login;
 pub use cache::hydrate_persisted_account_usage;
 pub(crate) use cache::request_account_exhausted;
 #[cfg(test)]
@@ -92,7 +93,8 @@ use cache::*;
 pub use cache::{
     account_exhaustion_reset_unix_ms, account_known_exhausted, cached_account_usage_snapshot,
     cached_account_usage_status_snapshot, cached_account_usage_windows,
-    cached_anthropic_usage_for_label, routing_usage_generation,
+    cached_anthropic_usage_for_label, hydrate_openai_quota, openai_quota_observation,
+    openai_routing_quota, routing_usage_generation,
 };
 pub use credits::credits_line;
 pub use disk_cache::{
@@ -107,9 +109,9 @@ pub use jcode_usage_types::{BankedGrant, BankedGrantStatus};
 pub use model::*;
 pub use model_window::{ModelWindowReading, model_window_reading};
 pub use openai_reset::{
-    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
-    invalidate_openai_usage_cache, invalidate_openai_usage_reset_state, prepare_openai_usage_reset,
-    prepare_openai_usage_reset_for_account,
+    OpenAiUsageResetOutcome, PendingOpenAiUsageReset, apply_openai_usage_reset_notification,
+    consume_openai_usage_reset, invalidate_openai_usage_cache, invalidate_openai_usage_reset_state,
+    prepare_openai_usage_reset, prepare_openai_usage_reset_for_account,
 };
 use provider_fetch::*;
 pub use remote_accounts::{
@@ -844,6 +846,8 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
 }
 
 async fn sync_cached_usage_from_reports(results: &[ProviderUsage], openai_generation: u64) {
+    // Reports can be cached or stale. Only the live fetchers have a probe
+    // start time and enough evidence to retire a runtime quota denial.
     sync_active_anthropic_usage_from_reports(results).await;
     sync_openai_usage_from_reports(results, openai_generation).await;
 }
@@ -865,9 +869,6 @@ async fn sync_active_anthropic_usage_from_reports(results: &[ProviderUsage]) {
                 store_anthropic_usage(cache_key, usage_data.clone());
             }
             *cached = usage_data;
-            if report.error.is_none() && cached.last_error.is_none() {
-                crate::routing_availability::clear_provider_unavailable_for_account("claude");
-            }
         }
         None => {
             *cached = UsageData {
@@ -890,9 +891,6 @@ async fn sync_openai_usage_from_reports(results: &[ProviderUsage], generation: u
     match report {
         Some(report) => {
             *cached = openai_usage_data_from_provider_report(report);
-            if report.error.is_none() {
-                crate::routing_availability::clear_provider_unavailable_for_account("openai");
-            }
         }
         None => {
             *cached = OpenAIUsageData {

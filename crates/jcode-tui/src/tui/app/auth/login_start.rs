@@ -525,6 +525,7 @@ impl App {
             self.provider.name(),
             &self.provider.model(),
             crate::config::config().provider.default_model.as_deref(),
+            &self.provider.model_routes(),
         ) {
             Ok(selection) => selection,
             Err(error) => {

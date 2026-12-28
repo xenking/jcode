@@ -186,6 +186,24 @@ mod tests {
     }
 
     #[test]
+    fn elapsed_overflow_omits_only_the_duration() {
+        let counters = SimpleCompletionUsage {
+            input_tokens: Some(12),
+            output_tokens: Some(3),
+            ..Default::default()
+        };
+        for (elapsed, expected) in [
+            (Duration::from_millis(u64::MAX), Some(u64::MAX)),
+            (Duration::MAX, None),
+        ] {
+            let stored = stored_token_usage(&counters, Some(12), elapsed, None, false).unwrap();
+            assert_eq!(stored.request_elapsed_ms, expected);
+            assert_eq!(stored.prompt_tokens, Some(12));
+            assert!(!stored.partial);
+        }
+    }
+
+    #[test]
     fn response_only_receipts_keep_observed_counts_but_not_complete_session_totals() {
         let store = |counters: &SimpleCompletionUsage, nanos| {
             stored_token_usage(

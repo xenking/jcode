@@ -22,6 +22,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::time::Instant;
+
+#[path = "codemode_dispatch.rs"]
+mod dispatch;
+pub(super) use dispatch::{
+    BASH_NOT_RUN, bash_start_deadline, cap_wait_seconds, record_bash_handoff,
+};
+use dispatch::{Dispatch, SCRIPT_CALL, SETTLEMENT_MARGIN, WAIT_DEADLINE, lost_receipt};
 
 /// Tools never reachable from inside a script: itself (no recursion) and
 /// `batch` (pointless inside a script that already has `Promise.all`).
@@ -34,19 +42,23 @@ const EXECUTION_LIMIT: Duration = Duration::from_secs(30 * 60);
 const MIN_OUTPUT_TOKENS: usize = 512;
 const MAX_OUTPUT_TOKENS: usize = 15_000;
 
-const DESCRIPTION: &str = "Run one JavaScript or TypeScript program that calls tools itself. Reach for it when work needs several calls: dependent chains, loops over a previous result, 5+ calls, or big outputs you only want summarized. Only your return value and console.log output reach the conversation, so intermediate data costs no context. Prefer it over repeated single calls or `batch`; use `batch` for 1-10 independent calls whose results you want verbatim, and `bash` for shell work.\n\
+const DESCRIPTION: &str = "Run one JavaScript or TypeScript program that calls tools itself. Reach for it when work needs several calls: dependent chains, loops over a previous result, 5+ calls, or big outputs you only want summarized. Only the return value and console.log reach the conversation. Prefer it over repeated single calls or `batch`; use `batch` for 1-10 independent calls you want verbatim, and `bash` for shell work.\n\
 Supply an async function body using await/return; tools.<name>(args) or callTool(name, args) takes normal tool arguments, JSON output becomes objects, and failures throw. Use Promise.all for independent calls. Write JS or TS: types are erased, so `types()` output is safe to copy. MCP tools are tools.mcp__<server>__<tool>, typed when the server declares a result schema.\n\
-For large or repeated searches, filter tools.agentgrep results here and return only relevant paths, line numbers, and matching lines.\n\
+For large or repeated searches, filter tools.agentgrep results here and return only relevant paths, line numbers and matches.\n\
 listTools(filter?) and ALL_TOOLS list names; types(filter?) and describeTool(name) give schemas. Project fields, paginate server-limited results, and return small summaries. Use read_result for result: handles or callToolWithResult for a nested value plus handle. store(key, value), load(key), storedKeys() persist JSON.\n\
-Use bg to wait for or cancel long runs moved to background. No direct filesystem, network, timers, or modules. Hard limits: 64 MB heap, 30 min, 2000 tool calls.";
+Use bg to wait for or cancel long background runs. bg/env waits are capped. No direct filesystem, network, timers, or modules. Hard limits: 64 MB heap, 30 min, 2000 tool calls.";
 
 pub struct CodemodeTool {
     registry: WeakHost,
+    execution_limit: Duration,
 }
 
 impl CodemodeTool {
     pub(super) fn new(registry: WeakHost) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            execution_limit: EXECUTION_LIMIT,
+        }
     }
 }
 
@@ -61,7 +73,8 @@ struct RegistryHost {
     registry: Arc<dyn ToolHost>,
     ctx: ToolContext,
     counter: AtomicUsize,
-    uncertain: Arc<std::sync::atomic::AtomicBool>,
+    dispatch: Arc<Dispatch>,
+    wait_deadline: Instant,
     ledger: Arc<CallLedger>,
     group: Arc<tokio::sync::RwLock<()>>,
     /// Time spent waiting on a person, excluded from the script's deadline.
@@ -103,12 +116,10 @@ impl Host for RegistryHost {
         let group = self.group.clone();
         let human_wait = self.human_wait.clone();
         let approval_notes = self.approval_notes.clone();
-        let uncertain = self.uncertain.clone();
+        let dispatch = self.dispatch.clone();
+        let wait_deadline = self.wait_deadline;
         let sub_ctx = self.ctx.for_subcall(format!("codemode-{n}-{name}"));
         Box::pin(async move {
-            if uncertain.load(Ordering::Acquire) {
-                return Err("Script stopped after losing a tool receipt".into());
-            }
             let args = match args {
                 Value::Object(mut map) => {
                     map.entry(jcode_tool_core::ACCEPT_LARGE_OUTPUT_KEY)
@@ -119,13 +130,24 @@ impl Host for RegistryHost {
             };
             super::env::check_subcall(&sub_ctx.session_id, &name, &args)
                 .map_err(|error| error.to_string())?;
-            match super::mcp_approval::HUMAN_WAIT
-                .scope(
-                    human_wait,
-                    registry.execute_codemode_subcall(&name, args, sub_ctx, &ledger, n, &group),
-                )
-                .await
+            let pending = dispatch.begin()?;
+            let work = registry.execute_codemode_subcall(&name, args, sub_ctx, &ledger, n, &group);
+            let work = super::mcp_approval::HUMAN_WAIT.scope(human_wait, work);
+            let work = WAIT_DEADLINE.scope(wait_deadline, work);
+            let work = SCRIPT_CALL.scope((dispatch.clone(), n), work);
+            let result = super::FOREGROUND_RECEIPTS
+                .scope(Some(dispatch.reporter()), work)
+                .await;
+            if let Err(error) = &result
+                && error.is::<super::remote_exec::UnknownToolOutcome>()
             {
+                return Err(crate::util::format_error_chain(error).into());
+            }
+            pending.received();
+            match result {
+                Ok(_) if dispatch.handoff(n) => {
+                    Err("Bash result pending. Do not rerun the command.".into())
+                }
                 Ok(output)
                     if output
                         .metadata
@@ -167,12 +189,7 @@ impl Host for RegistryHost {
                             .cloned(),
                     })
                 }
-                Err(err) => {
-                    if err.is::<super::remote_exec::UnknownToolOutcome>() {
-                        uncertain.store(true, Ordering::Release);
-                    }
-                    Err(crate::util::format_error_chain(&err).into())
-                }
+                Err(err) => Err(crate::util::format_error_chain(&err).into()),
             }
         })
     }
@@ -457,9 +474,15 @@ impl Tool for CodemodeTool {
         let ledger = Arc::new(CallLedger::live(&ctx.session_id, &ctx.tool_call_id));
         let console = Arc::new(Mutex::new(None));
         let approval_notes = Arc::<Mutex<Vec<String>>>::default();
-        let uncertain = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dispatch = Dispatch::new();
+        let store = load_store(&ctx.session_id)?;
+        let limits = Limits {
+            timeout: self.execution_limit,
+            ..Limits::default()
+        };
         let host = Arc::new(RegistryHost {
-            uncertain: uncertain.clone(),
+            dispatch: dispatch.clone(),
+            wait_deadline: Instant::now() + limits.timeout.saturating_sub(SETTLEMENT_MARGIN),
             registry,
             ctx: ctx.clone(),
             counter: AtomicUsize::new(0),
@@ -469,12 +492,9 @@ impl Tool for CodemodeTool {
             console: console.clone(),
             approval_notes: approval_notes.clone(),
         });
-        let store = load_store(&ctx.session_id)?;
-        let limits = Limits {
-            timeout: EXECUTION_LIMIT,
-            ..Limits::default()
-        };
         let mut out = jcode_codemode::run(params.code, host, tools, store, limits).await;
+        let (uncertain, handoff) = dispatch.close();
+        let handoff_pending = handoff.is_some();
         let store_result = save_store(&ctx.session_id, &out.store);
 
         crate::logging::info(&format!(
@@ -491,8 +511,15 @@ impl Tool for CodemodeTool {
                 .min(result_artifact::INLINE_BYTES)
         });
         let console = console.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let RenderedReport { text: mut report, body_bytes } = budget_report(&mut out, &ctx.session_id, max_bytes, console)
-            .context("script ran but its oversized output could not be stored; do not replay solely to recover it")?;
+        let output = budget_report(&mut out, &ctx.session_id, max_bytes, console)
+            .context("script ran but its oversized output could not be stored; do not replay solely to recover it");
+        let (mut report, body_bytes, title) = if let Some(handoff) = handoff {
+            let body_bytes = handoff.output.len();
+            (handoff.output, body_bytes, handoff.title)
+        } else {
+            let RenderedReport { text, body_bytes } = output?;
+            (text, body_bytes, None)
+        };
         for note in approval_notes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -503,15 +530,13 @@ impl Tool for CodemodeTool {
         let store_result = store_result.with_context(|| {
             format!("codemode executed but its store was NOT persisted:\n{report}")
         });
-        if uncertain.load(Ordering::Acquire) {
-            return Err(super::remote_exec::UnknownToolOutcome::new(
-                "A codemode subcall lost its receipt. Do not rerun the script.",
-            )
-            .with_partial(codemode_ledger::attach(
-                ToolOutput::new(report),
-                ledger.summary(CodemodeStatus::Error),
-            ))
-            .into());
+        if uncertain {
+            return Err(lost_receipt()
+                .with_partial(codemode_ledger::attach(
+                    ToolOutput::new(report),
+                    ledger.summary(CodemodeStatus::Error),
+                ))
+                .into());
         }
         if let Err(error) = store_result {
             return Err(StoreError {
@@ -520,7 +545,7 @@ impl Tool for CodemodeTool {
             }
             .into());
         }
-        if out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
+        if !handoff_pending && out.error.is_some() && out.tool_calls == 0 && out.logs.is_empty() {
             anyhow::bail!("{report}");
         }
         let status = if out.error.is_some() {
@@ -531,11 +556,13 @@ impl Tool for CodemodeTool {
         let mut summary = ledger.summary(status);
         summary.report_body_bytes = Some(body_bytes);
         Ok(codemode_ledger::attach(
-            ToolOutput::new(report).with_title(format!(
-                "codemode: {} call{}",
-                out.tool_calls,
-                if out.tool_calls == 1 { "" } else { "s" }
-            )),
+            ToolOutput::new(report).with_title(title.unwrap_or_else(|| {
+                format!(
+                    "codemode: {} call{}",
+                    out.tool_calls,
+                    if out.tool_calls == 1 { "" } else { "s" }
+                )
+            })),
             summary,
         ))
     }

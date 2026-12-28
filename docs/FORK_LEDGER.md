@@ -111,7 +111,7 @@ Run the guards from the root of the candidate checkout. Rows group tests and fil
 | quality-gates | CI checks isolated CLI and TUI workflows, ownership, test isolation, swarm lock order, and dependencies. | own | `.jcode/skills`, `scripts/check_*`, `.github/workflows`, `Cargo.lock` | `python3 scripts/check_test_isolation.py` | `938b9e43a`, `023a85578`, `87bd1d185`, `483d7848f`, `7f10ab755`, `1e14f0c70`, `13233e584`, `685bd3909`, `5ca14f335`, `7e22838f5` |
 | scheduled-sync | The scheduler skips the model when branches are current, isolates temporary state, and reports results. --no-ship leaves sync and pushes enabled but skips delivery. | own | `scripts/xk-upstream-agent.sh`, `scripts/xk-upstream-agent-launchd.sh`, `docs/FORK_UPDATES.md` | `bash scripts/test-xk-upstream-agent.sh` | `cdea2a956`, `9ef715eb1`, `6a80d792c` |
 | fork-readme | The CLI fork owns its README and keeps it when merging upstream. | own | `README.md`, `scripts/xk-upstream-sync.sh` | `python3 scripts/check_fork_removals.py jcode . HEAD` | `0a9033d51` |
-| fork-cargo-sources | Pin Git dependencies on xenking forks. Preserve those sources across upstream merges and stop on an upstream pin bump until the fork pin is updated. Desktop has its own `desktop-fork-git-sources` guard. | own | `Cargo.lock`, `crates/jcode-app-core/Cargo.toml`, `crates/jcode-tui-mermaid/Cargo.toml`, `scripts/keep_fork_cargo_sources.py` | `python3 scripts/check_fork_removals.py jcode . HEAD` | `d4884071d` |
+| fork-cargo-sources | Pin Git dependencies on xenking forks. Preserve those sources across upstream merges and stop on an upstream pin bump until the fork pin is updated. Desktop has its own `desktop-fork-git-sources` guard. | own | `Cargo.lock`, `crates/jcode-app-core/Cargo.toml`, `scripts/keep_fork_cargo_sources.py` | `python3 scripts/check_fork_removals.py jcode . HEAD` | `d4884071d` |
 | cursor-cycle-meters | Cursor uses team summary meters when the current usage response contains only its cycle. | own | `crates/jcode-base/src/usage` | `justrust test -p jcode-base --lib cursor_cycle_only_period_takes_its_meters_from_the_web_summary` | `44da5a2a9` |
 | credential-egress | When a required credential proxy is unavailable, the request fails without a direct fallback. | own | `crates/jcode-base/src/egress` | `justrust test -p jcode-base --lib required_proxy_down_fails_closed_and_nothing_leaves` | `fb3b67d28`, `274657acc`, `8a7a25bc9` |
 | goal-followup | Headless delivery resumes the correct goal after partial delivery and does not invent a goal when state is damaged. | own | `crates/jcode-todo-policy/src/followup.rs`, `src/cli/headless/goals.rs` | `justrust test -p jcode-todo-policy --lib delivery_poke_continues_after_new_completed_todos_even_when_still_partially_delivered` | `5a2abf136`, `ff91874d1` |
@@ -137,6 +137,16 @@ Run the guards from the root of the candidate checkout. Rows group tests and fil
 | ci-artifact-run | Headless CI runs use temporary sessions and return an artifact. | own | `src/cli/commands`, `src/cli/headless` | `justrust test -p jcode --lib run_ci_artifact_and_ephemeral_session` | `8c5eaa62a` |
 | session-worktree | Worktree launch from a nested dirty directory creates a new branch without copying unrelated edits. | own | `src/cli/worktree_launch.rs` | `justrust test -p jcode --lib launches_from_nested_dirty_cwd_without_reusing_a_branch` | `2baa2d711` |
 | cloud-group-return | Cloud group return requires the original members and their next epochs. | own | `src/cli/cloud_group.rs` | `justrust test -p jcode --lib return_requires_the_exact_departed_members_and_their_next_epochs` | `e0c5ef696` |
+
+## Upstream sync on 2026-12-28
+
+Integrated upstream through `3cfcccca6` (469 commits). Mermaid now renders through upstream's Form engine in `vendor/form-mermaid`, by owner decision. The fork's image IDs, terminal image protocol and cache accounting stay on top of it. Desktop draws flowcharts with the same engine and keeps the `xenking/mermaid-rs-renderer` pin for the diagram families that Form does not cover.
+
+`agentgrep` moved to `5148afead` on the xenking fork.
+
+Laptop sharing stays retired. Upstream's device scope, owner grants, enrollment and their Kani harnesses are not taken. The phone request to close an idle local view is part of the mobile relay and is taken. The GitHub ingress for isolated sandboxes works only with an explicit HTTPS `JCODE_SERVERLESS_URL`.
+
+Code mode keeps its 30-minute limit and `bg` its 900-second wait limit. Fork PR CI skips upstream's Form, Kani, Z3 and TLA+ proofs under `ci-prune`. Release tagging now needs a clean checkout at the pinned commit on both sides.
 
 ## Upstream sync on 2026-12-22
 
@@ -275,7 +285,7 @@ The following removals are intentional. A path missing from the fork is not enou
 | jcode | `12e9de789`: Replaced the telemetry implementation with a stateless facade. | The facade reports disabled, does not keep an ID, and refuses to enable delivery. The upstream `telemetry-worker/` directory remains unused. | `telemetry-facade` |
 | jcode | `035792212`, `9d3632f71`: Removed automatic shell hotkeys and Claude/Codex SessionStart setup. | Manual `jcode setup-hotkey`, legacy cleanup, and Windows `-ConfigureHotkey` remain. | `automatic-setup` |
 | jcode | `402c31582`, `b1bc37f54`: Moved ownership without removing behavior. | Local swarm formatting belongs to `jcode-app-core`. Wire types stay in `jcode-protocol`. Both clients use `jcode-slash-command`. | `swarm-format-owner`, `slash-parser-owner` |
-| jcode | `1c871130d`: Disabled default features of the Mermaid renderer, not Mermaid itself. | `jcode-tui-mermaid` uses the SVG renderer with defaults disabled. | `mermaid-svg-only` |
+| jcode | `1c871130d`: Built only the SVG path of `mermaid-rs-renderer`. The 2026-12-28 sync retired that dependency. | `jcode-tui-mermaid` renders through upstream's Form engine in `vendor/form-mermaid`. | `mermaid-form-owner` |
 | jcode and jcode-desktop | `975412ab5`, `55ceda3bf`, `76a811ca6`, `19baf06ed`, and Desktop `855baf98`: Removed Open user requests and its repeated prompt reminders, snapshots, and `user_asks` tracking. | There is no replacement. Existing todos and messages remain readable, and session loading ignores the old `user_asks` field. | None. Evaluate any reintroduction as a new feature. |
 | jcode-desktop | `c256d495`: Removed recovery, update-matrix, screenshot, scheduled, and acceptance workflows. | Release workflows and local acceptance scripts remain. | `ci-prune` |
 | jcode-desktop | `912bc302`: Removed the standalone search screen and raw transcript scan. | Resume owns the Desktop entry point. The daemon owns full-text search. | `session-search-owner` |

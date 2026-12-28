@@ -839,11 +839,103 @@ fn persistent_compacted_api_failover_keeps_tool_results_and_client_deadline() {
     );
 }
 
+#[tokio::test]
+async fn persistent_switch_suspends_auto_compaction_only_for_clock_updates() {
+    use serde_json::json;
+    let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    set_test_snapcompact(home.path(), false);
+    let model = "gpt-6.3-astra";
+    let mut provider = OpenAIProvider::new(api_key_creds("sk-test-switch"));
+    provider.native_compaction_mode = OpenAINativeCompactionMode::Auto;
+    provider.native_compaction_threshold_tokens = 200_000;
+    jcode_base::provider::populate_account_models_for_scope(
+        &provider.catalog_scope(),
+        vec![model.into()],
+    );
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let mut history = vec![user_text("check")];
+    let (fresh, _, _, _) = provider.response_request(&history, &[], "").await.unwrap();
+    let auto = json!([{"type":"compaction", "compact_threshold":200_000}]);
+    assert_eq!(fresh["context_management"], auto);
+    assert_eq!(fresh["tools"], json!([{"type":"clock"}]));
+    assert!(!provider.uses_jcode_compaction());
+
+    // Switching a session with Opus output uses a tool update even without
+    // an encrypted compaction item. The API rejects auto-compaction here.
+    history.extend([
+        assistant_tool_use("toolu_1", "read", json!({"file":"notes"})),
+        ChatMessage::tool_result("toolu_1", "already read", false),
+        user_text("keep going"),
+    ]);
+    let (switched, _, _, _) = provider.response_request(&history, &[], "").await.unwrap();
+    assert!(switched.get("context_management").is_none());
+    assert!(switched.get("reasoning").is_none());
+    let input = switched["input"].as_array().unwrap();
+    assert_eq!(function_call_outputs(input, "toolu_1"), ["already read"]);
+    assert_eq!(
+        input.last().unwrap(),
+        &json!({
+            "type":"configuration_update", "reasoning":fresh["reasoning"],
+            "tools":{"add":[{"definition":{"type":"clock"}}]}
+        })
+    );
+    assert!(provider.uses_jcode_compaction());
+    assert!(!provider.fork().uses_jcode_compaction());
+    let oauth = provider.response_request_for_model(model, &history, &[], "", true);
+    assert_eq!(oauth["context_management"], auto);
+    assert!(provider.uses_jcode_compaction()); // preview did not reset the foreground hint
+
+    let deadline = json!({"type":"reasoning_deadline","id":"rd_1","deadline":"2026-12-16T01:00:00Z","reason":"activated"});
+    history.push(ChatMessage {
+        role: Role::Assistant,
+        content: vec![ContentBlock::ProviderNative {
+            provider: jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI.into(),
+            item: deadline.clone(),
+        }]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    });
+    history.push(user_text("next"));
+    let (replay, _, _, _) = provider.response_request(&history, &[], "").await.unwrap();
+    assert!(replay.get("context_management").is_none());
+    assert!(replay["input"].as_array().unwrap().starts_with(input));
+    assert_eq!(replay["input"][input.len()], deadline);
+    assert!(provider.uses_jcode_compaction());
+    provider.set_reasoning_effort("max").unwrap();
+    let (max, _, _, _) = provider.response_request(&history, &[], "").await.unwrap();
+    assert_eq!(max["context_management"], auto);
+    assert!(!provider.uses_jcode_compaction());
+}
+
 #[test]
 fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settings() {
     let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    for snapcompact in [true, false] {
+        set_test_snapcompact(home.path(), snapcompact);
+        check_persistent_direct_repair(snapcompact);
+    }
+}
+
+fn set_test_snapcompact(home: &std::path::Path, enabled: bool) {
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[compaction]\nsnapcompact = {enabled}\n"),
+    )
+    .unwrap();
+    jcode_base::config::invalidate_config_cache();
+}
+
+fn check_persistent_direct_repair(snapcompact: bool) {
     let model = "gpt-6.3-astra";
-    let provider = OpenAIProvider::new(api_key_creds("sk-test-repair"));
+    let mut provider = OpenAIProvider::new(api_key_creds("sk-test-repair"));
+    provider.native_compaction_mode = OpenAINativeCompactionMode::Auto;
+    provider.native_compaction_threshold_tokens = 123_456;
     provider.set_model(model).unwrap();
     provider.set_reasoning_effort("persistent").unwrap();
     let mut prompt = user_text("read this");
@@ -862,6 +954,7 @@ fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settin
     let (mut wire, repair) =
         provider.prepare_response_request(model, &history, &[], "instructions", false);
     assert!(persistent_reasoning::enabled(&wire));
+    assert!(wire.get("context_management").is_none());
     assert_eq!(wire["input"][2]["name"], "jcode_local_clock");
     assert_eq!(wire["input"][3]["call_id"], "call_time");
     let mut expected = wire.clone();
@@ -878,6 +971,10 @@ fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settin
     assert!(codex_repair.is_some());
     expected["input"] = codex["input"].take();
     expected["reasoning"] = serde_json::json!({"effort":"max","summary":"auto"});
+    if !snapcompact {
+        expected["context_management"] =
+            serde_json::json!([{"type":"compaction","compact_threshold":123_456}]);
+    }
     repair.unwrap().apply(&mut wire);
     assert_eq!(wire, expected);
     assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));

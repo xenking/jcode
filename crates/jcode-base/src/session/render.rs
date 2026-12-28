@@ -1,3 +1,4 @@
+pub(super) mod preview;
 mod video;
 pub use video::RenderedVideoBudget;
 #[cfg(test)]
@@ -460,6 +461,7 @@ pub fn render_messages_and_media(
         session,
         DEFAULT_VISIBLE_COMPACTED_HISTORY_MESSAGES,
         RenderTarget::Transcript { include_videos },
+        preview::Prefix::default(),
     );
     (messages, images)
 }
@@ -478,6 +480,7 @@ pub fn render_messages_and_images_with_compacted_history(
         RenderTarget::Transcript {
             include_videos: false,
         },
+        preview::Prefix::default(),
     );
     (messages, images, info)
 }
@@ -492,7 +495,12 @@ pub fn render_messages_and_images_with_ids(
     Option<RenderedCompactedHistoryInfo>,
     Vec<String>,
 ) {
-    render_messages_and_images_internal(session, compacted_history_visible, RenderTarget::History)
+    render_messages_and_images_internal(
+        session,
+        compacted_history_visible,
+        RenderTarget::History,
+        preview::Prefix::default(),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -505,15 +513,39 @@ enum RenderTarget {
 pub fn render_clean_history(
     session: &Session,
 ) -> (Vec<RenderedMessage>, Vec<RenderedImage>, Vec<String>) {
-    let (messages, images, _, ids) =
-        render_messages_and_images_internal(session, usize::MAX, RenderTarget::Clean);
+    let (messages, images, _, ids) = render_messages_and_images_internal(
+        session,
+        usize::MAX,
+        RenderTarget::Clean,
+        preview::Prefix::default(),
+    );
     (messages, images, ids)
+}
+
+fn render_history(
+    session: &Session,
+    compacted_history_visible: usize,
+    include_videos: bool,
+    skipped: preview::Prefix,
+) -> (
+    Vec<RenderedMessage>,
+    Vec<RenderedImage>,
+    Option<RenderedCompactedHistoryInfo>,
+) {
+    let (messages, images, info, _) = render_messages_and_images_internal(
+        session,
+        compacted_history_visible,
+        RenderTarget::Transcript { include_videos },
+        skipped,
+    );
+    (messages, images, info)
 }
 
 fn render_messages_and_images_internal(
     session: &Session,
     compacted_history_visible: usize,
     target: RenderTarget,
+    skipped: preview::Prefix,
 ) -> (
     Vec<RenderedMessage>,
     Vec<RenderedImage>,
@@ -544,11 +576,15 @@ fn render_messages_and_images_internal(
         .as_ref()
         .map(|state| state.compacted_count.min(session.messages.len()))
         .unwrap_or(0);
-    let (render_start_idx, compacted_info) = compacted_history_render_window(
-        &session.messages,
-        compacted_count,
+    let (start, mut compacted_info) = compacted_history_render_window(
+        &session.messages[skipped.stored..],
+        compacted_count - skipped.stored,
         compacted_history_visible,
     );
+    let render_start_idx = skipped.stored + start;
+    compacted_info.total_messages += skipped.visible;
+    compacted_info.remaining_messages += skipped.visible;
+    compacted_info.hidden_user_prompts += skipped.prompts;
     let compacted_info = (compacted_count > 0).then_some(compacted_info);
     let videos = include_videos.then(|| video::recent_slots(session, render_start_idx));
 

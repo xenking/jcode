@@ -52,7 +52,7 @@ where
         reader,
         writer,
         working_dir,
-        false,
+        Default::default(),
     )
     .await
 }
@@ -66,7 +66,7 @@ pub(crate) async fn attach_gateway_worker_stream<R, W>(
     reader: R,
     writer: W,
     working_dir: Option<PathBuf>,
-    probe_env: bool,
+    capabilities: jcode_serverless::gateway::WorkerCapabilities,
 ) -> tokio::sync::oneshot::Receiver<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -95,9 +95,7 @@ where
     let mut pool = CLIENTS.lock().await;
     let (client, disconnected) =
         spawn_client_io(reader, writer, None, String::new(), announced, client_env);
-    if probe_env {
-        client.enable_probes();
-    }
+    client.configure(capabilities);
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -339,6 +337,17 @@ pub(super) fn env_hint(session_id: &str) -> String {
 
 pub(super) const SWARM_CHILD_PREFIX: &str = "gateway-swarm:::";
 
+impl SessionEnvs {
+    fn swarm_slot(&self, parent: &str, name: &str) -> Option<&EnvSlot> {
+        if name == sandbox::SLOT && !sandbox::managed(parent) {
+            self.sandbox_turn.upgrade()?;
+        }
+        self.envs
+            .get(name)
+            .filter(|slot| slot.config.command.is_empty() && slot.online())
+    }
+}
+
 pub(super) struct SwarmTarget {
     pub(super) parent: String,
     name: String,
@@ -380,13 +389,7 @@ pub(crate) fn bind_swarm_child(
         .get(parent)
         .and_then(|entry| {
             let name = entry.active.as_ref()?;
-            if name == sandbox::SLOT
-                && !sandbox::managed(parent)
-                && entry.sandbox_turn.upgrade().is_none()
-            {
-                return None;
-            }
-            entry.envs.get(name)?.online().then_some(name)
+            entry.swarm_slot(parent, name).map(|_| name)
         })
         .context(
             if sandbox::managed(parent)
@@ -421,29 +424,30 @@ pub(crate) fn bind_swarm_child(
 }
 
 pub(super) fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
+    bound_swarm_target(child).context("swarm child has no attached worker binding")
+}
+
+pub(super) fn bound_swarm_target(child: &str) -> Option<Arc<SwarmTarget>> {
     SWARM_TARGETS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(child)
         .cloned()
-        .context("swarm child has no attached worker binding")
 }
 
 pub(super) fn swarm_worker(target: &SwarmTarget) -> Option<(Arc<Client>, Option<PathBuf>)> {
     // A binding pins the slot, not permission to use a warm native channel
     // after its turn has ended or a client has lost authorization.
-    if target.name == sandbox::SLOT {
-        return sandbox::client(&target.parent);
-    }
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    let slot = envs.get(&target.parent)?.envs.get(&target.name)?;
-    if !slot.online() {
-        return None;
-    }
+    let slot = envs
+        .get(&target.parent)?
+        .swarm_slot(&target.parent, &target.name)?;
     Some((slot.client.clone()?, slot.config.working_dir.clone()))
 }
 
-pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+pub(super) async fn swarm_client(
+    child: &str,
+) -> Result<(Arc<SwarmTarget>, Arc<Client>, Option<PathBuf>)> {
     let target = swarm_target(child)?;
     let deadline = tokio::time::Instant::now() + REQUIRED_WORKER_RECONNECT_WAIT;
     loop {
@@ -456,8 +460,8 @@ pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<Pat
             Arc::ptr_eq(&target, &swarm_target(child)?),
             "swarm child binding changed"
         );
-        if let Some(worker) = worker {
-            return Ok(worker);
+        if let Some((client, cwd)) = worker {
+            return Ok((target, client, cwd));
         }
         anyhow::ensure!(
             target.name != sandbox::SLOT,
@@ -469,16 +473,50 @@ pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<Pat
     }
 }
 
-pub(super) fn inference_client(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
-    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut matching = envs
-        .get(session_id)
-        .into_iter()
-        .flat_map(|entry| entry.envs.values())
-        .filter(|slot| slot.online() && slot.config.command.is_empty())
-        .filter_map(|slot| slot.client.as_ref())
-        .filter(|client| client.client_env.as_deref() == Some(client_env));
-    let client = matching.next().cloned();
+pub(super) fn submitting_slot<'a>(
+    entry: Option<&'a SessionEnvs>,
+    client_env: &str,
+) -> Result<Option<(&'a str, &'a Arc<Client>)>> {
+    let Some(entry) = entry else { return Ok(None) };
+    let mut matching = entry.envs.iter().filter_map(|(name, slot)| {
+        let client = slot.client.as_ref()?;
+        (slot.config.command.is_empty()
+            && client.client_env.as_deref() == Some(client_env)
+            && client.online())
+        .then_some((name.as_str(), client))
+    });
+    let worker = matching.next();
     anyhow::ensure!(matching.next().is_none(), "ambiguous submitting worker");
-    Ok(client)
+    Ok(worker)
+}
+
+pub(super) async fn submit_swarm(
+    child: &str,
+    call: impl FnOnce(Option<PathBuf>) -> Frame,
+) -> Result<(Arc<Client>, transport::Request)> {
+    const NOT_RUN: &str =
+        "The swarm child's attached worker is offline or changed. The tool was not run.";
+    let (target, client, cwd) = swarm_client(child).await?;
+    if target.name != sandbox::SLOT {
+        anyhow::ensure!(client.reachable().await, NOT_RUN);
+    }
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let targets = SWARM_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = envs
+        .get(&target.parent)
+        .and_then(|entry| entry.swarm_slot(&target.parent, &target.name))
+        .context(NOT_RUN)?;
+    anyhow::ensure!(
+        targets
+            .get(child)
+            .is_some_and(|current| Arc::ptr_eq(current, &target))
+            && slot
+                .client
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &client))
+            && slot.config.working_dir == cwd,
+        NOT_RUN
+    );
+    let request = client.submit(call(cwd)).context(NOT_RUN)?;
+    Ok((client, request))
 }
