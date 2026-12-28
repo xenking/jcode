@@ -110,6 +110,16 @@ pub fn renameat(from_dir: impl AsFd, from: &CStr, to_dir: impl AsFd, to: &CStr) 
     .map(drop)
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "libc types these flags as c_int on Android and c_uint on Linux"
+)]
+mod rename_flags {
+    pub const NOREPLACE: libc::c_uint = libc::RENAME_NOREPLACE as libc::c_uint;
+    pub const EXCHANGE: libc::c_uint = libc::RENAME_EXCHANGE as libc::c_uint;
+}
+
 /// Rename `from` to `to` only if `to` does not exist, as one atomic step.
 /// An existing `to`, even an empty directory, fails with `AlreadyExists`.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
@@ -128,7 +138,7 @@ pub fn renameat_noreplace(
             from.as_ptr(),
             to_fd,
             to.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            rename_flags::NOREPLACE,
         )
     };
     #[cfg(target_os = "macos")]
@@ -174,7 +184,7 @@ pub fn renameat_exchange(
                 from.as_ptr(),
                 to_fd,
                 to.as_ptr(),
-                libc::RENAME_EXCHANGE,
+                rename_flags::EXCHANGE,
             )
         };
         #[cfg(target_os = "macos")]
