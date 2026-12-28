@@ -378,17 +378,14 @@ pub(super) async fn dispatch_swarm_owner_ask(
     soft_interrupt_queues: &SessionInterruptQueues,
     swarm: LiveTurnSwarmContext,
 ) {
-    if crate::turn_activity::session_is_stopped(session_id)
-        || !crate::tool::interactive::worker_question_ids(worker_session_id, session_id)
-            .iter()
-            .any(|id| id == request_id)
-    {
+    if crate::turn_activity::session_is_stopped(session_id) {
         return;
     }
-    let message = format!(
-        "Worker {worker_session_id} opened ask {request_id} for the owner. \
-         Use ask action=list to see pending asks. Only the owner should answer the card."
-    );
+    let Some(message) =
+        crate::tool::interactive::owner_wait_notice(worker_session_id, session_id, request_id)
+    else {
+        return;
+    };
     if emit_external_wake(session_id, "swarm_owner_ask", &message, &swarm.members).await {
         return;
     }

@@ -347,26 +347,34 @@ pub(super) async fn handle_comm_status(
         )
         .await;
 
-        let owner_wait = super::ask_chain::owner_wait_detail(&target_session, &req_session_id);
+        let owner_wait =
+            crate::tool::interactive::owner_wait_status(&target_session, &req_session_id);
+        let waiting = owner_wait.is_some();
+        let status_age_secs = owner_wait.as_ref().map_or_else(
+            || member.last_status_change.elapsed().as_secs(),
+            |wait| wait.age_secs,
+        );
         AgentStatusSnapshot {
             session_id: member.session_id.clone(),
             friendly_name: member.friendly_name.clone(),
             swarm_id: member.swarm_id.clone(),
-            status: Some(if owner_wait.is_some() {
+            status: Some(if waiting {
                 super::ask_chain::WAITING_ON_OWNER.into()
             } else {
                 member.status.clone()
             }),
-            detail: owner_wait.or(member.detail.clone()),
+            detail: owner_wait.map(|wait| wait.detail).or(member.detail.clone()),
             role: Some(member.role.clone()),
             is_headless: Some(member.is_headless),
             live_attachments: Some(member.event_txs.len()),
-            status_age_secs: Some(member.last_status_change.elapsed().as_secs()),
+            status_age_secs: Some(status_age_secs),
             last_activity_age_secs: crate::session_metrics::last_activity_age_secs(&target_session),
-            stalled_secs: super::swarm_watchdog::stalled_for_secs(&target_session),
+            stalled_secs: (!waiting)
+                .then(|| super::swarm_watchdog::stalled_for_secs(&target_session))
+                .flatten(),
             joined_age_secs: Some(member.joined_at.elapsed().as_secs()),
             files_touched,
-            activity,
+            activity: (!waiting).then_some(activity).flatten(),
             provider_name: provider.name,
             provider_model: provider.model,
             worker_speed: provider.worker_speed,

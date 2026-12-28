@@ -63,6 +63,13 @@ async fn stop_tree(
     let mut durable_stops = Vec::new();
     let stop = async {
         let activity = crate::turn_activity::global();
+        let cancel_turn = |session: &str| {
+            crate::turn_cancel_registry::mark_interruption(
+                session,
+                crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
+            );
+            crate::server::swarm::cancel_active_turns(session);
+        };
         let mut pending = vec![target_session];
         let mut tree = HashMap::new();
         let mut finishing = false;
@@ -87,8 +94,12 @@ async fn stop_tree(
                 );
                 guard
             };
-            finishing |=
-                graceful_finish && crate::turn_cancel_registry::request_finish(&session, &reason);
+            if crate::tool::interactive::is_waiting_on_owner(&session) {
+                cancel_turn(&session);
+                crate::server::ask_chain::withdraw_worker(&session);
+            } else if graceful_finish {
+                finishing |= crate::turn_cancel_registry::request_finish(&session, &reason);
+            }
             crate::server::reload_recovery::cancel(&session)?;
             tree.insert(session, guard);
         }
@@ -108,11 +119,7 @@ async fn stop_tree(
             }
         }
         for session in tree.keys() {
-            crate::turn_cancel_registry::mark_interruption(
-                session,
-                crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
-            );
-            crate::server::swarm::cancel_active_turns(session);
+            cancel_turn(session);
         }
         if tokio::time::timeout(std::time::Duration::from_secs(1), idle())
             .await

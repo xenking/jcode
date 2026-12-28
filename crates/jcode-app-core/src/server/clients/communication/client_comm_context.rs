@@ -272,7 +272,6 @@ pub(super) async fn handle_comm_list(
                             .map(|path| path.display().to_string())
                             .collect();
                         files.sort();
-                        let owner_wait = super::ask_chain::owner_wait_detail(sid, &req_session_id);
                         MemberStatic {
                             session_id: sid.clone(),
                             isolation: member
@@ -282,12 +281,8 @@ pub(super) async fn handle_comm_list(
                             working_dir: member.working_dir.clone(),
                             friendly_name: member.friendly_name.clone(),
                             files,
-                            status: if owner_wait.is_some() {
-                                super::ask_chain::WAITING_ON_OWNER.into()
-                            } else {
-                                member.status.clone()
-                            },
-                            detail: owner_wait.or_else(|| member.detail.clone()),
+                            status: member.status.clone(),
+                            detail: member.detail.clone(),
                             task_label: member.task_label.clone(),
                             role: member.role.clone(),
                             is_headless: member.is_headless,
@@ -323,7 +318,15 @@ pub(super) async fn handle_comm_list(
             )
             .await;
 
-            let stalled_secs = super::swarm_watchdog::stalled_for_secs(&m.session_id);
+            let owner_wait =
+                crate::tool::interactive::owner_wait_status(&m.session_id, &req_session_id);
+            let waiting = owner_wait.is_some();
+            let status_age_secs = owner_wait
+                .as_ref()
+                .map_or(m.status_age_secs, |wait| wait.age_secs);
+            let stalled_secs = (!waiting)
+                .then(|| super::swarm_watchdog::stalled_for_secs(&m.session_id))
+                .flatten();
             member_list.push(AgentInfo {
                 usage: usage.remove(&m.session_id),
                 session_id: m.session_id,
@@ -331,18 +334,22 @@ pub(super) async fn handle_comm_list(
                 working_dir: m.working_dir,
                 friendly_name: m.friendly_name,
                 files_touched: m.files,
-                status: Some(m.status),
-                detail: m.detail,
+                status: Some(if waiting {
+                    super::ask_chain::WAITING_ON_OWNER.into()
+                } else {
+                    m.status
+                }),
+                detail: owner_wait.map(|wait| wait.detail).or(m.detail),
                 task_label: m.task_label,
                 role: Some(m.role),
                 is_headless: Some(m.is_headless),
                 report_back_to_session_id: m.report_back_to_session_id,
                 latest_completion_report: m.latest_completion_report,
                 live_attachments: Some(m.live_attachments),
-                status_age_secs: Some(m.status_age_secs),
+                status_age_secs: Some(status_age_secs),
                 last_activity_age_secs: extras.last_activity_age_secs,
                 stalled_secs,
-                activity: extras.activity,
+                activity: (!waiting).then_some(extras.activity).flatten(),
                 provider_name: extras.provider_name,
                 provider_model: extras.provider_model,
                 provider_effort: extras.provider_effort,

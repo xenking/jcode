@@ -56,11 +56,10 @@ pub(crate) fn withdraw_worker(session_id: &str) {
     crate::tool::interactive::withdraw(session_id);
 }
 
-pub(in crate::server) const WAITING_ON_OWNER: &str = "waiting_on_owner";
+pub(in crate::server) use crate::comm_format::WAITING_ON_OWNER;
 
 pub(in crate::server) fn owner_wait_detail(worker: &str, coordinator: &str) -> Option<String> {
-    let ids = crate::tool::interactive::worker_question_ids(worker, coordinator);
-    (!ids.is_empty()).then(|| format!("Owner answer needed for {}", ids.join(", ")))
+    crate::tool::interactive::owner_wait_status(worker, coordinator).map(|wait| wait.detail)
 }
 
 pub(super) async fn attached_owner_available(members: &SwarmMembers, session_id: &str) {

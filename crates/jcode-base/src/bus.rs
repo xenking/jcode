@@ -520,7 +520,7 @@ pub enum BusEvent {
     SwarmAwaitCompleted(SwarmAwaitCompleted),
     /// An open decision card was answered while nobody was waiting on it.
     AskAnswered(AskAnswered),
-    /// A worker opened a question for the owner.
+    /// A worker is still waiting for the owner's decision.
     SwarmOwnerAskOpened {
         session_id: String,
         worker_session_id: String,

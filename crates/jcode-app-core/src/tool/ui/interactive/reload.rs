@@ -183,6 +183,7 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
                 context_reply: None,
                 mcp_scope: card.mcp_scope,
                 closed: CancellationToken::new(),
+                owner_wait: None,
                 opener: None,
                 remote: remote_card.then(super::remote::RemoteCard::hidden),
             },
