@@ -11,6 +11,9 @@ mod idle_unload_tests;
 
 #[path = "client_lifecycle_socket_tests/desktop_capabilities.rs"]
 mod desktop_capabilities;
+#[cfg(unix)]
+#[path = "client_lifecycle_socket_tests/drain_queue.rs"]
+mod drain_queue;
 #[path = "client_lifecycle_socket_tests/rollout.rs"]
 mod rollout;
 #[path = "client_lifecycle_socket_tests/skill_advice.rs"]
@@ -434,40 +437,25 @@ async fn sdk_socket_cancel_workflow(
             .await
             .expect("released prompts must start a turn");
             terminal_provider.finish_first.notify_one();
-            let turns = if queued_test == Some("hold_reattach") {
-                2
-            } else {
-                1
-            };
             tokio::time::timeout(Duration::from_secs(5), async {
-                while terminal_provider.calls.load(Ordering::SeqCst) < turns
-                    || crate::turn_cancel_registry::has_active_turn(&session_id)
-                {
+                while crate::turn_cancel_registry::has_active_turn(&session_id) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("all released turns must finish");
+            .expect("the released turn must finish");
             assert_eq!(
                 terminal_provider.calls.load(Ordering::SeqCst),
-                turns,
-                "parked prompts are delivered in exactly {turns} turn(s)"
+                1,
+                "parked prompts are delivered in exactly one turn"
             );
             let per_turn = terminal_provider.messages.lock().unwrap().clone();
-            let count = |turn: usize, text: &str| {
-                per_turn[turn]
+            for text in ["plain during update", "queued during update"] {
+                let count = per_turn[0]
                     .iter()
                     .filter(|part| part.contains(text))
-                    .count()
-            };
-            if turns == 2 {
-                assert_eq!(count(0, "plain during update"), 1, "{per_turn:?}");
-                assert_eq!(count(0, "queued during update"), 0, "{per_turn:?}");
-                assert_eq!(count(1, "queued during update"), 1, "{per_turn:?}");
-            } else {
-                for text in ["plain during update", "queued during update"] {
-                    assert_eq!(count(0, text), 1, "{text} once: {per_turn:?}");
-                }
+                    .count();
+                assert_eq!(count, 1, "{text} once: {per_turn:?}");
             }
             send(
                 &mut client_writer,
