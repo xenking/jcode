@@ -28,15 +28,19 @@ fn update_launch_services(flag: &str, app: &Path) {
     let _ = (flag, app);
 }
 
+/// macOS `ps` prints ids above `i32::MAX` as signed, so `nobody` is `-2`.
+fn parse_uid(field: &str) -> Result<u32, std::num::ParseIntError> {
+    field
+        .parse::<u32>()
+        .or_else(|_| field.parse::<i32>().map(i32::cast_unsigned))
+}
+
 pub(super) fn process_table() -> Result<Vec<(u32, u32, PathBuf)>> {
     let listing = output(Command::new("ps").args(["-Ao", "uid=,pid=,ppid="]))?;
     let mut processes = Vec::new();
     for line in listing.lines() {
         let mut fields = line.split_whitespace();
-        let uid: u32 = fields
-            .next()
-            .context("process row missing uid")?
-            .parse()
+        let uid = parse_uid(fields.next().context("process row missing uid")?)
             .context("invalid process uid")?;
         #[cfg(unix)]
         if uid != jcode_sys::geteuid() {
@@ -1001,10 +1005,7 @@ fn bridges_from_listing(
     let mut processes = Vec::new();
     for line in listing.lines() {
         let mut parts = line.split_whitespace();
-        let uid: u32 = parts
-            .next()
-            .context("bridge row missing uid")?
-            .parse()
+        let uid = parse_uid(parts.next().context("bridge row missing uid")?)
             .context("invalid bridge uid")?;
         let pid = parts
             .next()

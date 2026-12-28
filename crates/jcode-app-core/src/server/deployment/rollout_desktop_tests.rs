@@ -136,6 +136,20 @@ fn malformed_bridge_process_census_fails_closed() {
         assert!(bridges_from_listing(listing, 501, 1, |_, _| Ok(None)).is_err());
     }
 }
+
+#[test]
+fn process_of_nobody_does_not_block_the_bridge_census() {
+    let listing = "   -2 57008     1 /usr/sbin/distnoted agent\n  501 77 1 /app/jcode api-bridge\n";
+    let mut inspected = Vec::new();
+    bridges_from_listing(listing, 501, 1, |pid, _| {
+        inspected.push(pid);
+        Ok(None)
+    })
+    .unwrap();
+    assert_eq!(inspected, vec![77]);
+    assert_eq!(parse_uid("-2").unwrap(), 4_294_967_294);
+    assert_eq!(parse_uid("4294967294").unwrap(), 4_294_967_294);
+}
 const IDLE: &str = "p77\nf3\nd0x1\nn/fixture/run/jcode-api.sock\n";
 const CLIENT: &str = "p77\nf3\nd0x1\nn/fixture/run/jcode-api.sock\nf4\nd0x2\nn->0x3\n";
 const INCOMPLETE: &str = "p77\nf3\nd0x1\nn/fixture/run/jcode-api.sock\nf4\nd0x2\n";
