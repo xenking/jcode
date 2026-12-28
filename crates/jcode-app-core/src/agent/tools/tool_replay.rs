@@ -22,6 +22,8 @@ pub(super) struct ToolSurface {
     scope: Scope,
     tools: ToolSnapshot,
     mcp_late_register_resolved: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    rejected_mcp_tools: BTreeSet<String>,
 }
 
 impl Agent {
@@ -50,13 +52,17 @@ impl Agent {
 
     pub(super) fn restore_cache_sidecars(&mut self) {
         self.kv_cache_monitor.restore_checkpoint(&self.session);
-        let Some(scope) = self.tool_surface_scope() else {
-            return;
-        };
         let Some(saved) = tool_surface_path(self.session_id())
             .ok()
             .and_then(|path| crate::storage::read_json_sidecar::<ToolSurface>(&path).ok())
-            .filter(|saved| saved.scope == scope)
+        else {
+            return;
+        };
+        self.rejected_mcp_tools
+            .clone_from(&saved.rejected_mcp_tools);
+        let Some(scope) = self
+            .tool_surface_scope()
+            .filter(|scope| *scope == saved.scope)
         else {
             return;
         };
@@ -71,29 +77,35 @@ impl Agent {
     pub(super) fn prepare_tools_for_request(
         &mut self,
         mut tools: ToolSnapshot,
-        messages: &[Message],
+        messages: &mut [Message],
     ) -> Result<ToolSnapshot> {
+        self.remove_rejected_mcp_references(messages);
         let Some(scope) = self.tool_surface_scope() else {
-            return Ok(tools);
+            return Ok(self.without_rejected_mcp_tools(tools));
         };
         if let Some(saved) = self
             .sent_tool_surface
             .as_ref()
             .filter(|saved| saved.scope == scope)
+            && scope.native_deferred
+            && saved.tools != tools
         {
-            if scope.native_deferred && saved.tools != tools {
-                retain_revealed_deferred(Arc::make_mut(&mut tools), &saved.tools, messages);
-            }
-            if saved.tools == tools
+            retain_revealed_deferred(Arc::make_mut(&mut tools), &saved.tools, messages);
+        }
+        let tools = self.without_rejected_mcp_tools(tools);
+        if self.sent_tool_surface.as_ref().is_some_and(|saved| {
+            saved.scope == scope
+                && saved.tools == tools
                 && saved.mcp_late_register_resolved == self.tool_lock.late_register_resolved()
-            {
-                return Ok(tools);
-            }
+                && saved.rejected_mcp_tools == self.rejected_mcp_tools
+        }) {
+            return Ok(tools);
         }
         let surface = ToolSurface {
             scope,
             tools: tools.clone(),
             mcp_late_register_resolved: self.tool_lock.late_register_resolved(),
+            rejected_mcp_tools: self.rejected_mcp_tools.clone(),
         };
         if !self.session.is_ephemeral() {
             let path = tool_surface_path(self.session_id())?;

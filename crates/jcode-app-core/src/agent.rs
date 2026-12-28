@@ -51,6 +51,8 @@ mod profile;
 mod setting_log;
 pub(crate) use profile::effective_tool_selection;
 pub(crate) use setting_log::SettingCause;
+#[path = "agent/recovery/mcp_schema_retry.rs"]
+mod mcp_schema_retry;
 #[path = "agent/context/prompt_context.rs"]
 mod prompt_context;
 #[path = "agent/context/prompting.rs"]
@@ -288,6 +290,7 @@ pub struct Agent {
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
+    rejected_mcp_tools: std::collections::BTreeSet<String>,
     /// Tool selection before the session's agent profile narrows it. The
     /// effective `allowed_tools`/`disabled_tools` are recomputed from this
     /// whenever the session (and so its profile) changes.
@@ -538,6 +541,7 @@ impl Agent {
             base_tool_selection,
             _tool_policy_registration: tool_policy_registration,
             tool_lock: tool_lock::ToolLock::new(tool_config.mcp_tools),
+            rejected_mcp_tools: Default::default(),
             provider_session_id: None,
             routing_fail_fast_limits: false,
             last_upstream_provider: None,
@@ -724,6 +728,7 @@ impl Agent {
         self.kv_cache_monitor.reset();
         self.last_usage = TokenUsage::default();
         self.tool_lock.unlock_cold();
+        self.rejected_mcp_tools.clear();
         self.sent_tool_surface = None;
         self.compaction_persist_pending = false;
         self.tool_lock.rearm_late_register();

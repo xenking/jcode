@@ -191,6 +191,26 @@ fn schema_contains_null_type(schema: &Value) -> bool {
 }
 
 pub fn make_schema_nullable(mut schema: Value) -> Value {
+    if let Some(constant) = schema.get("const") {
+        let scalar_type = match constant {
+            Value::Null => Some("null"),
+            Value::Bool(_) => Some("boolean"),
+            Value::Number(_) => Some("number"),
+            Value::String(_) => Some("string"),
+            _ => None,
+        };
+        if let Some(map) = schema.as_object_mut()
+            && let Some(scalar_type) = scalar_type
+        {
+            map.entry("type").or_insert(Value::from(scalar_type));
+        }
+        return if schema_contains_null_type(&schema) {
+            schema
+        } else {
+            serde_json::json!({"anyOf": [schema, {"type": "null"}]})
+        };
+    }
+
     // `enum` restricts values independently of `type`. Strict mode requires
     // the key, so both constraints must allow JSON null for omission.
     if let Some(Value::Array(values)) = schema.get_mut("enum") {
