@@ -240,8 +240,10 @@ impl MacHost {
         if let Some(preparation) = &self.preparation {
             preparation.inherit(command);
         }
+        // stdout carries the `--apply-reviewed` JSON receipt, so build output goes to stderr.
         let status = command
             .stdin(Stdio::null())
+            .stdout(std::io::stderr())
             .status()
             .context("could not start rollout build admission (requires python3)")?;
         if !status.success() {
@@ -1274,6 +1276,30 @@ mod tests {
                 .and_then(|(_, value)| value),
             Some(sha.as_ref())
         );
+    }
+
+    #[test]
+    fn build_output_never_reaches_the_json_receipt() {
+        const CHILD: &str = "JCODE_ROLLOUT_STDOUT_TEST_CHILD";
+        if jcode_env::var_os(CHILD).is_some() {
+            let (_dir, host, _) = checkout_fixture();
+            host.run_admitted(Command::new("echo").arg("packaging noise"))
+                .unwrap();
+            return;
+        }
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::rollout_host::tests::build_output_never_reaches_the_json_receipt",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(!text(&result.stdout).contains("packaging noise"));
+        assert!(text(&result.stderr).contains("packaging noise"));
     }
 
     #[test]
