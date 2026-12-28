@@ -137,7 +137,7 @@ impl ClientConnection {
                         author,
                         true,
                     )
-                    .and_then(|delivered| {
+                    .map(|delivered| {
                         if let Some(name) = run_skill
                             && let Err(error) =
                                 crate::skill::advice::record_used(&self.client_session_id, &name)
@@ -148,9 +148,7 @@ impl ClientConnection {
                         }
                         if delivered {
                             already_delivered = Some((vec![client_id], content));
-                            return Ok(());
                         }
-                        self.start_queued_prompt_after_update(&client_id)
                     });
                 (id, result)
             }

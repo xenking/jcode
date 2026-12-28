@@ -203,6 +203,36 @@ impl Drop for QueuedPromptClaimGuard {
     }
 }
 
+/// The replacement daemon starts only interrupted prompts when a client
+/// reattaches. Mark every prompt that would have started now, had a runtime
+/// update not paused new turns, and make sure that daemon can load the session.
+fn keep_startable_after_update(
+    session_id: &str,
+    control: &SessionControlHandle,
+    agent: &Arc<Mutex<Agent>>,
+) {
+    let marked = control.queued_user_prompts().and_then(|prompts| {
+        let ids: Vec<String> = prompts
+            .into_iter()
+            .filter(|prompt| !prompt.editing)
+            .map(|prompt| prompt.client_id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        control.interrupt_user_prompts(&ids)?;
+        match agent.try_lock() {
+            Ok(mut agent) => agent.persist_session_now(),
+            Err(_) => Ok(()),
+        }
+    });
+    if let Err(error) = marked {
+        crate::logging::warn(&format!(
+            "Queued prompts of {session_id} may not start after the update: {error:#}"
+        ));
+    }
+}
+
 /// Dispatch a daemon-owned prompt after the preceding turn has retired.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_next_queued_prompt(
@@ -233,6 +263,12 @@ pub(super) async fn start_next_queued_prompt(
         .queued_user_prompts()
         .map_or(0, |queued| queued.len());
     if start_reservation.is_err() {
+        if !interrupted_only
+            && activity.new_turns_paused(session_id)
+            && !crate::turn_activity::session_is_stopped(session_id)
+        {
+            keep_startable_after_update(session_id, control, agent);
+        }
         if queued > 0
             && let Some(announce) = activity.defer_if_held(session_id, queued)
             && announce

@@ -164,12 +164,11 @@ async fn prompts_queued_during_a_drain_do_not_start_a_stopped_session_after_the_
     daemon.stop().await;
 }
 
-#[tokio::test]
-async fn a_prompt_queued_behind_a_running_turn_during_a_drain_keeps_waiting_for_it() {
-    let _lock = crate::storage::lock_test_env();
-    let home = isolated_home();
-    let provider = TerminalSocketProvider::default();
-    let mut daemon = Daemon::start(&home, "busy", &provider, None, API_CLIENT).await;
+async fn run_turn_until_drain(
+    home: &IsolatedReloadRecoveryEnv,
+    provider: &TerminalSocketProvider,
+) -> (Daemon, String, crate::turn_activity::NewTurnHold) {
+    let mut daemon = Daemon::start(home, "old", provider, None, API_CLIENT).await;
     let session_id = daemon.session_id().await;
     send(
         &mut daemon.writer,
@@ -182,15 +181,83 @@ async fn a_prompt_queued_behind_a_running_turn_during_a_drain_keeps_waiting_for_
     let hold = crate::turn_activity::global()
         .hold_new_turns_for(&[&session_id])
         .unwrap();
-    daemon.queue_prompt(3, "waiting", "after_yield").await;
+    (daemon, session_id, hold)
+}
+
+#[tokio::test]
+async fn a_prompt_queued_behind_the_last_turn_of_a_drain_runs_first_after_the_restart() {
+    let _lock = crate::storage::lock_test_env();
+    for queue_later in [false, true] {
+        let home = isolated_home();
+        let old_provider = TerminalSocketProvider::default();
+        let (mut daemon, session_id, hold) = run_turn_until_drain(&home, &old_provider).await;
+        daemon.queue_prompt(3, "earlier", "queue").await;
+        old_provider.finish_first.notify_one();
+        until(&mut daemon.reader, |e| {
+            matches!(e, ServerEvent::Done { id: 2 })
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if queue_later {
+            daemon.queue_prompt(4, "later", "queue").await;
+        }
+        daemon.stop().await;
+        drop(hold);
+        assert_eq!(old_provider.calls.load(Ordering::SeqCst), 1);
+
+        let provider = TerminalSocketProvider::default();
+        let mut daemon =
+            Daemon::start(&home, "new", &provider, Some(&session_id), API_CLIENT).await;
+        tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified())
+            .await
+            .expect("the prompt behind the finished turn must start by itself");
+        provider.finish_first.notify_one();
+        until(&mut daemon.reader, |e| {
+            matches!(e, ServerEvent::Done { id: 0 })
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let turns = provider.messages.lock().unwrap().clone();
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        let text = turns[0].join("\n");
+        assert_eq!(text.matches("earlier prompt").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("later prompt").count(),
+            usize::from(queue_later),
+            "{text}"
+        );
+        if queue_later {
+            assert!(
+                text.find("earlier prompt") < text.find("later prompt"),
+                "{text}"
+            );
+        }
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_queued_behind_a_cancelled_turn_of_a_drain_waits_after_the_restart() {
+    let _lock = crate::storage::lock_test_env();
+    let home = isolated_home();
+    let old_provider = TerminalSocketProvider::default();
+    let (mut daemon, session_id, hold) = run_turn_until_drain(&home, &old_provider).await;
+    daemon.queue_prompt(3, "waiting", "queue").await;
+    send(&mut daemon.writer, json!({"type":"cancel","id":4})).await;
+    until(&mut daemon.reader, |e| {
+        matches!(e, ServerEvent::Interrupted)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    daemon.stop().await;
+    drop(hold);
+
+    let provider = TerminalSocketProvider::default();
+    let daemon = Daemon::start(&home, "new", &provider, Some(&session_id), API_CLIENT).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
     let saved = crate::soft_interrupt_store::load(&session_id).unwrap();
     assert_eq!(saved.len(), 1);
     assert!(!saved[0].urgent);
-    provider.finish_first.notify_one();
-    until(&mut daemon.reader, |e| {
-        matches!(e, ServerEvent::Done { id: 2 })
-    })
-    .await;
-    drop(hold);
     daemon.stop().await;
 }
