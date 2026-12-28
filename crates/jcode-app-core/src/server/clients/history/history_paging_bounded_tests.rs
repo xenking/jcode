@@ -653,6 +653,39 @@ fn paging_restores_the_original_paste_for_each_message_not_the_model_excerpt() {
 }
 
 #[test]
+fn paged_rows_keep_their_author_and_automation_is_not_an_owner_prompt() {
+    use crate::message::{ContentBlock, Role};
+    let author = jcode_session_types::MessageAuthor::Automation {
+        source: "review-hub".into(),
+    };
+    let mut session = crate::session::Session::create_with_id("author-test".into(), None, None);
+    for (content, author) in [("round", Some(author.clone())), ("typed", None)] {
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: content.into(),
+                cache_control: None,
+            }],
+        );
+        session.set_last_message_author(author);
+    }
+    for view in [HistoryPresentation::Raw, HistoryPresentation::Clean] {
+        let rows: Vec<serde_json::Value> = super::bounded::records(&session, view)
+            .unwrap()
+            .iter()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        assert_eq!(rows[0]["message"]["content"], "round");
+        assert_eq!(rows[0]["message"]["author"], serde_json::json!(author));
+        assert!(rows[1]["message"].get("author").is_none());
+        assert_eq!(rows[1]["prompt_offset"], 0);
+    }
+    let (total, previews) = super::bounded::prompt_previews(&session, 0, 8);
+    assert_eq!(total, 1);
+    assert_eq!(previews[0].text, "typed");
+}
+
+#[test]
 fn prompt_offsets_count_answered_ask_results() {
     use crate::message::{ContentBlock, Role};
     let mut session = crate::session::Session::create_with_id("offset-test".into(), None, None);

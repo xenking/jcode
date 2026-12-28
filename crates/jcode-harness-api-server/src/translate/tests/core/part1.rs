@@ -1460,6 +1460,28 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
 }
 
 #[test]
+fn an_injection_with_a_named_sender_keeps_its_text() {
+    for (author, visible) in [
+        (json!({"kind":"automation", "source":"review-hub"}), true),
+        (json!({"kind":"agent", "session":"peer"}), true),
+        (json!({"kind":"human"}), false),
+        (json!(null), false),
+    ] {
+        let frames = ids_state().legacy_event_to_api(&json!({
+            "type":"soft_interrupt_injected", "point":"turn_start", "content":"Re-review batch",
+            "client_ids":["prompt:1"], "display_role":"system", "author":author}));
+        let ApiEvent::SoftInterruptInjected { content, .. } = &frames.last().unwrap().event else {
+            panic!("expected an injection: {frames:?}");
+        };
+        assert_eq!(
+            content.as_deref(),
+            visible.then_some("Re-review batch"),
+            "{author}"
+        );
+    }
+}
+
+#[test]
 fn only_confirmed_human_injections_expose_steering_text() {
     let author = json!({"kind":"human"});
     let prompt = json!({"type":"soft_interrupt_injected", "point":"D", "content":"again",
