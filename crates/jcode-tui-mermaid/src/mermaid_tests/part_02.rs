@@ -681,7 +681,7 @@ fn rejection_by_both_engines_never_produces_an_image_or_an_active_diagram() {
     let _stats_guard = render_stats_test_lock();
     for source in [
         "graph TD; Start --> Finish; Finish -->",
-        "flowchart TD\n Start[Начало] -->",
+        "flowchart TD\n Start[\u{41d}\u{430}\u{447}\u{430}\u{43b}\u{43e}] -->",
         "flowchart LR\n A[unclosed --> B",
     ] {
         let hash = super::hash_content(source);

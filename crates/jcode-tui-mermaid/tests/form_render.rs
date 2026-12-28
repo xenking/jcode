@@ -92,7 +92,10 @@ fn deferred_form_png_uses_mobile_geometry_and_terminal_ink() {
     assert_eq!(mermaid::debug_stats().deferred_pending, 0);
 
     for (name, source) in [
-        ("Russian", "flowchart LR\n A[Начало] --> B[Конец]"),
+        (
+            "Russian",
+            "flowchart LR\n A[\u{41d}\u{430}\u{447}\u{430}\u{43b}\u{43e}] --> B[\u{41a}\u{43e}\u{43d}\u{435}\u{446}]",
+        ),
         (
             "subgraph",
             "flowchart TD\n subgraph Group\n A --> B\n end\n B --> C",
