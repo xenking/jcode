@@ -251,7 +251,8 @@ ship() {
   fi
   tip=$(git -C "$dir" rev-parse HEAD)
   check_removals "$name" "$dir" "$tip"
-  git -C "$dir" push -q origin "$tip:$branch" || die 5 "$name: push to origin/$branch refused"
+  JCODE_PUSH_CHECKED_BY=xk-upstream-sync git -C "$dir" push -q origin "$tip:$branch" ||
+    die 5 "$name: push to origin/$branch refused"
   log "$name: pushed ${tip:0:12} to origin/$branch"
 }
 

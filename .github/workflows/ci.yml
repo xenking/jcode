@@ -206,6 +206,10 @@ jobs:
           (cd scripts && python3 test_check_private_refs.py)
           python3 scripts/check_private_refs.py
 
+      - name: Test the push receipt hook
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_check_push_receipt.py
+
       - name: Check tracked public text
         if: ${{ !cancelled() }}
         run: |
