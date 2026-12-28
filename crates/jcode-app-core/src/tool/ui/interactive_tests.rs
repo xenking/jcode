@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::AskAnswer;
+use crate::protocol::{ApprovalChoice, AskAnswer};
 use tokio::sync::mpsc;
 
 type Waiter = tokio::task::JoinHandle<Result<AskResponse, AskFailure>>;
@@ -693,10 +693,9 @@ async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() 
     assert!(worker_rx.try_recv().is_err());
     assert_eq!(owner_tab.pending_ask_ids(), std::slice::from_ref(&id));
     assert_eq!(
-        ask::worker_question_ids(worker, owner),
-        std::slice::from_ref(&id)
+        ask::pending_for(owner),
+        [(id.clone(), AskKind::Question, 0, worker.into())]
     );
-    assert_eq!(ask::pending_for(owner)[0].3, worker);
     assert!(ask::pending_for("unrelated-ask-session").is_empty());
     assert!(matches!(
         worker_tab.answer(&id, serde_json::from_str(&pick("B")).unwrap()),
@@ -706,10 +705,154 @@ async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() 
     owner_tab
         .answer(&id, serde_json::from_str(&pick("B")).unwrap())
         .unwrap();
-    assert!(ask::worker_question_ids(worker, owner).is_empty());
+    assert!(ask::pending_for(owner).is_empty());
 
     let answer = wait.await.unwrap().unwrap();
     assert_eq!(answer.response.answers.unwrap()[0].selected, ["B"]);
+}
+
+fn worker_hook_approval(worker: &str, owner: &str, call: &str) -> AskRequest {
+    let mut request = chained(worker, call, &[owner]);
+    request.kind = AskKind::HookApproval;
+    let choices = vec![ApprovalChoice::Deny, ApprovalChoice::AllowOnce];
+    request.questions[0].options = choices
+        .iter()
+        .map(|choice| crate::protocol::AskOption {
+            label: choice.label().into(),
+            description: None,
+        })
+        .collect();
+    request.questions[0].approval = Some(crate::protocol::ToolApproval {
+        server: "pre_tool hook".into(),
+        tool: "bash".into(),
+        arguments: serde_json::json!({"command": "printf 'guarded'\n# second line"}),
+        worker: Some(worker.into()),
+        choices,
+    });
+    request
+}
+
+#[tokio::test]
+async fn worker_hook_approval_is_listed_until_the_owner_answers() {
+    let worker = "hook-list-worker";
+    let owner = "hook-list-owner";
+    let (owner_tab, mut cards) = client(owner, true);
+    let (non_owner, _cards) = client(owner, false);
+    let waiter = spawn_ask(worker_hook_approval(worker, owner, "hook-list"));
+    let id = next(&mut cards).await.request_id;
+    assert_eq!(
+        ask::pending_for(owner),
+        [(id.clone(), AskKind::HookApproval, 0, worker.into())]
+    );
+    assert!(ask::pending_for("hook-list-unrelated").is_empty());
+    let status = owner_wait_status(worker, owner).unwrap();
+    assert!(
+        status
+            .detail
+            .contains("printf 'guarded' # second line since ")
+    );
+    assert!(!status.detail.contains('\n'));
+    assert!(owner_wait_status(worker, "hook-list-unrelated").is_none());
+    assert!(!answer_with_text(owner, "Allow once", vec![]));
+    let reply: AskResponse = serde_json::from_str(&pick("Allow once")).unwrap();
+    assert!(matches!(
+        non_owner.answer(&id, reply.clone()),
+        Err(AskAnswerRejection::NotPending)
+    ));
+    assert!(
+        ask::wait(owner, "hook-list-not-authorized", id.clone())
+            .await
+            .is_err()
+    );
+    owner_tab.answer(&id, reply).unwrap();
+    assert!(waiter.await.unwrap().is_ok());
+    assert!(ask::pending_for(owner).is_empty());
+    assert!(owner_wait_status(worker, owner).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn worker_hook_approval_notifies_once_only_after_waiting() {
+    use crate::bus::{Bus, BusEvent};
+    let worker = "hook-notice-worker";
+    let owner = "hook-notice-owner";
+    let (_owner_tab, mut cards) = client(owner, true);
+    let mut bus = Bus::global().subscribe();
+    let quick = spawn_ask(worker_hook_approval(worker, owner, "hook-notice-quick"));
+    let card = next(&mut cards).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    card.response_tx.send(pick("Allow once")).unwrap();
+    assert!(quick.await.unwrap().is_ok());
+
+    let slow = spawn_ask(worker_hook_approval(worker, owner, "hook-notice-slow"));
+    let card = next(&mut cards).await;
+    tokio::time::advance(Duration::from_secs(15)).await;
+    while let Ok(event) = bus.try_recv() {
+        assert!(
+            !matches!(event, BusEvent::SwarmOwnerAskOpened { session_id, .. } if session_id == owner)
+        );
+    }
+    tokio::time::advance(Duration::from_secs(16)).await;
+    let notice = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let BusEvent::SwarmOwnerAskOpened {
+                session_id,
+                worker_session_id,
+                request_id,
+            } = bus.recv().await.unwrap()
+                && session_id == owner
+            {
+                break (worker_session_id, request_id);
+            }
+        }
+    })
+    .await
+    .expect("the coordinator must be alerted about the long-running approval");
+    assert_eq!(notice, (worker.into(), card.request_id.clone()));
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::task::yield_now().await;
+    while let Ok(event) = bus.try_recv() {
+        assert!(
+            !matches!(event, BusEvent::SwarmOwnerAskOpened { session_id, .. } if session_id == owner)
+        );
+    }
+    card.response_tx.send(pick("Deny")).unwrap();
+    assert!(slow.await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn worker_questions_and_mcp_calls_share_the_blocking_wait_lifecycle() {
+    let worker = "ask-mcp-wait-worker";
+    let owner = "ask-mcp-wait-owner";
+    let (_owner, mut cards) = client(owner, true);
+    let request = chained(worker, "ask-mcp-wait-question", &[owner]);
+    let id = ask::open(request, None).await.unwrap();
+    let card = next(&mut cards).await;
+    assert!(owner_wait_status(worker, owner).is_none());
+    let waiter = tokio::spawn(ask::wait(worker, "ask-mcp-wait", id));
+    tokio::task::yield_now().await;
+    let status = owner_wait_status(worker, owner).unwrap();
+    assert!(status.detail.contains("owner answer on Which?"));
+    card.response_tx.send(pick("B")).unwrap();
+    assert!(waiter.await.unwrap().is_ok());
+    assert!(owner_wait_status(worker, owner).is_none());
+
+    let mut request = worker_hook_approval(worker, owner, "ask-mcp-wait-approval");
+    request.kind = AskKind::WorkerMcpApproval;
+    let tool = request.questions[0].approval.as_mut().unwrap();
+    tool.server = "fixture".into();
+    tool.tool = "write-item".into();
+    let waiter = spawn_ask(request);
+    let mut card = next(&mut cards).await;
+    let status = owner_wait_status(worker, owner).unwrap();
+    assert!(
+        status
+            .detail
+            .contains("owner approval on fixture/write-item")
+    );
+    withdraw(worker);
+    card.response_tx.closed().await;
+    assert!(matches!(waiter.await.unwrap(), Err(AskFailure::Withdrawn)));
+    assert!(owner_wait_status(worker, owner).is_none());
 }
 
 #[tokio::test]

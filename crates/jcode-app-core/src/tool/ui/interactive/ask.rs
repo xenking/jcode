@@ -329,16 +329,6 @@ pub(super) async fn register(
     let info = spawn_info(&requester).await;
     let worker = worker_name(&requester, info.label.as_deref());
     let chain = chain.unwrap_or(info.ancestors);
-    let coordinators = if kind.is_question() && opener.is_none() {
-        chain
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *index == 0 || *index + 1 == chain.len())
-            .map(|(_, session)| session.clone())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let request_id = match &opener {
         Some(opener) => client_ask_id(&requester, &opener.key),
@@ -423,6 +413,7 @@ pub(super) async fn register(
                 context_reply: None,
                 mcp_scope,
                 closed: CancellationToken::new(),
+                owner_wait: None,
                 opener: opener.clone(),
                 remote: None,
             },
@@ -437,13 +428,6 @@ pub(super) async fn register(
             previous.closed.cancel();
         }
         present(&mut state, &request_id);
-    }
-    for session_id in coordinators {
-        crate::bus::Bus::global().publish(crate::bus::BusEvent::SwarmOwnerAskOpened {
-            session_id,
-            worker_session_id: requester.clone(),
-            request_id: request_id.clone(),
-        });
     }
     let entry = Entry {
         request_id: request_id.clone(),
@@ -510,6 +494,7 @@ pub(super) fn register_remote(
                 context_reply: None,
                 mcp_scope,
                 closed: CancellationToken::new(),
+                owner_wait: None,
                 opener: None,
                 remote: Some(remote::RemoteCard::hidden()),
             },
@@ -540,6 +525,7 @@ pub(super) async fn wait_for_answer(
     attach_wait: Option<Duration>,
     parks_turn: bool,
 ) -> Result<AnsweredAsk, AskFailure> {
+    owner_wait::begin(&entry, requester)?;
     let wait = async {
         let mut answer_rx = std::pin::pin!(answer_rx);
         if let Some(bound) = attach_wait {
@@ -618,7 +604,7 @@ pub(crate) fn pending_for(session_id: &str) -> Vec<(String, AskKind, u64, String
     let state = state();
     let mut asks: Vec<_> = by_generation(&state, |pending| {
         pending.opener.is_none()
-            && (pending.requester == session_id || worker_question_for(pending, session_id))
+            && (pending.requester == session_id || pending.visible_to_coordinator(session_id))
     })
     .into_iter()
     .map(|id| {
@@ -637,19 +623,6 @@ pub(crate) fn pending_for(session_id: &str) -> Vec<(String, AskKind, u64, String
         }
     }
     asks
-}
-
-fn worker_question_for(pending: &Pending, session_id: &str) -> bool {
-    pending.kind.is_question()
-        && pending.opener.is_none()
-        && pending.remote.is_none()
-        && pending.chain.iter().any(|ancestor| ancestor == session_id)
-}
-
-pub(crate) fn worker_question_ids(worker: &str, coordinator: &str) -> Vec<String> {
-    by_generation(&state(), |pending| {
-        pending.requester == worker && worker_question_for(pending, coordinator)
-    })
 }
 
 pub(crate) fn update(

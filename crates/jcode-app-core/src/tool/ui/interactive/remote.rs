@@ -147,6 +147,7 @@ pub(crate) async fn open_remote(
             context_reply: None,
             mcp_scope: None,
             closed: CancellationToken::new(),
+            owner_wait: None,
             opener: None,
             remote: Some(RemoteCard {
                 label,

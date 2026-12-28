@@ -40,12 +40,15 @@ use ask::SavedGrant;
 pub(crate) use ask::{
     AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
     mcp_replay_probe, open, open_client, pending_for, prepare_question, update, update_client,
-    wait, withdraw_ask, withdraw_client, worker_question_ids,
+    wait, withdraw_ask, withdraw_client,
 };
 pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
+#[path = "interactive/owner_wait.rs"]
+mod owner_wait;
+pub(crate) use owner_wait::{is_waiting_on_owner, owner_wait_notice, owner_wait_status};
 #[path = "interactive/remote.rs"]
 mod remote;
 pub(crate) use desktop::{applet_homes, has_user_response_client};
@@ -154,6 +157,7 @@ struct Pending {
     context_reply: Option<oneshot::Sender<Result<AnsweredAsk, AskFailure>>>,
     mcp_scope: Option<ask::Scope>,
     closed: CancellationToken,
+    owner_wait: Option<owner_wait::Wait>,
     /// The attached client that opened this ask, when the session's agent
     /// did not. Only that path may update or withdraw it, and a message typed
     /// in the chat never answers it: it is not the turn's question.
@@ -163,6 +167,10 @@ struct Pending {
 }
 
 impl Pending {
+    fn visible_to_coordinator(&self, session: &str) -> bool {
+        self.remote.is_none() && self.opener.is_none() && self.chain.iter().any(|id| id == session)
+    }
+
     fn complete(self, response: Result<AskResponse, AskFailure>, by: &str) {
         let result = response.map(|response| AnsweredAsk {
             questions: self.questions,

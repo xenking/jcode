@@ -133,6 +133,8 @@ pub(crate) fn format_worker_checkout(
     }
 }
 
+pub(crate) const WAITING_ON_OWNER: &str = "waiting_on_owner";
+
 pub fn format_comm_members(current_session_id: &str, members: &[AgentInfo]) -> String {
     if members.is_empty() {
         "No other agents in this codebase.".to_string()
@@ -396,15 +398,19 @@ pub fn format_comm_status_snapshot(snapshot: &AgentStatusSnapshot) -> String {
     }
     output.push('\n');
 
-    let activity = snapshot
-        .activity
-        .as_ref()
-        .map(|activity| match activity.current_tool_name.as_deref() {
-            Some(tool_name) => format!("busy ({tool_name})"),
-            None if activity.is_processing => "busy".to_string(),
-            _ => "idle".to_string(),
-        })
-        .unwrap_or_else(|| "idle".to_string());
+    let activity = if status == WAITING_ON_OWNER {
+        "waiting for owner".to_string()
+    } else {
+        snapshot
+            .activity
+            .as_ref()
+            .map(|activity| match activity.current_tool_name.as_deref() {
+                Some(tool_name) => format!("busy ({tool_name})"),
+                None if activity.is_processing => "busy".to_string(),
+                _ => "idle".to_string(),
+            })
+            .unwrap_or_else(|| "idle".to_string())
+    };
     output.push_str(&format!("  Activity: {}\n", activity));
 
     if let Some(role) = snapshot.role.as_deref() {
