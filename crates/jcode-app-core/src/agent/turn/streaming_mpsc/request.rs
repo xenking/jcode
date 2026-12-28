@@ -193,7 +193,7 @@ impl Agent {
                 .prewarm(&tools, &split_prompt.static_part)
                 .await;
         }
-        let (messages, compaction_event) = self.messages_for_provider(Some(event_tx)).await?;
+        let (mut messages, compaction_event) = self.messages_for_provider(Some(event_tx)).await?;
         if let Some(event) = compaction_event {
             let mut notification = crate::compaction::compaction_server_event(&event);
             if let ServerEvent::Compaction { divider, .. } = &mut notification
@@ -224,7 +224,7 @@ impl Agent {
             split_prompt = self.build_system_prompt_split(None);
         }
 
-        let tools = self.prepare_tools_for_request(tools, &messages)?;
+        let tools = self.prepare_tools_for_request(tools, &mut messages)?;
         Ok((tools, split_prompt, messages))
     }
 }

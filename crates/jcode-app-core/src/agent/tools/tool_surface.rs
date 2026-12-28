@@ -490,7 +490,7 @@ impl Agent {
         {
             Arc::make_mut(&mut tools).push(crate::tool::clock::Clock.to_definition());
         }
-        self.adapt_codemode_tool(tools)
+        self.without_rejected_mcp_tools(self.adapt_codemode_tool(tools))
     }
 
     fn adapt_codemode_tool(&self, mut tools: ToolSnapshot) -> ToolSnapshot {

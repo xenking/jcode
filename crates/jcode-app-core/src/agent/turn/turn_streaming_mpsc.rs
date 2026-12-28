@@ -12,6 +12,7 @@ mod stream_request_preparation;
 mod streamed_boundary;
 #[path = "streaming_mpsc/tools.rs"]
 mod streamed_tools;
+use super::mcp_schema_retry::{McpSchemaRetries, SchemaNotice};
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
 impl AttemptUsage {
@@ -94,6 +95,7 @@ impl Agent {
         let mut receipts = super::streaming::ToolReceipts::default();
         let mut preview_omission_recorded = false;
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
+        let mut schema_retries = McpSchemaRetries::default();
         let mut finish = FinishPhase::Open;
         let mut worker_budget = WorkerBudget::for_turn(&self.session, &turn_cancel_guard)?;
         let mut attempt_timings = Vec::new();
@@ -115,6 +117,7 @@ impl Agent {
         }
 
         'turn_loop: loop {
+            schema_retries.begin_attempt();
             self.ensure_creation_policy_provider()?;
             // Retries and continuations must also honor cancellation (#732).
             if turn_cancel_guard.stop_intent() == StopIntent::Abort
@@ -237,6 +240,7 @@ impl Agent {
                 && !self.provider.owns_agent_loop())
             .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
+            let deferred_references = self.deferred_tool_references(send_messages);
             let Some(mut usage_recorder) = self
                 .prepare_provider_attempt(&worker_budget, send_messages, &tools, &split_prompt)
                 .await?
@@ -400,6 +404,12 @@ impl Agent {
                                     }
                                     self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                                     let err_chain = crate::util::format_error_chain(&e);
+                                    if self.retry_rejected_mcp_schema(
+                                        &mut schema_retries, &err_chain, &tools, &deferred_references,
+                                        SchemaNotice::Stream(&event_tx),
+                                    ) {
+                                        continue 'turn_loop;
+                                    }
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
                                         self.record_failed_account_route(&err_chain);
                                         context_limit_retries += 1;
@@ -632,6 +642,22 @@ impl Agent {
                     }
                     break;
                 };
+                if let Some(error) = schema_retries.stream_failure(&event)
+                    && self.retry_rejected_mcp_schema(
+                        &mut schema_retries,
+                        &error,
+                        &tools,
+                        &deferred_references,
+                        SchemaNotice::Stream(&event_tx),
+                    )
+                {
+                    attempt.stop();
+                    self.finish_attempt(
+                        &mut usage_recorder,
+                        AttemptEnd::stream_status(&error, true),
+                    );
+                    continue 'turn_loop;
+                }
                 let event = match self.prepare_stream_item(
                     event,
                     executed_native_tool || saw_message_end,

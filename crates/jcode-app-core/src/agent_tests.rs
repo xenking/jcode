@@ -1384,6 +1384,8 @@ async fn gmail_is_exposed_by_default_and_can_be_explicitly_disabled() {
 #[path = "agent_tests/system_prompt_reminder.rs"]
 mod system_prompt_reminder;
 
+#[path = "agent_tests/recovery/mcp_schema_retry.rs"]
+mod mcp_schema_retry;
 #[path = "agent_tests/recovery/network_disconnect_recovery.rs"]
 mod network_disconnect_recovery;
 

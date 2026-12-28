@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 ///
 /// Transient connection labels can be overwritten safely. Usage snapshots,
 /// prices, and response attributes instead accumulate within an attempt.
-fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
+pub fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
     match event {
         StreamEvent::TextDelta(_)
         | StreamEvent::TextSuffixReplace { .. }

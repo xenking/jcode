@@ -34,6 +34,7 @@ fn print_tool_summary(tool: &ToolCall) {
         _ => {}
     }
 }
+use super::mcp_schema_retry::{McpSchemaRetries, SchemaNotice};
 use jcode_base::egress::RequiredProxyUnavailable;
 
 #[path = "turn_loops/egress_wait.rs"]
@@ -93,11 +94,13 @@ impl Agent {
         let mut consecutive_malformed_tool_rounds = 0u32;
         let mut receipts = super::streaming::ToolReceipts::default();
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
+        let mut schema_retries = McpSchemaRetries::default();
         let mut finish = FinishPhase::Open;
         let mut worker_budget = WorkerBudget::for_turn(&self.session, &_turn_cancel_guard)?;
         let mut attempt_timings = Vec::new();
 
         'turn_loop: loop {
+            schema_retries.begin_attempt();
             self.ensure_creation_policy_provider()?;
             // Do not start another provider request once a cancel has been
             // observed; the loop is re-entered by several recovery paths
@@ -139,7 +142,7 @@ impl Agent {
                 self.provider
                     .prewarm(&tools, &split_prompt.static_part)
                     .await;
-                let (messages, compaction_event) = self.messages_for_provider(None).await?;
+                let (mut messages, compaction_event) = self.messages_for_provider(None).await?;
                 if let Some(event) = compaction_event {
                     let route_switch_notice = self.route_switch_compaction_notice(&event);
                     self.cache_tracker.reset();
@@ -161,7 +164,7 @@ impl Agent {
                     tools = self.tool_definitions().await;
                     split_prompt = self.build_system_prompt_split(None);
                 }
-                let tools = self.prepare_tools_for_request(tools, &messages)?;
+                let tools = self.prepare_tools_for_request(tools, &mut messages)?;
                 (tools, split_prompt, messages)
             };
 
@@ -285,6 +288,7 @@ impl Agent {
                 && !self.provider.owns_agent_loop())
             .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
+            let deferred_references = self.deferred_tool_references(send_messages);
             let Some(mut usage_recorder) = self
                 .prepare_provider_attempt(&worker_budget, send_messages, &tools, &split_prompt)
                 .await?
@@ -345,6 +349,15 @@ impl Agent {
                     }
                     self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, false));
                     let err_chain = crate::util::format_error_chain(&e);
+                    if self.retry_rejected_mcp_schema(
+                        &mut schema_retries,
+                        &err_chain,
+                        &tools,
+                        &deferred_references,
+                        SchemaNotice::Terminal(print_output),
+                    ) {
+                        continue 'turn_loop;
+                    }
                     if self.try_auto_compact_after_context_limit(&err_chain) {
                         self.record_failed_account_route(&err_chain);
                         Self::count_compaction_retry(&mut context_limit_retries)?;
@@ -435,6 +448,22 @@ impl Agent {
                 _ = self.graceful_shutdown.notified() => None,
                 event = stream.next() => event,
             } {
+                if let Some(error) = schema_retries.stream_failure(&event)
+                    && self.retry_rejected_mcp_schema(
+                        &mut schema_retries,
+                        &error,
+                        &tools,
+                        &deferred_references,
+                        SchemaNotice::Terminal(print_output),
+                    )
+                {
+                    attempt.stop();
+                    self.finish_attempt(
+                        &mut usage_recorder,
+                        AttemptEnd::stream_status(&error, true),
+                    );
+                    continue 'turn_loop;
+                }
                 let event = match self.prepare_stream_item(
                     event,
                     executed_native_tool || saw_message_end,

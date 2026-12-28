@@ -60,8 +60,10 @@ async fn request(agent: &mut Agent, dialect: Dialect) -> Value {
     agent.freeze_static_prompt();
     agent.record_prompt_inputs().unwrap();
     let prompt = agent.build_system_prompt_split(None);
-    let (history, _) = agent.messages_for_provider(None).await.unwrap();
-    let tools = agent.prepare_tools_for_request(tools, &history).unwrap();
+    let (mut history, _) = agent.messages_for_provider(None).await.unwrap();
+    let tools = agent
+        .prepare_tools_for_request(tools, &mut history)
+        .unwrap();
     let messages = Message::with_timestamps(&history);
     wire_request(
         dialect,
