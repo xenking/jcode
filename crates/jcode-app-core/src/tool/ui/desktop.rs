@@ -22,7 +22,7 @@ impl Tool for DesktopTool {
         "desktop"
     }
     fn description(&self) -> &str {
-        "Control local Desktop windows. Start with list."
+        "Control local Desktop windows. Start with list, then read state for the permitted actions and selectors of that window. Session access must be granted in the UI."
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "required":["action"], "properties":{
@@ -32,7 +32,7 @@ impl Tool for DesktopTool {
             "session_id":{"type":"string","description":"Required for open_session."},
             "row":{"description":"Unique case-sensitive text or zero-based inclusive range in state.panel.loaded_transcript_items.","oneOf":[{"type":"object","required":["kind","index"],"properties":{"kind":{"type":"string","enum":["index"]},"index":{"type":"integer","minimum":0},"end_index":{"type":"integer","minimum":0}},"additionalProperties":false},{"type":"object","required":["kind","text"],"properties":{"kind":{"type":"string","enum":["text"]},"text":{"type":"string","minLength":1}},"additionalProperties":false}]},
             "destination":{"description":"Required for open_session.","oneOf":[{"type":"string","enum":["new_window"]},{"type":"object","required":["background_panel"],"properties":{"background_panel":{"type":"object","required":["window_id"],"properties":{"window_id":{"type":"string"},"workspace":{"type":"integer","minimum":1,"description":"One-based; defaults to active workspace."}},"additionalProperties":false}},"additionalProperties":false}]},
-            "selector":{"type":"string", "description":"Click: tool:<id>, ask:<req>:<question>:<option>, composer.send. Render: row:<rev>:<index>."}, "text":{"type":"string"}, "key":{"type":"string", "description":"Enter sends; Escape closes search."}, "query":{"type":"string"}, "path":{"type":"string","description":"Output file for render."},
+            "selector":{"type":"string", "description":"Click: use selectors advertised by state, such as code:src/lib.rs#L23-L28 or trace:session. Also supports tool:<id>, ask:<req>:<question>:<option>, composer.send. Render: row:<rev>:<index>."}, "text":{"type":"string"}, "key":{"type":"string", "description":"Enter sends; Escape closes search."}, "query":{"type":"string"}, "path":{"type":"string","description":"Output file for render."},
             "allow_user_window":{"type":"boolean","description":"Required for focus or ask clicks. Allows changes to focused composers, drafts and search focus."},
             "condition":{"type":"object", "required":["kind"], "properties":{"kind":{"type":"string", "enum":["selector_visible","text_contains","session_idle"]}, "selector":{"type":"string","description":"Visible selector from state."}, "text":{"type":"string"}}, "additionalProperties":false},"timeout_ms":{"type":"integer","minimum":1,"maximum":120000}
         }})
@@ -56,9 +56,11 @@ impl Tool for DesktopTool {
         {
             let recipient = target.session_id.clone();
             let target = target.clone();
-            let state =
-                tokio::task::spawn_blocking(move || execute_local(DesktopAction::State { target }))
-                    .await??;
+            let source = ctx.session_id.clone();
+            let state = tokio::task::spawn_blocking(move || {
+                execute_local(DesktopAction::State { target }, &source)
+            })
+            .await??;
             let panel = &state["panel"];
             if panel["agent_owned_draft"] != true {
                 bail!(
@@ -75,7 +77,8 @@ impl Tool for DesktopTool {
             result["draft_preserved"] = true.into();
             return Ok(ToolOutput::new(serde_json::to_string_pretty(&result)?));
         }
-        let result = tokio::task::spawn_blocking(move || execute_local(action)).await??;
+        let result =
+            tokio::task::spawn_blocking(move || execute_local(action, &ctx.session_id)).await??;
         Ok(ToolOutput::new(serde_json::to_string_pretty(&result)?))
     }
 }
@@ -139,14 +142,20 @@ fn submit_target(action: &DesktopAction) -> Option<&jcode_sdk::desktop_control::
 }
 
 #[cfg(unix)]
-fn execute_local(action: DesktopAction) -> Result<Value> {
+fn execute_local(action: DesktopAction, source: &str) -> Result<Value> {
     let paths = jcode_sdk::desktop_control::endpoints().context("discovering Desktop endpoints")?;
-    execute_with_paths(action, paths)
+    execute_with_paths(action, paths, source)
 }
 
 #[cfg(unix)]
-fn execute_with_paths(action: DesktopAction, paths: Vec<std::path::PathBuf>) -> Result<Value> {
-    use jcode_sdk::desktop_control::request;
+fn execute_with_paths(
+    action: DesktopAction,
+    paths: Vec<std::path::PathBuf>,
+    source: &str,
+) -> Result<Value> {
+    let request = |path: &std::path::Path, action, timeout| {
+        jcode_sdk::desktop_control::request_from_session(path, action, timeout, source)
+    };
     use std::time::Duration;
     let mut windows = Vec::new();
     for path in paths {
@@ -216,30 +225,18 @@ fn execute_with_paths(action: DesktopAction, paths: Vec<std::path::PathBuf>) -> 
     if matches.next().is_some() {
         bail!("ambiguous window ID");
     }
-    if let DesktopAction::WaitFor {
-        target,
-        condition,
-        timeout_ms,
-    } = action
-    {
-        return match jcode_sdk::desktop_control::wait_for(
-            path,
-            target,
-            condition,
-            Duration::from_millis(timeout_ms),
-        )? {
-            DesktopResponse::Ok { result } => Ok(result),
-            DesktopResponse::Error { code, message } => bail!("{code}: {message}"),
-        };
-    }
-    match request(path, action, Duration::from_secs(5)).context("Desktop request failed")? {
+    let timeout = match &action {
+        DesktopAction::WaitFor { timeout_ms, .. } => Duration::from_millis(*timeout_ms),
+        _ => Duration::from_secs(5),
+    };
+    match request(path, action, timeout).context("Desktop request failed")? {
         DesktopResponse::Ok { result } => Ok(result),
         DesktopResponse::Error { code, message } => bail!("{code}: {message}"),
     }
 }
 
 #[cfg(not(unix))]
-fn execute_local(_action: DesktopAction) -> Result<Value> {
+fn execute_local(_action: DesktopAction, _source: &str) -> Result<Value> {
     bail!("Desktop control is not supported on this platform")
 }
 
@@ -355,9 +352,43 @@ mod tests {
                 },
             },
             vec![path],
+            "session-a",
         )
         .unwrap();
         assert_eq!(result["session"], "s");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn session_control_uses_the_tool_context_for_discovery_and_actions() {
+        assert!(parse_action(json!({"action":"list","source_session_id":"forged"})).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop.session.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            for expected in ["list", "state"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                let envelope: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(envelope["source_session_id"], "from-runtime");
+                assert_eq!(envelope["request"]["action"], expected);
+                writeln!(
+                    stream,
+                    "{}",
+                    json!({"status":"ok","result":{"window_id":"granted"}})
+                )
+                .unwrap();
+            }
+        });
+        let action = DesktopAction::State {
+            target: DesktopTarget {
+                window_id: "granted".into(),
+                session_id: "specified-target".into(),
+            },
+        };
+        let result = execute_with_paths(action, vec![path], "from-runtime").unwrap();
+        assert_eq!(result["window_id"], "granted");
         server.join().unwrap();
     }
 
@@ -371,6 +402,7 @@ mod tests {
                 },
             },
             vec![],
+            "session-a",
         );
         assert!(result.unwrap_err().to_string().contains("window not found"));
     }
