@@ -47,6 +47,11 @@ fn context_tokens(value: &Value) -> Option<usize> {
     usize::try_from(value.as_u64()?).ok()
 }
 
+fn session_record_in(home: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    jcode_todo_policy::store::is_safe_session_id(id)
+        .then(|| home.join("sessions").join(format!("{id}.json")))
+}
+
 #[cfg(test)]
 pub(crate) fn jcode_home_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
@@ -913,14 +918,7 @@ impl BridgeState {
     /// from drifting apart, which is how the first two problems survived
     /// being fixed anywhere else.
     fn session_record_path(session_id: &str) -> Option<std::path::PathBuf> {
-        if !jcode_todo_policy::store::is_safe_session_id(session_id) {
-            return None;
-        }
-        Some(
-            Self::jcode_home()?
-                .join("sessions")
-                .join(format!("{session_id}.json")),
-        )
+        session_record_in(&Self::jcode_home()?, session_id)
     }
 
     /// Metadata of a session, read from its persisted record.

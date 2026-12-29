@@ -125,7 +125,7 @@ fn confirmed_session_checks_git_and_edit_grants_separately() {
         denied(&mut state, &save);
         return;
     }
-    for mode in ["disabled", "git", "edit", "git+edit", "denied"] {
+    for mode in ["disabled", "git", "edit", "git+edit", "denied", "implicit"] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let home = dir.join("home");
@@ -152,8 +152,14 @@ fn confirmed_session_checks_git_and_edit_grants_separately() {
             ])
             .env("JCODE_TEST_SESSION", "1")
             .args(["--exact", std::thread::current().name().unwrap()]);
+        if mode == "implicit" {
+            let fallback = home.join(".jcode/sessions");
+            fs::create_dir_all(&fallback).unwrap();
+            fs::copy(home.join("sessions/s1.json"), fallback.join("s1.json")).unwrap();
+            command.env_remove("JCODE_HOME");
+        }
         for name in ["git", "edit"] {
-            if mode.contains(name) || mode == "denied" {
+            if mode.contains(name) || matches!(mode, "denied" | "implicit") {
                 let prefix = format!("JCODE_HARNESS_{}", name.to_uppercase());
                 command
                     .env(

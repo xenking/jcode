@@ -10,34 +10,33 @@ use git::Checkout;
 use jcode_harness_api::{ApiRequest, SESSION_FILE_REPLACE, SESSION_GIT_HEAD};
 use std::sync::OnceLock;
 
-#[derive(Default)]
 struct Grants {
     git: Option<Checkout>,
     edit: Option<Grant>,
 }
 
-impl Grants {
-    fn configured() -> &'static Self {
-        fn available<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
-            match result {
-                Ok(value) => value,
-                Err(error) => {
-                    diag!("Workspace {name} disabled: {error}");
-                    None
-                }
+fn configured() -> &'static Grants {
+    fn available<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                diag!("Workspace {name} disabled: {error}");
+                None
             }
         }
-        static GRANTS: OnceLock<Grants> = OnceLock::new();
-        GRANTS.get_or_init(|| Grants {
-            git: available(
-                "Git",
-                Grant::configured(Permission::Git)
-                    .and_then(|grant| grant.map(Checkout::open).transpose()),
-            ),
-            edit: available("editing", Grant::configured(Permission::Edit)),
-        })
     }
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    GRANTS.get_or_init(|| Grants {
+        git: available(
+            "Git",
+            Grant::configured(Permission::Git)
+                .and_then(|grant| grant.map(Checkout::open).transpose()),
+        ),
+        edit: available("editing", Grant::configured(Permission::Edit)),
+    })
+}
 
+impl Grants {
     fn handle(
         &self,
         attached: &str,
@@ -84,7 +83,7 @@ impl Grants {
 
 impl BridgeState {
     pub(crate) fn workspace_capabilities(caps: &mut Vec<String>) {
-        let grants = Grants::configured();
+        let grants = configured();
         if grants.git.is_some() {
             caps.push(SESSION_GIT_HEAD.into());
         }
@@ -108,7 +107,7 @@ impl BridgeState {
         let Ok(parsed) = serde_json::from_value::<ApiRequest>(request.clone()) else {
             return Self::error_reply(id, ErrorCode::InvalidRequest, "Invalid workspace request");
         };
-        match Grants::configured().handle(attached, parsed) {
+        match configured().handle(attached, parsed) {
             Ok(event) => vec![Outbound::Reply(ServerFrame::reply(id, event))],
             Err((code, why)) => Self::error_reply(id, code, why),
         }

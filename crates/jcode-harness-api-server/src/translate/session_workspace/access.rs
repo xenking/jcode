@@ -1,4 +1,4 @@
-use super::BridgeState;
+use super::super::session_record_in;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Deserialize;
@@ -100,7 +100,7 @@ impl Grant {
             jcode_env::var_os(format!("{prefix}_ROOT")).context("missing workspace root")?,
         );
         let home = PathBuf::from(jcode_env::var_os("JCODE_HOME").context("missing session home")?);
-        let record = BridgeState::session_record_path(&id).context("invalid session ID")?;
+        let record = session_record_in(&home, &id).context("invalid session ID")?;
         if kind == Permission::Edit && (path.starts_with(&home) || home.starts_with(&path)) {
             bail!("workspace overlaps session home");
         }
