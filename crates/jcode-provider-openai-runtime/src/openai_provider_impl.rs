@@ -8,6 +8,8 @@ use jcode_message_types::cache::{CacheObservation, WebSocketReset};
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
+#[path = "openai_identity.rs"]
+mod identity;
 
 /// Whether a model catalog fetch error is an auth rejection (401/403) that a
 /// token force-refresh may fix, as opposed to a network/server failure.
@@ -105,55 +107,16 @@ impl Provider for OpenAIProvider {
     }
 
     fn serving_oauth_account_label(&self) -> Option<String> {
-        if let Some(label) = self.oauth_account_label() {
-            return Some(label);
-        }
-        let credentials = self.credentials.try_read().ok()?;
-        if !Self::is_chatgpt_mode(&credentials) || self.is_browser_only() {
-            return None;
-        }
-        let accounts = jcode_base::auth::codex::list_accounts().ok()?;
-        jcode_base::auth::codex::account_label_for_credentials(&accounts, &credentials)
+        self.oauth_account_label()
+            .or_else(|| self.loaded_account_label())
     }
 
     fn active_oauth_account_email(&self) -> Option<String> {
-        let credentials = match self.credentials.try_read() {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                jcode_base::logging::debug(&format!(
-                    "OpenAI account identity deferred while credentials are in use: {error}"
-                ));
-                return None;
-            }
-        };
-        if !Self::is_chatgpt_mode(&credentials) || self.is_browser_only() {
-            return None;
-        }
-        let accounts = match jcode_base::auth::codex::list_accounts() {
-            Ok(accounts) => Some(accounts),
-            Err(error) => {
-                jcode_base::logging::warn(&format!(
-                    "Cannot read OpenAI OAuth account identities: {error:#}"
-                ));
-                None
-            }
-        };
-        accounts
-            .and_then(|accounts| {
-                accounts.into_iter().find_map(|account| {
-                    let matches = (!credentials.access_token.is_empty()
-                        && account.access_token == credentials.access_token)
-                        || (!credentials.refresh_token.is_empty()
-                            && account.refresh_token == credentials.refresh_token);
-                    matches.then_some(account.email).flatten()
-                })
-            })
-            .or_else(|| {
-                credentials
-                    .id_token
-                    .as_deref()
-                    .and_then(jcode_base::auth::codex::extract_email)
-            })
+        self.loaded_account_email()
+    }
+
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        self.loaded_credential_kind()
     }
 
     fn reload_credentials(&self) {
@@ -162,21 +125,6 @@ impl Provider for OpenAIProvider {
 
     fn credential_mode(&self) -> jcode_provider_core::CredentialMode {
         self.credential_mode_snapshot()
-    }
-
-    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
-        use jcode_provider_core::ResolvedCredential;
-        // The isolated runtime can serve a different account from the
-        // process default. Inspect the same credential used by complete().
-        let credentials = self.credentials.try_read().ok()?;
-        if self.is_browser_only() || credentials.access_token.is_empty() {
-            return None;
-        }
-        Some(if Self::is_chatgpt_mode(&credentials) {
-            ResolvedCredential::Oauth
-        } else {
-            ResolvedCredential::ApiKey
-        })
     }
 
     fn set_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> anyhow::Result<()> {
