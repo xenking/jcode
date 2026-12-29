@@ -145,13 +145,19 @@ async fn target_subscribe_uses_persisted_root_when_no_live_agent_exists() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cross_project_target_subscribe_keeps_the_persisted_root_over_socket() {
-    cross_project_attach_over_socket(true).await;
+    cross_project_attach_over_socket(true, false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cross_project_target_subscribe_preserves_debug_over_socket() {
+    cross_project_attach_over_socket(true, true).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn cross_project_resume_keeps_the_persisted_root_over_socket() {
-    cross_project_attach_over_socket(false).await;
+    cross_project_attach_over_socket(false, false).await;
 }
 
 #[cfg(unix)]
@@ -315,12 +321,17 @@ async fn cold_view_is_observational(status: &str, worker: bool, pending_tool: bo
 }
 
 #[cfg(unix)]
-async fn cross_project_attach_over_socket(target_subscribe: bool) {
+async fn cross_project_attach_over_socket(target_subscribe: bool, debug: bool) {
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let _lock = crate::storage::lock_test_env();
     let home = Home::new();
+    // A debug source makes an otherwise empty placeholder eligible for saving.
+    let _source = jcode_env::EnvVarGuard::set(
+        "JCODE_TEST_SESSION",
+        if target_subscribe { "1" } else { "0" },
+    );
     let target_root = home._temp.path().join("target-project");
     let client_root = home._temp.path().join("client-project");
     std::fs::create_dir(&target_root).unwrap();
@@ -330,7 +341,11 @@ async fn cross_project_attach_over_socket(target_subscribe: bool) {
         working_dir: Some(target_root.to_string_lossy().into_owned()),
         ..target.workspace()
     });
+    target.set_debug(debug);
+    target.tool_allowlist = Some(vec!["read".into(), "agentgrep".into()]);
     target.save().unwrap();
+    let snapshot = crate::session::session_path(target.id()).unwrap();
+    let saved_before = std::fs::read(&snapshot).unwrap();
 
     let sockets = tempfile::tempdir_in("/tmp").unwrap();
     let socket = sockets.path().join("attach.sock");
@@ -382,6 +397,20 @@ async fn cross_project_attach_over_socket(target_subscribe: bool) {
         .map(std::path::PathBuf::from);
     accept.abort();
     assert_eq!(cwd.as_deref(), Some(target_root.as_path()));
+    let restored = agent.lock().await;
+    assert_eq!(restored.is_debug(), debug);
+    assert_eq!(
+        restored.session_for_history().tool_allowlist,
+        target.tool_allowlist
+    );
+    assert_eq!(std::fs::read(&snapshot).unwrap(), saved_before);
+    // Resolving a saved target must not leave a new empty session in the catalog.
+    let snapshots = std::fs::read_dir(snapshot.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect::<Vec<_>>();
+    assert_eq!(snapshots, [snapshot]);
 }
 
 #[tokio::test]
