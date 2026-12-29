@@ -97,3 +97,37 @@ fn memory_entries_reach_the_client_with_tool_results_and_injections() {
     };
     assert_eq!(serde_json::to_value(live).unwrap(), injected);
 }
+
+#[test]
+fn replayed_queue_receipt_does_not_start_a_turn_or_echo_the_retry_payload() {
+    let mut state = ids_state();
+    let version = state.activity_version;
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "soft_interrupt_injected", "point": "already_delivered",
+        "content": "stale retry", "client_ids": ["req1"]
+    }));
+    assert!(!state.observed_turn_active);
+    assert_eq!(state.activity_version, version);
+    assert!(matches!(&frames[..], [frame] if matches!(&frame.event,
+        ApiEvent::SoftInterruptInjected { content: None, client_ids, session_id, point, .. }
+        if client_ids == &["req1"] && session_id == "s1" && point == "already_delivered")));
+}
+
+#[test]
+fn stale_batch_receipt_does_not_finish_a_newer_response() {
+    let mut state = ids_state();
+    state.legacy_event_to_api(&json!({"type":"text_delta","text":"still typing"}));
+    let version = state.activity_version;
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "soft_interrupt_injected", "point": "already_delivered",
+        "content": "", "client_ids": ["a", "b"]
+    }));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(state.activity_version, version);
+    assert!(state.observed_turn_active);
+    assert!(matches!(&frames[0].event, ApiEvent::SoftInterruptInjected {
+        content: None, client_ids, .. } if client_ids == &["a", "b"]));
+    assert!(
+        matches!(&state.finish_text()[..], [frame] if matches!(&frame.event, ApiEvent::TextDone{ .. }))
+    );
+}

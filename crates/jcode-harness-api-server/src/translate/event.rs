@@ -1751,10 +1751,16 @@ impl BridgeState {
                             .collect()
                     })
                     .unwrap_or_default();
-                let mut frames = self.finish_text();
-                self.observed_turn_active = true;
-                self.activity_version += 1;
-                let raw_content = event["content"].as_str();
+                let point = event["point"].as_str().unwrap_or_default();
+                let mut frames = Vec::new();
+                let raw_content = if point == "already_delivered" {
+                    None
+                } else {
+                    frames = self.finish_text();
+                    self.observed_turn_active = true;
+                    self.activity_version += 1;
+                    event["content"].as_str()
+                };
                 let author: Option<jcode_session_types::MessageAuthor> =
                     serde_json::from_value(event["author"].clone()).unwrap_or(None);
                 let named_sender = author.as_ref().is_some_and(|who| who.label().is_some());
@@ -1783,7 +1789,7 @@ impl BridgeState {
                     content,
                     timestamp_ms: event["timestamp_ms"].as_i64(),
                     client_ids,
-                    point: event["point"].as_str().unwrap_or("").to_string(),
+                    point: point.to_owned(),
                     tools_skipped: event["tools_skipped"].as_u64().map(|n| n as u32),
                     display_role,
                 }));
