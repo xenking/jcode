@@ -322,6 +322,7 @@ mod read_only_tests {
             | "gmail"
             | "calendar"
             | "schedule"
+            | "clock"
             | "desktop"
             | "selfdev"
             | "desktop_selfdev"

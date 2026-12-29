@@ -260,7 +260,7 @@ impl Tool for AgentGrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search code/files: grep, find, outline, trace. Defaults to grep. Use read for contents."
+        "Search code and files. Prefer this tool over shell commands. Defaults to grep mode."
     }
 
     fn parameters_schema(&self) -> Value {
