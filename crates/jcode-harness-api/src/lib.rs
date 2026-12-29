@@ -21,7 +21,6 @@ mod client;
 pub mod desktop_control;
 mod edit_stats;
 mod events;
-pub mod history_trace;
 pub mod inline_html;
 mod memory_activity;
 pub use edit_stats::{
@@ -43,10 +42,6 @@ pub use search::{
 mod blocking_io;
 mod sockets;
 mod swarm_metadata;
-mod workspace;
-pub use workspace::{
-    SESSION_FILE_REPLACE, SESSION_GIT_HEAD, valid_session_branch, valid_session_head,
-};
 pub mod transcript;
 mod worker_meta;
 

@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 
 mod file_references;
 pub use file_references::*;
+pub mod history_trace;
+mod workspace;
+pub use workspace::{
+    SESSION_FILE_REPLACE, SESSION_GIT_HEAD, valid_session_branch, valid_session_head,
+};
 
 /// Curated event surface. Internally-tagged on `"ev"`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

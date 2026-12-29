@@ -139,9 +139,11 @@ fn confirmed_session_checks_git_and_edit_grants_separately() {
             .env_clear()
             .current_dir(&dir)
             .env(key, mode)
-            .env("JCODE_HOME", &home)
-            .env("HOME", &home)
-            .env("TMPDIR", &dir)
+            .envs([
+                ("JCODE_HOME", home.as_path()),
+                ("HOME", home.as_path()),
+                ("TMPDIR", dir.as_path()),
+            ])
             .env("JCODE_TEST_SESSION", "1")
             .args(["--exact", std::thread::current().name().unwrap()]);
         for name in ["git", "edit"] {
