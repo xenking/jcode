@@ -41,7 +41,7 @@ impl SessionControlHandle {
         let index = queue
             .iter()
             .position(|message| message.client_id.as_deref() == Some(&client_id));
-        let delivered = if let Some(index) = index {
+        if let Some(index) = index {
             let existing = &queue[index];
             anyhow::ensure!(
                 existing.content == content
@@ -55,10 +55,9 @@ impl SessionControlHandle {
                         || (existing.urgent && existing.mode == QueuedMessageMode::AfterYield)),
                 "client_id already belongs to another prompt"
             );
-            false
-        } else {
-            self.user_prompt_was_delivered(&client_id)?
-        };
+        } else if self.user_prompt_was_delivered(&client_id)? {
+            return Ok(true);
+        }
         if has_input {
             super::super::reload_recovery::supersede(&self.session_id)?;
         }
@@ -83,7 +82,7 @@ impl SessionControlHandle {
                     return Err(error);
                 }
             }
-        } else if !delivered {
+        } else {
             let index = if after_stop { 0 } else { queue.len() };
             queue.insert(
                 index,
@@ -115,9 +114,9 @@ impl SessionControlHandle {
         if has_input && (!after_stop || delivery.commit_queue_resume(&self.session_id)) {
             crate::server::runtime_ssh_loops::set_user_stopped(&self.session_id, false);
         }
-        if index.is_none() && !delivered && !after_stop && mode == QueuedMessageMode::Steer {
+        if index.is_none() && !after_stop && mode == QueuedMessageMode::Steer {
             self.wake_blocking_waits(true, SoftInterruptSource::User);
         }
-        Ok(delivered)
+        Ok(false)
     }
 }
