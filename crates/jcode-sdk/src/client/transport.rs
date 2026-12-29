@@ -61,9 +61,19 @@ impl Transport for UnixTransport {
     }
 
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        let stream = self.0.try_clone().ok()?;
+        let stream = match self.0.try_clone() {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!("jcode SDK could not acquire the shutdown handle: {error}");
+                return None;
+            }
+        };
         Some(Arc::new(move || {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+            if let Err(error) = stream.shutdown(std::net::Shutdown::Both)
+                && error.kind() != std::io::ErrorKind::NotConnected
+            {
+                eprintln!("jcode SDK could not close the harness connection: {error}");
+            }
         }))
     }
 
