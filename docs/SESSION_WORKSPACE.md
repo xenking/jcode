@@ -27,3 +27,7 @@ Use Rust `client.replace_session_file(session_id, relative_path, expected_sha256
 4. On failure retain the draft. If the reply was lost, the replacement may have succeeded. Read the remote file again and reconcile changes before another explicit save. Never retry automatically or fall back to a local path.
 
 Only existing, owned, writable, single-link UTF-8 files up to 1 MiB are eligible. Hidden components, links, special mode bits and NULs are excluded. Linux and macOS refuse files with extended attributes. Mode and owner are checked. Platform-specific ACLs are not copied. File locking is advisory. An unrelated writer that ignores locks may still race the final path checks and rename. Power-loss durability of the directory entry is not guaranteed.
+
+## OpenRig identity on a dedicated local Core
+
+Set `JCODE_OPENRIG_PORT` to the local Core's numeric port before starting the runtime. The identity check remains fixed to `http://127.0.0.1:<port>/healthz`, without proxying or redirects. Invalid values disable the lookup. The default port is 7433. An isolated runtime started with `JCODE_TEST_SESSION=1` skips discovery unless a port is supplied.

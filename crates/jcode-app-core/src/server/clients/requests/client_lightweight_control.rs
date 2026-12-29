@@ -42,7 +42,27 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 pub(super) async fn openrig_host_identity() -> Option<String> {
     static IDENTITY: OpenrigIdentity = OpenrigIdentity::new();
-    IDENTITY.get("http://127.0.0.1:7433/healthz").await
+    static HEALTH: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        let port = jcode_env::var_os("JCODE_OPENRIG_PORT");
+        let isolated = jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1");
+        core_health_url(port.as_deref(), isolated)
+    });
+    IDENTITY.get(HEALTH.as_deref()?).await
+}
+
+fn core_health_url(port: Option<&std::ffi::OsStr>, isolated: bool) -> Option<String> {
+    let port = match port {
+        Some(raw) => {
+            let digits = raw.to_str()?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<std::num::NonZeroU16>().ok()?.get()
+        }
+        None if isolated => return None,
+        None => 7433,
+    };
+    Some(format!("http://127.0.0.1:{port}/healthz"))
 }
 
 struct OpenrigIdentity {
@@ -78,6 +98,22 @@ use openrig_identity_at::openrig_host_identity_at;
 mod openrig_identity_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn isolated_core_never_probes_the_default_daemon() {
+        assert_eq!(
+            core_health_url(None, false).as_deref(),
+            Some("http://127.0.0.1:7433/healthz")
+        );
+        assert_eq!(core_health_url(None, true), None);
+        assert_eq!(
+            core_health_url(Some("42001".as_ref()), true).as_deref(),
+            Some("http://127.0.0.1:42001/healthz")
+        );
+        for invalid in ["0", "65536", "", "-1", "+33", "80/path", "host:80"] {
+            assert_eq!(core_health_url(Some(invalid.as_ref()), false), None);
+        }
+    }
 
     async fn probe(body: &str) -> Option<String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
