@@ -71,17 +71,18 @@ pub fn setsid() -> io::Result<()> {
 pub fn command_in_directory(command: &mut std::process::Command, dir: std::fs::File) {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
 
-    // SAFETY: the closure owns the descriptor through fork. It only calls
-    // async-signal-safe fchdir and reads errno without allocating on failure.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::fchdir(dir.as_raw_fd()) == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        });
-    }
+    let enter_directory = move || {
+        // SAFETY: the closure owns the open file through fork and fchdir
+        // uses its descriptor only for the duration of this call.
+        if unsafe { libc::fchdir(dir.as_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    // SAFETY: the child only invokes async-signal-safe fchdir and reads
+    // errno without allocating on failure.
+    unsafe { command.pre_exec(enter_directory) };
 }
 
 /// Restore default SIGINT handling and start a new session in a forked child.
