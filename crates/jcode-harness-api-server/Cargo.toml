@@ -25,6 +25,7 @@ tokio = { version = "1", features = ["net", "io-util", "io-std", "rt-multi-threa
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -20,6 +20,8 @@ mod protocol_disconnect;
 mod protocol_partial_disconnect;
 #[path = "client_behavior/search_sessions.rs"]
 mod search_sessions;
+#[path = "client_behavior/session_workspace.rs"]
+mod session_workspace;
 #[path = "client_behavior/side_questions.rs"]
 mod side_questions;
 #[path = "client_behavior/swarm_status.rs"]

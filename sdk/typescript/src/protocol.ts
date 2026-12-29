@@ -8,7 +8,9 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 33;
+export const API_VERSION_MINOR = 34;
+export const SESSION_GIT_HEAD = "session_git_head_v1";
+export const SESSION_FILE_REPLACE = "session_file_replace_v1";
 /** `close_session` answers `session_closed`. */
 export const SESSION_CLOSE_CAPABILITY = "session_close";
 /** History rows carry stable `HistoryMessage.id` identities. */
@@ -907,7 +909,7 @@ export type ApiRequest =
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
   | { req: "set_retention_policy"; archive_after_days?: number }
-  | { req: "create_session"; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[]; followup_policy?: SessionFollowupPolicy }
+  | { req: "create_session"; agent_started?: boolean; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[]; followup_policy?: SessionFollowupPolicy }
   | { req: "attach_session"; session_id: string }
   | { req: "fork_session"; session_id: string }
   | { req: "fork_side_question"; session_id: string }
@@ -1004,6 +1006,8 @@ export type ApiRequest =
   | { req: "notify_auth_changed"; provider: string }
   | { req: "invalidate_usage"; provider: string; account_label?: string }
   | { req: "clear_api_key"; provider: string }
+  | { req: "session_git_head"; session_id: string }
+  | { req: "replace_session_file"; session_id: string; path: string; expected_sha256: string; content?: string }
   | { req: "read_file"; session_id: string; path: string; max_bytes?: number }
   | { req: "resolve_file_references"; session_id: string; references: string[] }
   | { req: "open_file_reference"; session_id: string; path: string }
@@ -1531,6 +1535,7 @@ export type ApiEvent =
       size: number;
       truncated: boolean;
     }
+  | { ev: "session_git_head"; session_id: string; branch: string | null; head: string }
   | { ev: "files"; session_id: string; paths: string[] }
   | { ev: "text_matches"; session_id: string; matches: TextMatch[] }
   | {
@@ -1714,6 +1719,7 @@ export const KNOWN_EVENT_KINDS = [
   "provider_status_detail",
   "persistent_turn",
   "credential_updated",
+  "session_git_head",
   "file_content",
   "file_references",
   "file_reference_opened",
@@ -1794,6 +1800,8 @@ export const KNOWN_REQUEST_KINDS = [
   "clear_api_key",
   "notify_auth_changed",
   "invalidate_usage",
+  "session_git_head",
+  "replace_session_file",
   "read_file",
   "resolve_file_references",
   "open_file_reference",

@@ -768,6 +768,21 @@ pub enum ApiRequest {
         account_label: Option<String>,
     },
 
+    /// Requires session_git_head_v1 and a matching confirmed attachment.
+    SessionGitHead {
+        session_id: String,
+    },
+
+    /// Requires session_file_replace_v1. Omit content to validate without saving.
+    /// expected_sha256 is the lower-case SHA-256 of the entire previous file.
+    ReplaceSessionFile {
+        session_id: String,
+        path: String,
+        expected_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+    },
+
     /// Read one UTF-8 file under the session working directory.
     ReadFile {
         session_id: String,
@@ -1104,6 +1119,12 @@ pub enum PermissionDecision {
 
 impl std::fmt::Debug for ApiRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::ReplaceSessionFile { content, .. } = self {
+            return f
+                .debug_struct("ReplaceSessionFile")
+                .field("bytes", &content.as_ref().map(String::len))
+                .finish_non_exhaustive();
+        }
         if let Self::DesktopStatePut {
             space,
             device,

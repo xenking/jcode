@@ -1039,6 +1039,13 @@ pub enum ApiEvent {
         preview: FileReferencePreview,
     },
 
+    /// A loose local branch or a detached HEAD. No index or worktree status.
+    SessionGitHead {
+        session_id: String,
+        branch: Option<String>,
+        head: String,
+    },
+
     /// Reply to `ReadFile`.
     FileContent {
         session_id: String,

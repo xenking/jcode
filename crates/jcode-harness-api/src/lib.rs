@@ -43,6 +43,10 @@ pub use search::{
 mod blocking_io;
 mod sockets;
 mod swarm_metadata;
+mod workspace;
+pub use workspace::{
+    SESSION_FILE_REPLACE, SESSION_GIT_HEAD, valid_session_branch, valid_session_head,
+};
 pub mod transcript;
 mod worker_meta;
 
@@ -128,7 +132,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 33;
+pub const API_VERSION_MINOR: u32 = 34;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,

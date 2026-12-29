@@ -15,6 +15,8 @@ mod request;
 mod search_hooks;
 mod send_refusal;
 mod session_catalog;
+#[cfg(unix)]
+mod session_workspace;
 mod swarm_status;
 mod text_frames;
 mod turn_identity;

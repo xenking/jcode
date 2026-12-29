@@ -63,6 +63,8 @@ pub fn request_is_heavy(request: &serde_json::Value) -> bool {
                 | "session_context_breakdown"
                 | "session_shake_tools"
                 | "read_file"
+                | "session_git_head"
+                | "replace_session_file"
                 | "resolve_file_references"
                 | "open_file_reference"
                 | "list_directory"

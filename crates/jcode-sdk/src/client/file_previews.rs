@@ -1,6 +1,64 @@
 use super::{ApiEvent, ApiRequest, FileContent, JcodeClient, Result, unexpected};
 
 impl JcodeClient {
+    /// Read the attached session's branch (None when detached) and HEAD.
+    /// The index and worktree have not been inspected.
+    pub fn session_git_head(&self, session_id: &str) -> Result<(Option<String>, String)> {
+        if !self.supports(jcode_harness_api::SESSION_GIT_HEAD) {
+            return Err(crate::Error::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "Session Git metadata is unavailable",
+            ));
+        }
+        match self
+            .request_ok(ApiRequest::SessionGitHead {
+                session_id: session_id.to_owned(),
+            })?
+            .event
+        {
+            ApiEvent::SessionGitHead {
+                session_id: id,
+                branch,
+                head,
+            } if id == session_id
+                && jcode_harness_api::valid_session_head(branch.as_deref(), &head) =>
+            {
+                Ok((branch, head))
+            }
+            other => Err(unexpected("session_git_head", &other)),
+        }
+    }
+
+    /// Verify the attachment, edit grant and digest of an existing file.
+    /// Only Some(content) writes a replacement and then acknowledges the rename.
+    /// A transport failure does not permit an automatic retry. Read again first.
+    pub fn replace_session_file(
+        &self,
+        session_id: &str,
+        path: &str,
+        expected_sha256: &str,
+        content: Option<String>,
+    ) -> Result<()> {
+        if !self.supports(jcode_harness_api::SESSION_FILE_REPLACE) {
+            return Err(crate::Error::new(
+                crate::ErrorKind::UnsupportedCapability,
+                "Session file editing is not enabled",
+            ));
+        }
+        match self
+            .request_ok(ApiRequest::ReplaceSessionFile {
+                session_id: session_id.to_string(),
+                path: path.to_string(),
+                expected_sha256: expected_sha256.to_string(),
+                content,
+            })?
+            .event
+        {
+            ApiEvent::Ok => Ok(()),
+            other => Err(unexpected("ok", &other)),
+        }
+    }
+
     /// Read one UTF-8 file under the session working directory.
     pub fn read_file(
         &self,

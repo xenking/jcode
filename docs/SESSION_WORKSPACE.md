@@ -1,0 +1,29 @@
+# Optional workspace requests in Harness API 1.34
+
+Both requests start disabled. A Unix bridge operator may grant access to a specific, existing session and working directory. Use a dedicated bridge with trusted full-access clients. The grant applies to every full-access client attached to that session on that bridge. An inspection-only peer cannot use it. There is no per-device identity check in this extension.
+
+Set `JCODE_HOME` explicitly for the bridge. Configure only the rows you intend to enable before starting it.
+
+| Capability | Session ID | Absolute canonical work directory |
+| --- | --- | --- |
+| `session_git_head_v1` | `JCODE_HARNESS_GIT_SESSION` | `JCODE_HARNESS_GIT_ROOT` |
+| `session_file_replace_v1` | `JCODE_HARNESS_EDIT_SESSION` | `JCODE_HARNESS_EDIT_ROOT` |
+
+Replace both values in a row with the session owner's approved ID and directory. Avoid global shell profiles. To revoke a grant, retire that bridge and start it without the relevant pair. The bridge pins directory handles at first handshake. A pending attachment, changed session record, symlink, renamed checkout or operation outside the granted directory fails closed. The session record must be an owned regular file up to 4 MiB. Its `id` and `working_dir` must match the grant. The edit directory and `JCODE_HOME` must be disjoint. Read-only sessions and sessions whose tool policy excludes both `edit` and `write` cannot receive file replacements.
+
+## Read HEAD
+
+After a confirmed attachment, use Rust `client.session_git_head(session_id)` or TypeScript `client.sessionGitHead(sessionId)`. The only request argument is the session ID. A successful reply contains the local branch or `null` for detached HEAD, plus the full object ID. On an unavailable response clear any previous branch for that attachment.
+
+The bridge reads a regular `.git/HEAD` and, when needed, its loose local branch reference. It runs no Git executable or hook. The initial version accepts bounded ASCII branch names. Linked worktrees, packed-only references, unborn branches and alternate ref storage are unavailable. The reply gives no information about modified files, the index or the existence of the referenced object.
+
+## Edit an existing file
+
+Use Rust `client.replace_session_file(session_id, relative_path, expected_sha256, content)` or TypeScript `client.replaceSessionFile(sessionId, relativePath, expectedSha256, content)`. Compute the lowercase hexadecimal SHA-256 of the exact UTF-8 bytes originally read, including line endings.
+
+1. Probe with Rust `None` or omitted TypeScript content. An `ok` reply means this revision is eligible for editing. The probe never writes.
+2. Obtain the user's consent for this file on this attachment. Keep draft edits local until the user saves.
+3. Pass `Some(text)` in Rust or the new string in TypeScript. An empty string deliberately empties the file. The bridge rechecks access and the previous bytes, writes a temporary file beside the source, syncs it and renames it over the same name. Update the client's base revision only after `ok`.
+4. On failure retain the draft. If the reply was lost, the replacement may have succeeded. Read the remote file again and reconcile changes before another explicit save. Never retry automatically or fall back to a local path.
+
+Only existing, owned, writable, single-link UTF-8 files up to 1 MiB are eligible. Hidden components, links, special mode bits and NULs are excluded. Linux and macOS refuse files with extended attributes. Mode and owner are checked. Platform-specific ACLs are not copied. File locking is advisory. An unrelated writer that ignores locks may still race the final path checks and rename. Power-loss durability of the directory entry is not guaranteed.

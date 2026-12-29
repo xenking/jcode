@@ -648,6 +648,8 @@ where
     let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
+    #[cfg(unix)]
+    translate::BridgeState::workspace_capabilities(&mut capabilities);
     for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]
         .into_iter()
         .chain(

@@ -38,6 +38,8 @@ import {
   type HistoryTrace,
   type HistoryUsage,
   HISTORY_TRACE_CAPABILITY,
+  SESSION_GIT_HEAD,
+  SESSION_FILE_REPLACE,
   MAX_HISTORY_ATTEMPTS,
   type RewindAnchor,
   type ImageAttachment,
@@ -1327,6 +1329,27 @@ export class JcodeClient extends EventEmitter {
         : { req: "invalidate_usage", provider, account_label: accountLabel },
       "ok",
     );
+  }
+
+  /** The branch and HEAD of a confirmed session. No worktree status. */
+  async sessionGitHead(sessionId: string): Promise<{ branch: string | null; head: string }> {
+    if (!this.supports(SESSION_GIT_HEAD)) throw new HarnessError("unsupported", "Session Git metadata is unavailable");
+    const frame = await this.expectReply({ req: "session_git_head", session_id: sessionId }, "session_git_head");
+    const { branch, head } = frame;
+    if (frame.session_id !== sessionId || typeof head !== "string"
+      || !/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(head) || /^0+$/.test(head)
+      || (branch !== null && (typeof branch !== "string" || branch.length > 240 || branch.includes("..")
+        || branch.startsWith("-") || branch.split("/").some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part)
+          || part.endsWith(".") || part.endsWith(".lock"))))) {
+      throw new HarnessError("protocol", "Invalid session Git HEAD");
+    }
+    return { branch, head };
+  }
+
+  /** Omit content for a dry run. Re-read before retrying a save after any lost acknowledgement. */
+  async replaceSessionFile(sessionId: string, path: string, expectedSha256: string, content?: string): Promise<void> {
+    if (!this.supports(SESSION_FILE_REPLACE)) throw new HarnessError("unsupported", "Session file editing is not enabled");
+    await this.expectReply({ req: "replace_session_file", session_id: sessionId, path, expected_sha256: expectedSha256, content }, "ok");
   }
 
   async readFile(sessionId: string, path: string, maxBytes?: number): Promise<FileContent> {

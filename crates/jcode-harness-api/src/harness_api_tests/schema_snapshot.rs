@@ -682,6 +682,15 @@ fn request_roundtrip() {
         ApiRequest::ClearApiKey {
             provider: "gemini".into(),
         },
+        ApiRequest::SessionGitHead {
+            session_id: "s1".into(),
+        },
+        ApiRequest::ReplaceSessionFile {
+            session_id: "s1".into(),
+            path: "src/a".into(),
+            expected_sha256: "a".repeat(64),
+            content: Some("new".into()),
+        },
         ApiRequest::ReadFile {
             session_id: "s1".into(),
             path: "src/lib.rs".into(),

@@ -112,6 +112,8 @@ impl BridgeState {
             req,
             "list_directory"
                 | "read_file"
+                | "session_git_head"
+                | "replace_session_file"
                 | "find_files"
                 | "search_text"
                 | "file_status"
@@ -852,6 +854,10 @@ impl BridgeState {
                         "auth_method": "remote_tui_paste_api_key"
                     }
                 }))]
+            }
+            #[cfg(unix)]
+            "session_git_head" | "replace_session_file" => {
+                self.session_workspace_request(api_id, request)
             }
             "resolve_file_references" | "open_file_reference" | "read_file" => {
                 Self::file_preview_request(api_id, req, request)
