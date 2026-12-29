@@ -1,106 +1,14 @@
-# Repository Guidelines
+# jcode (xenking fork)
 
-## Repository Scope
-
-- Jcode Desktop is in a separate repository.
-
-## TUI style
-
-- UI chrome must not wrap: startup headers, account rows, status labels, and
-  other compact UI rows should fit their available terminal-cell width or
-  truncate with an ellipsis.
-  Preserve one logical row per visual row, including at narrow widths.
-  Chat prose and other intentionally multiline content may wrap normally.
-- Usage colors and used/remaining labels follow the info widget's conventions.
-
-## Code comments
-
-Do not add narrative comments, banners, commented-out code or explanations of our own control flow. Use descriptive names, types and tests. Keep license notices, SAFETY and other soundness requirements, tool directives, public API contracts, CLI help and text consumed as data. Preserve non-obvious constraints imposed by external dependencies, platforms or protocols, including relevant issue and RFC links. Leave generated files and vendored code alone.
-
-## Development Workflow
-
-Follow the [development contracts](docs/DEVELOPMENT_REFERENCE.md#contract-checks) and run their applicable scripts before publishing.
-
-- **Commit and push as you go** - Make small, scoped commits and push them to
-  the current branch's remote as meaningful work is completed, rather than
-  waiting until the end of the task. Preserve unrelated changes and never
-  force-push unless the user explicitly authorizes it.
-- **Use the user's Git identity** - Create commits with the configured
-  `user.name` and `user.email`. Do not override them with `Jcode`, `Jcode agent`,
-  or a fabricated agent email. Preserve existing contributor attribution when
-  integrating work. If no identity is configured, ask rather than inventing one.
-- **Welcome pull requests from everyone** - Review contributions on their merits,
-  regardless of whether the author is a maintainer, an existing contributor, a
-  first-time contributor, or an agent. Good PRs can be merged directly after review
-  and validation. Do not require a maintainer-authored rewrite merely because of
-  who submitted the change. See `CONTRIBUTING.md` for the contribution policy.
-- **Prefer master/main** - Work directly on the repository's primary branch
-  (`master` or `main`) by default. Do not create a branch or worktree merely to
-  start a task. Only do so when the user explicitly requests it or isolation is
-  genuinely necessary, and explain the concrete reason first.
-- **Keep work scoped** - Preserve unrelated work. If already on a branch with
-  ongoing changes, finish and integrate safely rather than switching blindly.
-  When the user asks you to review or integrate a PR or branch, you may inspect,
-  test, and integrate that contribution regardless of author status. Do not pull
-  in unrelated branches or merge a PR without user authorization.
-
-## Deploy every hosted change as you go
-
-- **A hosted change is not done until it is live and verified.** After testing
-  and pushing each change, deploy it to every affected production service,
-  including the gateway at `runtime.jcode.sh`, auth proxy, and workers. This
-  includes changes in shared crates. You have standing permission to deploy.
-  Do not wait for a release, a separate request, or the end of the task.
-- Use rolling updates. For the gateway, follow `docs/SERVERLESS.md`: health-check
-  the new generation before routing new connections to it, then drain the old
-  generation. Never interrupt in-flight turns or destroy durable data.
-- Verify the live revision contains the change and the service is healthy.
-  Exercise the changed behavior when feasible. If another rollout already
-  shipped the change, verify it rather than deploying an older build.
-- Report the live revision and checks. If deployment fails, work through the
-  failure or roll back safely. If still blocked, report the specific blocker
-  and what is live. Do not call an undeployed fix complete.
-
-## Provider model discovery
-
-- Model arrays are offline fallbacks, not release allowlists. Providers with a
-  catalog must discover new model IDs without a Jcode release and expose them
-  through switching lists and structured model routes.
-- Implement both cached prefetch and explicit refresh. Explicit refresh must
-  bypass fresh caches. Preserve the last good catalog on network, authentication,
-  or malformed-response failures, and scope persistent caches to their endpoint.
-- Publish model updates to long-lived sessions, not only startup or login.
-- Regression tests must discover an arbitrary future model absent from all
-  fallback arrays, using the provider's actual response schema. Check picker
-  routes, forced refresh with a fresh cache, and last-good behavior on failure.
-- If a backend has no discovery API, document that limitation instead of
-  presenting a hardcoded list or a no-op refresh as live discovery.
-
-## Install Notes
-
-For setup or install debugging, see [launcher, PATH, and channel locations](docs/DEVELOPMENT_REFERENCE.md#install-paths).
-
-## Verifying a change at runtime
-
-For synthetic prompts and streaming/CPU/power benchmarks, use a dedicated
-`JCODE_HOME`, `JCODE_TEST_SESSION=1`, and a private `--socket` for both server
-and clients. On Unix also share a private `TMPDIR` between them. Never use the
-user's normal session storage for synthetic benchmarks.
-Follow the [isolated runtime recipe](docs/DEVELOPMENT_REFERENCE.md#isolated-runtime-verification)
-to verify the built binary. For build fallbacks or UI changes, see
-[self-dev build and UI verification](docs/DEVELOPMENT_REFERENCE.md#self-dev-build-fallback-and-ui-verification).
-
-## Fork notes (xenking/jcode, keep at end for clean upstream merges)
-- [Fork ledger](docs/FORK_LEDGER.md): CLI and Desktop features, confirmed removals, current owners and sync checks.
-- Fork-only features: codemode (`crates/jcode-codemode`, docs `CODEMODE.md`, `[features] code_mode`), MCP `MCP-Protocol-Version` header on initialize, Soniox realtime `stt-rt-v6` in `crates/jcode-voice` (`[dictation] backend`), native `ask` tool (`crates/jcode-app-core/src/tool/ui/ask.rs`, exposed on harness API), self-update source defaults to `xenking/jcode` branch `master`.
-- For fork development and rollout, use `/selfdev`. Keep this section last on upstream merges.
-- Use `justrust check`, `justrust test`, and `justrust clippy` for affected Rust crates. Verify a CLI slice with `justrust check -p jcode-codemode -p jcode-voice`. For install and runtime proof, follow the dedicated workflow above.
-- Store local jcode secret files at mode `0600`; never print or commit their values.
-- Upstream sync: `scripts/xk-upstream-agent.sh` starts a separate jcode session that runs `scripts/xk-upstream-sync.sh` (jcode + Desktop) and OpenRig's catch-up; `--dry-run` shows the gap.
-- Before pushing any upstream sync, run `scripts/check_fork_removals.py jcode . HEAD` and `scripts/check_fork_removals.py desktop ../jcode-desktop HEAD` on the candidate commits. The sync script enforces this even with `--skip-checks`, including after a clean merge or a late merge from origin. Keep deliberate removals and owner changes from the ledger. Absence alone does not establish intent.
-- Run `python3 scripts/check_fork_ledger.py` against refreshed jcode and Desktop origin refs. The sync script enforces it alongside the removal guard.
-- `.githooks/pre-push` refuses a push of runtime code to `master` or Desktop `main` until a passing accept-smoke, verify-jcode or verify-jcode-desktop receipt covers the changed files. Verify the commit before pushing it. Other branches, docs, scripts and tests need no receipt.
-- Parallel agents (swarm workers, other sessions) never share a checkout: each works in its own `git worktree` under `~/.jcode/wt/<name>-<repo>` off origin, ships by rebase + fast-forward push to the primary branch, then removes the worktree and branch. This overrides "Prefer master/main" for parallel work.
-- Keep Cargo artifacts isolated by checkout. Managed builds use `$JCODE_HOME/shared-build/checkouts/<real-path-sha256>/target`; use a private target for disposable checks. `python3 scripts/check_worktree_targets.py --check` detects the old inherited `shared-build/target` configuration.
-- Run [`deslop-please`](https://github.com/deterministic-machines/deslop-please) `--allow .deslop-please.allow` before publishing Rust changes. `.deslop-please.allow` is a burn-down list, not permission: the target is an empty file. New `module-cycle`, `tangle`, `field-leak`, `shallow-module`, `wide-directory` or `long-file` errors fail the check, and code you touch must leave its entries fixed, not kept. Fix them from first principles: decide which layer each module belongs to, why the fields or functions exist and what narrow interface hides them. Fix leaks of one type together, never by mechanical moves that only hide the error. After removing debt, run `--update-allow .deslop-please.allow` so the list only shrinks. Entries under `ratatui_core` are vendored upstream code.
-- Before writing, reviewing or refactoring Rust, load the `rust-router` skill and the sub-skill it routes to (`m15-anti-pattern`, `m05-type-driven`, `m09-domain`, `rust-refactor-helper`, `m10-performance`, `m07-concurrency`), plus `rust-skills` for the rule checklist. Swarm worker briefs must say which of these skills to load.
+- Jcode Desktop lives in sibling `../jcode-desktop`; deliver desktop features through SDK/harness API rather than TUI unless explicitly asked.
+- Verify with `justrust check`, `justrust test`, and `justrust clippy` on affected crates (on macOS set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`).
+- Parallel agents use separate `git worktree`s under `~/.jcode/wt/<name>-<repo>` off origin; keep Cargo artifacts isolated per checkout (`python3 scripts/check_worktree_targets.py --check`).
+- Before pushing: run `python3 scripts/check_fork_removals.py jcode . HEAD`, `python3 scripts/check_fork_ledger.py`, `python3 scripts/check_agent_prose_invariants.py`, and `deslop-please --allow .deslop-please.allow`.
+- `.githooks/pre-push` requires a runtime verification receipt to push runtime code to `master` (or Desktop `main`). Use `/selfdev` for fork rollout.
+- Hosted changes must be deployed via rolling update with health check before draining the old generation; never interrupt in-flight turns.
+- Provider model catalogs must discover new IDs dynamically (cached prefetch + explicit refresh bypassing fresh caches + last-good fallback on failure).
+- Synthetic prompts/benchmarks require dedicated `JCODE_HOME`, `JCODE_TEST_SESSION=1`, private `--socket`, and shared private `TMPDIR`.
+- Local secret files stay mode `0600`; never print or commit their values.
+- Use user's configured Git identity (never fabricate an agent identity); never push to `upstream`.
+- No narrative comments, banners, or commented-out code; keep license, SAFETY, tool directives, public API docs, and external-constraint links.
+- Keep `AGENTS.md` under 3600 bytes (enforced by `scripts/check_agent_prose_invariants.py`).
