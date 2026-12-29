@@ -146,6 +146,7 @@ impl Registry {
                 "calendar",
                 calendar::CalendarTool::new,
             );
+            Self::insert_tool_timed(&mut m, &mut timings, "clock", || clock::Clock);
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,
