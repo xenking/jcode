@@ -164,6 +164,21 @@ impl Provider for OpenAIProvider {
         self.credential_mode_snapshot()
     }
 
+    fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        use jcode_provider_core::ResolvedCredential;
+        // The isolated runtime can serve a different account from the
+        // process default. Inspect the same credential used by complete().
+        let credentials = self.credentials.try_read().ok()?;
+        if self.is_browser_only() || credentials.access_token.is_empty() {
+            return None;
+        }
+        Some(if Self::is_chatgpt_mode(&credentials) {
+            ResolvedCredential::Oauth
+        } else {
+            ResolvedCredential::ApiKey
+        })
+    }
+
     fn set_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> anyhow::Result<()> {
         OpenAIProvider::set_credential_mode(self, mode)
     }
