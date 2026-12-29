@@ -13,6 +13,8 @@ use jcode_harness_api::{
     SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY, USAGE_STATS_CAPABILITY,
 };
 
+use jcode_session_types::routing::ROUTE_PIN_SETTINGS_CAPABILITY;
+
 /// A daemon snapshot. Missing capabilities are not permanent rejections: a
 /// probe that timed out leaves a flag unset until [`Self::note_runtime_commands`]
 /// rechecks it.
@@ -53,6 +55,7 @@ pub struct DaemonCapabilities {
     background_tasks: bool,
     routing: bool,
     route_pin: bool,
+    route_pin_settings: bool,
     side_questions: bool,
     desktop_state: bool,
     usage_stats: bool,
@@ -101,6 +104,7 @@ impl DaemonCapabilities {
             background_tasks: has(BACKGROUND_TASKS_CAPABILITY),
             routing: has(ROUTING_CAPABILITY),
             route_pin: has(ROUTE_PIN_CAPABILITY),
+            route_pin_settings: has(ROUTE_PIN_CAPABILITY) && has(ROUTE_PIN_SETTINGS_CAPABILITY),
             side_questions: has(SIDE_QUESTIONS_CAPABILITY),
             desktop_state: has(DESKTOP_STATE_CAPABILITY),
             usage_stats: has(USAGE_STATS_CAPABILITY),
@@ -297,6 +301,7 @@ impl DaemonCapabilities {
             (self.side_questions, SIDE_QUESTIONS_CAPABILITY),
             (self.routing, ROUTING_CAPABILITY),
             (self.route_pin, ROUTE_PIN_CAPABILITY),
+            (self.route_pin_settings, ROUTE_PIN_SETTINGS_CAPABILITY),
             (self.desktop_state, DESKTOP_STATE_CAPABILITY),
             (self.usage_stats, USAGE_STATS_CAPABILITY),
             (self.transcription, TRANSCRIBE_CAPABILITY),
@@ -346,6 +351,22 @@ const BRIDGE_CAPABILITIES: [&str; 23] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_pin_settings_follow_the_daemon_only_for_exact_pins() {
+        let advertised = |caps: &[&str]| {
+            DaemonCapabilities::from_daemon(&caps.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                .hello_capabilities(None)
+                .iter()
+                .any(|cap| cap == ROUTE_PIN_SETTINGS_CAPABILITY)
+        };
+        assert!(!advertised(&[ROUTE_PIN_SETTINGS_CAPABILITY]));
+        assert!(!advertised(&[ROUTE_PIN_CAPABILITY]));
+        assert!(advertised(&[
+            ROUTE_PIN_CAPABILITY,
+            ROUTE_PIN_SETTINGS_CAPABILITY
+        ]));
+    }
 
     #[test]
     fn worker_budget_requires_a_capable_runtime_on_the_attached_host() {

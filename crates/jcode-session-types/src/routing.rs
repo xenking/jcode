@@ -178,6 +178,8 @@ impl RoutingIntentAction {
 pub const ROUTING_CAPABILITY: &str = "routing_v1";
 
 pub const ROUTE_PIN_CAPABILITY: &str = "route_pin_v1";
+/// Session pins honor effort and speed for the same selected model and credential.
+pub const ROUTE_PIN_SETTINGS_CAPABILITY: &str = "route_pin_settings_v1";
 pub const ROUTE_PIN_STOPPED_PREFIX: &str = "Pinned route stopped the turn: ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
