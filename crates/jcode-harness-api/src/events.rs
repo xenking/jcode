@@ -8,9 +8,7 @@ mod file_references;
 pub use file_references::*;
 pub mod history_trace;
 mod workspace;
-pub use workspace::{
-    SESSION_FILE_REPLACE, SESSION_GIT_HEAD, valid_session_branch, valid_session_head,
-};
+pub use workspace::*;
 
 /// Curated event surface. Internally-tagged on `"ev"`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1043,14 +1041,16 @@ pub enum ApiEvent {
         session_id: String,
         preview: FileReferencePreview,
     },
-
     /// A loose local branch or a detached HEAD. No index or worktree status.
     SessionGitHead {
         session_id: String,
         branch: Option<String>,
         head: String,
     },
-
+    SessionGit {
+        session_id: String,
+        result: SessionGitResult,
+    },
     /// Reply to `ReadFile`.
     FileContent {
         session_id: String,

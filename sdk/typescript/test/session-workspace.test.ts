@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { JcodeClient, SESSION_FILE_REPLACE, SESSION_GIT_HEAD } from "../dist/index.js";
+import {
+  JcodeClient, SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_VIEW, SESSION_GIT_INDEX,
+  type SessionGitAction, type SessionGitResult,
+} from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
 
 test("workspace operations need explicit capabilities and a matching HEAD", async (t) => {
@@ -38,4 +41,108 @@ test("workspace operations need explicit capabilities and a matching HEAD", asyn
     await client.replaceSessionFile("s1", "src/lib.rs", "a".repeat(64), "");
     assert.deepEqual(edits, [undefined, ""]);
   }
+});
+
+test("sessionGit checks both grants before sending a mutation", async (t) => {
+  const head = "a".repeat(40);
+  const stage: SessionGitAction = { kind: "stage", status: "??", path: "--new", expected_head: head };
+  for (const capabilities of [[], [SESSION_GIT_INDEX], [SESSION_GIT_VIEW], [SESSION_GIT_VIEW, SESSION_GIT_INDEX]]) {
+    const requests: SessionGitAction[] = [];
+    const server = await startMockHarness({
+      capabilities,
+      onRequest(request, send) {
+        assert.equal(request.req, "session_git");
+        if (request.req !== "session_git") return;
+        requests.push(request.action);
+        send({ v: 1, reply_to: request.id, ev: "session_git", session_id: "s1",
+          result: { kind: "status", branch: null, head, changes: [] } });
+      },
+    });
+    t.after(() => server.close());
+    const client = await JcodeClient.connect({ socketPath: server.socketPath });
+    t.after(() => client.close());
+    if (capabilities.length < 2) {
+      await assert.rejects(client.sessionGit("s1", stage), /unavailable/);
+      if (!capabilities.includes(SESSION_GIT_VIEW)) {
+        await assert.rejects(client.sessionGit("s1", { kind: "status" }), /unavailable/);
+      }
+      assert.deepEqual(requests, []);
+    } else {
+      const unstage: SessionGitAction = { ...stage, kind: "unstage", status: "A " };
+      await client.sessionGit("s1", stage);
+      await client.sessionGit("s1", unstage);
+      assert.deepEqual(requests, [stage, unstage]);
+    }
+  }
+});
+
+test("sessionGit validates literal paths and rejects stale or unrelated replies", async (t) => {
+  const head = "a".repeat(40);
+  const changes = ["D ", "??"].map(status => ({ path: "private file", status }));
+  const status: SessionGitResult = { kind: "status", head, branch: "feat/b", changes };
+  const diff: SessionGitAction = { kind: "diff", staged: false, expected_head: head, path: "" };
+  let result: SessionGitResult = status;
+  let requests = 0;
+  const server = await startMockHarness({
+    capabilities: [SESSION_GIT_VIEW, SESSION_GIT_INDEX],
+    onRequest(request, send) {
+      requests++;
+      send({ v: 1, reply_to: request.id, ev: "session_git", session_id: "s1", result });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const inspect = () => client.sessionGit("s1", { kind: "status" });
+  await assert.rejects(client.sessionGit("../s1", diff), /Invalid/);
+  await assert.rejects(client.sessionGit("s1", { ...diff, expected_head: "0".repeat(40) }), /Invalid/);
+  await assert.rejects(client.sessionGit("s1", { kind: "status", path: "" } as SessionGitAction), /Invalid/);
+  for (const path of ["/x", "C:/foo", ".git/HEAD", "x/.GiT/y", "x\\y", "x/../y", "a//b", "x\n", "é".repeat(128)]) {
+    await assert.rejects(client.sessionGit("s1", { ...diff, path }), /Invalid/);
+  }
+  for (const xy of ["M", "   ", "!!", "DD", "AA", "UU", "  ", "Z "]) {
+    await assert.rejects(client.sessionGit("s1", { kind: "stage", path: "a", status: xy, expected_head: head }), /Invalid/);
+  }
+  assert.equal(requests, 0);
+  assert.deepEqual(await inspect(), status);
+  await assert.rejects(client.sessionGit("foreign", { kind: "status" }), /Invalid/);
+  await assert.rejects(client.sessionGit("s1", diff), /Invalid/);
+  result = { kind: "diff", head, patch: "private patch" };
+  assert.deepEqual(await client.sessionGit("s1", diff), result);
+  await assert.rejects(inspect(), /^HarnessError: unexpected_reply: Invalid session Git reply$/);
+  await assert.rejects(client.sessionGit("s1", { ...diff, expected_head: "b".repeat(40) }), /Invalid/);
+  result = { ...result, patch: "x".repeat(1024 * 1024 + 1) };
+  await assert.rejects(client.sessionGit("s1", diff), /Invalid/);
+  for (const replacement of [
+    { head: "0".repeat(40) }, { branch: "../s" }, { changes: [{ path: "../x", status: "??" }] },
+    { changes: [{ path: "src", status: "UU" }] }, { changes: Array(4097).fill(changes[0]) },
+  ]) {
+    result = { ...status, ...replacement };
+    await assert.rejects(inspect(), /Invalid/);
+  }
+});
+
+test("late and unsolicited Git replies never enter SDK event listeners", async (t) => {
+  const head = "d".repeat(40);
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      for (const event of [
+        { ev: "session_git_head", branch: "feature/private", head },
+        { ev: "session_git", result: { kind: "diff", head, patch: "private patch" } },
+      ]) {
+        send({ v: 1, session_id: "private", ...event });
+        send({ v: 1, reply_to: request.id + 100, session_id: "private", ...event });
+      }
+      send({ v: 1, ev: "peer_user_message", session_id: "other", content: "barrier" });
+      send({ v: 1, ev: "pong", reply_to: request.id });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const seen: string[] = [];
+  client.on("event", frame => seen.push(frame.ev));
+  for (const name of ["session_git_head", "session_git"]) client.on(name, () => seen.push(name));
+  await client.ping();
+  assert.deepEqual(seen, ["peer_user_message"]);
 });

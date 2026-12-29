@@ -9,6 +9,7 @@ import { normalizeHistoryUsage, normalizePagedUsage, normalizeTokenUsage } from 
 import { apiSocketPath, transportEndpoint } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
+import { checkedGitAction, validGitHead, validGitReply } from "./session-git.js";
 import { ToolCallbacks, prepareTools, type SessionToolsOptions, type ToolResult } from "./tools.js";
 import {
   assertRetryCount,
@@ -39,6 +40,10 @@ import {
   type HistoryUsage,
   HISTORY_TRACE_CAPABILITY,
   SESSION_GIT_HEAD,
+  SESSION_GIT_VIEW,
+  SESSION_GIT_INDEX,
+  type SessionGitAction,
+  type SessionGitResult,
   SESSION_FILE_REPLACE,
   MAX_HISTORY_ATTEMPTS,
   type RewindAnchor,
@@ -472,6 +477,7 @@ export class JcodeClient extends EventEmitter {
         waiter.resolve(frame);
         continue;
       }
+      if (frame.ev === "session_git" || frame.ev === "session_git_head") continue;
       if (frame.ev === "tool_call" && typeof frame.session_id === "string"
         && typeof frame.call_id === "string" && typeof frame.name === "string") {
         this.toolCallbacks.dispatch(frame.session_id, frame.call_id, frame.name, frame.input);
@@ -1346,14 +1352,24 @@ export class JcodeClient extends EventEmitter {
     if (!this.supports(SESSION_GIT_HEAD)) throw new HarnessError("unsupported", "Session Git metadata is unavailable");
     const frame = await this.expectReply({ req: "session_git_head", session_id: sessionId }, "session_git_head");
     const { branch, head } = frame;
-    if (frame.session_id !== sessionId || typeof head !== "string"
-      || !/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(head) || /^0+$/.test(head)
-      || (branch !== null && (typeof branch !== "string" || branch.length > 240 || branch.includes("..")
-        || branch.startsWith("-") || branch.split("/").some(part => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part)
-          || part.endsWith(".") || part.endsWith(".lock"))))) {
+    if (frame.session_id !== sessionId || !validGitHead(branch, head)) {
       throw new HarnessError("protocol", "Invalid session Git HEAD");
     }
     return { branch, head };
+  }
+
+  /** Read an attached worktree or mutate one index path. Re-read status after a lost acknowledgement. */
+  async sessionGit(sessionId: string, action: SessionGitAction): Promise<SessionGitResult> {
+    const request = checkedGitAction(sessionId, action);
+    if (!this.supports(SESSION_GIT_VIEW) ||
+      ((request.kind === "stage" || request.kind === "unstage") && !this.supports(SESSION_GIT_INDEX))) {
+      throw new HarnessError("unsupported", "Session Git action is unavailable");
+    }
+    const frame = await this.expectReply({ req: "session_git", session_id: sessionId, action: request }, "session_git");
+    if (frame.session_id !== sessionId || !validGitReply(request, frame.result)) {
+      throw new HarnessError("unexpected_reply", "Invalid session Git reply");
+    }
+    return frame.result;
   }
 
   /** Omit content for a dry run. Re-read before retrying a save after any lost acknowledgement. */

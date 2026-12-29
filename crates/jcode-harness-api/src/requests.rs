@@ -773,6 +773,12 @@ pub enum ApiRequest {
         session_id: String,
     },
 
+    /// Requires session_git_view_v1 and an additional session_git_index_v1 grant for writes.
+    SessionGit {
+        session_id: String,
+        action: crate::SessionGitAction,
+    },
+
     /// Requires session_file_replace_v1. Omit content to validate without saving.
     /// expected_sha256 is the lower-case SHA-256 of the entire previous file.
     ReplaceSessionFile {
@@ -1119,6 +1125,9 @@ pub enum PermissionDecision {
 
 impl std::fmt::Debug for ApiRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::SessionGit { action, .. } = self {
+            return f.debug_tuple("SessionGit").field(action).finish();
+        }
         if let Self::ReplaceSessionFile { content, .. } = self {
             return f
                 .debug_struct("ReplaceSessionFile")

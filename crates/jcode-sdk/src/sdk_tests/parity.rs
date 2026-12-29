@@ -105,6 +105,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("notify_auth_changed", "notifyAuthChanged"),
     cap("invalidate_usage", "invalidateUsage"),
     cap("session_git_head", "sessionGitHead"),
+    cap("session_git", "sessionGit"),
     cap("replace_session_file", "replaceSessionFile"),
     cap("read_file", "readFile"),
     cap("resolve_file_references", "resolveFileReferences"),

@@ -267,4 +267,8 @@ pub use jcode_harness_api::{
     RoutingIntentAction, RoutingKeyView, RoutingRoutePin, RoutingRoutePinScope, RoutingView,
     RoutingWindowView,
 };
+pub use jcode_harness_api::{
+    SESSION_GIT_HEAD, SESSION_GIT_INDEX, SESSION_GIT_VIEW, SessionGitAction, SessionGitChange,
+    SessionGitResult,
+};
 pub use jcode_harness_api::{SIDE_QUESTIONS_CAPABILITY, SideQuestionTopic};

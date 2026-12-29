@@ -10,6 +10,8 @@
 export const API_VERSION_MAJOR = 1;
 export const API_VERSION_MINOR = 34;
 export const SESSION_GIT_HEAD = "session_git_head_v1";
+export const SESSION_GIT_VIEW = "session_git_view_v1";
+export const SESSION_GIT_INDEX = "session_git_index_v1";
 export const SESSION_FILE_REPLACE = "session_file_replace_v1";
 /** `close_session` answers `session_closed`. */
 export const SESSION_CLOSE_CAPABILITY = "session_close";
@@ -27,6 +29,21 @@ export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
 export const ROUTING_CAPABILITY = "routing_v1";
 export const ROUTE_PIN_CAPABILITY = "route_pin_v1";
 export const USAGE_STATS_CAPABILITY = "usage_stats";
+
+export type SessionGitAction =
+  | { kind: "status" }
+  | { kind: "diff"; path: string; staged: boolean; expected_head: string }
+  | { kind: "stage"; path: string; status: string; expected_head: string }
+  | { kind: "unstage"; path: string; status: string; expected_head: string };
+
+export interface SessionGitChange {
+  path: string;
+  status: string;
+}
+
+export type SessionGitResult =
+  | { kind: "status"; branch: string | null; head: string; changes: SessionGitChange[] }
+  | { kind: "diff"; patch: string; head: string };
 
 export interface PromptPreview {
   ordinal: number;
@@ -1009,6 +1026,7 @@ export type ApiRequest =
   | { req: "invalidate_usage"; provider: string; account_label?: string }
   | { req: "clear_api_key"; provider: string }
   | { req: "session_git_head"; session_id: string }
+  | { req: "session_git"; session_id: string; action: SessionGitAction }
   | { req: "replace_session_file"; session_id: string; path: string; expected_sha256: string; content?: string }
   | { req: "read_file"; session_id: string; path: string; max_bytes?: number }
   | { req: "resolve_file_references"; session_id: string; references: string[] }
@@ -1538,6 +1556,7 @@ export type ApiEvent =
       truncated: boolean;
     }
   | { ev: "session_git_head"; session_id: string; branch: string | null; head: string }
+  | { ev: "session_git"; session_id: string; result: SessionGitResult }
   | { ev: "files"; session_id: string; paths: string[] }
   | { ev: "text_matches"; session_id: string; matches: TextMatch[] }
   | {
@@ -1722,6 +1741,7 @@ export const KNOWN_EVENT_KINDS = [
   "persistent_turn",
   "credential_updated",
   "session_git_head",
+  "session_git",
   "file_content",
   "file_references",
   "file_reference_opened",
@@ -1803,6 +1823,7 @@ export const KNOWN_REQUEST_KINDS = [
   "notify_auth_changed",
   "invalidate_usage",
   "session_git_head",
+  "session_git",
   "replace_session_file",
   "read_file",
   "resolve_file_references",

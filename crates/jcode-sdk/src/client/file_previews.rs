@@ -1,4 +1,5 @@
-use super::{ApiEvent, ApiRequest, FileContent, JcodeClient, Result, unexpected};
+use super::{ApiEvent, ApiRequest, Error, ErrorKind, FileContent, JcodeClient, Result, unexpected};
+use jcode_harness_api::{SESSION_GIT_INDEX, SESSION_GIT_VIEW, SessionGitAction, SessionGitResult};
 
 impl JcodeClient {
     /// Read the attached session's branch (None when detached) and HEAD.
@@ -25,7 +26,47 @@ impl JcodeClient {
             {
                 Ok((branch, head))
             }
-            other => Err(unexpected("session_git_head", &other)),
+            _ => Err(Error::new(
+                ErrorKind::UnexpectedReply,
+                "Invalid session Git HEAD reply",
+            )),
+        }
+    }
+
+    /// Inspect the attached worktree or stage/unstage one literal path.
+    /// Re-read status before retrying a mutation after a lost acknowledgement.
+    pub fn session_git(
+        &self,
+        session_id: &str,
+        action: SessionGitAction,
+    ) -> Result<SessionGitResult> {
+        if !self.supports(SESSION_GIT_VIEW)
+            || (action.mutates_index() && !self.supports(SESSION_GIT_INDEX))
+        {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "Session Git action is unavailable",
+            ));
+        }
+        if !jcode_todo_policy::store::is_safe_session_id(session_id) || !action.is_valid() {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Invalid session Git request",
+            ));
+        }
+        let frame = self.request_ok(ApiRequest::SessionGit {
+            session_id: session_id.to_owned(),
+            action: action.clone(),
+        })?;
+        match frame.event {
+            ApiEvent::SessionGit {
+                session_id: id,
+                result,
+            } if id == session_id && result.matches_action(&action) => Ok(result),
+            _ => Err(Error::new(
+                ErrorKind::UnexpectedReply,
+                "Invalid session Git reply",
+            )),
         }
     }
 

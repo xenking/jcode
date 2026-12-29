@@ -93,6 +93,13 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                     continue;
                 }
             }
+            // Session Git responses may carry private patches. They are never stream events.
+            if matches!(
+                frame.event,
+                ApiEvent::SessionGit { .. } | ApiEvent::SessionGitHead { .. }
+            ) {
+                continue;
+            }
             // Not a reply anyone is waiting on: a stream event. Dead
             // subscriptions are dropped here as well as in `EventStream::drop`,
             // so a leaked stream cannot grow the fan-out list forever.
