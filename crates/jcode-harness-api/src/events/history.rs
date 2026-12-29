@@ -29,6 +29,13 @@ fn history_stats<'de, D: serde::Deserializer<'de>>(
     if let Some(map) = value.as_object_mut() {
         if let Some(prompt) = map.remove("turn_prompt_tokens") {
             map.insert("prompt_tokens".into(), prompt);
+        } else if map
+            .get("metered_cost_nanos")
+            .is_some_and(serde_json::Value::is_number)
+        {
+            // A numeric cost identifies a legacy daemon row. Its last
+            // context size cannot substitute for a missing whole-turn sum.
+            map.remove("prompt_tokens");
         }
         if let Some(nanos) = map
             .get("metered_cost_nanos")

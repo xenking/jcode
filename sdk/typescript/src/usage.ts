@@ -32,6 +32,9 @@ export function normalizePagedUsage(message: HistoryMessage): void {
     if (isCounter(stats.turn_prompt_tokens)) stats.prompt_tokens = stats.turn_prompt_tokens;
     else delete stats.prompt_tokens;
     delete stats.turn_prompt_tokens;
+  } else if (typeof stats.metered_cost_nanos === "number") {
+    // A numeric receipt marks a legacy daemon row with only the last context size.
+    delete stats.prompt_tokens;
   }
   const nanos: unknown = stats.metered_cost_nanos;
   if (isCounter(nanos)) stats.metered_cost_nanos = String(nanos);

@@ -61,7 +61,7 @@ test("history trace retains raw row order, validates session, capability and ver
           const text = JSON.stringify({
             message: { role: "assistant", id: "row-" + index, content: "public text",
               response_stats: { input_tokens: 248, output_tokens: 32, prompt_tokens: 124,
-                turn_prompt_tokens: 248, metered_cost_nanos: index ? Number.MAX_SAFE_INTEGER + 1 : 3000000 } },
+                ...(index ? {} : { turn_prompt_tokens: 248 }), metered_cost_nanos: index ? Number.MAX_SAFE_INTEGER + 1 : 3000000 } },
             images: [],
             trace: {
               version, turn_row_id: "human", turn_ordinal: 2,
@@ -84,6 +84,7 @@ test("history trace retains raw row order, validates session, capability and ver
     assert.equal(loaded.page.messages[0].response_stats?.prompt_tokens, 248);
     assert.equal(loaded.page.messages[0].response_stats?.metered_cost_nanos, "3000000");
     assert.equal(loaded.page.messages[1].response_stats?.metered_cost_nanos, undefined);
+    assert.equal(loaded.page.messages[1].response_stats?.prompt_tokens, undefined);
     assert.equal(loaded.traces[1], null);
     if (advertised) {
       assert.equal(loaded.traces[0]?.attempts?.[0].duration_ms, 500);

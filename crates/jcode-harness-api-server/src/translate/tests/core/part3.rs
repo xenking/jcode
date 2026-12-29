@@ -1029,7 +1029,7 @@ fn history_response_stats_roundtrip_and_active_turn_suppression() {
             panic!("expected history request")
         };
         let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,
-            "cache_creation_tokens":8,"tool_calls":1,"prompt_tokens":37,"metered_cost_nanos":0});
+            "cache_creation_tokens":8,"tool_calls":1,"prompt_tokens":25,"turn_prompt_tokens":37,"metered_cost_nanos":0});
         let frames = state.legacy_event_to_api(&json!({
             "type":"history", "id":request["id"], "session_id":"s1",
             "messages":[
@@ -1070,7 +1070,9 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
             {"role":"assistant","content":"invalid extras","response_stats":{
                 "input_tokens":12,"output_tokens":0,"prompt_tokens":"0","metered_cost_nanos":-1}},
             {"role":"assistant","content":"incomplete","response_stats":{
-                "output_tokens":3,"prompt_tokens":0,"metered_cost_nanos":0}}
+                "output_tokens":3,"prompt_tokens":0,"metered_cost_nanos":0}},
+            {"role":"assistant","content":"last context only","response_stats":{
+                "input_tokens":40,"output_tokens":7,"prompt_tokens":100}}
         ]}));
     let ApiEvent::History { messages, .. } = &frames[0].event else {
         panic!("expected history")
@@ -1080,7 +1082,7 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
             .iter()
             .all(|message| message.response_stats.is_none())
     );
-    for (message, output) in messages[2..].iter().zip([0, 3]) {
+    for (message, output) in messages[2..].iter().zip([0, 3, 7]) {
         let stats = message.response_stats.as_ref().unwrap();
         assert_eq!(stats.output_tokens, Some(output));
         assert_eq!(stats.prompt_tokens, None);
