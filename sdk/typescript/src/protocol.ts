@@ -8,11 +8,14 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 31;
+export const API_VERSION_MINOR = 33;
 /** `close_session` answers `session_closed`. */
 export const SESSION_CLOSE_CAPABILITY = "session_close";
 /** History rows carry stable `HistoryMessage.id` identities. */
 export const HISTORY_ROW_IDS_CAPABILITY = "history_row_ids";
+/** Raw bounded pages may include timing metadata keyed to a visible user row. */
+export const HISTORY_TRACE_CAPABILITY = "history_trace_v1";
+export const MAX_HISTORY_ATTEMPTS = 512;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -601,6 +604,32 @@ export interface ResponseStats {
   cache_creation_tokens?: number;
 }
 
+/** One persisted response. The prompt already includes reads and writes.
+ * Metered cost is the stored API-equivalent estimate in billionths of USD. */
+export interface HistoryUsage {
+  request_id?: string;
+  provider?: string;
+  model?: string;
+  prompt_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  metered_cost_nanos?: string;
+}
+export interface HistoryAttempt {
+  round: number;
+  attempt: number;
+  started_at_ms: number;
+  duration_ms: number;
+  cancelled?: boolean;
+  usage?: HistoryUsage;
+}
+export interface HistoryTrace {
+  version: 1;
+  turn_row_id: string;
+  turn_ordinal: number;
+  attempts?: HistoryAttempt[];
+  omitted_attempts?: number;
+}
 export interface HistoryFragment { index: number; start: number; total: number; text: string }
 
 /** SHA-256 bytes of the row's role, a zero byte, and its trimmed UTF-8 text. */

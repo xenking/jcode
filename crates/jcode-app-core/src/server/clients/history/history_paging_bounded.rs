@@ -5,6 +5,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::hash::{Hash, Hasher};
 
+#[path = "history_trace.rs"]
+mod history_trace;
+
 pub(super) const LAZY_IMAGE_PREFIX: &str = "jcode-lazy:";
 
 pub(super) fn image_key(data: &str) -> String {
@@ -24,6 +27,8 @@ pub(super) fn records(
             crate::session::render_messages_and_images_with_ids(session, usize::MAX);
         (messages, images, ids)
     };
+    let traces = (presentation == HistoryPresentation::Raw)
+        .then(|| history_trace::project(session, &messages));
     let mut image_rows = vec![Vec::new(); messages.len().max(1)];
     let user_indices: Vec<_> = messages
         .iter()
@@ -113,14 +118,15 @@ pub(super) fn records(
         if let Some(memory) = message.memory {
             row["memory"] = serde_json::json!(memory);
         }
-        records.push(
-            serde_json::json!({
-                "message": row,
-                "images": std::mem::take(&mut image_rows[index]),
-                "prompt_offset": prompt_offset,
-            })
-            .to_string(),
-        );
+        let mut record = serde_json::json!({
+            "message": row,
+            "images": std::mem::take(&mut image_rows[index]),
+            "prompt_offset": prompt_offset,
+        });
+        if let Some(trace) = traces.as_ref().and_then(|rows| rows[index].as_ref()) {
+            record["trace"] = serde_json::json!(trace);
+        }
+        records.push(record.to_string());
         prompt_offset += usize::from(is_prompt);
     }
     if records.is_empty() && !image_rows[0].is_empty() {

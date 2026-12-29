@@ -30,6 +30,7 @@ pub struct DaemonCapabilities {
     force_stop_turn: bool,
     session_close: bool,
     history_row_ids: bool,
+    history_trace: bool,
     agent_messages: bool,
     agent_messages_recipient_swarm: bool,
     soft_interrupt_ids: bool,
@@ -74,6 +75,9 @@ impl DaemonCapabilities {
             force_stop_turn: has("force_stop_turn_v1"),
             session_close: has(jcode_harness_api::SESSION_CLOSE_CAPABILITY),
             history_row_ids: has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY),
+            history_trace: has("bounded_history_v1")
+                && has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY)
+                && has(jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY),
             agent_messages: has(AGENT_MESSAGES_CAPABILITY),
             agent_messages_recipient_swarm: has(AGENT_MESSAGES_CAPABILITY)
                 && has(AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY),
@@ -258,6 +262,10 @@ impl DaemonCapabilities {
                 self.history_row_ids,
                 jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY,
             ),
+            (
+                self.history_trace,
+                jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY,
+            ),
             (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
             (
                 self.agent_messages_recipient_swarm,
@@ -401,6 +409,20 @@ mod tests {
         };
         assert!(!named(&[]).contains(&"history_row_ids".into()));
         assert!(named(&["history_row_ids"]).contains(&"history_row_ids".into()));
+    }
+
+    #[test]
+    fn history_trace_needs_raw_pages_and_stable_ids() {
+        let named = |names: &[&str]| {
+            DaemonCapabilities::from_daemon(
+                &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .hello_capabilities(None)
+        };
+        let cap = jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY;
+        assert!(!named(&[cap]).contains(&cap.into()));
+        assert!(!named(&["bounded_history_v1", cap]).contains(&cap.into()));
+        assert!(named(&["bounded_history_v1", "history_row_ids", cap]).contains(&cap.into()));
     }
 
     #[test]

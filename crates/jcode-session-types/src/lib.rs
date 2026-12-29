@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
 
 mod attempt_timing;
-pub use attempt_timing::{AttemptClock, AttemptTiming, output_tps_milli};
+pub use attempt_timing::{AttemptClock, AttemptIdentity, AttemptTiming, output_tps_milli};
 use chrono::{DateTime, Utc};
 use jcode_message_types::{ContentBlock, Role, SharedContent};
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,280 @@
+use crate::message::{ContentBlock, Role};
+use crate::session::{RenderedMessage, Session};
+use jcode_harness_api::history_trace::{
+    HistoryAttempt, HistoryTrace, HistoryUsage, MAX_HISTORY_ATTEMPTS,
+};
+use std::collections::HashMap;
+
+pub(super) fn project(session: &Session, rows: &[RenderedMessage]) -> Vec<Option<HistoryTrace>> {
+    let mut traces = vec![None; rows.len()];
+    let mut ordinal = 0;
+    let mut start = None;
+    for (i, row) in rows.iter().enumerate() {
+        if row.role != "user" {
+            continue;
+        }
+        if let Some(owner) = start.take() {
+            attach(session, &rows[owner..i], &mut traces[owner..i], ordinal);
+        }
+        if super::is_owner_prompt(row) {
+            ordinal += 1;
+            start = Some(i);
+        }
+    }
+    if let Some(owner) = start {
+        attach(session, &rows[owner..], &mut traces[owner..], ordinal);
+    }
+    traces
+}
+
+fn attach(
+    session: &Session,
+    rows: &[RenderedMessage],
+    traces: &mut [Option<HistoryTrace>],
+    ordinal: usize,
+) {
+    let (Some(owner), Some(start)) = (&rows[0].id, rows[0].stored_index) else {
+        return;
+    };
+    let stored = session.iter_messages().as_slice();
+    let info = HistoryTrace {
+        version: 1,
+        turn_row_id: owner.clone(),
+        turn_ordinal: ordinal,
+        attempts: Vec::new(),
+        omitted_attempts: 0,
+    };
+    if !info.valid_for(owner, "user") || start >= stored.len() {
+        return;
+    }
+    let mut visible = HashMap::new();
+    let mut tool_results = HashMap::new();
+    let mut last = start;
+    for (i, row) in rows.iter().enumerate() {
+        let (Some(id), Some(position)) = (&row.id, row.stored_index) else {
+            continue;
+        };
+        if position < start || position >= stored.len() || !info.valid_for(id, &row.role) {
+            continue;
+        }
+        traces[i] = Some(info.clone());
+        last = last.max(position);
+        if row.role == "assistant" {
+            visible.entry(position).or_insert(i);
+        } else if row.role == "tool"
+            && let Some(call) = &row.tool_data
+            && !call.id.is_empty()
+        {
+            tool_results
+                .entry(call.id.as_str())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
+        }
+    }
+    // A call ID repeated by two assistant messages cannot identify either
+    // request, even if only one result was restored in this history.
+    let mut calls = std::collections::HashSet::new();
+    for message in &stored[start..=last] {
+        if message.role == Role::Assistant {
+            for item in message.content.iter() {
+                if let ContentBlock::ToolUse { id, .. } = item
+                    && !calls.insert(id.as_str())
+                {
+                    tool_results.remove(id.as_str());
+                }
+            }
+        }
+    }
+    let mut round = 0;
+    for (offset, message) in stored[start..=last].iter().enumerate() {
+        if message.role != Role::Assistant {
+            continue;
+        }
+        round += 1;
+        let Some(usage) = message.token_usage.as_ref().filter(|u| !u.response_only) else {
+            continue;
+        };
+        // Tool-only assistant rounds may have no rendered text. Only a visible
+        // matching result can carry the timing for such a round.
+        let index = visible.get(&(start + offset)).copied().or_else(|| {
+            message.content.iter().find_map(|block| match block {
+                ContentBlock::ToolUse { id, .. } => tool_results
+                    .remove(id.as_str())
+                    .flatten()
+                    .filter(|&row| rows[row].stored_index.is_some_and(|at| at > start + offset)),
+                _ => None,
+            })
+        });
+        let Some(trace) = index.and_then(|i| traces[i].as_mut()) else {
+            continue;
+        };
+        for (attempt, timing) in usage.attempt_timings.iter().enumerate() {
+            let started_at_ms = timing.sent_at.timestamp_millis();
+            if trace.attempts.len() >= MAX_HISTORY_ATTEMPTS
+                || i64::try_from(timing.total_ms)
+                    .ok()
+                    .and_then(|d| started_at_ms.checked_add(d))
+                    .is_none()
+            {
+                trace.omitted_attempts += 1;
+                continue;
+            }
+            trace.attempts.push(HistoryAttempt {
+                round,
+                attempt: attempt + 1,
+                started_at_ms,
+                duration_ms: timing.total_ms,
+                cancelled: timing.cancel_completed_ms.is_some(),
+                usage: if attempt + 1 == usage.attempt_timings.len() {
+                    receipt(usage, timing)
+                } else {
+                    None
+                },
+            });
+        }
+    }
+}
+
+fn receipt(
+    usage: &jcode_session_types::StoredTokenUsage,
+    timing: &jcode_session_types::AttemptTiming,
+) -> Option<HistoryUsage> {
+    let identity = timing.identity.as_deref();
+    let row = HistoryUsage {
+        request_id: identity.and_then(|id| id.request_id.clone()),
+        provider: identity.map(|id| id.provider.clone()),
+        model: identity.map(|id| id.model.clone()),
+        prompt_tokens: usage.prompt_tokens.filter(|_| !usage.partial),
+        output_tokens: (!usage.partial).then_some(usage.output_tokens),
+        cache_read_tokens: usage.cache_read_input_tokens,
+        metered_cost_nanos: usage.response_cost_nanos().map(|n| n.to_string()),
+    };
+    (row.valid() && row != HistoryUsage::default()).then_some(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{HistoryPresentation, records};
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn usage(ms: u64) -> jcode_session_types::StoredTokenUsage {
+        serde_json::from_value(json!({
+            "input_tokens":20,"output_tokens":30,"prompt_tokens":24,
+            "metered_cost_nanos":3500000,"cache_read_input_tokens":4,
+            "attempt_timings":[{
+                "sent_at":"2026-12-01T00:00:00Z","total_ms":ms,
+                "identity":{"request_id":format!("request-{ms}"),"model":format!("model-{ms}"),"provider":"example"},
+                "first_text_ms":12,"first_reasoning_ms":5,"active_stream_ms":50
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn history_trace_unknown_and_conflicting_counters_are_not_zero_or_billable() {
+        let mut data = usage(55);
+        data.partial = true;
+        let mut timing = data.attempt_timings[0].clone();
+        timing.identity = None;
+        let result = receipt(&data, &timing).unwrap();
+        assert_eq!(result.cache_read_tokens, Some(4));
+        assert!(result.model.is_none());
+        assert!(result.prompt_tokens.is_none() && result.output_tokens.is_none());
+        assert!(result.metered_cost_nanos.is_none());
+        data.partial = false;
+        data.unpriced = true;
+        assert!(
+            receipt(&data, &timing)
+                .unwrap()
+                .metered_cost_nanos
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn history_trace_uses_visible_rows_once_and_omits_derived_views() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = Session::create_with_id("history-trace".into(), None, None);
+        let text = |s: &str| ContentBlock::Text {
+            text: s.into(),
+            cache_control: None,
+        };
+        session.add_message(Role::User, vec![text("check")]);
+        session.add_message_ext(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "t".into(),
+                name: "read".into(),
+                input: json!({"path":"only-in-input"}),
+                thought_signature: None,
+            }],
+            None,
+            Some(usage(250)),
+        );
+        session.add_tool_result(
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "t".into(),
+                content: "only-in-output".into(),
+                is_error: Some(false),
+            }],
+            60,
+            None,
+            None,
+            None,
+        );
+        session.add_message_ext(
+            Role::Assistant,
+            vec![text("complete")],
+            None,
+            Some(usage(500)),
+        );
+        let raw = records(&session, HistoryPresentation::Raw).unwrap();
+        let rows: Vec<Value> = raw
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let owner = &rows[0]["message"]["id"];
+        assert!(owner.is_string());
+        let mut durations = Vec::new();
+        for row in &rows {
+            let trace: HistoryTrace = serde_json::from_value(row["trace"].clone()).unwrap();
+            assert_eq!(&row["trace"]["turn_row_id"], owner);
+            assert_eq!(trace.turn_ordinal, 1);
+            let payload = row["trace"].to_string();
+            for field in [
+                "first_reasoning_ms",
+                "first_text_ms",
+                "only-in",
+                "active_stream_ms",
+            ] {
+                assert!(!payload.contains(field));
+            }
+            for a in &trace.attempts {
+                let usage = a.usage.as_ref().unwrap();
+                assert_eq!(usage.model, Some(format!("model-{}", a.duration_ms)));
+                assert_eq!(usage.request_id, Some(format!("request-{}", a.duration_ms)));
+                assert_eq!(usage.prompt_tokens, Some(24));
+                assert_eq!(usage.cache_read_tokens, Some(4));
+                assert_eq!(usage.metered_cost_nanos.as_deref(), Some("3500000"));
+                durations.push(a.duration_ms);
+            }
+        }
+        assert_eq!(durations, [250, 500]);
+        for view in [HistoryPresentation::Clean, HistoryPresentation::Compact] {
+            let rows = records(&session, view).unwrap();
+            assert!(rows.iter().all(|s| {
+                serde_json::from_str::<Value>(s)
+                    .unwrap()
+                    .get("trace")
+                    .is_none()
+            }));
+        }
+        session.add_message(Role::User, vec![text("check")]);
+        let appended = records(&session, HistoryPresentation::Raw).unwrap();
+        assert_eq!(&appended[..raw.len()], &raw);
+        let last: Value = serde_json::from_str(appended.last().unwrap()).unwrap();
+        assert_eq!(last["trace"]["turn_ordinal"], 2);
+        assert_ne!(last["trace"]["turn_row_id"], *owner);
+    }
+}

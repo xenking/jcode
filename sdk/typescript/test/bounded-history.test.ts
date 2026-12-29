@@ -50,3 +50,42 @@ test("compact history requests its own presentation", async (t) => {
   await client.getCleanHistoryPage("s1");
   assert.deepEqual(requests, [[false, false], [true, false], [false, true]]);
 });
+
+test("history trace retains raw row order, validates session, capability and version", async (t) => {
+  for (const advertised of [true, false]) {
+    const server = await startMockHarness({
+      capabilities: advertised ? ["bounded_history_v1", "history_row_ids", "history_trace_v1"] : [],
+      onRequest(request, send) {
+        assert.equal(request.req, "get_history_page");
+        const fragments = [1, 99].map((version, index) => {
+          const text = JSON.stringify({
+            message: { role: "assistant", id: "row-" + index, content: "public text" },
+            images: [],
+            trace: {
+              version, turn_row_id: "human", turn_ordinal: 2,
+              attempts: [{ round: 1, attempt: 1, started_at_ms: 1000, duration_ms: 500, unexpected: "dropped",
+                usage: { model: "example", provider: "test", prompt_tokens: 25, cache_read_tokens: 8,
+                  metered_cost_nanos: "9007199254740993", extra: "dropped" } }]
+            }
+          });
+          return { index, start: 0, total: Buffer.byteLength(text), text };
+        }).reverse();
+        send({ v: 1, reply_to: request.id, ev: "history_page", session_id: "s", fragments, before: null });
+      }
+    });
+    t.after(() => server.close());
+    const client = await JcodeClient.connect({ socketPath: server.socketPath });
+    t.after(() => client.close());
+    const loaded = await client.getHistoryPageWithTrace("s");
+    assert.equal(loaded.page.messages.length, 2);
+    assert.equal(loaded.traces.length, 2);
+    assert.equal(loaded.traces[1], null);
+    if (advertised) {
+      assert.equal(loaded.traces[0]?.attempts?.[0].duration_ms, 500);
+      assert.equal(loaded.traces[0]?.attempts?.[0].usage?.metered_cost_nanos, "9007199254740993");
+      assert.equal(loaded.traces[0]?.attempts?.[0].usage?.cache_read_tokens, 8);
+      assert.ok(!JSON.stringify(loaded.traces).includes("dropped"));
+    } else assert.equal(loaded.traces[0], null);
+    await assert.rejects(client.getHistoryPageWithTrace("other"), /another session/);
+  }
+});

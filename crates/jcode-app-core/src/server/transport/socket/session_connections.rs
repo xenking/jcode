@@ -261,6 +261,7 @@ pub(super) fn connection_presence_pong(
             "force_stop_turn_v1".into(),
             jcode_harness_api::SESSION_CLOSE_CAPABILITY.into(),
             jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY.into(),
+            jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY.into(),
             "soft_interrupt_ids".into(),
             "queued_prompts".into(),
             "queued_prompt_fifo_v1".into(),

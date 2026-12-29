@@ -21,6 +21,7 @@ mod client;
 pub mod desktop_control;
 mod edit_stats;
 mod events;
+pub mod history_trace;
 pub mod inline_html;
 mod memory_activity;
 pub use edit_stats::{
@@ -127,7 +128,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 32;
+pub const API_VERSION_MINOR: u32 = 33;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,

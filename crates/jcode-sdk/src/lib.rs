@@ -200,7 +200,7 @@ pub use auth::{
     AuthClient, AuthFlow, AuthInputKind, AuthOptions, AuthPrompt, AuthResult, LoginMethod,
     LoginProvider,
 };
-pub use bounded_history::HistoryPage;
+pub use bounded_history::{HistoryPage, TracedHistoryPage};
 pub use client::{
     AssistantTextMessage, ConnectOptions, CreateSessionOptions, EventStream, FileContent,
     FileStatus, GlobalEventStream, GlobalEventsOptions, HistorySnapshot, JcodeClient, RunOptions,

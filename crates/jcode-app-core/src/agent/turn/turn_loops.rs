@@ -888,6 +888,7 @@ impl Agent {
                         }
                     }
                     StreamEvent::ResolvedModel { model } => {
+                        usage.resolve_model(&model);
                         usage.observe_mobile_model(&model, None);
                         usage_recorder.resolve_model(model);
                     }

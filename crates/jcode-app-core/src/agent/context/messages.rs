@@ -17,6 +17,8 @@ pub(super) struct AttemptUsage {
     mobile: Option<MobileReceipts>,
     provider: String,
     requested_model: String,
+    reported_model: Option<String>,
+    request_id: Option<String>,
     pub(super) mirror: bool,
     counters: jcode_provider_core::SimpleCompletionUsage,
     pub(super) prompt_tokens: Option<u64>,
@@ -24,6 +26,87 @@ pub(super) struct AttemptUsage {
 }
 
 impl AttemptUsage {
+    pub(super) fn live_event(
+        &self,
+        budget: usize,
+        output_tps_milli: Option<u64>,
+        cache_write_ttls: Option<jcode_message_types::CacheWriteTtls>,
+    ) -> ServerEvent {
+        let [input, output, cache_read_input, cache_creation_input] = self.counters();
+        ServerEvent::TokenUsage {
+            input: input.unwrap_or(0),
+            output: output.unwrap_or(0),
+            response_only: self.mirror,
+            output_tps_milli,
+            prompt_tokens: self.prompt_tokens,
+            cache_read_input,
+            cache_creation_input,
+            cache_write_ttls,
+            effective_budget: Some(budget),
+            pricing: self.pricing(),
+        }
+    }
+}
+
+impl AttemptUsage {
+    pub(super) fn for_request(agent: &Agent, id: Option<&str>) -> Self {
+        let mut usage = Self::for_agent(agent);
+        usage.request_id = Some(
+            id.map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        );
+        usage
+    }
+
+    pub(super) fn resolve_model(&mut self, model: &str) {
+        self.reported_model = jcode_provider_core::display_response_model(model).map(str::to_owned);
+    }
+
+    pub(super) fn request_event(
+        &self,
+        agent: &Agent,
+        start: Instant,
+        timing: &jcode_session_types::AttemptTiming,
+        completed: bool,
+        stop_reason: Option<&str>,
+    ) -> Option<ServerEvent> {
+        let [input, output, cache_read_input, cache_creation_input] = self.counters();
+        Agent::log_agent_provider_stream_lifecycle(
+            logging::LogLevel::Info,
+            agent,
+            "stream_complete",
+            start,
+            || {
+                vec![
+                    ("mode", "mpsc".to_owned()),
+                    ("saw_message_end", completed.to_string()),
+                    ("stop_reason", stop_reason.unwrap_or("none").to_owned()),
+                    ("input", input.unwrap_or(0).to_string()),
+                    ("output", output.unwrap_or(0).to_string()),
+                    ("cache_read", cache_read_input.unwrap_or(0).to_string()),
+                    ("cache_write", cache_creation_input.unwrap_or(0).to_string()),
+                ]
+            },
+        );
+        if !completed && timing.cancel_accepted_ms.is_none() {
+            return None;
+        }
+        Some(ServerEvent::RequestUsage {
+            session_id: agent.session.id().to_owned(),
+            request_id: self.request_id.clone()?,
+            attempt_timing: Some(timing.clone()),
+            provider: self.provider.clone(),
+            model: self
+                .reported_model
+                .clone()
+                .unwrap_or_else(|| self.requested_model.clone()),
+            input,
+            output,
+            cache_read_input,
+            cache_creation_input,
+        })
+    }
+
     pub(super) fn for_agent(agent: &Agent) -> Self {
         let provider = agent.provider.as_ref();
         let mobile = agent.mobile_receipts.get().cloned();
@@ -34,6 +117,8 @@ impl AttemptUsage {
             mobile,
             provider: provider.name().to_owned(),
             requested_model: provider.model(),
+            reported_model: None,
+            request_id: None,
             mirror: provider.relays_remote_agent_activity(),
             counters: Default::default(),
             prompt_tokens: None,
@@ -48,6 +133,7 @@ impl AttemptUsage {
         self.counters = Default::default();
         self.prompt_tokens = None;
         self.receipt = None;
+        self.reported_model = None;
     }
 
     pub(super) fn observe_mobile_model(
@@ -212,6 +298,23 @@ impl Agent {
             usage.mirror,
         )?;
         stored.attempt_timings = attempts;
+        // These counters belong only to the final response in this round.
+        // Never distribute them over rolled-back attempts or a remote mirror.
+        if !usage.mirror
+            && let Some(last) = stored.attempt_timings.last_mut()
+            && let Some(model) = jcode_provider_core::display_response_model(
+                usage
+                    .reported_model
+                    .as_deref()
+                    .unwrap_or(&usage.requested_model),
+            )
+        {
+            last.identity = Some(Box::new(jcode_session_types::AttemptIdentity {
+                provider: usage.provider.clone(),
+                model: model.to_owned(),
+                request_id: usage.request_id.clone(),
+            }));
+        }
         Some(stored)
     }
 

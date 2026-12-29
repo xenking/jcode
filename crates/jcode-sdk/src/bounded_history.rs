@@ -3,6 +3,7 @@ use crate::{
     ApiEvent, ApiRequest, HistoryMessage, JcodeClient, RenderedImage, RenderedImageAnchor,
 };
 use crate::{Error, ErrorKind, Result};
+use jcode_harness_api::history_trace::{HISTORY_TRACE_CAPABILITY, HistoryTrace};
 use serde::Deserialize;
 
 fn protocol(message: impl Into<String>) -> Error {
@@ -18,6 +19,14 @@ pub struct HistoryPage {
     pub prompt_offset: Option<usize>,
 }
 
+/// Entries align with page.messages. Missing, unsupported and malformed
+/// optional metadata is represented as None without discarding a chat row.
+#[derive(Debug, Clone)]
+pub struct TracedHistoryPage {
+    pub page: HistoryPage,
+    pub traces: Vec<Option<HistoryTrace>>,
+}
+
 #[derive(Deserialize)]
 struct Fragment {
     index: usize,
@@ -31,6 +40,8 @@ struct Record {
     images: Vec<RenderedImage>,
     #[serde(default)]
     prompt_offset: Option<usize>,
+    #[serde(default)]
+    trace: Option<serde_json::Value>,
 }
 
 impl JcodeClient {
@@ -40,7 +51,19 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        page(self, session_id, before, false, false)
+        page(self, session_id, before, false, false, None)
+    }
+
+    /// Read the same authorized raw page, preserving optional history_trace_v1
+    /// timing metadata. Old servers return one None per message.
+    pub fn get_history_page_with_trace(
+        &self,
+        session_id: &str,
+        before: Option<String>,
+    ) -> Result<TracedHistoryPage> {
+        let mut traces = Vec::new();
+        let page = page(self, session_id, before, false, false, Some(&mut traces))?;
+        Ok(TracedHistoryPage { page, traces })
     }
 
     /// Fetch a page with consecutive identical error rows summarized. Cursors
@@ -51,7 +74,7 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        page(self, session_id, before, true, false)
+        page(self, session_id, before, true, false, None)
     }
 
     pub fn get_clean_history_page(
@@ -59,7 +82,7 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        page(self, session_id, before, false, true)
+        page(self, session_id, before, false, true, None)
     }
 
     /// Text-only owner prompt previews from ordinal `from`, at most `limit`
@@ -110,7 +133,10 @@ fn page(
     before: Option<String>,
     compact_error_runs: bool,
     clean_chat: bool,
+    mut traces: Option<&mut Vec<Option<HistoryTrace>>>,
 ) -> Result<HistoryPage> {
+    let trace_enabled =
+        !clean_chat && !compact_error_runs && client.supports(HISTORY_TRACE_CAPABILITY);
     let mut cursor = before;
     let mut rows: Vec<String> = Vec::new();
     let mut partial: Option<(usize, usize, usize, Vec<String>)> = None;
@@ -124,8 +150,10 @@ fn page(
         })?;
         let (fragments, next) = match frame.event {
             ApiEvent::HistoryPage {
-                fragments, before, ..
-            } => (fragments, before),
+                session_id: owner,
+                fragments,
+                before,
+            } if owner == session_id => (fragments, before),
             ApiEvent::Error { code, message } => {
                 return Err(Error::new(ErrorKind::Harness(code), message));
             }
@@ -204,6 +232,20 @@ fn page(
         }
         if record.message.role == "user" {
             users += 1;
+        }
+        if let Some(output) = traces.as_mut() {
+            let trace = record
+                .trace
+                .filter(|_| trace_enabled)
+                .and_then(|value| serde_json::from_value::<HistoryTrace>(value).ok())
+                .filter(|t| {
+                    record
+                        .message
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| t.valid_for(id, &record.message.role))
+                });
+            output.push(trace);
         }
         messages.push(record.message);
     }

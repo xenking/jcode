@@ -35,6 +35,10 @@ import {
   type FileReferencePreview,
   type FileReferenceResolution,
   type HistoryMessage,
+  type HistoryTrace,
+  type HistoryUsage,
+  HISTORY_TRACE_CAPABILITY,
+  MAX_HISTORY_ATTEMPTS,
   type RewindAnchor,
   type ImageAttachment,
   type MediaAttachment,
@@ -248,6 +252,61 @@ interface Pending {
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
   onReply?: (frame: ServerFrame) => void;
+}
+
+function historyUsage(value: HistoryUsage): HistoryUsage | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result: HistoryUsage = {};
+  for (const key of ["request_id", "provider", "model"] as const) {
+    const label = value[key];
+    if (label === undefined) continue;
+    if (typeof label !== "string" || !label.trim() || Buffer.byteLength(label) > 256 || /[\x00-\x1f\x7f-\x9f]/.test(label)) return null;
+    result[key] = label;
+  }
+  for (const key of ["prompt_tokens", "output_tokens", "cache_read_tokens"] as const) {
+    const n = value[key];
+    if (n === undefined) continue;
+    if (!Number.isSafeInteger(n) || n < 0) return null;
+    result[key] = n;
+  }
+  if (result.prompt_tokens !== undefined && (result.cache_read_tokens ?? 0) > result.prompt_tokens) return null;
+  const nanos = value.metered_cost_nanos;
+  if (nanos !== undefined) {
+    if (typeof nanos !== "string" || !/^\d{1,20}$/.test(nanos) || BigInt(nanos) > 18446744073709551615n) return null;
+    result.metered_cost_nanos = nanos;
+  }
+  return result;
+}
+
+function historyTrace(value: HistoryTrace | undefined, message: HistoryMessage): HistoryTrace | null {
+  if (value?.version !== 1 || !message.id || typeof value.turn_row_id !== "string" ||
+      !value.turn_row_id || Buffer.byteLength(value.turn_row_id) > 2048 || /[\x00-\x1f\x7f-\x9f]/.test(value.turn_row_id) ||
+      !Number.isSafeInteger(value.turn_ordinal) || value.turn_ordinal < 1) return null;
+  const attempts = value.attempts ?? [];
+  const omitted = value.omitted_attempts ?? 0;
+  const owner = message.role === "user" && value.turn_row_id === message.id;
+  if (!Array.isArray(attempts) || attempts.length > MAX_HISTORY_ATTEMPTS ||
+      !Number.isSafeInteger(omitted) || omitted < 0 ||
+      (owner ? attempts.length || omitted :
+        !(message.role === "assistant" || message.role === "tool") || value.turn_row_id === message.id)) return null;
+  const result: HistoryTrace = { version: 1, turn_row_id: value.turn_row_id, turn_ordinal: value.turn_ordinal };
+  if (omitted) result.omitted_attempts = omitted;
+  let previousRound = 0, previousAttempt = 0;
+  for (const item of attempts) {
+    if (!item || !Number.isSafeInteger(item.round) || !Number.isSafeInteger(item.attempt) ||
+        item.round < 1 || item.attempt < 1 || item.round < previousRound ||
+        (item.round === previousRound && item.attempt <= previousAttempt) ||
+        !Number.isSafeInteger(item.started_at_ms) || !Number.isSafeInteger(item.duration_ms) || item.duration_ms < 0 ||
+        !Number.isSafeInteger(item.started_at_ms + item.duration_ms) ||
+        (item.cancelled !== undefined && typeof item.cancelled !== "boolean")) return null;
+    const usage = item.usage === undefined ? undefined : historyUsage(item.usage);
+    if (usage === null || (item.round === previousRound && result.attempts?.at(-1)?.usage)) return null;
+    previousRound = item.round;
+    previousAttempt = item.attempt;
+    (result.attempts ??= []).push({ round: item.round, attempt: item.attempt,
+      started_at_ms: item.started_at_ms, duration_ms: item.duration_ms, ...(item.cancelled ? { cancelled: true } : {}), ...(usage ? { usage } : {}) });
+  }
+  return result;
 }
 
 /**
@@ -989,11 +1048,24 @@ export class JcodeClient extends EventEmitter {
   }
 
   async getHistoryPage(sessionId: string, before: string | null = null, compactErrorRuns = false, cleanChat = false): Promise<{ messages: HistoryMessage[]; images: RenderedImage[]; before: string | null }> {
+    return this.readHistoryPage(sessionId, before, compactErrorRuns, cleanChat);
+  }
+
+  /** Read the same raw page and the optional timing reference for each message. */
+  async getHistoryPageWithTrace(sessionId: string, before: string | null = null) {
+    const traces: (HistoryTrace | null)[] = [];
+    const page = await this.readHistoryPage(sessionId, before, false, false, traces);
+    return { page, traces };
+  }
+
+  private async readHistoryPage(sessionId: string, before: string | null, compactErrorRuns: boolean, cleanChat: boolean, traces?: (HistoryTrace | null)[]) {
+    const traceEnabled = !cleanChat && !compactErrorRuns && this.supports(HISTORY_TRACE_CAPABILITY);
     let cursor = before;
     const rows: string[] = [];
     let partial: { index: number; start: number; total: number; pieces: string[] } | undefined;
     do {
       const frame = await this.expectReply({ req: "get_history_page", session_id: sessionId, before: cursor, limit: 128, compact_error_runs: compactErrorRuns, clean_chat: cleanChat }, "history_page");
+      if (frame.session_id !== sessionId) throw new HarnessError("protocol", "History page for another session");
       if (!frame.fragments.length && frame.before !== null) throw new HarnessError("protocol", "Empty history page with cursor");
       for (const fragment of frame.fragments) {
         const end = fragment.start + Buffer.byteLength(fragment.text, "utf8");
@@ -1018,7 +1090,8 @@ export class JcodeClient extends EventEmitter {
     const images: RenderedImage[] = [];
     let users = 0;
     for (const row of rows.reverse()) {
-      const record = JSON.parse(row) as { message: HistoryMessage; images: RenderedImage[] };
+      const record = JSON.parse(row) as { message: HistoryMessage; images: RenderedImage[]; trace?: HistoryTrace };
+      traces?.push(traceEnabled ? historyTrace(record.trace, record.message) : null);
       for (const image of record.images) {
         if (image.history_message_index != null) image.history_message_index += messages.length;
         if (image.anchor?.kind === "user_prompt") image.anchor.ordinal += users;

@@ -12,6 +12,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+#[path = "client_behavior/history_trace.rs"]
+mod history_trace;
 #[path = "client_behavior/protocol_disconnect.rs"]
 mod protocol_disconnect;
 #[path = "client_behavior/protocol_partial_disconnect.rs"]
