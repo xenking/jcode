@@ -960,7 +960,7 @@ fn benchmark_acknowledged_snapshot_projection() {
         };
         let us = then.elapsed().as_micros();
         let (during, total) = sample();
-        let retained = held.messages.len();
+        let retained = held.message_count();
         drop(held);
         let (after, _) = sample();
         eprintln!(
