@@ -80,9 +80,9 @@ fn is_zero(n: &usize) -> bool {
 
 impl HistoryTrace {
     pub fn tool_interval(&self, duration_ms: Option<u64>) -> Option<(i64, i64)> {
-        let start = self.tool_started_at_ms?;
-        let end = start.checked_add(i64::try_from(duration_ms?).ok()?)?;
-        (start >= 0 && end <= 9_007_199_254_740_991).then_some((start, end))
+        let start = self.tool_started_at_ms.filter(|&start| start >= 0)?;
+        let end = start.checked_add_unsigned(duration_ms?)?;
+        (end <= 9_007_199_254_740_991).then_some((start, end))
     }
 
     pub fn valid_for(&self, id: &str, role: &str) -> bool {
@@ -102,9 +102,7 @@ impl HistoryTrace {
                     && a.attempt > 0
                     && a.usage.as_ref().is_none_or(HistoryUsage::valid)
                     && i64::try_from(a.duration_ms)
-                        .ok()
-                        .and_then(|d| a.started_at_ms.checked_add(d))
-                        .is_some()
+                        .is_ok_and(|duration| a.started_at_ms.checked_add(duration).is_some())
             })
             && self.attempts.windows(2).all(|w| {
                 (w[0].round, w[0].attempt) < (w[1].round, w[1].attempt)

@@ -63,4 +63,26 @@ mod tests {
         };
         assert!(!format!("{request:?}").contains("private"));
     }
+
+    #[test]
+    fn session_workspace_requests_roundtrip() {
+        use crate::{ApiRequest, ClientFrame};
+
+        for req in [
+            ApiRequest::SessionGitHead {
+                session_id: "s1".into(),
+            },
+            ApiRequest::ReplaceSessionFile {
+                session_id: "s1".into(),
+                path: "src/a".into(),
+                expected_sha256: "a".repeat(64),
+                content: Some("new".into()),
+            },
+        ] {
+            let frame = ClientFrame::new(1, req);
+            let json = serde_json::to_string(&frame).unwrap();
+            let back: ClientFrame = serde_json::from_str(&json).unwrap();
+            assert_eq!(frame, back);
+        }
+    }
 }

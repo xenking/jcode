@@ -127,6 +127,21 @@ impl JcodeClient {
     }
 }
 
+fn validated_trace(message: &HistoryMessage, value: serde_json::Value) -> Option<HistoryTrace> {
+    let id = message.id.as_deref()?;
+    let Ok(trace) = serde_json::from_value::<HistoryTrace>(value) else {
+        return None;
+    };
+    if !trace.valid_for(id, &message.role) {
+        return None;
+    }
+    if trace.tool_started_at_ms.is_some() {
+        let tool = message.tool.as_ref().filter(|tool| !tool.id.is_empty())?;
+        trace.tool_interval(tool.duration_ms)?;
+    }
+    Some(trace)
+}
+
 fn page(
     client: &JcodeClient,
     session_id: &str,
@@ -241,18 +256,7 @@ fn page(
             let trace = record
                 .trace
                 .filter(|_| trace_enabled)
-                .and_then(|value| serde_json::from_value::<HistoryTrace>(value).ok())
-                .filter(|t| {
-                    record
-                        .message
-                        .id
-                        .as_deref()
-                        .is_some_and(|id| t.valid_for(id, &record.message.role))
-                        && (t.tool_started_at_ms.is_none()
-                            || record.message.tool.as_ref().is_some_and(|tool| {
-                                !tool.id.is_empty() && t.tool_interval(tool.duration_ms).is_some()
-                            }))
-                });
+                .and_then(|value| validated_trace(&record.message, value));
             output.push(trace);
         }
         messages.push(record.message);

@@ -13,8 +13,8 @@ fn fixture(session: &'static str) -> JcodeClient {
             }
         ));
         let mut fragments = Vec::new();
-        for (index, version) in [1, 99].into_iter().enumerate().rev() {
-            let row = json!({
+        for (index, version) in [1, 99, 1].into_iter().enumerate().rev() {
+            let mut row = json!({
                 "message":{"role":"assistant","id":format!("row-{index}"),"content":"public text",
                     "response_stats":{"input_tokens":248,"output_tokens":32,"prompt_tokens":124,
                     "turn_prompt_tokens":248,"metered_cost_nanos":9007199254740993u64}},
@@ -24,8 +24,11 @@ fn fixture(session: &'static str) -> JcodeClient {
                      "usage":{"model":"example","provider":"test","prompt_tokens":25,
                      "cache_read_tokens":8,"metered_cost_nanos":"9007199254740993"}}
                 ]}
-            })
-            .to_string();
+            });
+            if index == 2 {
+                row["trace"]["attempts"] = json!("malformed");
+            }
+            let row = row.to_string();
             fragments.push(json!({"index":index,"start":0,"total":row.len(),"text":row}));
         }
         reply(
@@ -44,10 +47,10 @@ fn fixture(session: &'static str) -> JcodeClient {
 fn history_trace_requires_this_session_and_capability_and_skips_unknown_versions() {
     let mut client = fixture("s");
     let fallback = client.get_history_page_with_trace("s", None).unwrap();
-    assert_eq!(fallback.traces, vec![None, None]);
+    assert_eq!(fallback.traces, vec![None, None, None]);
     client.capabilities.push(HISTORY_TRACE_CAPABILITY.into());
     let loaded = client.get_history_page_with_trace("s", None).unwrap();
-    assert_eq!(loaded.page.messages.len(), 2);
+    assert_eq!(loaded.page.messages.len(), 3);
     let stats = loaded.page.messages[0].response_stats.as_ref().unwrap();
     assert_eq!(stats.prompt_tokens, Some(248));
     assert_eq!(stats.metered_cost_nanos, Some(9007199254740993));
@@ -65,7 +68,8 @@ fn history_trace_requires_this_session_and_capability_and_skips_unknown_versions
         usage.metered_cost_nanos.as_deref(),
         Some("9007199254740993")
     );
-    assert!(loaded.traces[1].is_none());
+    assert_eq!(loaded.traces.len(), 3);
+    assert!(loaded.traces[1..].iter().all(Option::is_none));
     assert_eq!(
         loaded.page.messages,
         client.get_history_page("s", None).unwrap().messages
@@ -153,4 +157,91 @@ fn history_trace_tool_times_are_row_local_and_never_derived_from_message_times()
         Some((800, 985))
     );
     assert!(rows.traces[3..].iter().all(Option::is_none));
+}
+
+#[test]
+fn history_snapshot_has_an_exact_reader_boundary_for_repeated_prompts() {
+    let prompt = || ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "again".into(),
+    };
+    let client = fake_harness(move |frame, writer| {
+        assert!(matches!(frame.request, ApiRequest::GetHistory { .. }));
+        push(
+            ApiEvent::PeerUserMessage {
+                session_id: "other".into(),
+                content: "unrelated".into(),
+            },
+            writer,
+        );
+        push(prompt(), writer);
+        reply(
+            frame,
+            ApiEvent::History {
+                session_id: "s".into(),
+                messages: vec![jcode_sdk::HistoryMessage {
+                    role: "user".into(),
+                    content: "again".into(),
+                    id: Some("row-1".into()),
+                    timestamp_ms: None,
+                    author: None,
+                    attachments: vec![],
+                    ask: None,
+                    memory: None,
+                    tool: None,
+                    response_stats: None,
+                }],
+                images: vec![],
+            },
+            writer,
+        );
+        push(prompt(), writer);
+    });
+    let stream = client.events(Some("s"));
+    let observer = client.events(Some("s"));
+    for _ in 0..8 {
+        let snapshot = stream.history_snapshot(&client, "s").unwrap();
+        assert_eq!(snapshot.messages[0].content, "again");
+        assert_eq!(snapshot.messages[0].id.as_deref(), Some("row-1"));
+        assert_eq!(snapshot.preceding, vec![prompt()]);
+        assert_eq!(stream.next_timeout(Duration::from_secs(2)), Some(prompt()));
+        assert_eq!(
+            observer.next_timeout(Duration::from_secs(2)),
+            Some(prompt())
+        );
+        assert_eq!(
+            observer.next_timeout(Duration::from_secs(2)),
+            Some(prompt())
+        );
+    }
+}
+
+#[test]
+fn failed_snapshot_does_not_consume_live_events_or_cross_connections() {
+    let client = fake_harness(|frame, writer| {
+        push(
+            ApiEvent::PeerUserMessage {
+                session_id: "s".into(),
+                content: "keep".into(),
+            },
+            writer,
+        );
+        reply(
+            frame,
+            ApiEvent::Error {
+                code: jcode_sdk::api::ErrorCode::Internal,
+                message: "try again".into(),
+            },
+            writer,
+        );
+    });
+    let other = fake_harness(|_, _| panic!("wrong connection"));
+    let stream = client.events(None);
+    assert!(
+        matches!(stream.history_snapshot(&other, "s"), Err(e) if e.kind == jcode_sdk::ErrorKind::InvalidOption)
+    );
+    assert!(stream.history_snapshot(&client, "s").is_err());
+    assert!(
+        matches!(stream.next_timeout(Duration::ZERO), Some(ApiEvent::PeerUserMessage { content, .. }) if content == "keep")
+    );
 }

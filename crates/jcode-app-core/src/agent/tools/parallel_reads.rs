@@ -110,7 +110,9 @@ impl Agent {
                     let start = chrono::Utc::now().timestamp_millis();
                     let clock = Instant::now();
                     let result = registry.execute_parallel_read(&name, input, ctx).await;
-                    let _ = timing.send((start, clock.elapsed()));
+                    if timing.send((start, clock.elapsed())).is_err() {
+                        crate::logging::debug("Parallel read timing receiver disconnected");
+                    }
                     result
                 })
             else {

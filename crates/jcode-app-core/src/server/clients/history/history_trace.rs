@@ -134,10 +134,8 @@ fn attach(
         for (attempt, timing) in usage.attempt_timings.iter().enumerate() {
             let started_at_ms = timing.sent_at.timestamp_millis();
             if trace.attempts.len() >= MAX_HISTORY_ATTEMPTS
-                || i64::try_from(timing.total_ms)
-                    .ok()
-                    .and_then(|d| started_at_ms.checked_add(d))
-                    .is_none()
+                || !i64::try_from(timing.total_ms)
+                    .is_ok_and(|duration| started_at_ms.checked_add(duration).is_some())
             {
                 trace.omitted_attempts += 1;
                 continue;

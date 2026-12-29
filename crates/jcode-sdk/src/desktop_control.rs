@@ -21,10 +21,12 @@ pub(crate) fn verified_owner(
     capabilities: &[String],
 ) -> Option<(u32, u64)> {
     use jcode_harness_api::desktop_control::LOCAL_SESSION_DAEMON_PREFIX;
+    use std::num::{NonZeroU32, NonZeroU64};
 
     let bridge = bridge?;
-    jcode_build_support::runtime_generation::validate_serving_identity(bridge).ok()?;
-    if bridge.pid != peer? {
+    if bridge.pid != peer?
+        || jcode_build_support::runtime_generation::validate_serving_identity(bridge).is_err()
+    {
         return None;
     }
     let mut claims = capabilities
@@ -32,10 +34,12 @@ pub(crate) fn verified_owner(
         .filter_map(|cap| cap.strip_prefix(LOCAL_SESSION_DAEMON_PREFIX));
     let value = claims.next()?;
     let (pid, generation) = value.split_once(':')?;
-    let pid: u32 = pid.parse().ok()?;
-    let generation: u64 = generation.parse().ok()?;
-    (claims.next().is_none() && pid > 0 && generation > 0 && format!("{pid}:{generation}") == value)
-        .then_some((pid, generation))
+    let (Ok(pid), Ok(generation)) = (pid.parse::<NonZeroU32>(), generation.parse::<NonZeroU64>())
+    else {
+        return None;
+    };
+    (claims.next().is_none() && format!("{pid}:{generation}") == value)
+        .then_some((pid.get(), generation.get()))
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -292,6 +296,11 @@ mod tests {
         assert!(verified_owner(None, Some(&bridge), &caps).is_none());
         assert!(verified_owner(Some(42), Some(&bridge), &caps).is_none());
         assert!(verified_owner(Some(19), None, &caps).is_none());
+        let invalid = crate::api::ServingIdentity {
+            generation: 0,
+            ..bridge.clone()
+        };
+        assert!(verified_owner(Some(19), Some(&invalid), &caps).is_none());
         assert!(verified_owner(Some(19), Some(&bridge), &[]).is_none());
         let dup = [caps[0].clone(), caps[0].clone()];
         assert!(verified_owner(Some(19), Some(&bridge), &dup).is_none());
@@ -303,6 +312,8 @@ mod tests {
             "+42:7",
             "1: 7",
             "4294967296:1",
+            "1:18446744073709551616",
+            "42:07",
         ] {
             let malformed = [format!("local_session_daemon_v1={value}")];
             assert!(verified_owner(Some(19), Some(&bridge), &malformed).is_none());

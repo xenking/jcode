@@ -1,5 +1,40 @@
-use super::ResponseStats;
+use super::decimal_nanos;
 use serde::{Deserialize, Serialize};
+
+/// Durable usage for one user turn, summed across its assistant/tool rounds.
+/// Input is the raw provider-reported count, not normalized across providers.
+/// Cache reads may be included in input (OpenAI) or separate (Anthropic).
+/// Missing telemetry is unknown, not zero. Counts are absent if any assistant
+/// round lacks that metric. This is not a session total or a bill.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ResponseStats {
+    /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
+    /// so restored history leaves this absent. Never inferred from tool timings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// Complete sum of normalized prompts, already including cache reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// Complete sum of stored API-equivalent estimates in billionths of a US
+    /// dollar. A decimal string on the public wire. Missing is not zero.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal_nanos::optional"
+    )]
+    pub metered_cost_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_tokens: Option<u64>,
+    /// Distinct tool calls in the completed turn, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u64>,
+}
 
 impl From<jcode_session_types::ResponseStats> for ResponseStats {
     fn from(value: jcode_session_types::ResponseStats) -> Self {
