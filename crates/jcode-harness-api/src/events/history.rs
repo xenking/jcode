@@ -1,6 +1,47 @@
 use super::ResponseStats;
 use serde::{Deserialize, Serialize};
 
+impl From<jcode_session_types::ResponseStats> for ResponseStats {
+    fn from(value: jcode_session_types::ResponseStats) -> Self {
+        Self {
+            duration_secs: value.duration_secs,
+            input_tokens: value.input_tokens,
+            output_tokens: value.output_tokens,
+            // The stored prompt_tokens is the last request's context size.
+            // Only turn_prompt_tokens includes every round in the response.
+            prompt_tokens: value.turn_prompt_tokens,
+            cache_read_tokens: value.cache_read_tokens,
+            cache_creation_tokens: value.cache_creation_tokens,
+            metered_cost_nanos: value.metered_cost_nanos,
+            tool_calls: value.tool_calls,
+        }
+    }
+}
+
+// Legacy bounded pages forwarded the daemon's stored response_stats JSON
+// verbatim. Decode only that small field, without cloning large messages.
+fn history_stats<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<ResponseStats>, D::Error> {
+    let Some(mut value) = Option::<serde_json::Value>::deserialize(de)? else {
+        return Ok(None);
+    };
+    if let Some(map) = value.as_object_mut() {
+        if let Some(prompt) = map.remove("turn_prompt_tokens") {
+            map.insert("prompt_tokens".into(), prompt);
+        }
+        if let Some(nanos) = map
+            .get("metered_cost_nanos")
+            .and_then(serde_json::Value::as_u64)
+        {
+            map.insert("metered_cost_nanos".into(), nanos.to_string().into());
+        }
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryMessage {
     /// Stable row identity for a row rendered from a stored message:
@@ -18,7 +59,11 @@ pub struct HistoryMessage {
     pub timestamp_ms: Option<i64>,
     /// Present only on the final visible assistant row of a completed stored
     /// user turn. Tool-only intermediate rounds contribute to these totals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "history_stats"
+    )]
     pub response_stats: Option<ResponseStats>,
     /// "user" | "assistant" | "tool", plus display-only rows: "compaction"
     /// and "memory" (daemon-formatted label and expandable detail).

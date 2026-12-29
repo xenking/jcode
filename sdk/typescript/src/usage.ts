@@ -1,4 +1,4 @@
-import type { CacheWriteTtls, ServerFrame, UsagePricingStatus } from "./protocol.js";
+import type { CacheWriteTtls, HistoryMessage, ServerFrame, UsagePricingStatus } from "./protocol.js";
 
 function isCounter(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -21,6 +21,21 @@ function validPricing(value: unknown): value is UsagePricingStatus {
   if (!value || typeof value !== "object" || !("status" in value)) return false;
   if (value.status === "unpriced" || value.status === "partial") return true;
   return value.status === "metered" && "nanos" in value && validNanos(value.nanos);
+}
+
+/** Legacy byte-bounded fragments contain daemon JSON instead of public
+ * ResponseStats. A legacy numeric receipt is recoverable only while safe. */
+export function normalizePagedUsage(message: HistoryMessage): void {
+  const stats = message?.response_stats;
+  if (!stats || typeof stats !== "object") return;
+  if ("turn_prompt_tokens" in stats) {
+    if (isCounter(stats.turn_prompt_tokens)) stats.prompt_tokens = stats.turn_prompt_tokens;
+    else delete stats.prompt_tokens;
+    delete stats.turn_prompt_tokens;
+  }
+  const nanos: unknown = stats.metered_cost_nanos;
+  if (isCounter(nanos)) stats.metered_cost_nanos = String(nanos);
+  else if (!validNanos(nanos)) delete stats.metered_cost_nanos;
 }
 
 /** Historical estimates are already complete-turn sums, never stream deltas. */

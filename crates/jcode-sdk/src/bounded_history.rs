@@ -164,16 +164,20 @@ fn page(
                 ));
             }
         };
+        if next.is_some() && next == cursor {
+            return Err(protocol("Repeated history cursor"));
+        }
         if fragments.is_empty() && next.is_some() {
             return Err(protocol("Empty history page with cursor"));
         }
         for value in fragments {
             let frag: Fragment =
                 serde_json::from_value(value).map_err(|e| protocol(e.to_string()))?;
-            if frag
-                .start
-                .checked_add(frag.text.len())
-                .is_none_or(|end| end > frag.total)
+            if frag.text.is_empty()
+                || frag
+                    .start
+                    .checked_add(frag.text.len())
+                    .is_none_or(|end| end > frag.total)
             {
                 return Err(protocol("Invalid history fragment"));
             }

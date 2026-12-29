@@ -102,7 +102,9 @@ pub(super) fn records(
                 ask_receipt: message.ask_receipt,
             });
         let mut row = serde_json::json!({ "role": message.role, "content": message.content,
-            "timestamp_ms": message.timestamp_ms, "response_stats": message.response_stats, "tool": tool });
+            "timestamp_ms": message.timestamp_ms,
+            "response_stats": message.response_stats.map(jcode_harness_api::ResponseStats::from),
+            "tool": tool });
         if let Some(id) = &message.id {
             row["id"] = serde_json::json!(id);
         }

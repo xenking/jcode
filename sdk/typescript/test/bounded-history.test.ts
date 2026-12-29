@@ -59,7 +59,9 @@ test("history trace retains raw row order, validates session, capability and ver
         assert.equal(request.req, "get_history_page");
         const fragments = [1, 99].map((version, index) => {
           const text = JSON.stringify({
-            message: { role: "assistant", id: "row-" + index, content: "public text" },
+            message: { role: "assistant", id: "row-" + index, content: "public text",
+              response_stats: { input_tokens: 248, output_tokens: 32, prompt_tokens: 124,
+                turn_prompt_tokens: 248, metered_cost_nanos: index ? Number.MAX_SAFE_INTEGER + 1 : 3000000 } },
             images: [],
             trace: {
               version, turn_row_id: "human", turn_ordinal: 2,
@@ -79,6 +81,9 @@ test("history trace retains raw row order, validates session, capability and ver
     const loaded = await client.getHistoryPageWithTrace("s");
     assert.equal(loaded.page.messages.length, 2);
     assert.equal(loaded.traces.length, 2);
+    assert.equal(loaded.page.messages[0].response_stats?.prompt_tokens, 248);
+    assert.equal(loaded.page.messages[0].response_stats?.metered_cost_nanos, "3000000");
+    assert.equal(loaded.page.messages[1].response_stats?.metered_cost_nanos, undefined);
     assert.equal(loaded.traces[1], null);
     if (advertised) {
       assert.equal(loaded.traces[0]?.attempts?.[0].duration_ms, 500);

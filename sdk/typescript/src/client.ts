@@ -5,7 +5,7 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
 import { NdjsonDecoder, encodeFrame } from "./framing.js";
-import { normalizeHistoryUsage, normalizeTokenUsage } from "./usage.js";
+import { normalizeHistoryUsage, normalizePagedUsage, normalizeTokenUsage } from "./usage.js";
 import { apiSocketPath, transportEndpoint } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
@@ -1068,10 +1068,11 @@ export class JcodeClient extends EventEmitter {
     do {
       const frame = await this.expectReply({ req: "get_history_page", session_id: sessionId, before: cursor, limit: 128, compact_error_runs: compactErrorRuns, clean_chat: cleanChat }, "history_page");
       if (frame.session_id !== sessionId) throw new HarnessError("protocol", "History page for another session");
+      if (frame.before !== null && frame.before === cursor) throw new HarnessError("protocol", "Repeated history cursor");
       if (!frame.fragments.length && frame.before !== null) throw new HarnessError("protocol", "Empty history page with cursor");
       for (const fragment of frame.fragments) {
         const end = fragment.start + Buffer.byteLength(fragment.text, "utf8");
-        if (fragment.start < 0 || end > fragment.total) throw new HarnessError("protocol", "Invalid history fragment");
+        if (!fragment.text || fragment.start < 0 || end > fragment.total) throw new HarnessError("protocol", "Invalid history fragment");
         if (partial) {
           if (fragment.index !== partial.index || fragment.total !== partial.total || end !== partial.start) throw new HarnessError("protocol", "Discontinuous history fragment");
           partial.pieces.push(fragment.text);
@@ -1093,6 +1094,7 @@ export class JcodeClient extends EventEmitter {
     let users = 0;
     for (const row of rows.reverse()) {
       const record = JSON.parse(row) as { message: HistoryMessage; images: RenderedImage[]; trace?: HistoryTrace };
+      normalizePagedUsage(record.message);
       traces?.push(traceEnabled ? historyTrace(record.trace, record.message) : null);
       for (const image of record.images) {
         if (image.history_message_index != null) image.history_message_index += messages.length;

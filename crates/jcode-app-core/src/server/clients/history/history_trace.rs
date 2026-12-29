@@ -16,7 +16,13 @@ pub(super) fn project(session: &Session, rows: &[RenderedMessage]) -> Vec<Option
         if let Some(owner) = start.take() {
             attach(session, &rows[owner..i], &mut traces[owner..i], ordinal);
         }
-        if super::is_owner_prompt(row) {
+        // An explicit OpenRig delivery starts an execution turn, never a
+        // human prompt, authorization or a cue to retire the user's queue.
+        let openrig = matches!(
+            &row.author,
+            Some(jcode_session_types::MessageAuthor::Automation { source }) if source == "openrig"
+        );
+        if super::is_owner_prompt(row) || openrig {
             ordinal += 1;
             start = Some(i);
         }
@@ -193,6 +199,39 @@ mod tests {
     }
 
     #[test]
+    fn history_trace_accepts_typed_openrig_delivery_without_changing_prompt_offsets() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = Session::create_with_id("history-openrig".into(), None, None);
+        let text = |s: &str| ContentBlock::Text {
+            text: s.into(),
+            cache_control: None,
+        };
+        session.add_message(Role::User, vec![text("Automation openrig")]);
+        session.set_last_message_author(Some(jcode_session_types::MessageAuthor::Automation {
+            source: "unrelated".into(),
+        }));
+        session.add_message(Role::User, vec![text("work packet")]);
+        session.set_last_message_author(Some(jcode_session_types::MessageAuthor::Automation {
+            source: "openrig".into(),
+        }));
+        session.add_message_ext(Role::Assistant, vec![text("done")], None, Some(usage(200)));
+        session.add_message(Role::User, vec![text("continue")]);
+        let rows = records(&session, HistoryPresentation::Raw).unwrap();
+        let rows: Vec<Value> = rows
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].get("trace").is_none());
+        assert_eq!(rows[1]["message"]["author"]["source"], "openrig");
+        assert_eq!(rows[1]["trace"]["turn_ordinal"], 1);
+        assert_eq!(rows[2]["trace"]["turn_row_id"], rows[1]["message"]["id"]);
+        assert_eq!(rows[2]["trace"]["attempts"][0]["duration_ms"], 200);
+        assert_eq!(rows[3]["trace"]["turn_ordinal"], 2);
+        assert_eq!(rows[3]["prompt_offset"], 0);
+    }
+
+    #[test]
     fn history_trace_uses_visible_rows_once_and_omits_derived_views() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let mut session = Session::create_with_id("history-trace".into(), None, None);
@@ -261,6 +300,12 @@ mod tests {
             }
         }
         assert_eq!(durations, [250, 500]);
+        let response = &rows.last().unwrap()["message"];
+        assert_eq!(response["response_stats"]["prompt_tokens"], 48);
+        assert_eq!(response["response_stats"]["metered_cost_nanos"], "7000000");
+        let decoded: jcode_harness_api::HistoryMessage =
+            serde_json::from_value(response.clone()).unwrap();
+        assert_eq!(decoded.response_stats.unwrap().prompt_tokens, Some(48));
         for view in [HistoryPresentation::Clean, HistoryPresentation::Compact] {
             let rows = records(&session, view).unwrap();
             assert!(rows.iter().all(|s| {
