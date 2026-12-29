@@ -1532,7 +1532,7 @@ impl Agent {
                 }));
 
                 logging::debug_lazy(|| format!("Tool starting: {}", tc.name));
-                let tool_start = Instant::now();
+                let mut tool_clock = super::parallel_reads::ToolClock::start();
 
                 Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                     session_id: self.session.id().to_owned(),
@@ -1540,7 +1540,8 @@ impl Agent {
                     model: Some(self.provider.model()),
                 }));
 
-                let result = if let Some((handle, started)) = parallel_reads.take(&tc.id) {
+                let pending = parallel_reads.take(&tc.id, &mut tool_clock);
+                let result = if let Some((handle, started)) = pending {
                     super::tool_handoff::wait_for_started_read(
                         tc.name.clone(),
                         tc.input.clone(),
@@ -1564,7 +1565,7 @@ impl Agent {
                 };
                 crate::telemetry::record_tool_call();
                 self.unlock_tools_if_needed(&tc.name);
-                let tool_elapsed = tool_start.elapsed();
+                let (tool_started_at_ms, tool_elapsed) = tool_clock.finish();
                 logging::debug_lazy(|| {
                     format!(
                         "Tool finished: {} in {:.2}s",
@@ -1623,6 +1624,7 @@ impl Agent {
                         self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             codemode,
                             ask,
                             memory,
@@ -1654,6 +1656,7 @@ impl Agent {
                         self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             crate::tool::codemode_ledger::error_summary(&e),
                             None,
                             None,

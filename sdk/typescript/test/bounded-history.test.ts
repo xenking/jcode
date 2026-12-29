@@ -95,3 +95,32 @@ test("history trace retains raw row order, validates session, capability and ver
     await assert.rejects(client.getHistoryPageWithTrace("other"), /another session/);
   }
 });
+
+test("raw history only carries measured tool starts on matching tool rows", async (t) => {
+  const server = await startMockHarness({
+    capabilities: ["bounded_history_v1", "history_row_ids", "history_trace_v1"],
+    onRequest(request, send) {
+      const fragments = [
+        ["tool", 1020, 0], ["tool", undefined, 35], ["tool", 800, 185],
+        ["assistant", 810, 50], ["tool", 1200, undefined], ["tool", Number.MAX_SAFE_INTEGER, 1],
+      ].map(([role, start, duration], index) => {
+        const text = JSON.stringify({
+          message: { role, id: "row-" + index, content: "done", timestamp_ms: 5000,
+            tool: { id: "call-" + index, name: "read", duration_ms: duration } },
+          images: [], trace: { version: 1, turn_row_id: "human", turn_ordinal: 2, tool_started_at_ms: start },
+        });
+        return { index, start: 0, total: Buffer.byteLength(text), text };
+      }).reverse();
+      send({ v: 1, reply_to: request.id, ev: "history_page", session_id: "s", fragments, before: null });
+    }
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const rows = await client.getHistoryPageWithTrace("s");
+  assert.equal(rows.page.messages.length, 6);
+  assert.equal(rows.traces[0]?.tool_started_at_ms, 1020);
+  assert.ok(rows.traces[1] && rows.traces[1].tool_started_at_ms === undefined);
+  assert.equal(rows.traces[2]?.tool_started_at_ms, 800);
+  assert.deepEqual(rows.traces.slice(3), [null, null, null]);
+});

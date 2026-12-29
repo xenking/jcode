@@ -265,6 +265,7 @@ pub(super) fn restore(
                 role: message.role,
                 content: message.content,
                 timestamp: message.timestamp,
+                tool_started_at_ms: None,
                 tool_duration_ms: message.tool_duration_ms,
                 display_role: None,
                 author: None,

@@ -97,6 +97,7 @@ fn advancing_the_epoch_forces_recomputation_for_identical_input() {
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });

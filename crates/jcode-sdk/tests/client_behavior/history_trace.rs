@@ -101,3 +101,56 @@ fn history_trace_rejects_non_progressing_page_and_empty_fragment() {
         }));
     }
 }
+
+#[test]
+fn history_trace_tool_times_are_row_local_and_never_derived_from_message_times() {
+    let mut client = fake_harness(|frame, writer| {
+        let fragments = [
+            ("tool", Some(1020), Some(0)),
+            ("tool", None, Some(35)),
+            ("tool", Some(800), Some(185)),
+            ("assistant", Some(810), Some(50)),
+            ("tool", Some(1200), None),
+            ("tool", Some(i64::MAX), Some(1)),
+        ]
+        .into_iter().enumerate().rev()
+        .map(|(index,(role, start, duration))| {
+            let text = json!({
+                "message":{"role":role,"id":format!("row-{index}"),"content":"done","timestamp_ms":5000,
+                    "tool":{"id":format!("call-{index}"),"name":"read","duration_ms":duration}},
+                "images":[],
+                "trace":{"version":1,"turn_row_id":"human","turn_ordinal":2,"tool_started_at_ms":start}
+            }).to_string();
+            json!({"index":index,"start":0,"total":text.len(),"text":text})
+        })
+        .collect();
+        reply(
+            frame,
+            ApiEvent::HistoryPage {
+                session_id: "s".into(),
+                fragments,
+                before: None,
+            },
+            writer,
+        );
+    });
+    client.capabilities.push(HISTORY_TRACE_CAPABILITY.into());
+    let rows = client.get_history_page_with_trace("s", None).unwrap();
+    assert_eq!(rows.page.messages.len(), 6);
+    assert_eq!(
+        rows.traces[0].as_ref().unwrap().tool_interval(Some(0)),
+        Some((1020, 1020))
+    );
+    assert!(
+        rows.traces[1]
+            .as_ref()
+            .unwrap()
+            .tool_started_at_ms
+            .is_none()
+    );
+    assert_eq!(
+        rows.traces[2].as_ref().unwrap().tool_interval(Some(185)),
+        Some((800, 985))
+    );
+    assert!(rows.traces[3..].iter().all(Option::is_none));
+}

@@ -372,6 +372,7 @@ pub(super) fn test_loading_preview_refreshes_search_index_for_picker_filtering()
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });

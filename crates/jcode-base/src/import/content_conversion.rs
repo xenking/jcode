@@ -90,6 +90,7 @@ pub(super) fn append_text_message(
         display_role: None,
         author: None,
         timestamp,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });

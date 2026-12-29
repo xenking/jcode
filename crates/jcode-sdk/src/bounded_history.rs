@@ -248,6 +248,10 @@ fn page(
                         .id
                         .as_deref()
                         .is_some_and(|id| t.valid_for(id, &record.message.role))
+                        && (t.tool_started_at_ms.is_none()
+                            || record.message.tool.as_ref().is_some_and(|tool| {
+                                !tool.id.is_empty() && t.tool_interval(tool.duration_ms).is_some()
+                            }))
                 });
             output.push(trace);
         }

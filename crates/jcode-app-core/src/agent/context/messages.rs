@@ -466,13 +466,19 @@ impl Agent {
         &mut self,
         content: Vec<ContentBlock>,
         duration_ms: u64,
+        started_at_ms: Option<i64>,
         codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
         ask: Option<Box<jcode_session_types::AskRecord>>,
         memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     ) -> String {
-        let id = self
-            .session
-            .add_tool_result(content, duration_ms, codemode, ask, memory);
+        let id = self.session.add_tool_result_with_start(
+            content,
+            duration_ms,
+            started_at_ms,
+            codemode,
+            ask,
+            memory,
+        );
         self.note_session_message_added();
         id
     }

@@ -138,6 +138,7 @@ impl Agent {
                     display_role: None,
                     author: None,
                     timestamp: Some(chrono::Utc::now()),
+                    tool_started_at_ms: None,
                     tool_duration_ms: None,
                     token_usage: None,
                 };

@@ -140,6 +140,7 @@ async fn deferred_restore_save_persists_when_called() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });

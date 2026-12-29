@@ -64,6 +64,10 @@ pub struct HistoryTrace {
     pub version: u8,
     pub turn_row_id: String,
     pub turn_ordinal: usize,
+    /// UTC milliseconds sampled with the runner's monotonic clock. Applies only
+    /// to this row's tool duration. The message timestamp is a later receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_started_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempts: Vec<HistoryAttempt>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -75,6 +79,12 @@ fn is_zero(n: &usize) -> bool {
 }
 
 impl HistoryTrace {
+    pub fn tool_interval(&self, duration_ms: Option<u64>) -> Option<(i64, i64)> {
+        let start = self.tool_started_at_ms?;
+        let end = start.checked_add(i64::try_from(duration_ms?).ok()?)?;
+        (start >= 0 && end <= 9_007_199_254_740_991).then_some((start, end))
+    }
+
     pub fn valid_for(&self, id: &str, role: &str) -> bool {
         let owner = self.turn_row_id == id && role == "user";
         self.version == 1
@@ -83,6 +93,7 @@ impl HistoryTrace {
             && self.turn_row_id.len() <= 2048
             && !self.turn_row_id.chars().any(char::is_control)
             && self.turn_ordinal > 0
+            && (self.tool_started_at_ms.is_none() || role == "tool")
             && ((owner && self.attempts.is_empty() && self.omitted_attempts == 0)
                 || (matches!(role, "tool" | "assistant") && self.turn_row_id != id))
             && self.attempts.len() <= MAX_HISTORY_ATTEMPTS

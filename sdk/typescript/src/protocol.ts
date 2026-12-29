@@ -629,6 +629,8 @@ export interface HistoryTrace {
   version: 1;
   turn_row_id: string;
   turn_ordinal: number;
+  /** UTC milliseconds measured alongside this result's tool.duration_ms. */
+  tool_started_at_ms?: number;
   attempts?: HistoryAttempt[];
   omitted_attempts?: number;
 }

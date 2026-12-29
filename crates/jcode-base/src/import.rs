@@ -522,6 +522,7 @@ fn normalize_imported_history(session: &mut Session, apply_limits: bool) -> bool
                     display_role: None,
                     author: None,
                     timestamp: None,
+                    tool_started_at_ms: None,
                     tool_duration_ms: None,
                     token_usage: None,
                 },
@@ -796,6 +797,7 @@ fn import_session_from_file_with_target(
                 display_role: None,
                 author: None,
                 timestamp: None,
+                tool_started_at_ms: None,
                 tool_duration_ms: None,
                 token_usage: None,
             });

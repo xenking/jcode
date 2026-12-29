@@ -12,6 +12,7 @@ pub(super) fn message(blocks: Vec<ContentBlock>) -> StoredMessage {
         content: blocks.into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
         attachment_data: None,

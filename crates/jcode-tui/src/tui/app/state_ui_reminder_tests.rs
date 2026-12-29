@@ -23,6 +23,7 @@ fn stored_actionable_reminders_render_as_short_system_notices() {
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         };
@@ -50,6 +51,7 @@ fn interruption_notices_never_display_as_user_prompts() {
         .into(),
         display_role,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     };

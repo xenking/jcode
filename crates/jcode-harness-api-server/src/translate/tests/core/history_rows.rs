@@ -546,6 +546,7 @@ fn history_row_ids_survive_middle_insertions_for_duplicate_ids() {
             display_role: None,
             author: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
             codemode: None,

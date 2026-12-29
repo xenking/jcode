@@ -72,6 +72,7 @@ fn restored_active_pending_tool_counts_as_interrupted() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     };
@@ -96,6 +97,7 @@ fn restored_active_completed_assistant_does_not_count_as_interrupted() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }]);
@@ -119,6 +121,7 @@ fn detects_reload_interrupted_generation_text() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }]);
@@ -144,6 +147,7 @@ fn detects_reload_interrupted_tool_result() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }]);
@@ -169,6 +173,7 @@ fn detects_reload_skipped_tool_result() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }]);
@@ -194,6 +199,7 @@ fn detects_selfdev_reload_tool_result_even_when_not_marked_error() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }]);
@@ -219,6 +225,7 @@ fn ignores_normal_tool_errors() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }]);

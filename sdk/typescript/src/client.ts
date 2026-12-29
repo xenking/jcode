@@ -293,6 +293,14 @@ function historyTrace(value: HistoryTrace | undefined, message: HistoryMessage):
         !(message.role === "assistant" || message.role === "tool") || value.turn_row_id === message.id)) return null;
   const result: HistoryTrace = { version: 1, turn_row_id: value.turn_row_id, turn_ordinal: value.turn_ordinal };
   if (omitted) result.omitted_attempts = omitted;
+  const start = value.tool_started_at_ms;
+  if (start !== undefined) {
+    const elapsed = message.tool?.duration_ms;
+    if (message.role !== "tool" || !message.tool?.id || !Number.isSafeInteger(start) || start < 0 ||
+        elapsed === undefined || !Number.isSafeInteger(elapsed) || elapsed < 0 ||
+        !Number.isSafeInteger(start + elapsed)) return null;
+    result.tool_started_at_ms = start;
+  }
   let previousRound = 0, previousAttempt = 0;
   for (const item of attempts) {
     if (!item || !Number.isSafeInteger(item.round) || !Number.isSafeInteger(item.attempt) ||

@@ -358,7 +358,7 @@ impl Agent {
                 self.inline_output.start_tool(&tc.name, &tc.input);
                 self.publish_inline_tail();
             }
-            let tool_start = Instant::now();
+            let mut tool_clock = super::parallel_reads::ToolClock::start();
 
             let prepared = approvals.remove(&tc.id);
             let resolved_name =
@@ -376,7 +376,7 @@ impl Agent {
                 self.persist_session_now()?;
             }
             let (tool_handle, started) =
-                if let Some((handle, started)) = parallel_reads.take(&tc.id) {
+                if let Some((handle, started)) = parallel_reads.take(&tc.id, &mut tool_clock) {
                     (handle, Some(started))
                 } else {
                     let run = tool_handoff::run_tool(
@@ -483,7 +483,7 @@ impl Agent {
             drop(running_tool_guard);
 
             self.unlock_tools_if_needed(&tc.name);
-            let tool_elapsed = tool_start.elapsed();
+            let (tool_started_at_ms, tool_elapsed) = tool_clock.finish();
             crate::session_metrics::record_activity(self.session.id());
 
             if let Some(result) = tool_result {
@@ -523,6 +523,7 @@ impl Agent {
                         let message_id = self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             codemode.clone(),
                             ask.clone(),
                             memory.clone(),
@@ -617,6 +618,7 @@ impl Agent {
                         self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             codemode,
                             None,
                             None,
@@ -701,14 +703,17 @@ impl Agent {
                     });
                 }
 
-                self.add_message_with_duration(
-                    Role::User,
+                self.add_tool_result(
                     vec![ContentBlock::ToolResult {
                         tool_use_id: tc.id.clone(),
                         content: interrupted_msg,
                         is_error: Some(is_error),
                     }],
-                    Some(tool_elapsed.as_millis() as u64),
+                    tool_elapsed.as_millis() as u64,
+                    tool_started_at_ms,
+                    None,
+                    None,
+                    None,
                 );
                 self.emit_tool_token_usage(event_tx, &tc.id);
                 self.persist_session_now()?;
@@ -786,14 +791,17 @@ impl Agent {
                     error: None,
                 });
 
-                self.add_message_with_duration(
-                    Role::User,
+                self.add_tool_result(
                     vec![ContentBlock::ToolResult {
                         tool_use_id: tc.id.clone(),
                         content: bg_msg,
                         is_error: None,
                     }],
-                    Some(tool_elapsed.as_millis() as u64),
+                    tool_elapsed.as_millis() as u64,
+                    tool_started_at_ms,
+                    None,
+                    None,
+                    None,
                 );
                 self.emit_tool_token_usage(event_tx, &tc.id);
                 self.session.save()?;

@@ -1307,6 +1307,7 @@ async fn sdk_socket_cancel_workflow(
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });

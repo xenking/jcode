@@ -16,6 +16,7 @@ fn message() -> StoredMessage {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     }
@@ -48,6 +49,7 @@ fn stored_metadata_all_options_exact_bytes_and_snapshot_sizes() {
                         message.role = role.clone();
                         message.display_role = display_role;
                         message.timestamp = timestamp;
+                        message.tool_started_at_ms = duration.map(|_| 1_794_888_038_123);
                         message.tool_duration_ms = duration;
                         message.token_usage = (mask != 16).then_some(StoredTokenUsage {
                             prompt_tokens: (mask & 1 != 0).then_some(u64::MAX),

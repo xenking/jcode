@@ -609,6 +609,7 @@ mod auth_tool_smoke_tests {
             display_role: None,
             author: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         }

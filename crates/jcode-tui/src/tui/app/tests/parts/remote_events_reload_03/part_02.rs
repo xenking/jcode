@@ -107,6 +107,7 @@ fn test_metadata_only_history_preserves_fast_restored_startup_state() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });

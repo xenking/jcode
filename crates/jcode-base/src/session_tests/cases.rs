@@ -249,6 +249,7 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
         .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -2066,6 +2067,7 @@ fn reasoning_trace_survives_session_save_and_load() -> Result<()> {
         .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -2750,6 +2752,7 @@ fn env_snapshot_past_cap_appends_instead_of_rewriting_snapshot() -> Result<()> {
         .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -2830,6 +2833,7 @@ fn metadata_change_on_large_session_is_journaled_not_rewritten() -> Result<()> {
             .into(),
             display_role: None,
             timestamp: Some(Utc::now()),
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });
@@ -2901,6 +2905,7 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
         .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -3026,6 +3031,7 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
         .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     };
@@ -3099,6 +3105,7 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
         .into(),
         display_role: None,
         timestamp: Some(Utc::now()),
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -3151,6 +3158,7 @@ fn write_compaction_elision_compat_fixture() -> Result<()> {
             .into(),
             display_role: None,
             timestamp: Some(Utc::now()),
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });

@@ -31,6 +31,7 @@ fn invalidated_in_flight_load_does_not_repopulate_session_list_cache() {
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });
@@ -133,6 +134,7 @@ fn onboarding_scoped_loader_returns_only_codex_sessions() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -181,6 +183,7 @@ fn parallel_fill_skips_many_recent_empty_sessions_to_reach_scan_limit() {
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });
@@ -247,6 +250,7 @@ fn hidden_debug_sessions_do_not_consume_default_resume_budget() {
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });
@@ -318,6 +322,7 @@ fn session_matches_picker_query_requires_all_tokens_order_independent() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });

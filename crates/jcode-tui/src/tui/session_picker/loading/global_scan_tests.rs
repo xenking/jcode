@@ -26,6 +26,7 @@ fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
         token_usage: None,
     });
@@ -52,6 +53,7 @@ fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
             token_usage: None,
         });

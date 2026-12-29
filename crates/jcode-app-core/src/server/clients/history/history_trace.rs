@@ -47,6 +47,7 @@ fn attach(
         version: 1,
         turn_row_id: owner.clone(),
         turn_ordinal: ordinal,
+        tool_started_at_ms: None,
         attempts: Vec::new(),
         omitted_attempts: 0,
     };
@@ -63,7 +64,7 @@ fn attach(
         if position < start || position >= stored.len() || !info.valid_for(id, &row.role) {
             continue;
         }
-        traces[i] = Some(info.clone());
+        let mut trace = info.clone();
         last = last.max(position);
         if row.role == "assistant" {
             visible.entry(position).or_insert(i);
@@ -71,11 +72,27 @@ fn attach(
             && let Some(call) = &row.tool_data
             && !call.id.is_empty()
         {
+            let source = &stored[position];
+            let mut results = source.content.iter().filter_map(|block| match block {
+                ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id),
+                _ => None,
+            });
+            if source.role == Role::User
+                && results.next() == Some(&call.id)
+                && results.next().is_none()
+                && source.tool_duration_ms == row.tool_duration_ms
+            {
+                trace.tool_started_at_ms = source.tool_started_at_ms;
+                if trace.tool_interval(row.tool_duration_ms).is_none() {
+                    trace.tool_started_at_ms = None;
+                }
+            }
             tool_results
                 .entry(call.id.as_str())
                 .and_modify(|v| *v = None)
                 .or_insert(Some(i));
         }
+        traces[i] = Some(trace);
     }
     // A call ID repeated by two assistant messages cannot identify either
     // request, even if only one result was restored in this history.
@@ -232,6 +249,53 @@ mod tests {
     }
 
     #[test]
+    fn history_trace_legacy_tools_and_malformed_boundaries_keep_duration_only() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = Session::create_with_id("history-legacy-tools".into(), None, None);
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "check".into(),
+                cache_control: None,
+            }],
+        );
+        for (id, start) in [
+            ("old", None),
+            ("negative", Some(-1)),
+            ("overflow", Some(i64::MAX)),
+        ] {
+            session.add_message(
+                Role::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: id.into(),
+                    name: "read".into(),
+                    input: json!({}),
+                    thought_signature: None,
+                }],
+            );
+            let result = vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: "done".into(),
+                is_error: None,
+            }];
+            if start.is_none() {
+                session.add_tool_result(result, 35, None, None, None);
+            } else {
+                session.add_tool_result_with_start(result, 35, start, None, None, None);
+            }
+        }
+        let stored = serde_json::to_vec(&session).unwrap();
+        let restored: Session = serde_json::from_slice(&stored).unwrap();
+        let rows = records(&restored, HistoryPresentation::Raw).unwrap();
+        assert_eq!(rows.len(), 4);
+        for raw in &rows[1..] {
+            let record: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(record["message"]["tool"]["duration_ms"], 35);
+            assert!(record["trace"].get("tool_started_at_ms").is_none());
+        }
+    }
+
+    #[test]
     fn history_trace_uses_visible_rows_once_and_omits_derived_views() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let mut session = Session::create_with_id("history-trace".into(), None, None);
@@ -251,13 +315,14 @@ mod tests {
             None,
             Some(usage(250)),
         );
-        session.add_tool_result(
+        session.add_tool_result_with_start(
             vec![ContentBlock::ToolResult {
                 tool_use_id: "t".into(),
                 content: "only-in-output".into(),
                 is_error: Some(false),
             }],
             60,
+            Some(1_000),
             None,
             None,
             None,
@@ -275,6 +340,14 @@ mod tests {
             .collect();
         let owner = &rows[0]["message"]["id"];
         assert!(owner.is_string());
+        assert_eq!(rows[1]["trace"]["tool_started_at_ms"], 1_000);
+        assert_eq!(rows[1]["message"]["tool"]["duration_ms"], 60);
+        assert!(rows[0]["trace"].get("tool_started_at_ms").is_none());
+        assert!(
+            rows.last().unwrap()["trace"]
+                .get("tool_started_at_ms")
+                .is_none()
+        );
         let mut durations = Vec::new();
         for row in &rows {
             let trace: HistoryTrace = serde_json::from_value(row["trace"].clone()).unwrap();

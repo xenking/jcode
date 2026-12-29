@@ -490,6 +490,7 @@ fn is_zero_u64(value: &u64) -> bool {
 
 #[derive(Default)]
 struct MessageMeta {
+    tool_started_at_ms: Option<i64>,
     tool_duration_ms: Option<u64>,
     token_usage: Option<StoredTokenUsage>,
     display_role: Option<StoredDisplayRole>,
@@ -1454,10 +1455,25 @@ impl Session {
         ask: Option<Box<jcode_session_types::AskRecord>>,
         memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     ) -> String {
+        self.add_tool_result_with_start(content, duration_ms, None, codemode, ask, memory)
+    }
+
+    /// A wall-clock start belongs to the same execution as the monotonic duration.
+    /// Imported results and handoffs without a measured boundary leave it unset.
+    pub fn add_tool_result_with_start(
+        &mut self,
+        content: impl Into<crate::message::SharedContent>,
+        duration_ms: u64,
+        tool_started_at_ms: Option<i64>,
+        codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+        ask: Option<Box<jcode_session_types::AskRecord>>,
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
+    ) -> String {
         self.push_message(
             Role::User,
             content,
             MessageMeta {
+                tool_started_at_ms,
                 tool_duration_ms: Some(duration_ms),
                 codemode,
                 ask,
@@ -1474,6 +1490,7 @@ impl Session {
         meta: MessageMeta,
     ) -> String {
         let MessageMeta {
+            tool_started_at_ms,
             tool_duration_ms,
             token_usage,
             display_role,
@@ -1490,6 +1507,7 @@ impl Session {
             display_role,
             author: None,
             timestamp: Some(Utc::now()),
+            tool_started_at_ms,
             tool_duration_ms,
             token_usage,
             codemode,
