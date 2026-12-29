@@ -1288,29 +1288,18 @@ async fn sdk_socket_cancel_workflow(
         ..other_session.titles()
     });
     for index in 0..8 {
-        other_session.append_stored_message(crate::session::StoredMessage {
-            author: None,
-            memory: None,
-            codemode: None,
-            ask: None,
-            attachment_data: None,
-            id: format!("history-{index}"),
-            role: if index % 2 == 0 {
+        other_session.append_stored_message(crate::test_history::stored(
+            format!("history-{index}"),
+            if index % 2 == 0 {
                 crate::message::Role::User
             } else {
                 crate::message::Role::Assistant
             },
-            content: vec![ContentBlock::Text {
+            vec![ContentBlock::Text {
                 text: format!("history {index}"),
                 cache_control: None,
-            }]
-            .into(),
-            display_role: None,
-            timestamp: None,
-            tool_started_at_ms: None,
-            tool_duration_ms: None,
-            token_usage: None,
-        });
+            }],
+        ));
     }
     other_session.save().unwrap();
     assert!(crate::session::session_exists("sdk_other_session"));

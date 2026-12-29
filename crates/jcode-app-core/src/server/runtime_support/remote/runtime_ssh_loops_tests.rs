@@ -1166,21 +1166,7 @@ fn server_loop_stops_after_a_poke_turn_without_tool_calls() {
 }
 
 fn stored(content: Vec<ContentBlock>) -> crate::session::StoredMessage {
-    crate::session::StoredMessage {
-        author: None,
-        memory: None,
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "m".into(),
-        role: Role::Assistant,
-        content: content.into(),
-        display_role: None,
-        timestamp: None,
-        tool_started_at_ms: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    }
+    crate::test_history::stored("m", Role::Assistant, content)
 }
 
 #[test]

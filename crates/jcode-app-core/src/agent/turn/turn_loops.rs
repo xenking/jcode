@@ -1469,21 +1469,24 @@ impl Agent {
                         .await;
                 }
 
+                let publish_tool = |session_id: &str, status, title| {
+                    Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
+                        session_id: session_id.to_owned(),
+                        message_id: message_id.clone(),
+                        tool_call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        status,
+                        intent: tc.intent.clone(),
+                        title,
+                    }));
+                };
                 if let Some(error_msg) = tc.validation_error() {
                     malformed_calls.push(MalformedToolCallInfo {
                         name: tc.name.clone(),
                         error: error_msg.clone(),
                     });
                     logging::warn(&error_msg);
-                    Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                        session_id: self.session.id().to_owned(),
-                        message_id: message_id.clone(),
-                        tool_call_id: tc.id.clone(),
-                        tool_name: tc.name.clone(),
-                        status: ToolStatus::Error,
-                        intent: tc.intent.clone(),
-                        title: None,
-                    }));
+                    publish_tool(self.session.id(), ToolStatus::Error, None);
                     if print_output {
                         println!("\n  → {}", error_msg);
                     }
@@ -1521,15 +1524,7 @@ impl Agent {
                 if trace {
                     eprintln!("[trace] tool_exec_start name={} id={}", tc.name, tc.id);
                 }
-                Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                    session_id: self.session.id().to_owned(),
-                    message_id: message_id.clone(),
-                    tool_call_id: tc.id.clone(),
-                    tool_name: tc.name.clone(),
-                    status: ToolStatus::Running,
-                    intent: tc.intent.clone(),
-                    title: None,
-                }));
+                publish_tool(self.session.id(), ToolStatus::Running, None);
 
                 logging::debug_lazy(|| format!("Tool starting: {}", tc.name));
                 let mut tool_clock = super::parallel_reads::ToolClock::start();
@@ -1586,15 +1581,11 @@ impl Agent {
                         answered = crate::tool::user_response::round_answer(&tool_calls, &output)
                             .map(str::to_owned);
                         let output = self.shape_tool_output_for_history(&tc.name, output);
-                        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id().to_owned(),
-                            message_id: message_id.clone(),
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.name.clone(),
-                            status: ToolStatus::Completed,
-                            intent: tc.intent.clone(),
-                            title: output.title.clone(),
-                        }));
+                        publish_tool(
+                            self.session.id(),
+                            ToolStatus::Completed,
+                            output.title.clone(),
+                        );
 
                         if trace {
                             eprintln!(
@@ -1633,15 +1624,7 @@ impl Agent {
                     }
                     Err(mut e) => {
                         crate::telemetry::record_tool_failure();
-                        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id().to_owned(),
-                            message_id: message_id.clone(),
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.name.clone(),
-                            status: ToolStatus::Error,
-                            intent: tc.intent.clone(),
-                            title: None,
-                        }));
+                        publish_tool(self.session.id(), ToolStatus::Error, None);
 
                         let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                         if trace {

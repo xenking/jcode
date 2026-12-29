@@ -929,25 +929,14 @@ async fn assert_history_service_tier_and_pdf_capability(
         model: Some("mock-model".to_string()),
         ..session.route()
     });
-    session.append_stored_message(crate::session::StoredMessage {
-        author: None,
-        memory: None,
-        codemode: None,
-        ask: None,
-        attachment_data: None,
-        id: "msg-busy-fallback".to_string(),
-        role: crate::message::Role::User,
-        content: vec![crate::message::ContentBlock::Text {
+    session.append_stored_message(crate::test_history::stored(
+        "msg-busy-fallback",
+        crate::message::Role::User,
+        vec![crate::message::ContentBlock::Text {
             text: "persisted fallback history".to_string(),
             cache_control: None,
-        }]
-        .into(),
-        display_role: None,
-        timestamp: None,
-        tool_started_at_ms: None,
-        tool_duration_ms: None,
-        token_usage: None,
-    });
+        }],
+    ));
     session.save().expect("save session");
 
     let pdf_path = temp_home.path().join("report.pdf");
