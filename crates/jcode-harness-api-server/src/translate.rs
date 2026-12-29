@@ -913,19 +913,14 @@ impl BridgeState {
     /// from drifting apart, which is how the first two problems survived
     /// being fixed anywhere else.
     fn session_record_path(session_id: &str) -> Option<std::path::PathBuf> {
-        if session_id.is_empty()
-            || session_id.len() > 128
-            || !session_id
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-        {
+        if !jcode_todo_policy::store::is_safe_session_id(session_id) {
             return None;
         }
-        let home = match jcode_env::var_os("JCODE_HOME") {
-            Some(home) => std::path::PathBuf::from(home),
-            None => std::path::Path::new(&jcode_env::var_os("HOME")?).join(".jcode"),
-        };
-        Some(home.join("sessions").join(format!("{session_id}.json")))
+        Some(
+            Self::jcode_home()?
+                .join("sessions")
+                .join(format!("{session_id}.json")),
+        )
     }
 
     /// Metadata of a session, read from its persisted record.

@@ -624,18 +624,7 @@ where
             let mut line = String::new();
             read_frame(&mut reader, &mut line).await?;
             let reply: Value = serde_json::from_str(&line)?;
-            if reply["type"] != "pong" || reply["id"] != 0 {
-                anyhow::bail!("invalid OpenRig identity reply");
-            }
-            let host = reply["capabilities"].as_array().and_then(|caps| {
-                let mut claims = caps
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|cap| cap.starts_with("openrig_self_host_id="));
-                let claim = claims.next()?;
-                claims.next().is_none().then(|| claim.to_owned())
-            });
-            let owner = desktop_owner::claim(mode, reader.get_ref(), &reply);
+            let (host, owner) = desktop_owner::claims(mode, reader.get_ref(), &reply)?;
             Ok::<_, anyhow::Error>((reader.into_inner(), host, owner))
         };
         let (stream, host, owner) =

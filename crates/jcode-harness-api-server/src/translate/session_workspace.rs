@@ -18,10 +18,23 @@ struct Grants {
 
 impl Grants {
     fn configured() -> &'static Self {
+        fn available<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
+            match result {
+                Ok(value) => value,
+                Err(error) => {
+                    diag!("Workspace {name} disabled: {error}");
+                    None
+                }
+            }
+        }
         static GRANTS: OnceLock<Grants> = OnceLock::new();
         GRANTS.get_or_init(|| Grants {
-            git: Grant::configured(Permission::Git).and_then(Checkout::open),
-            edit: Grant::configured(Permission::Edit),
+            git: available(
+                "Git",
+                Grant::configured(Permission::Git)
+                    .and_then(|grant| grant.map(Checkout::open).transpose()),
+            ),
+            edit: available("editing", Grant::configured(Permission::Edit)),
         })
     }
 
@@ -38,25 +51,23 @@ impl Grants {
             ApiRequest::SessionGitHead { session_id } if session_id == attached => self
                 .git
                 .as_ref()
-                .and_then(|git| git.snapshot(attached))
-                .ok_or(denied),
+                .ok_or(denied)?
+                .snapshot(attached)
+                .map_err(|_| denied),
             ApiRequest::ReplaceSessionFile {
                 session_id,
                 path,
                 expected_sha256,
                 content,
             } if session_id == attached => {
-                let grant = self
-                    .edit
-                    .as_ref()
-                    .filter(|g| g.permits(attached))
-                    .ok_or(denied)?;
+                let grant = self.edit.as_ref().ok_or(denied)?;
+                grant.authorize(attached).map_err(|_| denied)?;
                 replace::verify_or_replace(
                     grant.root(),
                     &path,
                     &expected_sha256,
                     content.as_deref(),
-                    || grant.permits(attached),
+                    || grant.authorize(attached),
                 )
                 .map_err(|_| {
                     (

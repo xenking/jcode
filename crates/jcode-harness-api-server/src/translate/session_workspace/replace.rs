@@ -67,12 +67,21 @@ fn unchanged(dir: &File, name: &str, expected: &Stat) -> Result<()> {
     Ok(())
 }
 
+fn discard(dir: &File, name: &str, replacement: &File) -> Result<()> {
+    let created = fstat(replacement)?;
+    if created.st_nlink != 0 {
+        unchanged(dir, name, &created)?;
+        unlinkat(dir, name, AtFlags::empty())?;
+    }
+    Ok(())
+}
+
 pub(super) fn verify_or_replace(
     root: &File,
     path: &str,
     expected_sha256: &str,
     content: Option<&str>,
-    permitted: impl Fn() -> bool,
+    authorize: impl Fn() -> Result<()>,
 ) -> Result<()> {
     ensure!(
         path.len() <= 4096
@@ -98,7 +107,7 @@ pub(super) fn verify_or_replace(
         format!("{:x}", Sha256::digest(&bytes)) == expected_sha256,
         "File changed"
     );
-    ensure!(permitted(), "Session changed");
+    authorize()?;
     let Some(content) = content else {
         return Ok(());
     };
@@ -116,7 +125,7 @@ pub(super) fn verify_or_replace(
         create,
         Mode::from_raw_mode(0o600),
     )?);
-    let result = (|| {
+    let result: Result<()> = (|| {
         let created = replacement.metadata()?;
         ensure!(
             created.uid() == original.uid() && created.gid() == original.gid(),
@@ -125,7 +134,7 @@ pub(super) fn verify_or_replace(
         replacement.write_all(content.as_bytes())?;
         replacement.set_permissions(Permissions::from_mode(original.mode() & 0o777))?;
         replacement.sync_all()?;
-        ensure!(permitted(), "Session changed");
+        authorize()?;
         same_directory(&dir, parent(root, ancestors)?).context("Folder changed")?;
         ensure!(read(&open(&dir, name)?)? == bytes, "File changed");
         unchanged(&dir, name, &identity)?;
@@ -133,8 +142,11 @@ pub(super) fn verify_or_replace(
         renameat(&dir, temp.as_str(), &dir, *name)?;
         Ok(())
     })();
-    if result.is_err() {
-        let _ = unlinkat(&dir, temp.as_str(), AtFlags::empty());
+    if result.is_err()
+        && let Err(error) = discard(&dir, &temp, &replacement)
+    {
+        diag!("Workspace temporary file cleanup failed: {error}");
+        return result.context("Temporary file cleanup failed");
     }
     result
 }

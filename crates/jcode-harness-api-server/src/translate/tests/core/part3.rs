@@ -1077,11 +1077,9 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
     let ApiEvent::History { messages, .. } = &frames[0].event else {
         panic!("expected history")
     };
-    assert!(
-        messages[..2]
-            .iter()
-            .all(|message| message.response_stats.is_none())
-    );
+    assert_eq!(messages.len(), 5);
+    assert!(messages[0].response_stats.is_none());
+    assert!(messages[1].response_stats.is_none());
     for (message, output) in messages[2..].iter().zip([0, 3, 7]) {
         let stats = message.response_stats.as_ref().unwrap();
         assert_eq!(stats.output_tokens, Some(output));

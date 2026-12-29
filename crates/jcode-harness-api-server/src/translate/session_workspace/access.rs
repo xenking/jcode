@@ -1,4 +1,5 @@
 use super::BridgeState;
+use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Deserialize;
 use std::{
@@ -32,88 +33,114 @@ struct Record {
     read_only: bool,
 }
 
-fn directory(path: &Path) -> Option<File> {
-    if !path.is_absolute() || path.parent().is_none() {
-        return None;
-    }
-    let mut dir = File::from(open("/", OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?);
+fn directory(path: &Path) -> Result<File> {
+    ensure!(
+        path.is_absolute() && path.parent().is_some(),
+        "expected an absolute non-root directory"
+    );
+    let mut dir = File::from(open(
+        "/",
+        OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
     for part in path.components().skip(1) {
         let Component::Normal(name) = part else {
-            return None;
+            bail!("invalid directory component");
         };
         dir = subdir(&dir, Path::new(name))?;
     }
-    Some(dir)
+    Ok(dir)
 }
 
-pub(super) fn subdir(dir: &File, name: &Path) -> Option<File> {
+pub(super) fn subdir(dir: &File, name: &Path) -> Result<File> {
     let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    openat(dir, name, flags, Mode::empty()).ok().map(File::from)
+    Ok(File::from(openat(dir, name, flags, Mode::empty())?))
 }
 
-pub(super) fn same_directory(left: &File, right: File) -> Option<()> {
-    let a = left.metadata().ok()?;
-    let b = right.metadata().ok()?;
-    (a.dev() == b.dev() && a.ino() == b.ino()).then_some(())
+pub(super) fn same_directory(left: &File, right: File) -> Result<()> {
+    let a = left.metadata()?;
+    let b = right.metadata()?;
+    ensure!(
+        a.dev() == b.dev() && a.ino() == b.ino(),
+        "directory changed"
+    );
+    Ok(())
 }
 
-pub(super) fn text(parent: &File, file: &Path, cap: u64) -> Option<String> {
+pub(super) fn text(parent: &File, file: &Path, cap: u64) -> Result<String> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let f = File::from(openat(parent, file, flags, Mode::empty()).ok()?);
-    let info = f.metadata().ok()?;
-    if !info.is_file()
-        || info.nlink() != 1
-        || info.len() > cap
-        || info.uid() != rustix::process::geteuid().as_raw()
-    {
-        return None;
-    }
+    let f = File::from(openat(parent, file, flags, Mode::empty())?);
+    let info = f.metadata()?;
+    ensure!(
+        info.is_file()
+            && info.nlink() == 1
+            && info.len() <= cap
+            && info.uid() == rustix::process::geteuid().as_raw(),
+        "expected a bounded, owned regular file"
+    );
     let mut value = String::new();
-    f.take(cap + 1).read_to_string(&mut value).ok()?;
-    (value.len() as u64 == info.len()).then_some(value)
+    f.take(cap + 1).read_to_string(&mut value)?;
+    ensure!(value.len() as u64 == info.len(), "file changed during read");
+    Ok(value)
 }
 
 impl Grant {
-    pub(super) fn configured(kind: Permission) -> Option<Self> {
+    pub(super) fn configured(kind: Permission) -> Result<Option<Self>> {
         let prefix = match kind {
             Permission::Git => "JCODE_HARNESS_GIT",
             Permission::Edit => "JCODE_HARNESS_EDIT",
         };
-        let id = jcode_env::var(format!("{prefix}_SESSION")).ok()?;
-        let path = PathBuf::from(jcode_env::var_os(format!("{prefix}_ROOT"))?);
-        let home = PathBuf::from(jcode_env::var_os("JCODE_HOME")?);
-        let record = BridgeState::session_record_path(&id)?;
+        let Some(id) = jcode_env::var_os(format!("{prefix}_SESSION")) else {
+            return Ok(None);
+        };
+        let id = id
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("session ID is not UTF-8"))?;
+        let path = PathBuf::from(
+            jcode_env::var_os(format!("{prefix}_ROOT")).context("missing workspace root")?,
+        );
+        let home = PathBuf::from(jcode_env::var_os("JCODE_HOME").context("missing session home")?);
+        let record = BridgeState::session_record_path(&id).context("invalid session ID")?;
         if kind == Permission::Edit && (path.starts_with(&home) || home.starts_with(&path)) {
-            return None;
+            bail!("workspace overlaps session home");
         }
         let grant = Self {
             kind,
-            root: directory(&path)?,
-            sessions: directory(record.parent()?)?,
+            root: directory(&path).context("workspace root unavailable")?,
+            sessions: directory(record.parent().context("invalid session path")?)
+                .context("session directory unavailable")?,
             id,
             path,
             record,
         };
         grant.check()?;
-        Some(grant)
+        Ok(Some(grant))
     }
 
     pub(super) fn root(&self) -> &File {
         &self.root
     }
 
-    pub(super) fn permits(&self, attached: &str) -> bool {
-        self.id == attached && self.check().is_some()
+    pub(super) fn authorize(&self, attached: &str) -> Result<()> {
+        ensure!(self.id == attached, "session mismatch");
+        self.check()
     }
 
-    fn check(&self) -> Option<()> {
-        same_directory(&self.sessions, directory(self.record.parent()?)?)?;
-        let leaf = Path::new(self.record.file_name()?);
-        let value = text(&self.sessions, leaf, 4 * 1024 * 1024)?;
-        let record: Record = serde_json::from_str(&value).ok()?;
-        if record.id != self.id || record.working_dir != self.path {
-            return None;
-        }
+    fn check(&self) -> Result<()> {
+        let parent = self.record.parent().context("invalid session path")?;
+        same_directory(&self.sessions, directory(parent)?)?;
+        let leaf = Path::new(
+            self.record
+                .file_name()
+                .context("missing session file name")?,
+        );
+        let value =
+            text(&self.sessions, leaf, 4 * 1024 * 1024).context("session file unavailable")?;
+        let record: Record = serde_json::from_str(&value).context("malformed session record")?;
+        ensure!(
+            record.id == self.id && record.working_dir == self.path,
+            "session workspace changed"
+        );
         if self.kind == Permission::Edit
             && (record.read_only
                 || record.tool_allowlist.is_some_and(|names| {
@@ -122,7 +149,7 @@ impl Grant {
                         .any(|name| matches!(name.as_str(), "edit" | "write"))
                 }))
         {
-            return None;
+            bail!("session disallows editing");
         }
         same_directory(&self.root, directory(&self.path)?)
     }

@@ -46,6 +46,12 @@ fn confirmed_session_checks_git_and_edit_grants_separately() {
             state.session_id = None;
         }
         state.session_id = Some("s1".into());
+        let valid_record = fs::read(&record).unwrap();
+        fs::write(&record, b"{").unwrap();
+        denied(&mut state, &head);
+        denied(&mut state, &save);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "initial");
+        fs::write(&record, valid_record).unwrap();
         if git_ok {
             let branch = request(&mut state, &head);
             assert!(
@@ -179,7 +185,10 @@ fn replacement_rechecks_revision_permissions_parent_and_file_before_commit() {
             "src/main.rs",
             &digest("before"),
             Some("after"),
-            check,
+            || {
+                anyhow::ensure!(check(), "Session changed");
+                Ok(())
+            },
         )
     };
     let enabled = Cell::new(true);
@@ -213,4 +222,40 @@ fn replacement_rechecks_revision_permissions_parent_and_file_before_commit() {
         "before"
     );
     assert_eq!(fs::read_dir(dir.join("old")).unwrap().count(), 1);
+}
+
+#[test]
+fn aborted_edit_does_not_remove_a_substituted_temporary_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let root = fs::File::open(dir).unwrap();
+    let file = dir.join("source");
+    fs::write(&file, "before").unwrap();
+    let first = Cell::new(true);
+    let result =
+        replace::verify_or_replace(&root, "source", &digest("before"), Some("after"), || {
+            if first.replace(false) {
+                return Ok(());
+            }
+            let temp = fs::read_dir(dir)?
+                .collect::<std::io::Result<Vec<_>>>()?
+                .into_iter()
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .as_encoded_bytes()
+                        .starts_with(b".harness-")
+                })
+                .unwrap()
+                .path();
+            fs::rename(&temp, dir.join("moved"))?;
+            fs::write(&temp, "other")?;
+            anyhow::bail!("Session changed")
+        });
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "Temporary file cleanup failed");
+    assert_eq!(error.root_cause().to_string(), "Session changed");
+    assert_eq!(fs::read_to_string(file).unwrap(), "before");
+    assert_eq!(fs::read_to_string(dir.join("moved")).unwrap(), "after");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
 }
