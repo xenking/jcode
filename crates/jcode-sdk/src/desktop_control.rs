@@ -14,6 +14,30 @@ use std::{
 
 pub const SESSION_SOCKET_SUFFIX: &str = ".session.sock";
 
+#[cfg(unix)]
+pub(crate) fn verified_owner(
+    peer: Option<u32>,
+    bridge: Option<&crate::api::ServingIdentity>,
+    capabilities: &[String],
+) -> Option<(u32, u64)> {
+    use jcode_harness_api::desktop_control::LOCAL_SESSION_DAEMON_PREFIX;
+
+    let bridge = bridge?;
+    jcode_build_support::runtime_generation::validate_serving_identity(bridge).ok()?;
+    if bridge.pid != peer? {
+        return None;
+    }
+    let mut claims = capabilities
+        .iter()
+        .filter_map(|cap| cap.strip_prefix(LOCAL_SESSION_DAEMON_PREFIX));
+    let value = claims.next()?;
+    let (pid, generation) = value.split_once(':')?;
+    let pid: u32 = pid.parse().ok()?;
+    let generation: u64 = generation.parse().ok()?;
+    (claims.next().is_none() && pid > 0 && generation > 0 && format!("{pid}:{generation}") == value)
+        .then_some((pid, generation))
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionDesktopRequest {
@@ -249,6 +273,41 @@ pub fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn local_session_daemon_requires_one_claim_and_a_verified_bridge() {
+        let bridge = crate::api::ServingIdentity {
+            pid: 19,
+            generation: 2,
+            binary_path: "/test/bridge".into(),
+            git_hash: "abc123".into(),
+            version_label: None,
+            reload_id: None,
+        };
+        let caps = ["local_session_daemon_v1=42:7".to_string()];
+        assert_eq!(
+            verified_owner(Some(19), Some(&bridge), &caps),
+            Some((42, 7))
+        );
+        assert!(verified_owner(None, Some(&bridge), &caps).is_none());
+        assert!(verified_owner(Some(42), Some(&bridge), &caps).is_none());
+        assert!(verified_owner(Some(19), None, &caps).is_none());
+        assert!(verified_owner(Some(19), Some(&bridge), &[]).is_none());
+        let dup = [caps[0].clone(), caps[0].clone()];
+        assert!(verified_owner(Some(19), Some(&bridge), &dup).is_none());
+        for value in [
+            "0:7",
+            "42:0",
+            "42",
+            "42:7:9",
+            "+42:7",
+            "1: 7",
+            "4294967296:1",
+        ] {
+            let malformed = [format!("local_session_daemon_v1={value}")];
+            assert!(verified_owner(Some(19), Some(&bridge), &malformed).is_none());
+        }
+    }
 
     #[test]
     fn scoped_wait_repeats_the_runtime_session_on_every_poll() {

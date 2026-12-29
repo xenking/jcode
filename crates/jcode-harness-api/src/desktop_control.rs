@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 pub const DESKTOP_CONTROL_VERSION: u32 = 1;
+/// Local Unix listener only, followed by the verified daemon PID and generation.
+/// A client must authenticate the bridge peer before trusting its report.
+pub const LOCAL_SESSION_DAEMON_PREFIX: &str = "local_session_daemon_v1=";
 pub const COMPUTER_USE_TIMEOUT_SECS: u64 = 180;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

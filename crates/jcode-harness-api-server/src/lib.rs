@@ -29,6 +29,7 @@ macro_rules! diag {
 pub mod allocator;
 pub mod background_progress;
 mod capabilities;
+mod desktop_owner;
 mod framing;
 mod remote;
 pub mod search_index;
@@ -354,12 +355,13 @@ async fn handle_api_client(
     retiring: Arc<AtomicBool>,
 ) -> Result<()> {
     let (read_half, write_half) = stream.into_split();
-    run_bridge_stream_inner(
+    run_bridge_stream_in_mode(
         read_half,
         write_half,
         legacy_socket,
         Some(retiring),
         transcribe::installed(),
+        BridgeMode::LocalSocket,
     )
     .await
 }
@@ -403,6 +405,7 @@ pub async fn run_bridge_stdio_with_cleanup(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BridgeMode {
+    LocalSocket,
     Standard,
     CleanupOnEof,
     LiveHandoff,
@@ -606,6 +609,7 @@ where
     };
     let control = Arc::new(tokio::sync::Mutex::new(control));
     let mut openrig_host_cap = None;
+    let mut desktop_owner = None;
     if daemon_caps
         .iter()
         .any(|cap| cap == "openrig_host_identity_v1")
@@ -631,12 +635,14 @@ where
                 let claim = claims.next()?;
                 claims.next().is_none().then(|| claim.to_owned())
             });
-            Ok::<_, anyhow::Error>((reader.into_inner(), host))
+            let owner = desktop_owner::claim(mode, reader.get_ref(), &reply);
+            Ok::<_, anyhow::Error>((reader.into_inner(), host, owner))
         };
-        let (stream, host) =
+        let (stream, host, owner) =
             tokio::time::timeout(std::time::Duration::from_secs(2), probe).await??;
         legacy = stream;
         openrig_host_cap = host;
+        desktop_owner = owner;
     }
     timing::log(&format!(
         "hello client={client_name} first_frame={:.1}ms daemon_connect={:.1}ms daemon_caps={:.1}ms",
@@ -648,6 +654,7 @@ where
     let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
+    capabilities.extend(desktop_owner);
     #[cfg(unix)]
     translate::BridgeState::workspace_capabilities(&mut capabilities);
     for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]

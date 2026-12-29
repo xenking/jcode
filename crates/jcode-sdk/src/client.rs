@@ -87,6 +87,12 @@ pub struct CreateSessionOptions {
 
 /// A duplex byte transport. Lets tests and future WebSockets plug in.
 pub trait Transport: Send {
+    /// Direct local API stream, never an SSH pipe, tunnel or gateway.
+    #[cfg(unix)]
+    fn local_socket(&self) -> Option<&std::os::unix::net::UnixStream> {
+        None
+    }
+
     /// A handle which interrupts both halves after `split`. Custom transports
     /// may omit this; native sockets provide it so Drop closes promptly.
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
@@ -132,6 +138,11 @@ impl UnixTransport {
 }
 
 impl Transport for UnixTransport {
+    #[cfg(unix)]
+    fn local_socket(&self) -> Option<&std::os::unix::net::UnixStream> {
+        Some(&self.0)
+    }
+
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
         let stream = self.0.try_clone().ok()?;
         Some(Arc::new(move || {
@@ -415,6 +426,7 @@ struct Inner {
 /// without one is a stream event and goes to every subscriber.
 pub struct JcodeClient {
     inner: Arc<Inner>,
+    local_session_daemon: Option<(u32, u64)>,
     ssh_options: Option<SshConnectOptions>,
     instance: Option<Arc<LaunchedInstance>>,
     /// State directory of the private instance this client owns, if any.
@@ -432,6 +444,7 @@ impl Clone for JcodeClient {
         self.inner.client_handles.fetch_add(1, Ordering::Relaxed);
         Self {
             inner: Arc::clone(&self.inner),
+            local_session_daemon: self.local_session_daemon,
             ssh_options: self.ssh_options.clone(),
             instance: self.instance.clone(),
             instance_home: self.instance_home.clone(),
@@ -453,6 +466,12 @@ impl Drop for JcodeClient {
 }
 
 impl JcodeClient {
+    /// PID and generation of the daemon running tools, distinct from the API bridge.
+    /// Only a direct, peer-verified Unix connection can supply this identity.
+    pub fn local_session_daemon(&self) -> Option<(u32, u64)> {
+        self.local_session_daemon.filter(|_| !self.is_closed())
+    }
+
     /// OpenRig identity reported by the connected daemon, absent for older peers.
     pub fn openrig_self_host_id(&self) -> Option<&str> {
         let mut ids = self
@@ -599,6 +618,10 @@ impl JcodeClient {
             Some((options, process)) => (Some(options), Some(process)),
             None => (None, None),
         };
+        #[cfg(unix)]
+        let peer = transport
+            .local_socket()
+            .and_then(jcode_build_support::runtime_generation::socket_peer_pid);
         let shutdown = transport.shutdown_handle();
         let (reader, writer) = transport.split()?;
         let inner = Arc::new(Inner {
@@ -621,6 +644,7 @@ impl JcodeClient {
 
         let mut client = Self {
             inner,
+            local_session_daemon: None,
             ssh_options,
             instance: None,
             instance_home: None,
@@ -647,6 +671,14 @@ impl JcodeClient {
                 runtime_identity,
                 ..
             } => {
+                #[cfg(unix)]
+                {
+                    client.local_session_daemon = crate::desktop_control::verified_owner(
+                        peer,
+                        runtime_identity.as_ref(),
+                        &capabilities,
+                    );
+                }
                 client.server = server;
                 client.runtime_identity = runtime_identity;
                 client.capabilities = capabilities;

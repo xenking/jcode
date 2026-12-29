@@ -285,6 +285,8 @@ const RUST_ONLY: &[&str] = &[
     "shared_ssh_transport",
     // TypeScript can inspect the handshake capabilities directly.
     "openrig_self_host_id",
+    // Native Unix credential checks on the actual session socket.
+    "local_session_daemon",
     "connect_with",
     "is_closed",
     "disconnect_reason",
