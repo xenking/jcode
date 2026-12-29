@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 mod file_references;
 pub use file_references::*;
 pub mod history_trace;
-mod workspace;
-pub use workspace::*;
 
 /// Curated event surface. Internally-tagged on `"ev"`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1049,7 +1047,7 @@ pub enum ApiEvent {
     },
     SessionGit {
         session_id: String,
-        result: SessionGitResult,
+        result: crate::SessionGitResult,
     },
     /// Reply to `ReadFile`.
     FileContent {

@@ -44,6 +44,7 @@ mod sockets;
 mod swarm_metadata;
 pub mod transcript;
 mod worker_meta;
+mod workspace;
 
 pub use await_state::{PendingAwait, pending_awaits_for_session, pending_awaits_in};
 pub use blocking_io::forbid_blocking_local_io;
@@ -99,6 +100,7 @@ pub use swarm_metadata::{
     enrich_sessions_from_local_swarm_state, enrich_sessions_from_swarm_state,
 };
 pub use worker_meta::{local_worker_meta, worker_ids, worker_meta, worker_meta_for};
+pub use workspace::*;
 
 #[cfg(test)]
 #[path = "harness_api_tests/schema_snapshot.rs"]
