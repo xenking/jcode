@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn session_git_only_uses_literal_workspace_paths_and_supported_xy() {
-        for path in ["--new", ".github/CI", "a b/файл", ":(glob)*", "dir/[x]"] {
+        for path in ["--new", ".github/CI", "a b/café.rs", ":(glob)*", "dir/[x]"] {
             assert!(valid_session_git_path(path));
         }
         for path in [
