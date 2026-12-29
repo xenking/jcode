@@ -13,11 +13,11 @@ pub(super) struct ToolClock {
 }
 
 impl ToolClock {
-    pub fn start() -> Self {
+    fn start(parallel: Option<Receipt>) -> Self {
         Self {
             wall_ms: chrono::Utc::now().timestamp_millis(),
             started: Instant::now(),
-            parallel: None,
+            parallel,
         }
     }
 
@@ -36,10 +36,9 @@ impl ToolClock {
 pub(super) struct ParallelReads(HashMap<String, (Handle, Receipt)>);
 
 impl ParallelReads {
-    pub fn take(&mut self, id: &str, clock: &mut ToolClock) -> Option<Handle> {
-        let (handle, receipt) = self.0.remove(id)?;
-        clock.parallel = Some(receipt);
-        Some(handle)
+    pub fn take(&mut self, id: &str) -> (Option<Handle>, ToolClock) {
+        let (handle, receipt) = self.0.remove(id).unzip();
+        (handle, ToolClock::start(receipt))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -135,14 +134,12 @@ mod tests {
         let (send, read) = tokio::sync::oneshot::channel();
         let measured = (1_000, std::time::Duration::from_millis(35));
         send.send(measured).unwrap();
-        let mut join = ToolClock::start();
-        join.parallel = Some(read);
+        let join = ToolClock::start(Some(read));
         assert_eq!(join.finish(), (Some(measured.0), measured.1));
 
         let (_unfinished, read) = tokio::sync::oneshot::channel();
-        let mut interrupted = ToolClock::start();
-        interrupted.parallel = Some(read);
+        let interrupted = ToolClock::start(Some(read));
         assert!(interrupted.finish().0.is_none());
-        assert!(ToolClock::start().finish().0.is_some());
+        assert!(ParallelReads::default().take("sync").1.finish().0.is_some());
     }
 }

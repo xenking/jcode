@@ -358,7 +358,6 @@ impl Agent {
                 self.inline_output.start_tool(&tc.name, &tc.input);
                 self.publish_inline_tail();
             }
-            let mut tool_clock = super::parallel_reads::ToolClock::start();
 
             let prepared = approvals.remove(&tc.id);
             let resolved_name =
@@ -375,45 +374,45 @@ impl Agent {
             if sole_rollout_wait || awaits_owner {
                 self.persist_session_now()?;
             }
-            let (tool_handle, started) =
-                if let Some((handle, started)) = parallel_reads.take(&tc.id, &mut tool_clock) {
-                    (handle, Some(started))
-                } else {
-                    let run = tool_handoff::run_tool(
-                        self.registry.clone(),
-                        tc.name.clone(),
-                        tc.input.clone(),
-                        ctx,
-                        bash_handoff.clone(),
-                    );
-                    (
-                        crate::runtime_activity::spawn_session(self.session.id(), async move {
-                            let execution = crate::tool::mcp_approval::PREPARED.scope(
-                                std::cell::RefCell::new(prepared),
-                                crate::tool::inline_html::ISSUER.scope(inline_html_issuer, run),
-                            );
-                            if sole_rollout_wait {
-                                crate::tool::rollout_wait::SOLE_CALL
-                                    .scope((), execution)
-                                    .await
-                            } else if awaits_owner {
-                                crate::tool::applet::RECOVERABLE_WAIT
-                                    .scope((), execution)
-                                    .await
-                            } else if tool_count == 1 {
-                                crate::tool::interactive::MCP_CHECKPOINTABLE
-                                    .scope((), execution)
-                                    .await
-                            } else {
-                                execution.await
-                            }
-                        })
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                        })?,
-                        None,
-                    )
-                };
+            let (pending, tool_clock) = parallel_reads.take(&tc.id);
+            let (tool_handle, started) = if let Some((handle, started)) = pending {
+                (handle, Some(started))
+            } else {
+                let run = tool_handoff::run_tool(
+                    self.registry.clone(),
+                    tc.name.clone(),
+                    tc.input.clone(),
+                    ctx,
+                    bash_handoff.clone(),
+                );
+                (
+                    crate::runtime_activity::spawn_session(self.session.id(), async move {
+                        let execution = crate::tool::mcp_approval::PREPARED.scope(
+                            std::cell::RefCell::new(prepared),
+                            crate::tool::inline_html::ISSUER.scope(inline_html_issuer, run),
+                        );
+                        if sole_rollout_wait {
+                            crate::tool::rollout_wait::SOLE_CALL
+                                .scope((), execution)
+                                .await
+                        } else if awaits_owner {
+                            crate::tool::applet::RECOVERABLE_WAIT
+                                .scope((), execution)
+                                .await
+                        } else if tool_count == 1 {
+                            crate::tool::interactive::MCP_CHECKPOINTABLE
+                                .scope((), execution)
+                                .await
+                        } else {
+                            execution.await
+                        }
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Session transfer in progress; tool not accepted")
+                    })?,
+                    None,
+                )
+            };
 
             // Reset background signal before waiting
             self.background_tool_signal.reset();

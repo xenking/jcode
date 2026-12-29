@@ -1527,7 +1527,6 @@ impl Agent {
                 publish_tool(self.session.id(), ToolStatus::Running, None);
 
                 logging::debug_lazy(|| format!("Tool starting: {}", tc.name));
-                let mut tool_clock = super::parallel_reads::ToolClock::start();
 
                 Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                     session_id: self.session.id().to_owned(),
@@ -1535,7 +1534,7 @@ impl Agent {
                     model: Some(self.provider.model()),
                 }));
 
-                let pending = parallel_reads.take(&tc.id, &mut tool_clock);
+                let (pending, tool_clock) = parallel_reads.take(&tc.id);
                 let result = if let Some((handle, started)) = pending {
                     super::tool_handoff::wait_for_started_read(
                         tc.name.clone(),
