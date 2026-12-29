@@ -117,16 +117,47 @@ impl Grant {
         Ok(Some(grant))
     }
 
-    pub(super) fn root(&self) -> &File {
-        &self.root
+    pub(super) fn edit_root(&self, attached: &str) -> Result<File> {
+        ensure!(self.kind == Permission::Edit, "editing not granted");
+        self.authorize(attached)?;
+        Ok(self.root.try_clone()?)
+    }
+
+    pub(super) fn git_dir(&self) -> Result<File> {
+        ensure!(self.kind == Permission::Git, "Git not granted");
+        subdir(&self.root, Path::new(".git"))
+    }
+
+    pub(super) fn checkout(&self, index: bool) -> Result<File> {
+        ensure!(self.kind == Permission::Git, "Git not granted");
+        let home = self
+            .record
+            .parent()
+            .and_then(Path::parent)
+            .context("invalid session home")?;
+        ensure!(
+            !self.path.starts_with(home) && !home.starts_with(&self.path),
+            "session home overlaps checkout"
+        );
+        let record = self.check()?;
+        if index {
+            ensure!(
+                !record.read_only
+                    && record
+                        .tool_allowlist
+                        .is_none_or(|tools| tools.iter().any(|t| t == "bash")),
+                "index updates not granted"
+            );
+        }
+        Ok(self.root.try_clone()?)
     }
 
     pub(super) fn authorize(&self, attached: &str) -> Result<()> {
         ensure!(self.id == attached, "session mismatch");
-        self.check()
+        self.check().map(|_| ())
     }
 
-    fn check(&self) -> Result<()> {
+    fn check(&self) -> Result<Record> {
         let parent = self.record.parent().context("invalid session path")?;
         same_directory(&self.sessions, directory(parent)?)?;
         let leaf = Path::new(
@@ -143,7 +174,7 @@ impl Grant {
         );
         if self.kind == Permission::Edit
             && (record.read_only
-                || record.tool_allowlist.is_some_and(|names| {
+                || record.tool_allowlist.as_ref().is_some_and(|names| {
                     !names
                         .iter()
                         .any(|name| matches!(name.as_str(), "edit" | "write"))
@@ -151,6 +182,7 @@ impl Grant {
         {
             bail!("session disallows editing");
         }
-        same_directory(&self.root, directory(&self.path)?)
+        same_directory(&self.root, directory(&self.path)?)?;
+        Ok(record)
     }
 }

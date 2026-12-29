@@ -7,7 +7,7 @@ mod tests;
 use super::{ApiEvent, BridgeState, ErrorCode, Outbound, ServerFrame, Value};
 use access::{Grant, Permission};
 use git::Checkout;
-use jcode_harness_api::{ApiRequest, SESSION_FILE_REPLACE, SESSION_GIT_HEAD};
+use jcode_harness_api::{ApiRequest, SESSION_FILE_REPLACE};
 use std::sync::OnceLock;
 
 struct Grants {
@@ -47,6 +47,22 @@ impl Grants {
             "Workspace operation not granted for this attachment",
         );
         match request {
+            ApiRequest::SessionGit { session_id, action } if session_id == attached => {
+                if !action.is_valid() {
+                    return Err((ErrorCode::InvalidRequest, "Invalid Git request"));
+                }
+                let git = self.git.as_ref().ok_or(denied)?;
+                if !git.allows(attached, action.mutates_index()) {
+                    return Err(denied);
+                }
+                let result = git.execute(attached, &action).map_err(|_| {
+                    (
+                        ErrorCode::InvalidRequest,
+                        "Checkout unavailable or changed. Refresh Git before continuing.",
+                    )
+                })?;
+                Ok(ApiEvent::SessionGit { session_id, result })
+            }
             ApiRequest::SessionGitHead { session_id } if session_id == attached => self
                 .git
                 .as_ref()
@@ -60,9 +76,9 @@ impl Grants {
                 content,
             } if session_id == attached => {
                 let grant = self.edit.as_ref().ok_or(denied)?;
-                grant.authorize(attached).map_err(|_| denied)?;
+                let root = grant.edit_root(attached).map_err(|_| denied)?;
                 replace::verify_or_replace(
-                    grant.root(),
+                    &root,
                     &path,
                     &expected_sha256,
                     content.as_deref(),
@@ -84,8 +100,8 @@ impl Grants {
 impl BridgeState {
     pub(crate) fn workspace_capabilities(caps: &mut Vec<String>) {
         let grants = configured();
-        if grants.git.is_some() {
-            caps.push(SESSION_GIT_HEAD.into());
+        if let Some(git) = &grants.git {
+            git.capabilities(caps);
         }
         if grants.edit.is_some() {
             caps.push(SESSION_FILE_REPLACE.into());
@@ -96,6 +112,7 @@ impl BridgeState {
         let Some(attached) = self
             .session_id
             .as_deref()
+            .filter(|id| !id.is_empty() && Some(*id) == request["session_id"].as_str())
             .filter(|_| self.pending_attach_id.is_none())
         else {
             return Self::error_reply(

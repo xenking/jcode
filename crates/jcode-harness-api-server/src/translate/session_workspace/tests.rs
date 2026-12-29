@@ -1,8 +1,11 @@
 use super::super::tests::only_reply_event;
 use super::*;
+use jcode_harness_api::SESSION_GIT_HEAD;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{cell::Cell, fs, os::unix::fs::symlink};
+
+mod controls;
 
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))

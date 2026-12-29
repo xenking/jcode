@@ -1,6 +1,6 @@
 # Optional workspace requests in Harness API 1.34
 
-Both requests start disabled. A Unix bridge operator may grant access to a specific, existing session and working directory. Use a dedicated bridge with trusted full-access clients. The grant applies to every full-access client attached to that session on that bridge. An inspection-only peer cannot use it. There is no per-device identity check in this extension.
+Workspace operations start disabled. A Unix bridge operator may grant access to a specific, existing session and working directory. Use a dedicated bridge with trusted full-access clients. The grant applies to every full-access client attached to that session on that bridge. An inspection-only peer cannot use it. There is no per-device identity check in this extension.
 
 Set `JCODE_HOME` explicitly for the bridge. Configure only the rows you intend to enable before starting it.
 
@@ -16,6 +16,45 @@ Replace both values in a row with the session owner's approved ID and directory.
 After a confirmed attachment, use Rust `client.session_git_head(session_id)` or TypeScript `client.sessionGitHead(sessionId)`. The only request argument is the session ID. A successful reply contains the local branch or `null` for detached HEAD, plus the full object ID. On an unavailable response clear any previous branch for that attachment.
 
 The bridge reads a regular `.git/HEAD` and, when needed, its loose local branch reference. It runs no Git executable or hook. The initial version accepts bounded ASCII branch names. Linked worktrees, packed-only references, unborn branches and alternate ref storage are unavailable. The reply gives no information about modified files, the index or the existence of the referenced object.
+
+## Inspect changes and stage a file
+
+An existing branch grant only ever reads HEAD. On a dedicated bridge for
+a trusted, single-owner checkout, opt into additional requests by setting
+`JCODE_HARNESS_GIT_MODE` alongside the Git session and root.
+
+| Mode | Additional capabilities | Actions |
+| --- | --- | --- |
+| Unset | None | None |
+| `view` | `session_git_view_v1` | Status and diff |
+| `index` | View plus `session_git_index_v1` when allowed | Also stage or unstage a single path |
+
+Invoke Rust `client.session_git(session_id, action)` or TypeScript
+`client.sessionGit(sessionId, action)`. Query status first. A diff uses a
+literal path, a `staged` flag and the full `expected_head`. An empty diff
+path selects visible tracked changes on that side. Index actions require
+a nonempty path, the exact two-character `status` for that file and the
+same HEAD. Recheck with status on an uncertain outcome. Never repeat an
+index action automatically. These requests cannot commit, publish or
+change branches.
+
+The bridge runs only fixed operations through `/usr/bin/git` in the
+pinned directory. A private temporary Git directory isolates repository
+configuration, external helpers and hooks. Index writes still update the
+real checkout and can add Git objects. An unrelated writer can race an
+operation after the HEAD and status checks. The owner should use this only
+with cooperating writers. Inspection peers receive no workspace grants.
+
+Use a conventional Git checkout with an existing index and loose HEAD
+reference or detached commit. Read-only sessions cannot change the index.
+Workspace and Jcode directories must be disjoint. The filter omits
+private paths, ignores submodules and does not detect renames. An empty
+list means no visible changes. Files and index must be owned, regular and
+bounded. A complex object store, symlinks, conflicts or oversized output
+can make the operation unavailable. At most 4,096 entries or 1 MiB of
+output are accepted. Queries time out after five seconds of Git execution.
+The client should retain its separate recorded turn diff when live Git
+is unavailable.
 
 ## Edit an existing file
 

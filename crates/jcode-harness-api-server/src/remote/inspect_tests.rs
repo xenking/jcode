@@ -36,6 +36,9 @@ fn mutations_are_refused_without_reaching_the_bridge() {
         json!({"v":1,"id":7,"req":"attach_session","session_id":"shared"}),
         json!({"v":1,"id":7,"req":"send_message","text":"hi"}),
         json!({"v":1,"id":7,"req":"runtime_command"}),
+        json!({"v":1,"id":7,"req":"session_git","session_id":"shared","action":{"kind":"status"}}),
+        json!({"v":1,"id":7,"req":"session_git_head","session_id":"shared"}),
+        json!({"v":1,"id":7,"req":"replace_session_file","session_id":"shared"}),
         json!({"v":1,"id":7}),
     ] {
         assert_eq!(
@@ -58,6 +61,14 @@ fn hello_and_ping_pass_and_hello_cannot_claim_the_owner_ui() {
         json!({"v":1,"id":1,"req":"hello","client":"jcode-desktop-panel","min_version":1,"max_version":1}),
     ));
     assert_eq!(hello["client"], REMOTE_CLIENT);
+    let reply = json!({"reply_to":1,"ev":"hello_ok","capabilities":[
+        "live_attach",SESSION_GIT_HEAD,SESSION_GIT_VIEW,SESSION_GIT_INDEX,SESSION_FILE_REPLACE
+    ]});
+    let release = gate.release(reply.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&release).unwrap()["capabilities"],
+        json!(["live_attach"])
+    );
     assert_eq!(
         forwarded(admit(&mut gate, json!({"v":1,"id":2,"req":"ping"})))["req"],
         "ping"

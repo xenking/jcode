@@ -5,7 +5,10 @@
 use super::{AbortOnDrop, REMOTE_CLIENT};
 use crate::{read_frame_bytes, run_bridge_stream, write_json_line};
 use anyhow::{Context, Result};
-use jcode_harness_api::{ApiEvent, ErrorCode, ServerFrame};
+use jcode_harness_api::{
+    ApiEvent, ErrorCode, SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_INDEX,
+    SESSION_GIT_VIEW, ServerFrame,
+};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeSet, HashMap, hash_map::Entry},
@@ -197,6 +200,19 @@ impl Gate {
         };
         let id = reply.get("reply_to")?.as_u64()?;
         let limit = self.expected.remove(&id)?;
+        if let Some(Value::Array(caps)) = reply.get_mut("capabilities") {
+            caps.retain(|cap| {
+                !matches!(
+                    cap.as_str(),
+                    Some(
+                        SESSION_GIT_HEAD
+                            | SESSION_GIT_INDEX
+                            | SESSION_GIT_VIEW
+                            | SESSION_FILE_REPLACE
+                    )
+                )
+            });
+        }
         if reply.get("ev").and_then(Value::as_str) == Some("sessions") {
             let published = Arc::clone(&self.published.borrow());
             keep_published(&mut reply, &published, limit);
