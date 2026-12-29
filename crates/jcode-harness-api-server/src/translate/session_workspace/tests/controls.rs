@@ -79,9 +79,11 @@ fn session_git_requires_opt_in_and_rechecks_the_exact_change() {
             .env(MODE, mode)
             .env("JCODE_TEST_SESSION", "1")
             .env("JCODE_TEST_GIT_HEAD", &head)
-            .env("JCODE_HOME", &home)
-            .env("HOME", &home)
-            .env("TMPDIR", &dir)
+            .envs([
+                ("JCODE_HOME", home.as_path()),
+                ("HOME", home.as_path()),
+                ("TMPDIR", dir.as_path()),
+            ])
             .env("JCODE_HARNESS_GIT_ROOT", &repo)
             .env("JCODE_HARNESS_GIT_SESSION", "s1")
             .env("GIT_DIR", dir.join("absent"))
