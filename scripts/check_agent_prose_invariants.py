@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMITS = {
-    "AGENTS.md": 3600,
+    "AGENTS.md": 550,
     "CLAUDE.md": 400,
 }
 
