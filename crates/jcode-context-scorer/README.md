@@ -7,7 +7,8 @@ calibrated query heads. It omits text generation and the language-model head.
 The model revision is `ea980cb0a6c2ae4b936e82123acc929f1cec04c1`. Supply
 `config.json`, `tokenizer.json`, and `model.safetensors` from that revision
 in one local directory. `Model::load` verifies the SHA-256 of each file before
-using it. The offline reference lists the checksums, license and source links.
+using it. The [offline reference](../../scripts/native_context/reference/README.md)
+lists the checksums, license and source links.
 [Candle](https://github.com/huggingface/candle) supplies the tensor kernels.
 The question template, head IDs and reference reduction follow the MIT-licensed
 [Spotlight ranker](https://github.com/Snazzie/omp-local-spotlight-ranking/tree/b4ca1c184d9fe8797e60cfa8ed6656d58b0b305a).
@@ -40,16 +41,32 @@ can finish after it expires.
 
 Set `JCODE_SCORER_MODEL` to the local checkpoint directory. Run the synthetic
 fixtures against the same pinned inputs and golden scores as the Python
-reference.
+reference. Run from the workspace root with the Rust dependencies cached.
 
 ```sh
-CARGO_NET_OFFLINE=true justrust test -p jcode-context-scorer --release cpu_matches_reference -- --ignored --nocapture
-CARGO_NET_OFFLINE=true justrust test -p jcode-context-scorer --release --features metal metal_matches_reference -- --ignored --nocapture
-CARGO_NET_OFFLINE=true justrust run -p jcode-context-scorer --release --features metal --example scorer_bench -- "$JCODE_SCORER_MODEL" metal 5
+export CARGO_NET_OFFLINE=true CARGO_PROFILE_TEST_OPT_LEVEL=2
+justrust test -p jcode-context-scorer --locked cpu_matches_reference -- --ignored --nocapture
+justrust test -p jcode-context-scorer --locked --features metal metal_matches_reference -- --ignored --nocapture
 ```
 
 The parity tests check IDs, UTF-8 offsets, window membership, ranks, budgets,
-and cached versus fresh inference. The FP32 maximum and mean absolute error
-limits are 0.002 and 0.0005. The benchmark prints JSON lines for model load,
-warmup, and each measured scoring call. Use `/usr/bin/time -l` around the
-built example on macOS to record process memory independent of compilation.
+cached versus fresh inference, and long items in uneven product windows.
+The FP32 maximum and mean absolute error limits are 0.002 and 0.0005.
+
+## CPU and Metal benchmark
+
+Run the benchmark on macOS from the workspace root. Supply existing evidence
+and target directories.
+
+```sh
+crates/jcode-context-scorer/examples/run_benchmark.sh MODEL_DIR EVIDENCE_PARENT TARGET_DIR
+```
+
+The script alternates
+CPU and Metal over five pairs with a fresh process for each device. Each process
+loads the checkpoint, warms the six item-count and question-count combinations,
+and measures one repeat of each. A fresh process can read from the OS file cache.
+
+The script saves the raw JSON lines, the host environment, and TSV summaries
+to a private directory under `EVIDENCE_PARENT`. Process peak RSS and physical
+footprint come from macOS `/usr/bin/time -l`.

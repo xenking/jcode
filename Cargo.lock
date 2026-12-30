@@ -4969,6 +4969,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "hex",
+ "jcode-env",
  "serde",
  "serde_json",
  "sha2 0.11.0",

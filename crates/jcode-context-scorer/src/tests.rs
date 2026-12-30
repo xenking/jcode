@@ -69,7 +69,7 @@ fn metal_matches_reference() {
 
 fn verify_model(device: Device) {
     let path =
-        PathBuf::from(std::env::var_os("JCODE_SCORER_MODEL").expect("set JCODE_SCORER_MODEL"));
+        PathBuf::from(jcode_env::var_os("JCODE_SCORER_MODEL").expect("set JCODE_SCORER_MODEL"));
     let start = Instant::now();
     let model = Model::load(&path, device).expect("pinned local model loads");
     println!("{device:?} model load {:?}", start.elapsed());
@@ -178,6 +178,7 @@ fn verify_model(device: Device) {
     check_errors("fresh vs reference", &fresh_errors, FP32);
     check_errors("cached vs fresh", &carry_errors, FP32);
     verify_limits_and_cancellation(&model);
+    verify_shared_finalist_window(&model);
 }
 
 fn compare_tokens(actual: &input::Tokens, expected: &Encoded) {
@@ -280,6 +281,54 @@ fn verify_limits_and_cancellation(model: &Model) {
         model.score("", &[&too_long], &["x"], &|| false),
         Err(Error::Limit("window count")),
     ));
+}
+
+fn verify_shared_finalist_window(model: &Model) {
+    // The matching suffix goes past the first 256-token segment.
+    let long_tail = " archived".repeat(270) + " The observatory lens is in the yellow locker.";
+    let distractors = [
+        "The dispatch log is in the blue cabinet.",
+        "The boiler is in the west room.",
+    ];
+    for (items, winner, split) in [
+        ([long_tail.as_str(), distractors[0], distractors[1]], 0, 1),
+        ([distractors[0], distractors[1], long_tail.as_str()], 2, 3),
+    ] {
+        let context = "Storage inventory";
+        let questions = [
+            "the storage location of the observatory lens",
+            "the location of the boiler",
+        ];
+        let whole = model.score(context, &items, &questions, &|| false).unwrap();
+        let check = || Ok(());
+        let mut ragged = Request::new(
+            &model.tokenizer,
+            context,
+            &items,
+            &questions,
+            Mode::Product,
+            &check,
+        )
+        .unwrap();
+        assert_eq!(ragged.segments.len(), 4);
+        ragged.windows = vec![
+            Window { segments: 0..split },
+            Window {
+                segments: split..ragged.segments.len(),
+            },
+        ];
+        let ragged = model
+            .evaluate(&ragged, true, Duration::ZERO, &check)
+            .unwrap();
+        assert_eq!(ragged.timings.windows, 2 + questions.len());
+        assert_eq!(order(&whole.scores[0])[0], winner);
+        assert_eq!(order(&ragged.scores[0])[0], winner);
+        let mut errors = Vec::new();
+        for (actual, expected) in ragged.scores.iter().zip(&whole.scores) {
+            collect_errors(&mut errors, actual, expected);
+        }
+        check_errors("ragged vs single product window", &errors, FP32);
+    }
 }
 
 #[test]
