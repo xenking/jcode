@@ -61,6 +61,7 @@ pub struct DaemonCapabilities {
     route_pin_settings: bool,
     side_questions: bool,
     desktop_state: bool,
+    desktop_splits: bool,
     usage_stats: bool,
     transcription: bool,
 }
@@ -115,6 +116,8 @@ impl DaemonCapabilities {
             route_pin_settings: has(ROUTE_PIN_CAPABILITY) && has(ROUTE_PIN_SETTINGS_CAPABILITY),
             side_questions: has(SIDE_QUESTIONS_CAPABILITY),
             desktop_state: has(DESKTOP_STATE_CAPABILITY),
+            desktop_splits: has(DESKTOP_STATE_CAPABILITY)
+                && has(jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY),
             usage_stats: has(USAGE_STATS_CAPABILITY),
             transcription: false,
         }
@@ -335,6 +338,10 @@ impl DaemonCapabilities {
             (self.route_pin, ROUTE_PIN_CAPABILITY),
             (self.route_pin_settings, ROUTE_PIN_SETTINGS_CAPABILITY),
             (self.desktop_state, DESKTOP_STATE_CAPABILITY),
+            (
+                self.desktop_splits,
+                jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY,
+            ),
             (self.usage_stats, USAGE_STATS_CAPABILITY),
             (self.transcription, TRANSCRIBE_CAPABILITY),
             (self.soft_interrupt_ids, "soft_interrupt_ids"),

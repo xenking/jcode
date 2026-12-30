@@ -19,9 +19,17 @@ each entry remembers the revision at which it last changed.
 | Key | Value |
 | --- | --- |
 | `layout` | rows of `{panel, width}` slots, any number of rows |
+| `splits` | optional ordered split trees for clients advertising `desktop_splits_v1` |
 | `focus` | the row and panel where the user last was |
 | `panel/<id>` | `{kind: session\|compose, session_id?, title?, working_dir?}` (`working_dir` only on `compose`: an absolute path on this daemon's own machine) |
 | `draft/<panel id>` | `{text, cursor, model?, reasoning_effort?, attachments[]}` |
+
+Clients that need vertical or nested panes store `splits` alongside `layout` in
+one put when the host advertises `desktop_splits_v1`. The `trees` array has one
+tree per tab. Each leaf has `kind: leaf` and a panel `id`. A group has `kind: row`
+or `kind: col`, two to six `children`, and matching positive `shares` adding up
+to one. Each tab can hold up to six distinct panels. Clients fall back to
+`layout` when the trees and ordered panel IDs disagree.
 
 Every value carries `v: 1`. The daemon stores each value by deserializing it
 into the types in `jcode-session-types/src/desktop_state.rs` and serializing it
