@@ -359,16 +359,9 @@ fn markers(text: &str) -> impl Iterator<Item = Marker<'_>> {
 // `]`. An image marker must close on the same line and contain a stable ID.
 // Markdown code and every other `[#` occurrence are literal.
 fn parse_markers(text: &str) -> impl Iterator<Item = Result<Marker<'_>>> {
-    use pulldown_cmark::{Event, Parser, Tag};
-    let mut code = text.contains("[#").then(|| {
-        Parser::new(text)
-            .into_offset_iter()
-            .filter_map(|(event, span)| match event {
-                Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => Some(span),
-                _ => None,
-            })
-            .peekable()
-    });
+    let mut code = text
+        .contains("[#")
+        .then(|| super::images::markdown_code_ranges(text).peekable());
     text.match_indices("[#").filter_map(move |(start, _)| {
         let rest = &text[start + 2..];
         let candidate = rest.starts_with("img_")

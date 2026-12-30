@@ -332,10 +332,97 @@ pub(super) fn annotate_message(session_id: &str, stored: &mut super::StoredMessa
     true
 }
 
+pub(super) fn markdown_code_ranges(
+    text: &str,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    use pulldown_cmark::{Event, Parser, Tag};
+    Parser::new(text)
+        .into_offset_iter()
+        .filter_map(|(event, span)| match event {
+            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => Some(span),
+            _ => None,
+        })
+}
+
+fn inline_user_media(
+    session_id: &str,
+    message_id: &str,
+    content: &[ContentBlock],
+) -> Option<Vec<ContentBlock>> {
+    let [
+        media @ ..,
+        ContentBlock::Text {
+            text,
+            cache_control: None,
+        },
+    ] = content
+    else {
+        return None;
+    };
+    if media.is_empty() || !text.contains("[#img_") || is_image_annotation(text) {
+        return None;
+    }
+    let code: Vec<_> = markdown_code_ranges(text).collect();
+    let (mut images, mut videos) = (0, 0);
+    let mut positions = Vec::with_capacity(media.len());
+    for block in media {
+        let marker = match block {
+            ContentBlock::Image { .. } => {
+                let id = image_id(session_id, message_id, images);
+                images += 1;
+                format!("[#{id}]")
+            }
+            ContentBlock::Video { .. } => {
+                videos += 1;
+                format!("[video {videos}]")
+            }
+            _ => return None,
+        };
+        let (start, _) = text.match_indices(&marker).find(|(start, _)| {
+            code.get(code.partition_point(|span| span.end <= *start))
+                .is_none_or(|span| *start < span.start)
+        })?;
+        positions.push((start + marker.len(), block));
+    }
+    if images == 0 {
+        return None;
+    }
+    positions.sort_unstable_by_key(|&(end, _)| end);
+    let mut result = Vec::with_capacity(positions.len() * 2 + 1);
+    let mut previous = 0;
+    for (end, block) in positions {
+        result.push(ContentBlock::Text {
+            text: text[previous..end].to_owned(),
+            cache_control: None,
+        });
+        result.push(block.clone());
+        previous = end;
+    }
+    if previous < text.len() {
+        result.push(ContentBlock::Text {
+            text: text[previous..].to_owned(),
+            cache_control: None,
+        });
+    }
+    Some(result)
+}
+
 /// Legacy messages not yet migrated can still produce a marked provider view.
 pub(super) fn provider_message(session_id: &str, stored: &super::StoredMessage) -> super::Message {
     let mut message = stored.clone();
     annotate_message(session_id, &mut message);
+    if message.role == super::Role::User
+        && matches!(
+            message.author,
+            None | Some(jcode_session_types::MessageAuthor::Human)
+        )
+        && !message
+            .display_role
+            .is_some_and(super::StoredDisplayRole::is_context)
+        && let Some(content) = inline_user_media(session_id, &message.id, &message.content)
+    {
+        message.content = content.into();
+    }
     message.to_provider_message()
 }
 

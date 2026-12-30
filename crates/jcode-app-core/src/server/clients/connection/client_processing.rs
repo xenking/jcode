@@ -233,6 +233,66 @@ fn keep_startable_after_update(
     }
 }
 
+fn join_queued_media(
+    prompts: &[jcode_agent_runtime::SoftInterruptMessage],
+) -> (String, Vec<(String, String)>) {
+    static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\[(#?image|video) ([1-9][0-9]*)\]").expect("valid media marker")
+    });
+    let mut content = String::new();
+    let mut media = Vec::new();
+    let (mut images, mut videos) = (0, 0);
+    for (index, prompt) in prompts.iter().enumerate() {
+        if index != 0 {
+            content.push_str("\n\n");
+        }
+        if prompt.images.is_empty() {
+            content.push_str(&prompt.content);
+            continue;
+        }
+        let (image_base, video_base) = (images, videos);
+        let mut slots = Vec::with_capacity(prompt.images.len());
+        for (mime, _) in &prompt.images {
+            if mime.starts_with("video/") {
+                videos += 1;
+                slots.push(("video", videos));
+            } else {
+                images += 1;
+                slots.push(("image", images));
+            }
+        }
+        // Desktop numbers each kind separately. TUI markers use the mixed wire slot.
+        let per_kind = MARKER.captures_iter(&prompt.content).any(|m| {
+            let (_, [kind, digits]) = m.extract();
+            let Ok(n) = digits.parse::<usize>() else {
+                return false;
+            };
+            let count = if kind == "video" {
+                videos - video_base
+            } else {
+                images - image_base
+            };
+            n <= count && (kind == "#image" || slots[n - 1].0 != kind)
+        });
+        let shifted = MARKER.replace_all(&prompt.content, |m: &regex::Captures<'_>| {
+            let (marker, [kind, digits]) = m.extract();
+            let Ok(n) = digits.parse::<usize>() else {
+                return marker.to_owned();
+            };
+            let number = match slots.get(n - 1) {
+                Some(&(slot, ordinal)) if !per_kind && kind == slot => ordinal,
+                _ if kind == "video" && n <= videos - video_base => video_base + n,
+                _ if kind != "video" && n <= images - image_base => image_base + n,
+                _ => return marker.to_owned(),
+            };
+            format!("[{kind} {number}]")
+        });
+        content.push_str(&shifted);
+        media.extend(prompt.images.iter().cloned());
+    }
+    (content, media)
+}
+
 /// Dispatch a daemon-owned prompt after the preceding turn has retired.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_next_queued_prompt(
@@ -301,26 +361,11 @@ pub(super) async fn start_next_queued_prompt(
         }
     };
     let client_ids: Vec<String> = prompts.iter().filter_map(|p| p.client_id.clone()).collect();
-    let mut content_parts = Vec::new();
-    let mut images = Vec::new();
-    let mut reminders = Vec::new();
-    for prompt in &prompts {
-        let mut content = prompt.content.clone();
-        let offset = images.len();
-        if offset != 0 {
-            for n in (1..=prompt.images.len()).rev() {
-                content = content.replace(
-                    &format!("[#image {n}]"),
-                    &format!("[#image {}]", n + offset),
-                );
-                content =
-                    content.replace(&format!("[image {n}]"), &format!("[image {}]", n + offset));
-            }
-        }
-        content_parts.push(content);
-        images.extend(prompt.images.clone());
-        reminders.extend(prompt.system_reminder.clone());
-    }
+    let (content, images) = join_queued_media(&prompts);
+    let reminders: Vec<_> = prompts
+        .iter()
+        .filter_map(|p| p.system_reminder.as_deref())
+        .collect();
     {
         let mut connections = connections.write().await;
         if let Some(info) = connections.get_mut(connection_id) {
@@ -337,7 +382,7 @@ pub(super) async fn start_next_queued_prompt(
             attachment_data: None,
             id: QUEUED_TURN_REQUEST_ID,
             queued_client_id: Some(client_ids),
-            content: content_parts.join("\n\n"),
+            content,
             images,
             system_reminder: (!reminders.is_empty()).then(|| reminders.join("\n\n")),
             active_skill: None,

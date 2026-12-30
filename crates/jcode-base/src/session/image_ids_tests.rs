@@ -1,5 +1,205 @@
 use super::*;
 
+fn picture(data: &str) -> ContentBlock {
+    ContentBlock::attachment("image/png".into(), data.into())
+}
+
+fn prompt(text: impl Into<String>) -> ContentBlock {
+    ContentBlock::Text {
+        text: text.into(),
+        cache_control: None,
+    }
+}
+
+#[test]
+fn provider_places_images_at_their_markers_without_renumbering_history() {
+    let mut session = Session::create(None, None);
+    session.add_message(
+        Role::User,
+        vec![
+            picture("YQ=="),
+            picture("Yg=="),
+            prompt("Before [#image 2] → [#image 1] after"),
+        ],
+    );
+    let ids = session.session_images();
+    let first = format!("Before [#{}]", ids[1].image_id);
+    let second = format!(" → [#{}]", ids[0].image_id);
+    let expected = [
+        prompt(&first),
+        picture("Yg=="),
+        prompt(&second),
+        picture("YQ=="),
+        prompt(" after"),
+    ];
+    let original = serde_json::to_vec(&session.messages).unwrap();
+    let request = session.messages_for_provider();
+    assert_eq!(request[0].content[..], expected);
+    assert_eq!(
+        session.messages_for_provider_uncached()[0].content[..],
+        expected
+    );
+    assert!(
+        request[0]
+            .content
+            .shares_storage_with(&session.provider_messages()[0].content)
+    );
+    assert_eq!(serde_json::to_vec(&session.messages).unwrap(), original);
+    let mut restored: Session =
+        serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+    assert_eq!(restored.session_images(), ids);
+    assert_eq!(restored.session_image("1").unwrap().data, "YQ==");
+    assert_eq!(restored.session_image("2").unwrap().data, "Yg==");
+    assert_eq!(restored.provider_messages()[0].content[..], expected);
+    let input = jcode_provider_openai::request::build_responses_input(&request);
+    assert_eq!(
+        input[0]["content"],
+        serde_json::json!([
+            {"type":"input_text","text":first},
+            {"type":"input_image","image_url":"data:image/png;base64,Yg=="},
+            {"type":"input_text","text":second},
+            {"type":"input_image","image_url":"data:image/png;base64,YQ=="},
+            {"type":"input_text","text":" after"}
+        ])
+    );
+}
+
+#[test]
+fn provider_places_mixed_media_once_per_attachment_even_with_repeated_and_foreign_ids() {
+    let mut session = Session::create(None, None);
+    session.add_message(Role::User, vec![picture("old")]);
+    let other = session.session_images()[0].image_id.clone();
+    let clip = ContentBlock::attachment("video/webm".into(), "clip".into());
+    session.add_message(
+        Role::User,
+        vec![
+            clip.clone(),
+            picture("new"),
+            prompt(format!(
+                "Prior [#{other}] [image 1] then [video 1], again [#image 1]"
+            )),
+        ],
+    );
+    let current = session.session_images()[1].image_id.clone();
+    let request = session.messages_for_provider();
+    assert_eq!(
+        request[1].content[..],
+        [
+            prompt(format!("Prior [#{other}] [#{current}]")),
+            picture("new"),
+            prompt(" then [video 1]"),
+            clip,
+            prompt(format!(", again [#{current}]")),
+        ]
+    );
+    let wire =
+        jcode_provider_openrouter::request::build_chat_messages(&request, "", false, false, true);
+    assert_eq!(
+        wire[1]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,new"
+    );
+    assert_eq!(
+        wire[1]["content"][3]["video_url"]["url"],
+        "data:video/webm;base64,clip"
+    );
+    let gemini = jcode_provider_gemini::build_contents(&request);
+    let parts = &gemini[1].parts;
+    assert_eq!(parts[1].inline_data.as_ref().unwrap().data, "new");
+    assert_eq!(parts[2].text.as_deref(), Some(" then [video 1]"));
+    assert_eq!(
+        parts[3].inline_data.as_ref().unwrap().mime_type,
+        "video/webm"
+    );
+}
+
+#[test]
+fn provider_replays_unmigrated_markers_and_skips_inline_code_when_placing_images() {
+    let mut session = Session::create(None, None);
+    session.add_message(Role::User, vec![picture("a")]);
+    let legacy = vec![picture("a"), prompt("Example `[image 1]`, here [image 1]")];
+    session.messages[0].content = legacy.clone().into();
+    let id = session.session_images()[0].image_id.clone();
+    assert_eq!(
+        session.messages_for_provider_uncached()[0].content[..],
+        [
+            prompt(format!("Example `[#{id}]`, here [#{id}]")),
+            picture("a"),
+        ]
+    );
+    assert_eq!(session.messages[0].content[..], legacy);
+}
+
+#[test]
+fn provider_keeps_unmarked_partial_ambiguous_and_already_inline_media_intact() {
+    let mut session = Session::create(None, None);
+    for blocks in [
+        vec![picture("a"), prompt("No markers")],
+        vec![picture("a"), picture("b"), prompt("[#image 2] only")],
+        vec![picture("a"), prompt("`[#image 1]`")],
+        vec![picture("a"), prompt("Missing [#image 7]")],
+        vec![
+            picture("a"),
+            ContentBlock::attachment("video/mp4".into(), "v".into()),
+            prompt("[#image 1] [video 2]"),
+        ],
+        vec![prompt("[#image 1]"), picture("a"), prompt(" after")],
+        vec![
+            picture("a"),
+            ContentBlock::Text {
+                text: "[#image 1]".into(),
+                cache_control: Some(jcode_message_types::CacheControl::ephemeral(None)),
+            },
+        ],
+    ] {
+        session.add_message(Role::User, blocks);
+    }
+    session.add_message(Role::Assistant, vec![picture("a"), prompt("[#image 1]")]);
+    session.add_message_with_display_role(
+        Role::User,
+        vec![picture("a"), prompt("[#image 1]")],
+        Some(StoredDisplayRole::System),
+    );
+    let request = session.messages_for_provider();
+    for (message, stored) in request.iter().zip(&session.messages) {
+        assert!(message.content.shares_storage_with(&stored.content));
+    }
+    session.add_message(Role::User, vec![picture("a"), prompt("[#image 1]")]);
+    session.set_last_message_author(Some(jcode_session_types::MessageAuthor::Agent {
+        session: "sender".into(),
+    }));
+    assert!(matches!(
+        &session.provider_messages().last().unwrap().content[..],
+        [ContentBlock::Image { .. }, ContentBlock::Text { text, .. }]
+            if text.starts_with("[Agent sender, not human input]")
+    ));
+}
+
+#[test]
+fn provider_never_moves_attachments_across_parallel_tool_results() {
+    let mut session = Session::create(None, None);
+    let mut blocks = Vec::new();
+    for call in ["first", "second"] {
+        blocks.extend([
+            ContentBlock::ToolResult {
+                tool_use_id: call.into(),
+                content: call.into(),
+                is_error: None,
+            },
+            picture(call),
+            prompt(format!(
+                "[Attached image associated with the preceding tool result: {call}]"
+            )),
+        ]);
+    }
+    session.add_message(Role::User, blocks);
+    let request = session.messages_for_provider();
+    assert!(
+        request[0]
+            .content
+            .shares_storage_with(&session.messages[0].content)
+    );
+}
+
 #[test]
 fn image_identity_survives_shake_and_snapcompact_persistence() -> anyhow::Result<()> {
     let _env_lock = crate::storage::lock_test_env();
