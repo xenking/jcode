@@ -168,6 +168,7 @@ fn navigation_schema_excludes_fold_and_direct_request_is_rejected() -> Result<()
     let s = session();
     let tool = ContextTool {
         surface: Surface::Sources,
+        semantic: false,
         call: None,
     };
     assert_eq!(
@@ -212,6 +213,7 @@ async fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Resu
         execution_mode: ToolExecutionMode::AgentTurn,
     };
     let call = BoundCall {
+        semantic: None,
         request: ToolCall {
             name: NAME.into(),
             id: "id".into(),
@@ -266,6 +268,7 @@ async fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Resu
     changed
         .bind_context_call(Arc::new(ContextTool {
             surface: Surface::Sources,
+            semantic: false,
             call: None,
         }))
         .await;
@@ -286,6 +289,7 @@ async fn native_navigation_needs_the_original_readers_and_an_unclaimed_name() ->
         assert_eq!(live.try_native_readers(), Some(true));
         let replacement = Arc::new(ContextTool {
             surface: Surface::Sources,
+            semantic: false,
             call: None,
         });
         registry.register(name.to_owned(), replacement).await;
@@ -430,7 +434,9 @@ async fn independent_restore_rechecks_permissions_and_migration_epoch() -> Resul
     };
     let bind = |session: Session| ContextTool {
         surface: Surface::Sources,
+        semantic: false,
         call: Some(Arc::new(BoundCall {
+            semantic: None,
             request: ToolCall {
                 name: NAME.into(),
                 id: ctx.tool_call_id.clone(),

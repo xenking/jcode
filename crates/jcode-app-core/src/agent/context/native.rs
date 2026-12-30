@@ -16,6 +16,8 @@ use std::time::SystemTime;
 
 #[path = "native/navigation.rs"]
 mod navigation;
+#[path = "native/semantic.rs"]
+mod semantic;
 #[path = "native/sources.rs"]
 mod sources;
 
@@ -124,6 +126,7 @@ impl Agent {
             tools.push(
                 ContextTool {
                     surface,
+                    semantic: self.context_runtime.semantic(self),
                     call: None,
                 }
                 .to_definition(),
@@ -140,8 +143,12 @@ impl Agent {
             return;
         }
         let surface = self.context_surface();
-        if self.tool_lock.is_locked() && self.context_runtime.locked != surface {
-            self.invalidate_session_tools();
+        if self.tool_lock.is_locked() {
+            let semantic_changed = surface.is_some()
+                && self.advertised_semantic_search() != self.context_runtime.semantic(self);
+            if self.context_runtime.locked != surface || semantic_changed {
+                self.invalidate_session_tools();
+            }
         }
         self.context_runtime.locked = surface;
     }
@@ -160,6 +167,18 @@ impl Agent {
             })
             && self.validate_tool_allowed(name).is_ok()
             && permits(self.session.id(), name)
+    }
+
+    fn advertised_semantic_search(&self) -> bool {
+        self.tool_lock
+            .request_snapshot()
+            .is_some_and(|definitions| {
+                definitions.iter().any(|definition| {
+                    definition.name == NAME
+                        && !definition.defer_loading
+                        && definition.input_schema["properties"].get("mode").is_some()
+                })
+            })
     }
 
     pub(super) async fn registry_for_call(&self, call: &ToolCall, ctx: &ToolContext) -> Registry {
@@ -199,7 +218,11 @@ impl Agent {
         };
         let cold = self.native_context_cold(&manager);
         drop(manager);
+        let semantic = semantic::requested(&call.input)
+            && self.context_runtime.semantic(self)
+            && self.advertised_semantic_search();
         let bound = BoundCall {
+            semantic: semantic.then(|| self.context_runtime.ranking_settings(self)),
             session: self.session.clone(),
             request: call.clone(),
             message_id: ctx.message_id.clone(),
@@ -211,6 +234,7 @@ impl Agent {
         registry
             .bind_context_call(Arc::new(ContextTool {
                 surface,
+                semantic,
                 call: Some(Arc::new(bound)),
             }))
             .await;
@@ -298,6 +322,7 @@ impl Agent {
 }
 
 struct BoundCall {
+    semantic: Option<crate::context_selection::ScoringSettings>,
     session: Session,
     request: ToolCall,
     message_id: String,
@@ -330,6 +355,7 @@ impl BoundCall {
 
 struct ContextTool {
     surface: Surface,
+    semantic: bool,
     call: Option<Arc<BoundCall>>,
 }
 
@@ -360,6 +386,13 @@ impl Tool for ContextTool {
             "limit":{"type":"integer","minimum":1},
             "cursor":{"type":"string","description":"Next search page"}
         }});
+        if self.semantic {
+            schema["properties"]["query"]["description"] = json!("Text or meaning to find");
+            schema["properties"]["mode"] = json!({
+                "type":"string","enum":["exact","semantic"],
+                "description":"Search only. exact by default. Use semantic for paraphrases. Bounded local scan, up to 8 excerpts per page."
+            });
+        }
         if self.surface == Surface::Stages {
             let properties = &mut schema["properties"];
             properties["action"]["enum"] = json!(["status", "search", "restore", "fold"]);
@@ -379,6 +412,13 @@ impl Tool for ContextTool {
         );
         let surface = self.surface;
         call.authorize(&ctx, &input)?;
+        if semantic::requested(&input) {
+            ensure!(
+                self.semantic,
+                "semantic context search is unavailable on this route"
+            );
+            return semantic::run(call, input, ctx).await;
+        }
         tokio::task::spawn_blocking(move || {
             call.authorize(&ctx, &input)?;
             let compaction = call.registry.compaction();

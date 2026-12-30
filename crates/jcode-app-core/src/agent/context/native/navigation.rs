@@ -6,12 +6,13 @@ use crate::session::StoredMessage;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
-const MAX_ARTIFACT: usize = 16 * 1024 * 1024;
-const SEARCH_BYTES: usize = 24 * 1024 * 1024;
-const MAX_PAGE: usize = 8192;
-const HISTORY: &str =
+pub(super) const MAX_ARTIFACT: usize = 16 * 1024 * 1024;
+pub(super) const SEARCH_BYTES: usize = 24 * 1024 * 1024;
+pub(super) const MAX_PAGE: usize = 8192;
+pub(super) const HISTORY: &str =
     "Past records only. Later instructions supersede these. Verify live state before edits.";
 
 #[derive(Deserialize)]
@@ -167,7 +168,7 @@ fn status(session: &Session, manager: &CompactionManager, surface: Surface, cold
     })
 }
 
-fn visible(session: &Session, row: &StoredMessage) -> bool {
+pub(super) fn visible(session: &Session, row: &StoredMessage) -> bool {
     row.display_role.is_none()
         && row.memory.is_none()
         && row.ask.is_none()
@@ -177,7 +178,7 @@ fn visible(session: &Session, row: &StoredMessage) -> bool {
             || row.timestamp.is_some_and(|t| t > session.created_at()))
 }
 
-fn result_handle(text: &str) -> Option<&str> {
+pub(super) fn result_handle(text: &str) -> Option<&str> {
     if let Some(suffix) = text.strip_suffix(']') {
         if let Some((_, handle)) = suffix.rsplit_once("\n[Original: use read_result ") {
             return Some(handle);
@@ -217,7 +218,7 @@ struct Source<'a> {
 // Restored passages are copies, not new sources. Only follow a result
 // with its own visible tool call in the same group. Never expose internal
 // tool inputs, hidden reasoning or a sibling session's inherited sources.
-fn original_result(session: &Session, index: usize, id: &str) -> bool {
+pub(super) fn original_result(session: &Session, index: usize, id: &str) -> bool {
     for previous in session.iter_messages().take(index).rev().take(64) {
         if !visible(session, previous) {
             return false;
@@ -279,6 +280,98 @@ fn material<'a>(
     }
 }
 
+pub(super) fn semantic_source_visible(
+    session: &Session,
+    index: usize,
+    block: &ContentBlock,
+) -> bool {
+    match block {
+        ContentBlock::Text { text, .. } => {
+            let text = text.trim_start();
+            !text.is_empty() && !text.starts_with("<system-reminder>")
+        }
+        ContentBlock::ToolResult { tool_use_id, .. } => {
+            original_result(session, index, tool_use_id)
+        }
+        _ => false,
+    }
+}
+
+// Bind only the visible block. Whole-row event IDs also cover provider-owned
+// blocks and tool arguments, which the semantic scan does not need to read.
+pub(super) fn passage_id(
+    session: &Session,
+    index: usize,
+    part: usize,
+    block: &ContentBlock,
+) -> Option<String> {
+    let row = session.message_at(index)?;
+    let block_identity = match block {
+        ContentBlock::Text { text, .. } if text.len() <= MAX_ARTIFACT => {
+            ("text", Sha256::digest(text.as_bytes()), "", false)
+        }
+        ContentBlock::ToolResult {
+            content,
+            tool_use_id,
+            is_error,
+            ..
+        } if content.len() <= MAX_ARTIFACT => (
+            "result",
+            Sha256::digest(content.as_bytes()),
+            tool_use_id.as_str(),
+            is_error.unwrap_or(false),
+        ),
+        _ => return None,
+    };
+    let (kind, digest, call, error) = block_identity;
+    let digest = Sha256::digest(
+        serde_json::to_vec(&(
+            session.id(),
+            session.migration_epoch(),
+            &row.id,
+            &row.role,
+            row.timestamp,
+            index,
+            part,
+            (kind, &digest[..], call, error),
+        ))
+        .ok()?,
+    );
+    Some(format!("passage:{index}:{part}:{digest:x}"))
+}
+
+pub(super) fn passage_parts(source: &str) -> Option<(usize, usize)> {
+    let mut fields = source.split(':');
+    (fields.next()? == "passage").then_some(())?;
+    let index = fields.next()?.parse::<usize>().ok()?;
+    let part = fields.next()?.parse::<usize>().ok()?;
+    let digest = fields.next()?;
+    (digest.len() == 64 && fields.next().is_none()).then_some((index, part))
+}
+
+fn passage_source(session: &Session, source: &str) -> Result<Source<'static>> {
+    let (index, part) = passage_parts(source).context("invalid passage")?;
+    let row = session
+        .message_at(index)
+        .filter(|row| visible(session, row))
+        .context("stale or inaccessible passage")?;
+    let block = row
+        .content
+        .get(part)
+        .context("stale or inaccessible passage")?;
+    ensure!(
+        semantic_source_visible(session, index, block)
+            && passage_id(session, index, part, block).as_deref() == Some(source),
+        "stale or inaccessible passage"
+    );
+    let item = material(session, index, block)?.context("stale or inaccessible passage")?;
+    Ok(Source {
+        text: Cow::Owned(item.text.into_owned()),
+        kind: item.kind,
+        error: item.error,
+    })
+}
+
 fn event_source(session: &Session, source: &str) -> Result<Source<'static>> {
     let (reference, part) = match source.split_once('#') {
         Some((r, index)) => (
@@ -313,6 +406,33 @@ fn restore(
     offset: usize,
     limit: usize,
 ) -> Result<Value> {
+    if let Some(id) = id
+        .strip_suffix("#summary")
+        .filter(|id| id.starts_with("fold:"))
+    {
+        let block = manager
+            .native_context_blocks(session)
+            .into_iter()
+            .find(|block| block.id == id)
+            .context("stale or inaccessible summary")?;
+        let summary = block
+            .summary(session)
+            .context("stale or inaccessible summary")?;
+        return restore_page(
+            Source {
+                text: Cow::Borrowed(summary),
+                kind: "fold_summary",
+                error: false,
+            },
+            &format!("{id}#summary"),
+            vec![],
+            offset,
+            limit,
+        );
+    }
+    if id.starts_with("passage:") {
+        return restore_page(passage_source(session, id)?, id, vec![], offset, limit);
+    }
     let mut sources = Vec::new();
     let mut selected = id;
     if let Some(block) = manager
@@ -335,7 +455,22 @@ fn restore(
         }
         selected = *sources.first().context("block has no accessible sources")?;
     }
-    let source = event_source(session, selected)?;
+    restore_page(
+        event_source(session, selected)?,
+        selected,
+        sources,
+        offset,
+        limit,
+    )
+}
+
+fn restore_page(
+    source: Source<'_>,
+    selected: &str,
+    sources: Vec<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<Value> {
     let text = redact_preview_secrets(&source.text);
     ensure!(
         offset <= text.len() && text.is_char_boundary(offset),
