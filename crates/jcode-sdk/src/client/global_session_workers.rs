@@ -64,13 +64,13 @@ pub(super) fn start_global_child(
     }
 
     let connection = if let Some(options) = &parent.ssh_options {
-        let mut options = options.clone();
+        let mut options = options.clone().without_ui();
         options.client_name = format!("{}/global-events", parent.inner.client_name);
         #[cfg(unix)]
         let shared = parent.shared_ssh_transport();
         #[cfg(unix)]
         if let Some(shared) = shared {
-            shared.connect()
+            shared.connect_companion()
         } else if parent
             .inner
             .ssh_process

@@ -77,7 +77,22 @@ impl Default for SshConnectOptions {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlRole {
+    Dedicated,
+    #[cfg(unix)]
+    Primary,
+    Channel,
+}
+
 impl SshConnectOptions {
+    pub(crate) fn without_ui(mut self) -> Self {
+        self.supports_user_response = false;
+        self.supports_applets = false;
+        self.supports_inline_html = false;
+        self
+    }
+
     pub fn new(host: impl Into<String>) -> Self {
         Self {
             host: host.into(),
@@ -167,7 +182,10 @@ impl SshConnectOptions {
         self.command_with_control(None)
     }
 
-    fn command_with_control(&self, control: Option<(&std::path::Path, bool)>) -> Result<Command> {
+    fn command_with_control(
+        &self,
+        control: Option<(&std::path::Path, ControlRole)>,
+    ) -> Result<Command> {
         let remote = format!(
             "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec {} --no-update api --stdio",
             shell_quote(&self.remote_binary)
@@ -233,7 +251,7 @@ impl SshConnectOptions {
 
     fn command_for(
         &self,
-        control: Option<(&std::path::Path, bool)>,
+        control: Option<(&std::path::Path, ControlRole)>,
         remote: &str,
     ) -> Result<Command> {
         self.validate()?;
@@ -282,23 +300,22 @@ impl SshConnectOptions {
             "-o",
             "RemoteCommand=none",
         ]);
-        command
-            .arg("-o")
-            .arg(if control.is_some_and(|(_, master)| master) {
-                "SessionType=none"
-            } else {
-                "SessionType=default"
-            });
-        if let Some((path, master)) = control {
-            command.arg("-o").arg(if master {
-                "ControlMaster=yes"
-            } else {
+        let dedicated = matches!(control, Some((_, ControlRole::Dedicated)));
+        command.arg("-o").arg(if dedicated {
+            "SessionType=none"
+        } else {
+            "SessionType=default"
+        });
+        if let Some((path, role)) = control {
+            command.arg("-o").arg(if role == ControlRole::Channel {
                 "ControlMaster=no"
+            } else {
+                "ControlMaster=yes"
             });
             command
                 .args(["-o", "ControlPersist=no", "-S"])
                 .arg(path.to_string_lossy().replace('%', "%%"));
-            if !master {
+            if role == ControlRole::Channel {
                 // OpenSSH normally falls back to a new connection if multiplexing
                 // fails. Never invoke the user's costly SSH/SSM proxy in that case.
                 command.args(["-o", "ProxyCommand=/bin/false", "-o", "ProxyJump=none"]);
@@ -319,7 +336,7 @@ impl SshConnectOptions {
         // SSH joins remote arguments into shell source. Supply exactly one;
         // callers quote the executable as a literal POSIX shell word.
         command.arg("--").arg(&self.host);
-        if !control.is_some_and(|(_, master)| master) {
+        if !dedicated {
             command.arg(remote);
         }
         Ok(command)
@@ -331,7 +348,8 @@ impl SshConnectOptions {
 /// `new` validates options but performs no network I/O. Clones share one lazily
 /// started foreground OpenSSH master. Each `connect` starts a separate remote
 /// `jcode api --stdio` bridge, never a clone of an attached API connection.
-/// Returned clients retain the master even if all public transport handles drop.
+/// In this mode clients retain the master even if all public transport handles
+/// drop. With `connect_primary`, the first API client owns the master instead.
 /// The final owner kills/reaps only its own master/process group and removes its
 /// private 0700 temporary directory. No remote daemon is stopped.
 ///
@@ -368,9 +386,12 @@ impl WeakSharedSshTransport {
 }
 
 #[cfg(unix)]
+type LazyMaster = Mutex<Option<Result<Arc<SshProcess>>>>;
+
+#[cfg(unix)]
 struct SharedSshInner {
     options: SshConnectOptions,
-    master: Mutex<Option<Result<Arc<SshProcess>>>>,
+    master: Option<LazyMaster>,
     directory: tempfile::TempDir,
 }
 
@@ -383,6 +404,10 @@ impl SharedSshTransport {
     }
 
     pub fn new(options: SshConnectOptions) -> Result<Self> {
+        Self::with_master(options, Some(Mutex::new(None)))
+    }
+
+    fn with_master(options: SshConnectOptions, master: Option<LazyMaster>) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         options.validate()?;
         let directory = tempfile::Builder::new()
@@ -410,10 +435,19 @@ impl SharedSshTransport {
         Ok(Self {
             inner: Arc::new(SharedSshInner {
                 options,
-                master: Mutex::new(None),
+                master,
                 directory,
             }),
         })
+    }
+
+    /// Run the first API session as the SSH master. Its stdin closes when
+    /// the owning application exits, including exits without destructors.
+    /// Companions depend on this primary client and cannot restart it.
+    pub fn connect_primary(options: SshConnectOptions) -> Result<crate::JcodeClient> {
+        let owner = Self::with_master(options, None)?;
+        let transport = owner.spawn_channel(ControlRole::Primary, |command| command)?;
+        crate::JcodeClient::over_ssh(transport, owner.inner.options.clone())
     }
 
     /// Open an independent API connection. The deadline includes waiting for
@@ -422,17 +456,51 @@ impl SharedSshTransport {
         self.connect_with(|command| command)
     }
 
+    /// Open a background API channel over this master without advertising
+    /// a second renderer for questions, applets or inline HTML.
+    pub fn connect_companion(&self) -> Result<crate::JcodeClient> {
+        let (transport, options) = self.open_channel(|command| command)?;
+        crate::JcodeClient::over_ssh(transport, options.without_ui())
+    }
+
     fn connect_with(&self, configure: impl Fn(Command) -> Command) -> Result<crate::JcodeClient> {
+        let (transport, options) = self.open_channel(configure)?;
+        crate::JcodeClient::over_ssh(transport, options)
+    }
+
+    fn open_channel(
+        &self,
+        configure: impl Fn(Command) -> Command,
+    ) -> Result<(SshTransport, SshConnectOptions)> {
         let deadline = std::time::Instant::now() + self.inner.options.connect_timeout;
+        if let Some(master) = &self.inner.master {
+            self.ensure_master(master, &configure, deadline)?;
+        }
+        let mut options = self.inner.options.clone();
+        options.connect_timeout = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(Self::timeout)?;
+        let transport = self.spawn_channel(ControlRole::Channel, configure)?;
+        Ok((transport, options))
+    }
+
+    fn timeout() -> Error {
+        Error::new(
+            ErrorKind::StartupTimeout,
+            "shared SSH startup and handshake timed out",
+        )
+    }
+
+    fn ensure_master(
+        &self,
+        master: &LazyMaster,
+        configure: impl Fn(Command) -> Command,
+        deadline: std::time::Instant,
+    ) -> Result<()> {
         let socket = self.inner.directory.path().join("master");
-        let timeout = || {
-            Error::new(
-                ErrorKind::StartupTimeout,
-                "shared SSH startup and handshake timed out",
-            )
-        };
         let mut state = loop {
-            match self.inner.master.try_lock() {
+            match master.try_lock() {
                 Ok(state) => break state,
                 Err(std::sync::TryLockError::Poisoned(_)) => {
                     return Err(Error::new(
@@ -442,7 +510,7 @@ impl SharedSshTransport {
                 }
                 Err(std::sync::TryLockError::WouldBlock) => {
                     if std::time::Instant::now() >= deadline {
-                        return Err(timeout());
+                        return Err(Self::timeout());
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -453,7 +521,7 @@ impl SharedSshTransport {
                 let transport = SshTransport::spawn_command(configure(
                     self.inner
                         .options
-                        .command_with_control(Some((&socket, true)))?,
+                        .command_with_control(Some((&socket, ControlRole::Dedicated)))?,
                 ))?;
                 let process = Arc::clone(&transport.process);
                 drop(transport);
@@ -486,24 +554,26 @@ impl SharedSshTransport {
             .expect("initialized master")
             .as_ref()
             .map_err(Clone::clone)?;
-        drop(state);
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or_else(timeout)?;
+        Ok(())
+    }
+
+    fn spawn_channel(
+        &self,
+        role: ControlRole,
+        configure: impl Fn(Command) -> Command,
+    ) -> Result<SshTransport> {
+        let socket = self.inner.directory.path().join("master");
         // Even if the socket disappears after setup, ProxyCommand=false ensures
         // OpenSSH cannot silently establish a second authenticated connection.
         let mut transport = SshTransport::spawn_command(configure(
             self.inner
                 .options
-                .command_with_control(Some((&socket, false)))?,
+                .command_with_control(Some((&socket, role)))?,
         ))?;
         let process = Arc::get_mut(&mut transport.process).expect("new SSH process");
         process.shared_owner = Mutex::new(Some(Arc::clone(&self.inner)));
         process.was_shared = true;
-        let mut options = self.inner.options.clone();
-        options.connect_timeout = remaining;
-        crate::JcodeClient::over_ssh(transport, options)
+        Ok(transport)
     }
 }
 
