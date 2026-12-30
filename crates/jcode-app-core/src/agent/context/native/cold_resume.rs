@@ -271,22 +271,26 @@ impl Pending {
             .collect();
         let started = Instant::now();
         let lexical = lexical_scores(&items, &self.goal.text);
-        let (attention, method, reason, queue_ms) = match score(
-            &self.settings,
-            "Historical tool output from completed work. Prefer evidence relevant to the current question.",
-            &items,
-            &self.goal.text,
-            &stopped,
-        ) {
-            Ok(scored) => (
-                Some(scored.scores),
-                "attention_and_lexical",
-                None,
-                scored.queue_ms,
-            ),
-            Err("cancelled") => return None,
-            Err("timeout") => (None, "stock", Some("timeout"), 0),
-            Err(reason) => (None, "lexical", Some(reason), 0),
+        let (attention, method, reason, queue_ms) = if !needs_history(&lexical, &self.goal.text) {
+            (None, "stock", Some("no_history_signal"), 0)
+        } else {
+            match score(
+                &self.settings,
+                "Historical tool output from completed work. Prefer evidence relevant to the current question.",
+                &items,
+                &self.goal.text,
+                &stopped,
+            ) {
+                Ok(scored) => (
+                    Some(scored.scores),
+                    "attention_and_lexical",
+                    None,
+                    scored.queue_ms,
+                ),
+                Err("cancelled") => return None,
+                Err("timeout") => (None, "stock", Some("timeout"), 0),
+                Err(reason) => (None, "lexical", Some(reason), 0),
+            }
         };
         if stopped() {
             return None;
@@ -419,8 +423,64 @@ fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
+// Attention is relative to the supplied candidates. A sharp peak can be
+// entirely unrelated to the question. Before automatically reintroducing
+// old data, require a distinctive shared term or an explicit reference to
+// the past. Explicit semantic searches do not use this gate.
+fn needs_history(lexical: &[f32], question: &str) -> bool {
+    lexical.iter().any(|&v| v > 0.0)
+        || terms(question).any(|term| {
+            matches!(
+                term.as_str(),
+                "previous"
+                    | "previously"
+                    | "earlier"
+                    | "prior"
+                    | "history"
+                    | "recall"
+                    | "recover"
+                    | "restore"
+                    | "remember"
+                    | "before"
+                    | "originally"
+                    | "\u{440}\u{430}\u{43d}\u{44c}\u{448}\u{435}"
+                    | "\u{440}\u{430}\u{43d}\u{435}\u{435}"
+                    | "\u{43d}\u{430}\u{43f}\u{43e}\u{43c}\u{43d}\u{438}"
+                    | "\u{432}\u{441}\u{43f}\u{43e}\u{43c}\u{43d}\u{438}"
+                    | "\u{438}\u{441}\u{442}\u{43e}\u{440}\u{438}\u{438}"
+            )
+        })
+}
+
 fn lexical_scores(items: &[&str], question: &str) -> Vec<f32> {
-    let queries: HashSet<_> = terms(question).collect();
+    let queries: HashSet<_> = terms(question)
+        .filter(|term| {
+            !matches!(
+                term.as_str(),
+                "the"
+                    | "and"
+                    | "for"
+                    | "that"
+                    | "this"
+                    | "was"
+                    | "with"
+                    | "are"
+                    | "what"
+                    | "how"
+                    | "where"
+                    | "which"
+                    | "can"
+                    | "you"
+                    | "there"
+                    | "\u{447}\u{442}\u{43e}"
+                    | "\u{43a}\u{430}\u{43a}"
+                    | "\u{438}\u{43b}\u{438}"
+                    | "\u{433}\u{434}\u{435}"
+                    | "\u{434}\u{43b}\u{44f}"
+                    | "\u{44d}\u{442}\u{43e}"
+            )
+        })
+        .collect();
     let mut counts: HashMap<&str, usize> = HashMap::new();
     let overlaps: Vec<Vec<&str>> = items
         .iter()
@@ -482,6 +542,21 @@ mod tests {
             outer_deadline(Duration::from_secs(60)),
             Duration::from_millis(60_250)
         );
+    }
+
+    #[test]
+    fn cold_resume_ignores_relative_attention_without_a_history_signal() {
+        let samples = ["the atlas server", "a stale worker", "current decision"];
+        let scores = lexical_scores(&samples, "Where is the closest glacier?");
+        assert!(!needs_history(&scores, "Where is the closest glacier?"));
+        assert!(!needs_history(&scores, "Is there a permit?"));
+        assert!(needs_history(&scores, "Recover the omitted identifier."));
+        assert!(needs_history(
+            &scores,
+            "\u{41d}\u{430}\u{43f}\u{43e}\u{43c}\u{43d}\u{438} \u{43a}\u{43e}\u{434}"
+        ));
+        let goal = "Which atlas port?";
+        assert!(needs_history(&lexical_scores(&samples, goal), goal));
     }
 
     #[test]
