@@ -186,6 +186,7 @@ fn reports_when_the_highest_ranked_original_line_cannot_fit() {
         && span.shown.is_none()
         && span.reason == "high_rank_omitted"));
     assert!(!view.body.contains("important_key"));
+    assert!(view.body.len() <= 4 * 290);
     assert!(view.body.contains("original output lines omitted"));
     assert!(Pool::extract("read", &json!({}), &output, "", "").is_none());
 }
@@ -449,22 +450,22 @@ fn capped_pool_includes_exact_matches_at_odd_positions_and_at_the_end() {
                 original.push_str(&format!("\n{path}\n"));
             }
             let content = if index == target {
-                "fixture crate::driver::renewLease returned ORC-896"
+                "fixture crate::driver::renewLease returned TEST-572"
             } else if index == 0 {
                 "plain evidence"
             } else {
-                "fixture crate::driver::renewLeaseLater returned ORC-8960"
+                "fixture crate::driver::renewLeaseLater returned TEST-5720"
             };
             original.push_str(&format!("      - @ {} {content}\n", index + 1));
         }
         let line = format!(
-            "      - @ {} fixture crate::driver::renewLease returned ORC-896",
+            "      - @ {} fixture crate::driver::renewLease returned TEST-572",
             target + 1
         );
         let output = ToolOutput::new(original).with_title("agentgrep grep");
         let input = json!({});
         for goal in [
-            "find fixture ORC-896",
+            "find fixture TEST-572",
             "find fixture crate::driver::renewLease",
             "find fixture special:lease.rs",
         ] {
@@ -516,7 +517,7 @@ fn capped_pool_includes_exact_matches_at_odd_positions_and_at_the_end() {
 #[test]
 fn exact_tail_in_a_long_original_row_can_use_the_available_token_budget() {
     let long_row = format!(
-        "      - @ 97 pub fn lease_handler() {{ /* {} ORC-896 */ }}",
+        "      - @ 97 pub fn lease_handler() {{ /* {} TEST-572 */ }}",
         "fixture ".repeat(75)
     );
     assert!(long_row.len() > MAX_SHOWN_ROW_BYTES);
@@ -525,7 +526,7 @@ fn exact_tail_in_a_long_original_row_can_use_the_available_token_budget() {
         &long_row,
     );
     let output = ToolOutput::new(original).with_title("agentgrep grep");
-    let goal = "find the handling of ORC-896";
+    let goal = "find the handling of TEST-572";
     let pool = Pool::extract("agentgrep", &json!({}), &output, "", goal).unwrap();
     let view = pool
         .render(Method::Lexical, None, TokenFamily::Generic, 350)

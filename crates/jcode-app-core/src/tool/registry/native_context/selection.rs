@@ -9,6 +9,14 @@ mod goal;
 
 const MAX_CANDIDATES: usize = 1024;
 const MAX_SHOWN_ROW_BYTES: usize = 512;
+
+// The family estimator can charge a whole unbroken run as one word.
+// Enforce a separate byte ceiling for complete rows and the final body,
+// including repeated multibyte data and headers. Never truncate a match.
+fn display_cost(family: TokenFamily, text: &str) -> usize {
+    estimate_text(family, text).max(text.len().div_ceil(4))
+}
+
 const MAX_SPANS: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -237,7 +245,7 @@ impl<'a> Pool<'a> {
             .iter()
             .map(|&row| (row, DisplayRow::structural("mandatory")))
             .collect::<BTreeMap<_, _>>();
-        if estimate_text(family, &self.body(&selected, 0)) > budget {
+        if display_cost(family, &self.body(&selected, 0)) > budget {
             return None;
         }
         let omitted_ranks: BTreeMap<_, _> = order
@@ -256,7 +264,7 @@ impl<'a> Pool<'a> {
             "neural"
         };
         let costs: Vec<_> = (0..self.lines.len())
-            .map(|row| estimate_text(family, self.line(row)))
+            .map(|row| display_cost(family, self.line(row)))
             .collect();
         let candidate_costs: Vec<usize> = self
             .candidates
@@ -358,7 +366,7 @@ impl<'a> Pool<'a> {
             for row in candidate.row + 1..candidate.end {
                 trial.insert(row, DisplayRow::structural("neighbor"));
             }
-            if estimate_text(family, &self.body(&trial, kept + 1)) <= budget {
+            if display_cost(family, &self.body(&trial, kept + 1)) <= budget {
                 selected = trial;
                 unique.insert(identity);
                 groups.extend(candidate.diversity_group);
