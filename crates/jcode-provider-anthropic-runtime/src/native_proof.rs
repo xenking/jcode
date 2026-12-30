@@ -171,6 +171,8 @@ impl Proof {
             "attempt": attempt.simple().to_string(),
             "provider": "claude-oauth-direct",
             "requested_model": model_label(&request.model),
+            "thinking_disabled": matches!(request.thinking, Some(ApiThinking::Disabled)),
+            "max_tokens": request.max_tokens,
             "logical_bytes": logical.len(),
             "wire_bytes": wire.len(),
             "logical_counts": logical_counts,
@@ -243,7 +245,7 @@ impl Proof {
             } else if kind == "result"
                 && block["is_error"] != true
                 && let Some(mut fold) = pending_folds.remove(&id)
-                && let Some(receipt) = payload.as_str().and_then(receipt_id)
+                && let Some(receipt) = result_text(payload).and_then(receipt_id)
             {
                 fold["block_id"] = json!(receipt);
                 fold["tool_id"] = json!(id);
@@ -336,7 +338,21 @@ fn model_label(model: &str) -> Option<&'static str> {
     })
 }
 
+fn result_text(payload: &Value) -> Option<&str> {
+    if let Some(text) = payload.as_str() {
+        return Some(text);
+    }
+    let [block] = payload.as_array()?.as_slice() else {
+        return None;
+    };
+    (block["type"] == "text").then(|| block["text"].as_str())?
+}
+
 fn receipt_id(text: &str) -> Option<&str> {
+    let text = match text.split_once('\n') {
+        Some((line, rest)) if line.starts_with("[tool timing: ") && line.ends_with(']') => rest,
+        _ => text,
+    };
     let (id, numbers) = text
         .strip_prefix("Context fold ")?
         .strip_suffix(". Applies at a safe rebuild after this tool group closes.")?
@@ -406,6 +422,18 @@ fn open_private(_: &Path, _: bool) -> Option<File> {
 mod tests {
     use super::*;
     use jcode_provider_core::request_compression;
+
+    #[test]
+    fn receipt_requires_a_single_complete_tool_result() {
+        let id = "fold:0123456789abcdef0123456789abcdef";
+        let text = format!(
+            "[tool timing: duration=1ms]\nContext fold {id} deferred. Estimated tokens before 51 after 3. Applies at a safe rebuild after this tool group closes."
+        );
+        let block = json!({"type":"text","text":text});
+        assert_eq!(result_text(&json!([block])).and_then(receipt_id), Some(id));
+        assert!(result_text(&json!([block, block])).is_none());
+        assert!(receipt_id(&format!("quoted\n{text}")).is_none());
+    }
 
     #[test]
     fn observes_attached_body_and_paired_fold_without_recording_payloads() {
