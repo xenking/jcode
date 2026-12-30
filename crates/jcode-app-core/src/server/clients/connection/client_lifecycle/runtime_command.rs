@@ -8,7 +8,7 @@ pub(super) struct SkillTurn {
 }
 
 impl ClientConnection {
-    fn stored_receipt(&self, call_id: &str, handle: &str) -> Option<crate::session::StoredResult> {
+    fn stored_receipt(&self, call_id: &str, handle: &str) -> Result<crate::session::StoredResult> {
         let session = &self.client_session_id;
         if !self.client_subscribed
             || !self.peer.has_same_user_credentials()
@@ -16,28 +16,28 @@ impl ClientConnection {
             || !crate::tool::session_allows_tool(session, "read_result")
             || crate::tool::sdk::custom(session, "read_result")
         {
-            return None;
+            anyhow::bail!("Stored result access denied");
         }
-        let agent = self.agent.try_lock().ok()?;
+        let agent = self.agent.try_lock()?;
         if agent.session_id() != session || !agent.registry().turn_allows("read_result") {
-            return None;
+            anyhow::bail!("Stored result session or turn changed");
         }
         Agent::read_session(&agent, |session| session.stored_result(call_id, handle))
+            .ok_or_else(|| anyhow::anyhow!("Missing or invalid stored result receipt"))
     }
 
-    async fn stored_result(&self, args: &[String]) -> Option<serde_json::Value> {
+    async fn stored_result(&self, args: &[String]) -> Result<serde_json::Value> {
         let [call_id, handle] = args else {
-            return None;
+            anyhow::bail!("Expected a call ID and result handle");
         };
         let receipt = self.stored_receipt(call_id, handle)?;
         let (receipt, text) =
-            tokio::task::spawn_blocking(move || receipt.read().ok().map(|text| (receipt, text)))
-                .await
-                .ok()??;
+            tokio::task::spawn_blocking(move || receipt.read().map(|text| (receipt, text)))
+                .await??;
         if self.stored_receipt(call_id, handle)? != receipt {
-            return None;
+            anyhow::bail!("Stored result receipt changed during read");
         }
-        Some(serde_json::json!({
+        Ok(serde_json::json!({
             "session_id": self.client_session_id, "call_id": call_id, "handle": handle,
             "bytes": text.len(), "text": text
         }))
@@ -144,13 +144,13 @@ impl ClientConnection {
             Request::RuntimeCommand { id, command, args } => {
                 if command == "stored_result" {
                     let reply = match self.stored_result(&args).await {
-                        Some(data) => ServerEvent::RuntimeCommandResult {
+                        Ok(data) => ServerEvent::RuntimeCommandResult {
                             id,
                             command,
                             data,
                             message: String::new(),
                         },
-                        None => ServerEvent::Error {
+                        Err(_) => ServerEvent::Error {
                             id,
                             message: "Stored result unavailable for this session".into(),
                             retry_after_secs: None,

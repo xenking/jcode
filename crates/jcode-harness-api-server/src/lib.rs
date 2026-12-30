@@ -89,8 +89,8 @@ use framing::{LARGE_FRAME_BYTES, read_frame, read_frame_bytes, release_large_fra
 mod session_controls;
 use capabilities::DaemonCapabilities;
 use session_controls::{
-    DaemonControl, daemon_account_usage, daemon_draft_skills, daemon_routing_view,
-    daemon_set_routing_multiplier, daemon_side_questions,
+    DaemonControl, daemon_account_usage, daemon_draft_models, daemon_draft_skills,
+    daemon_routing_view, daemon_set_routing_multiplier, daemon_side_questions,
 };
 
 const TASK_POLL_MIN: Duration = Duration::from_secs(2);
@@ -146,54 +146,6 @@ impl TaskWatch {
             })
         };
         self.delay
-    }
-}
-
-async fn daemon_draft_models(socket: &std::path::Path) -> ApiEvent {
-    let query = async {
-        let mut stream = Stream::connect(socket).await?;
-        write_json_line(
-            &mut stream,
-            &serde_json::json!({"type":"comm_list_models", "id":1, "session_id":""}),
-        )
-        .await?;
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        while read_frame(&mut reader, &mut line).await? != 0 {
-            let reply: Value = serde_json::from_str(&line)?;
-            if reply["id"] != 1 {
-                continue;
-            }
-            match reply["type"].as_str() {
-                Some("comm_list_models_response") => {
-                    return Ok(ApiEvent::DraftModels {
-                        current: reply["current_model"].as_str().map(str::to_owned),
-                        routes: if reply["model_routes"].is_null() {
-                            Vec::new()
-                        } else {
-                            serde_json::from_value(reply["model_routes"].clone())?
-                        },
-                    });
-                }
-                Some("error") => anyhow::bail!(
-                    "{}",
-                    reply["message"].as_str().unwrap_or("catalog unavailable")
-                ),
-                _ => {}
-            }
-        }
-        anyhow::bail!("daemon closed before returning the draft catalog")
-    };
-    match tokio::time::timeout(std::time::Duration::from_secs(4), query).await {
-        Ok(Ok(event)) => event,
-        Ok(Err(error)) => ApiEvent::Error {
-            code: ErrorCode::Internal,
-            message: error.to_string(),
-        },
-        Err(_) => ApiEvent::Error {
-            code: ErrorCode::Internal,
-            message: "Draft model catalog timed out".into(),
-        },
     }
 }
 
@@ -608,37 +560,10 @@ where
         },
     };
     let control = Arc::new(tokio::sync::Mutex::new(control));
-    let mut openrig_host_cap = None;
-    let mut desktop_owner = None;
-    let mut stored_result_supported = false;
-    if daemon_caps
-        .iter()
-        .any(|cap| cap == "openrig_host_identity_v1")
-    {
-        let probe = async {
-            write_json_line(
-                &mut legacy,
-                &serde_json::json!({"type":"openrig_host_identity", "id":0}),
-            )
-            .await?;
-            let mut reader = BufReader::new(legacy);
-            let mut line = String::new();
-            read_frame(&mut reader, &mut line).await?;
-            let reply: Value = serde_json::from_str(&line)?;
-            let (host, owner) = desktop_owner::claims(mode, reader.get_ref(), &reply)?;
-            stored_result_supported = owner.is_some()
-                && reply["capabilities"].as_array().is_some_and(|caps| {
-                    caps.iter().any(|cap| cap == "stored_result_v1")
-                        && caps.iter().any(|cap| cap == "runtime_commands")
-                });
-            Ok::<_, anyhow::Error>((reader.into_inner(), host, owner))
-        };
-        let (stream, host, owner) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), probe).await??;
-        legacy = stream;
-        openrig_host_cap = host;
-        desktop_owner = owner;
-    }
+    let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
+        .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
+    let (mut capabilities, stored_result_supported) =
+        desktop_owner::capabilities(mode, &mut legacy, &daemon_caps, &daemon).await?;
     timing::log(&format!(
         "hello client={client_name} first_frame={:.1}ms daemon_connect={:.1}ms daemon_caps={:.1}ms",
         timing::ms(pending.connection_age_at(hello_at)),
@@ -646,14 +571,6 @@ where
         timing::ms(daemon_connected_at.elapsed()),
     ));
     let live_attach_supported = daemon_caps.iter().any(|cap| cap == "live_attach");
-    let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
-        .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
-    let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
-    stored_result_supported &= daemon.runtime_commands();
-    if stored_result_supported {
-        capabilities.push("stored_result_v1".into());
-    }
-    capabilities.extend(desktop_owner);
     #[cfg(unix)]
     translate::BridgeState::workspace_capabilities(&mut capabilities);
     for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]

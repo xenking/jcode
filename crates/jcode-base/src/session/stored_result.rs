@@ -23,10 +23,9 @@ fn receipt_bytes(content: &str, handle: &str) -> Option<u64> {
     let (size, tail) = body
         .strip_prefix("Result stored (")?
         .split_once(" bytes)")?;
-    let size = size
-        .parse::<u64>()
-        .ok()
-        .filter(|n| (1..=1 << 20).contains(n))?;
+    let Ok(size @ 1..=1_048_576) = size.parse::<u64>() else {
+        return None;
+    };
     let mut lines = tail.lines();
     let notice = lines.next()?;
     if let Some(reference) = notice.strip_prefix(": ") {
@@ -45,8 +44,8 @@ fn receipt_bytes(content: &str, handle: &str) -> Option<u64> {
         handle: &'a str,
         bytes: u64,
     }
-    let data: Descriptor<'_> = serde_json::from_str(line).ok()?;
-    (data.bytes == size && data.handle == handle).then_some(size)
+    matches!(serde_json::from_str::<Descriptor<'_>>(line), Ok(data) if data.bytes == size && data.handle == handle)
+        .then_some(size)
 }
 
 impl Session {

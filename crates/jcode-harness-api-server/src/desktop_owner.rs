@@ -1,11 +1,49 @@
 //! A Desktop grant belongs to the daemon executing this session's tools.
 //! Bind its claim to the same stream that will carry Subscribe. The separate
 //! presence connection may have reached another process during a reload.
-use super::{BridgeMode, Stream};
+use super::{BridgeMode, DaemonCapabilities, Stream, read_frame, write_json_line};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
-pub(super) fn claims(
+pub(super) async fn capabilities(
+    mode: BridgeMode,
+    stream: &mut Stream,
+    advertised: &[String],
+    daemon: &DaemonCapabilities,
+) -> Result<(Vec<String>, bool)> {
+    if !advertised
+        .iter()
+        .any(|cap| cap == "openrig_host_identity_v1")
+    {
+        return Ok((daemon.hello_capabilities(None), false));
+    }
+    let probe = async {
+        write_json_line(
+            stream,
+            &serde_json::json!({"type":"openrig_host_identity", "id":0}),
+        )
+        .await?;
+        let mut line = String::new();
+        read_frame(&mut tokio::io::BufReader::new(&mut *stream), &mut line).await?;
+        Ok::<Value, anyhow::Error>(serde_json::from_str(&line)?)
+    };
+    let reply = tokio::time::timeout(std::time::Duration::from_secs(2), probe).await??;
+    let (host, owner) = claims(mode, stream, &reply)?;
+    let stored = owner.is_some()
+        && daemon.runtime_commands()
+        && reply["capabilities"].as_array().is_some_and(|caps| {
+            caps.iter().any(|cap| cap == "stored_result_v1")
+                && caps.iter().any(|cap| cap == "runtime_commands")
+        });
+    let mut capabilities = daemon.hello_capabilities(host);
+    if stored {
+        capabilities.push("stored_result_v1".into());
+    }
+    capabilities.extend(owner);
+    Ok((capabilities, stored))
+}
+
+fn claims(
     mode: BridgeMode,
     stream: &Stream,
     reply: &Value,
