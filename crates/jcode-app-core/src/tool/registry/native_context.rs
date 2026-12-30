@@ -164,19 +164,21 @@ impl Digest {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let trusted_build = simple_command(command, &["cargo", "justrust"]);
-                let trusted_search = simple_command(command, &["rg", "grep", "git grep"]);
-                let diagnostic = diagnostics(&text, trusted_build)
-                    .or_else(|| grep_lines(&text, trusted_search))?;
-                match exit {
-                    Some(exit) => {
-                        let reported = format!("Exit code: {exit}");
-                        if diagnostic.lines().any(|line| line == reported) {
-                            diagnostic
-                        } else {
-                            format!("Shell exit code: {exit}\n{diagnostic}")
+                if let Some(search) = ShellSearch::from_command(command) {
+                    search.digest(&text, exit)?
+                } else {
+                    let diagnostic = diagnostics(&text, trusted_build)?;
+                    match exit {
+                        Some(exit) => {
+                            let reported = format!("Exit code: {exit}");
+                            if diagnostic.lines().any(|line| line == reported) {
+                                diagnostic
+                            } else {
+                                format!("Shell exit code: {exit}\n{diagnostic}")
+                            }
                         }
+                        None => diagnostic,
                     }
-                    None => diagnostic,
                 }
             }
             "bg" => background(input, output, &text)?,
@@ -322,50 +324,176 @@ fn diagnostics(text: &str, trusted_build: bool) -> Option<String> {
     Some(digest)
 }
 
-fn grep_row(line: &str) -> bool {
-    let Some((path, rest)) = line.split_once(':') else {
-        return false;
-    };
-    let Some((number, _)) = rest.split_once(':') else {
-        return false;
-    };
-    !path.is_empty() && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+enum ShellSearch {
+    Matches,
+    Paths,
 }
 
-fn grep_lines(text: &str, trusted_search: bool) -> Option<String> {
-    let mut seen = 0;
-    let mut representative = Vec::new();
-    let mut paths = Vec::new();
-    let hint = "Tip: use `agentgrep` for code search (regex, glob, paths_only).";
-    let (output, has_hint) = text
-        .strip_suffix(hint)
-        .map_or((text, false), |out| (out, true));
-    for line in output.lines() {
-        if grep_row(line) {
-            seen += 1;
-            let (path, _) = line.split_once(':')?;
-            if !trusted_search && !path.contains(['/', '.', '\\']) {
-                return None;
-            }
-            if representative.len() < 8 && line.len() <= 512 && !paths.contains(&path) {
-                paths.push(path);
-                representative.push(line);
-            }
-        } else if !line.trim().is_empty() {
+impl ShellSearch {
+    fn from_command(command: &str) -> Option<Self> {
+        let command = command.trim();
+        if command == "git ls-files" {
+            return Some(Self::Paths);
+        }
+        if !simple_command(command, &["rg", "grep", "git grep", "git ls-files"]) {
             return None;
         }
-    }
-    (seen >= 12 && !representative.is_empty() && (trusted_search || paths.len() >= 2)).then(|| {
-        format!(
-            "{seen} matching lines in this output. Showing {} exact lines.\n{}",
-            representative.len(),
-            representative.join("\n")
-        ) + if has_hint {
-            "\nTip: use `agentgrep` for code search (regex, glob, paths_only)."
-        } else {
-            ""
+
+        let words = jcode_command_risk::tokenize(command);
+        if words
+            .iter()
+            .any(|word| word.is_operator || word.is_redirect_target)
+        {
+            return None;
         }
-    })
+        if command.starts_with("git ls-files") {
+            let options = words.iter().skip(2).take_while(|word| word.text != "--");
+            return options
+                .filter(|word| word.is_flag())
+                .all(|word| {
+                    matches!(
+                        word.text.as_str(),
+                        "-c" | "-o"
+                            | "--cached"
+                            | "--others"
+                            | "--exclude-standard"
+                            | "--full-name"
+                            | "--directory"
+                            | "--no-empty-directory"
+                            | "--deduplicate"
+                    )
+                })
+                .then_some(Self::Paths);
+        }
+        if words.first()?.text == "rg" {
+            if words.iter().skip(1).any(|word| {
+                word.text.starts_with("--pre")
+                    || matches!(word.text.as_str(), "-z" | "--search-zip")
+            }) {
+                return None;
+            }
+            if words
+                .iter()
+                .skip(1)
+                .take_while(|word| word.is_flag() && word.text != "--")
+                .any(|word| word.text == "--files")
+            {
+                return Some(Self::Paths);
+            }
+        }
+        Some(Self::Matches)
+    }
+
+    fn digest(self, text: &str, exit: Option<i64>) -> Option<String> {
+        const HINT: &str = "Tip: use `agentgrep` for code search (regex, glob, paths_only).";
+        let text = text.trim_end_matches(['\r', '\n']);
+        let (text, hint) = text
+            .strip_suffix(HINT)
+            .and_then(|text| text.strip_suffix("\n\n"))
+            .map_or((text, false), |text| (text, true));
+        let (text, exit) = if let Some((rows, trailer)) = text.rsplit_once("\n\nExit code: ") {
+            let code: i64 = trailer.parse().ok()?;
+            if code == 0 || trailer != code.to_string() || exit.is_some_and(|known| known != code) {
+                return None;
+            }
+            (rows, Some(code))
+        } else {
+            (text, exit)
+        };
+        if exit.is_some_and(|code| matches!(code, 124 | 130 | 137 | 143))
+            || matches!(self, Self::Paths) && exit.is_some_and(|code| code != 0)
+        {
+            return None;
+        }
+
+        let mut rows = text.trim_end_matches(['\r', '\n']).lines().peekable();
+        let numbered = matches!(self, Self::Matches) && numbered_match(rows.peek()?).is_some();
+        let mut count = 0;
+        let mut paths = Vec::new();
+        let mut examples = Vec::new();
+        for row in rows {
+            let path = match self {
+                Self::Paths if plain_path(row) => None,
+                Self::Paths => return None,
+                Self::Matches if numbered => {
+                    numbered_match(row)?;
+                    None
+                }
+                Self::Matches => {
+                    let (path, rest) = row.split_once(':')?;
+                    if !plain_path(path) {
+                        return None;
+                    }
+                    numbered_match(rest)?;
+                    Some(path)
+                }
+            };
+            count += 1;
+            if examples.len() < 8 && row.len() <= 512 && path.is_none_or(|p| !paths.contains(&p)) {
+                if let Some(path) = path {
+                    paths.push(path);
+                }
+                examples.push(row);
+            }
+        }
+        if count < 12 || examples.is_empty() {
+            return None;
+        }
+
+        let mut digest = String::new();
+        if let Some(exit) = exit {
+            writeln!(digest, "Shell exit code: {exit}").ok()?;
+        }
+        let label = match self {
+            Self::Matches => "matching lines",
+            Self::Paths => "paths",
+        };
+        writeln!(
+            digest,
+            "{count} {label} in this output. Showing {} exact lines.",
+            examples.len()
+        )
+        .ok()?;
+        if matches!(self, Self::Matches) {
+            writeln!(digest, "Search coverage may be incomplete.").ok()?;
+        }
+        if numbered {
+            writeln!(
+                digest,
+                "The output omitted filenames. See the search command for the input paths."
+            )
+            .ok()?;
+        }
+        digest.push_str(&examples.join("\n"));
+        if hint {
+            write!(digest, "\n{HINT}").ok()?;
+        }
+        Some(digest)
+    }
+}
+
+fn plain_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.chars().all(|c| {
+            c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | '+' | '@' | '~')
+        })
+}
+
+fn numbered_match(row: &str) -> Option<()> {
+    let (number, content) = row.split_once(':')?;
+    if !decimal(number)
+        || decimal(content)
+        || content
+            .split_once(':')
+            .is_some_and(|(column, _)| decimal(column))
+    {
+        return None;
+    }
+    Some(())
+}
+
+fn decimal(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn agentgrep(input: &Value, output: &ToolOutput, text: &str) -> Option<String> {

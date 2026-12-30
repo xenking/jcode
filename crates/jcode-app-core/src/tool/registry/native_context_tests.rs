@@ -737,3 +737,169 @@ fn background_diagnostics_require_finished_untruncated_bash_receipt() {
     output.metadata.as_mut().unwrap()["task"]["status"] = "running".into();
     assert!(Digest::from_output("bg", &input, &output, family, cap).is_none());
 }
+
+#[test]
+fn bash_search_digests_keep_exact_rows_and_report_exit_and_coverage() {
+    let rows = (1..=120)
+        .map(|line| format!("{line}:    let detail_{line} = \"fixture_needle 🦀\";"))
+        .collect::<Vec<_>>();
+    let numbered = rows.join("\n");
+    let named = rows
+        .iter()
+        .map(|row| format!("src/Fixture_é.rs:{row}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let hint = "Tip: use \x60agentgrep\x60 for code search (regex, glob, paths_only).";
+    for (command, text, first_row, has_path_note) in [
+        ("rg recorded", &numbered, rows[0].clone(), true),
+        (
+            "rg -n fixture_needle src/",
+            &named,
+            format!("src/Fixture_é.rs:{}", rows[0]),
+            false,
+        ),
+    ] {
+        let body = format!("{text}\n\nExit code: 2\n\n{hint}");
+        for output in [
+            ToolOutput::new(&body).with_metadata(json!({"exit_code":2})),
+            ToolOutput::new(&body),
+        ] {
+            let digest = Digest::from_output(
+                "bash",
+                &json!({"command":command}),
+                &output,
+                TokenFamily::OpenAi,
+                result_artifact::INLINE_BYTES,
+            )
+            .unwrap();
+            assert!(digest.body.contains("120 matching lines"));
+            assert!(digest.body.contains("Shell exit code: 2"));
+            assert!(digest.body.contains("Search coverage may be incomplete."));
+            assert!(digest.body.lines().any(|line| line == first_row.as_str()));
+            assert_eq!(
+                digest.body.contains("The output omitted filenames."),
+                has_path_note
+            );
+            assert!(digest.body.ends_with(hint));
+        }
+    }
+}
+
+#[test]
+fn bash_path_lists_require_a_direct_command_and_complete_plain_rows() {
+    let paths = (0..120)
+        .map(|i| format!("crates/fixture-{i}/src/path_é_{i}.rs"))
+        .collect::<Vec<_>>();
+    let listing = paths.join("\n");
+    let classify = |command, output: ToolOutput| {
+        Digest::from_output(
+            "bash",
+            &json!({"command":command}),
+            &output,
+            TokenFamily::OpenAi,
+            result_artifact::INLINE_BYTES,
+        )
+    };
+    for command in [
+        "rg --files recorded",
+        "rg --hidden --files src",
+        "git ls-files recorded",
+        "git ls-files",
+    ] {
+        let output = ToolOutput::new(&listing).with_metadata(json!({"exit_code":0}));
+        let digest = classify(command, output).unwrap();
+        assert!(
+            digest
+                .body
+                .contains("120 paths in this output. Showing 8 exact lines.")
+        );
+        for path in &paths[..8] {
+            assert!(digest.body.lines().any(|line| line == path.as_str()));
+        }
+        assert!(!digest.body.contains(&paths[8]));
+    }
+    for (command, output) in [
+        ("cat recorded", ToolOutput::new(&listing)),
+        ("rg --files | cat", ToolOutput::new(&listing)),
+        (
+            "git ls-files --format='constant'",
+            ToolOutput::new(&listing),
+        ),
+        (
+            "rg --files",
+            ToolOutput::new(format!("{listing}\nwarning: unreadable path")),
+        ),
+        (
+            "rg --files",
+            ToolOutput::new(format!("{listing}\n\nExit code: 2")),
+        ),
+        (
+            "git ls-files",
+            ToolOutput::new(&listing).with_metadata(json!({"truncated":true})),
+        ),
+    ] {
+        assert!(classify(command, output).is_none(), "{command}");
+    }
+}
+
+#[test]
+fn bash_search_digests_reject_diagnostics_mixed_output_and_shell_pipelines() {
+    let rows = (1..=120)
+        .map(|line| format!("crates/fixture/src/file.rs:{line}:    pub fn sample_{line}() {{}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let diagnostics = (1..=120)
+        .map(|line| {
+            format!("crates/fixture/src/file.rs:{line}:17: warning: inconsistent visibility")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let numbered = (1..=120)
+        .map(|line| format!("{line}:    pub fn sample_{line}() {{}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (command, output) in [
+        ("cat files.txt", ToolOutput::new(&rows)),
+        ("rg -n sample | sed -n '1,100p'", ToolOutput::new(&numbered)),
+        ("rg -n sample", ToolOutput::new(&diagnostics)),
+        ("cargo check", ToolOutput::new(&diagnostics)),
+        ("cat -n source.rs", ToolOutput::new(&numbered)),
+        (
+            "rg -n sample",
+            ToolOutput::new(format!("{rows}\nrg: permission denied")),
+        ),
+        (
+            "rg -n sample",
+            ToolOutput::new(format!("{rows}\n{numbered}")),
+        ),
+        (
+            "rg -n sample",
+            ToolOutput::new(format!("{rows}\n@@ -1,2 +1,2 @@")),
+        ),
+        (
+            "rg -n sample",
+            ToolOutput::new(format!("{rows}\nExit code: 2")),
+        ),
+        (
+            "rg -n sample",
+            ToolOutput::new(format!("{rows}\n\nExit code: 130")),
+        ),
+        (
+            "rg -n sample",
+            ToolOutput::new(format!("{rows}\n\nExit code: 2"))
+                .with_metadata(json!({"exit_code":0})),
+        ),
+    ] {
+        assert!(
+            Digest::from_output(
+                "bash",
+                &json!({"command":command}),
+                &output,
+                TokenFamily::OpenAi,
+                result_artifact::INLINE_BYTES,
+            )
+            .is_none(),
+            "{command}"
+        );
+    }
+}
