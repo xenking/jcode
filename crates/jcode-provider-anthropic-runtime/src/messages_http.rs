@@ -98,7 +98,7 @@ pub(super) async fn stream_response(
         // 4. ?beta=true query param (in URL above)
         let beta_header = anthropic_beta_header_with_thinking(
             oauth_beta_headers(model_name),
-            request.thinking.is_some(),
+            matches!(request.thinking, Some(ApiThinking::Adaptive { .. })),
         );
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
         let beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
@@ -119,8 +119,10 @@ pub(super) async fn stream_response(
         } else {
             "prompt-caching-2024-07-31"
         };
-        let beta_header =
-            anthropic_beta_header_with_thinking(beta_header, request.thinking.is_some());
+        let beta_header = anthropic_beta_header_with_thinking(
+            beta_header,
+            matches!(request.thinking, Some(ApiThinking::Adaptive { .. })),
+        );
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
         let beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
             &beta_header,

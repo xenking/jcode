@@ -52,7 +52,14 @@ fn optional_thinking_respects_display_and_explicit_off() {
     ] {
         let (thinking, output, temperature) =
             reasoning_request::request_parts("claude-haiku-5-5", true, show, effort);
-        assert_eq!(thinking.is_some(), enabled);
+        assert_eq!(
+            matches!(thinking, Some(ApiThinking::Adaptive { .. })),
+            enabled
+        );
+        assert_eq!(
+            matches!(thinking, Some(ApiThinking::Disabled)),
+            effort == Some("none")
+        );
         assert!(output.is_none());
         assert_eq!(temperature, (!enabled).then_some(1.0));
     }
