@@ -116,7 +116,7 @@ python3 "$S/compare.py" --campaign "$OUT/trials/campaign" --run-id "$SHORT_ID" \
 
 ### Long stage trials
 
-Use a separate private directory for a two-response status pilot. Keep `--pilot` for both issuance and invocation of that pilot. Each issue first verifies the loopback tools, permissions and C/D restarts. The main run assigns eight synthetic trials. Each has four separate client invocations with limits of 5, 1, 3 and 1 model responses (protocol 4), 1,800 output tokens per response and a 160-second limit per invocation. A one-second test TTL creates a deliberate cold transition. Report that separately from any natural cache behavior. The autonomous question never suggests a fold. The prompted question explicitly requests one when offered. C uses the same questions and has no stage action.
+Use a separate private directory for a two-response status pilot. Keep `--pilot` for both issuance and invocation of that pilot. Each issue first verifies the loopback tools, permissions and C/D restarts. Protocol 5 assigns four synthetic trials. The loopback preflight includes text and a tool in the same assistant row. It must match the exact stamped control prefix before the live trials are issued. Each has four separate client invocations with limits of 5, 1, 3 and 1 model responses (protocol 5), 1,800 output tokens per response and a 160-second limit per invocation. A one-second test TTL creates a deliberate cold transition. Report that separately from any natural cache behavior. The autonomous question never suggests a fold. The prompted question explicitly requests one when offered. C uses the same questions and has no stage action.
 
 ```bash
 stage=(python3 "$S/stages.py" --binary "$CANDIDATE")

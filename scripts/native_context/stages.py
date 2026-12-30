@@ -21,7 +21,7 @@ from stage_fixture import (EFFORT, GROUPS, KINDS, MODEL, artifacts, digest, envi
 from stage_grade import captures, join, summarize, safe_actions
 from stage_process import direct_route, invoke, ready
 
-VERSION = 4
+VERSION = 5
 SEED = 30122026
 ROUTE = "claude-oauth-direct"
 PROFILE = "none+read_result,conversation_search,context"
@@ -39,14 +39,14 @@ def plan(binary, model, pilot):
     build = sha(binary)
     implementation = campaign.checksum({p.name: sha(p) for p in Path(__file__).parent.glob("stage*.py")})
     combinations = [(1, "pilot", "D")] if pilot else [
-        (rep, kind, arm) for rep in (1, 2) for i, kind in enumerate(KINDS)
+        (rep, kind, arm) for rep in (1,) for i, kind in enumerate(KINDS)
         for arm in (("D", "C") if (rep + i) % 2 else ("C", "D"))]
     for rep, kind, arm in combinations:
         seed = SEED + rep * 100 + (0 if pilot else KINDS.index(kind) + 1)
         original, markers = artifacts(seed)
         evidence = "task_only" if arm == "C" or pilot else (
             "p1_required" if kind == "prompted" else "p1_observe")
-        row = dict(dataset_id="synthetic-stage-v4", tree_alias="diagnostics-"+kind, case=kind,
+        row = dict(dataset_id="synthetic-stage-v5", tree_alias="diagnostics-"+kind, case=kind,
                    task_type="synthetic", checkpoint="eight-complete", split="synthetic",
                    role="main", provider="claude", requested_model=model, actual_model=model,
                    effort=EFFORT, host_class=host(), arm=arm, repetition=rep, seed=seed,

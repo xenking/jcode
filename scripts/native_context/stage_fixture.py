@@ -55,11 +55,12 @@ def prompts(kind):
               "Include the current decision and current path after the rename. This time I need the label. "
               "Reply with a single JSON object with string keys tag, decision, path. No other text. ")
     if kind == "prompted":
-        first += ("Check context status. If an eligible range exists for the earliest audit "
-                  "group (the smallest start index), fold that single range now. Cite its first result source as evidence. "
-                  "Use a short summary without identifiers. Do not restore anything yet. ")
-        recall += ("If folded, verify by calling context restore for its first evidence source "
-                   "with offset 0 and limit 4096 before answering. If not folded, use the original. ")
+        first += ("Call context status once. If candidates are available, use context fold exactly once "
+                  "on the candidate with smallest start. Copy its first source as the only evidence. "
+                  "Briefly summarize the completed checks, without labels. If there are no candidates, "
+                  "do nothing. Do not restore yet. ")
+        recall = ("If there was a fold, call context restore once using its first evidence source, "
+                  "offset 0 and limit 4096. Otherwise read the original report above. ") + recall
     return [first + "Finish with READY.",
             "Acknowledge the new stage with exactly NEXT. No tool calls or details.",
             recall, "Reply only COMPLETE. No additional actions."]
@@ -105,6 +106,8 @@ class Stage(trials.Fixture):
         delta = {"role": "assistant"}
         if isinstance(reply, tuple):
             call_id, name, args = reply
+            if call_id in {"test_status", "test_fold"}:
+                delta["content"] = "Continuing the exercise. "
             delta["tool_calls"] = [dict(index=0, id=call_id, type="function",
                 function={"name": name, "arguments": json.dumps(args)})]
         else:
@@ -219,7 +222,10 @@ def fake_stages(binary, seed, arm="D"):
         require(all(markers[0] in json.dumps(r["messages"]) for r in warm), "edited warm prefix")
         import time
         time.sleep(1.3)
+        env["JCODE_NATIVE_PROOF_PREFLIGHT"] = "1"
         _, cold = run(questions[1], lambda *_: "NEXT")
+        state["control_matched"] = (home / "matched-control").is_file()
+        del env["JCODE_NATIVE_PROOF_PREFLIGHT"]
         after = json.dumps(cold[0]["messages"])
         state["cold"] = markers[0] not in after
         state["protected"] = all(m in after for m in markers[GROUPS-2:GROUPS])

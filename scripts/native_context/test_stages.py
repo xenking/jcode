@@ -65,9 +65,9 @@ def grade(data):
 class StagesTest(unittest.TestCase):
     def test_paired_plans_and_no_hint_in_autonomous_prompt(self):
         rows = list(plan(Path(__file__), MODEL, False))
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 4)
         campaign.validate_plan(dict(schema=campaign.PLAN_SCHEMA_VERSION, assignments=rows))
-        self.assertEqual(len({campaign.pair_key(r) for r in rows}), 4)
+        self.assertEqual(len({campaign.pair_key(r) for r in rows}), 2)
         self.assertNotRegex(" ".join(prompts("autonomous")).lower(), "fold|restore|context|status")
         for row in rows:
             _, markers = artifacts(row["seed"])
@@ -81,7 +81,7 @@ class StagesTest(unittest.TestCase):
             result = stage_grade.summarize(turns, expected)
             self.assertEqual(result["answer_exact"], valid)
             self.assertEqual(result["embedded_match_count"], 1)
-        self.assertEqual(sum(sum(r["budget"]["calls"]) for r in plan(Path(__file__), MODEL, False)), 80)
+        self.assertEqual(sum(sum(r["budget"]["calls"]) for r in plan(Path(__file__), MODEL, False)), 40)
 
     def test_join_requires_live_result_not_just_a_correct_answer(self):
         self.assertTrue(all(grade(fixture()).values()))
