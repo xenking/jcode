@@ -476,12 +476,26 @@ impl CompactionManager {
         {
             return false;
         }
-        let mut history = self.native_history();
-        history.update(session);
-        history.prefix(cached.manifest.end) == Some(&cached.manifest.prefix)
-            && history
-                .last_dependency
-                .is_none_or(|index| index < self.compacted_count)
+        {
+            let mut history = self.native_history();
+            history.update(session);
+            if history.prefix(cached.manifest.end) != Some(&cached.manifest.prefix)
+                || history
+                    .last_dependency
+                    .is_some_and(|index| index >= self.compacted_count)
+            {
+                return false;
+            }
+        }
+        // P1 verified these sources at refresh. A cached excerpt may survive
+        // until the next render, after deletion or replacement of an artifact.
+        // Reopen at most MAX_EXCERPTS bounded originals outside the history lock.
+        let mut checked = HashSet::new();
+        cached.manifest.excerpts.iter().all(|excerpt| {
+            excerpt.artifact.as_deref().is_none_or(|handle| {
+                !checked.insert(handle) || read_original(session.id(), handle).is_some()
+            })
+        })
     }
 
     fn materialize_cold_resume(

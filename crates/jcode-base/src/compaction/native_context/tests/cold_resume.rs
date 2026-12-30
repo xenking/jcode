@@ -179,6 +179,39 @@ fn cold_resume_different_goals_keep_fold_and_restore_warm_representation_on_disk
 }
 
 #[test]
+fn cold_resume_does_not_render_cached_text_if_an_artifact_changes_after_refresh() {
+    let _home = TestHome::new();
+    let (mut session, mut manager, path) = cold_fixture("cold_invalidated", true);
+    let stock = wire_receipt(&manager, &session);
+    let draft = cold_goal(&manager, &mut session, "Find orchidcluster");
+    let selected = draft
+        .candidates
+        .iter()
+        .position(|item| item.text.contains("PINK-42"))
+        .unwrap();
+    let applied = manager
+        .apply_cold_resume(
+            &mut session,
+            draft,
+            COLD_DOMAIN,
+            20_000,
+            &[selected],
+            || true,
+        )
+        .unwrap();
+    assert_eq!(applied.len(), 1);
+    assert!(wire_receipt(&manager, &session).contains("PINK-42"));
+    assert!(!manager.refresh_cold_resume(&mut session, Some(COLD_DOMAIN)));
+    let path = path.unwrap();
+    std::fs::write(&path, "changed after refresh").unwrap();
+    assert_eq!(wire_receipt(&manager, &session), stock);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(wire_receipt(&manager, &session), stock);
+    assert!(manager.refresh_cold_resume(&mut session, Some(COLD_DOMAIN)));
+    assert!(!session.has_cold_resume_projection());
+}
+
+#[test]
 fn rejects_stale_cold_selection_and_missing_originals() {
     let _home = TestHome::new();
     let (mut session, mut manager, path) = cold_fixture("cold_stale", true);
