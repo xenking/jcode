@@ -12,6 +12,35 @@ pub struct CompactionSummary {
     pub max_context_tokens: usize,
 }
 
+/// Opt-in, session-local history tools and result presentation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NativeContextMode {
+    #[default]
+    Off,
+    Links,
+    Digest,
+    Fold,
+}
+
+impl NativeContextMode {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub fn navigation(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn digest(self) -> bool {
+        matches!(self, Self::Digest | Self::Fold)
+    }
+
+    pub fn fold(self) -> bool {
+        self == Self::Fold
+    }
+}
+
 /// Compaction mode
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +77,8 @@ impl CompactionMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompactionConfig {
+    #[serde(skip_serializing_if = "NativeContextMode::is_off")]
+    pub native_context: NativeContextMode,
     /// Compaction mode: reactive (default), proactive, or semantic
     pub mode: CompactionMode,
 
@@ -170,6 +201,8 @@ pub struct CompactionConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CompactionOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_context: Option<NativeContextMode>,
     pub mode: Option<CompactionMode>,
     pub reactive_threshold: Option<f32>,
     pub reactive_threshold_tokens: Option<usize>,
@@ -206,6 +239,7 @@ impl CompactionOverride {
             ($($f:ident),*) => { $( if let Some(v) = self.$f.clone() { cfg.$f = v; } )* };
         }
         merge!(
+            native_context,
             mode,
             reactive_threshold,
             lookahead_turns,
@@ -336,6 +370,7 @@ impl CompactionConfig {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
+            native_context: NativeContextMode::Off,
             mode: CompactionMode::Reactive,
             reactive_threshold: 0.80,
             reactive_threshold_tokens: None,
@@ -374,6 +409,41 @@ impl Default for CompactionConfig {
 #[cfg(test)]
 mod compaction_override_tests {
     use super::*;
+
+    #[test]
+    fn native_context_is_opt_in_and_model_overrides_win() {
+        let empty: CompactionConfig = toml::from_str("").unwrap();
+        assert!(!empty.native_context.navigation());
+        assert!(
+            serde_json::to_value(&empty)
+                .unwrap()
+                .get("native_context")
+                .is_none()
+        );
+        let config: CompactionConfig = toml::from_str(
+            r#"
+native_context = "links"
+[providers.test]
+native_context = "digest"
+[models.delta]
+native_context = "fold"
+[models.legacy]
+native_context = "off"
+"#,
+        )
+        .unwrap();
+        let links = config.resolve(None, None).native_context;
+        assert!(links.navigation() && !links.digest() && !links.fold());
+        let digest = config.resolve(Some("Test"), Some("other")).native_context;
+        assert!(digest.navigation() && digest.digest() && !digest.fold());
+        let fold = config.resolve(Some("Test"), Some("delta")).native_context;
+        assert!(fold.navigation() && fold.digest() && fold.fold());
+        assert_eq!(
+            config.resolve(Some("test"), Some("legacy")).native_context,
+            NativeContextMode::Off
+        );
+        assert!(toml::from_str::<CompactionConfig>("native_context = 'yes'").is_err());
+    }
 
     #[test]
     fn snapcompact_defaults_on_and_model_override_wins() {
