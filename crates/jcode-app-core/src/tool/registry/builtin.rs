@@ -33,6 +33,12 @@ pub(super) fn register_optional_tools(
 }
 
 impl Registry {
+    /// The standard, session-scoped artifact reader. Restricted registries
+    /// can explicitly install this without constructing unrelated tools.
+    pub fn read_result_tool() -> Arc<dyn Tool> {
+        Arc::clone(&result_artifact::READER)
+    }
+
     pub(super) fn shared_skills_registry() -> Arc<RwLock<SkillRegistry>> {
         SkillRegistry::shared_registry()
     }
@@ -218,7 +224,7 @@ impl Registry {
 
         let base_start = std::time::Instant::now();
         let mut tools_map = Self::base_tools(&skills);
-        tools_map.insert("read_result".into(), Arc::clone(&result_artifact::READER));
+        tools_map.insert("read_result".into(), Self::read_result_tool());
         let base_ms = base_start.elapsed().as_millis();
 
         // Per-session tools that need provider/registry references
