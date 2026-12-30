@@ -3,6 +3,8 @@
 //! Run with a private disposable JCODE_HOME and pass one manifest row per line
 //! on stdin. Set JCODE_HOOKS_DISABLED=1. Fingerprints are optional via
 //! NATIVE_CONTEXT_REPLAY_FINGERPRINTS.
+#[path = "native_context_replay/arm.rs"]
+mod arm;
 #[path = "native_context_replay/artifacts.rs"]
 mod artifacts;
 #[path = "native_context_replay/dispatch.rs"]
@@ -34,6 +36,23 @@ struct Sample {
 struct Metrics {
     #[serde(flatten)]
     dispatch: dispatch::Counters,
+    mode: &'static str,
+    route: &'static str,
+    fold_gate: &'static str,
+    artifact_bytes: u64,
+    artifact_files: usize,
+    fold_offers: usize,
+    fold_probes: usize,
+    fold_rejections: usize,
+    folds: usize,
+    forced_calls: usize,
+    projected_requests: usize,
+    forced_before_tokens: usize,
+    forced_after_tokens: usize,
+    forced_suffix_tokens: usize,
+    fold_ns: u128,
+    #[serde(skip)]
+    pending_cold_boundary: bool,
     model_family: String,
     requests: usize,
     inherited_responses: usize,
@@ -106,6 +125,8 @@ struct Fingerprint<'a> {
     history_tokens: usize,
     common_prefix_bytes: usize,
     history_uncertain: bool,
+    projected: bool,
+    forced_calls: usize,
     model_family: &'a str,
     active_messages: usize,
     tool_results: usize,
@@ -166,7 +187,7 @@ async fn run() -> Result<(), &'static str> {
         write_row(
             &mut output,
             &Report {
-                schema: 4,
+                schema: 5,
                 scope: "logical_history_at_saved_response_boundaries",
                 sample: &sample,
                 metrics,
@@ -290,7 +311,16 @@ async fn replay(
     metrics: &mut Metrics,
     fingerprints: &mut Option<impl Write>,
 ) -> io::Result<()> {
-    let mut prefix = Session::create_with_id(source.id().into(), None, None);
+    // A private, deterministic session for newly published artifacts and
+    // synthetic fold receipts. Never publish into the staged source identity.
+    let mut prefix = Session::create_with_id(
+        format!("session_replay_{alias}"),
+        source.parent_id().map(|_| "session_replay_parent".into()),
+        None,
+    );
+    if prefix.id() == source.id() {
+        return Err(io::Error::other("invalid staging identity"));
+    }
     if source.is_swarm_worker() {
         prefix.mark_swarm_worker();
     }
@@ -313,6 +343,13 @@ async fn replay(
         metrics.loss("unknown_route");
     }
 
+    metrics.route = match format {
+        CompactionReplayFormat::OpenAiResponses => "openai_responses",
+        CompactionReplayFormat::PlainText => "plain_text",
+        CompactionReplayFormat::AppendOnlyText => "append_only_text",
+    };
+    dispatch.session = prefix.id().to_owned();
+    arm::setup(&mut dispatch.registry, &manager, source, format, metrics).await;
     let mut uncertain_prefix = metrics.partial;
     let events = source.replay_events();
     metrics.compaction_events = events
@@ -366,6 +403,9 @@ async fn replay(
                 &mut uncertain_prefix,
             )
             .await;
+        if metrics.unknown_originals > 0 || metrics.missing_originals > 0 {
+            uncertain_prefix = true;
+        }
         manager.notify_message_added_blocks(&row.content);
         prefix.append_stored_message(row.clone());
         metrics.source_messages += 1;
@@ -386,6 +426,17 @@ async fn replay(
         }
     }
 
+    let artifacts = home.join("session-tool-results").join(prefix.id());
+    if artifacts.try_exists()? {
+        for item in fs::read_dir(artifacts)? {
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                return Err(io::Error::other("unexpected artifact type"));
+            }
+            metrics.artifact_files += 1;
+            metrics.artifact_bytes += item.metadata()?.len();
+        }
+    }
     metrics.unconfirmed_tail = source.last_message().is_some_and(|row| {
         matches!(row.role, Role::User) && !source.has_omitted_response_after(&row.id)
     });
@@ -411,7 +462,11 @@ fn emit_boundary(
     uncertain: bool,
 ) -> io::Result<()> {
     let started = Instant::now();
+    let projected = arm::boundary(prefix, manager, metrics)?;
     let messages = project_request(prefix, manager, format);
+    if projected {
+        metrics.projected_requests += 1;
+    }
     let prepare_ns = started.elapsed().as_nanos();
     metrics.prepare_ns += prepare_ns;
     let started = Instant::now();
@@ -460,6 +515,8 @@ fn emit_boundary(
                 history_tokens: tokens,
                 common_prefix_bytes: common,
                 history_uncertain: uncertain,
+                projected,
+                forced_calls: metrics.forced_calls,
                 model_family: &metrics.model_family,
                 active_messages: messages.len(),
                 tool_results,

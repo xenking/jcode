@@ -19,7 +19,7 @@ from corpus import SNAP, dump, sha
 MODES = {"A": "off", "A0": "off", "B": "links", "C": "digest", "D": "fold"}
 LABELS = ("alias", "tree", "split", "role", "profile", "family")
 SNAPSHOT_VERSION = 3
-VERSION = 4
+VERSION = 5
 
 
 def require(ok, reason):
@@ -207,6 +207,10 @@ def run_one(manifest_file, manifest, out, binary, arm, split, repeat):
         require([r["alias"] for r in rows] == [r["alias"] for r in samples], "incomplete session set")
         for sample, row in zip(samples, rows):
             require(row.get("schema") == VERSION, "wrong measurement schema")
+            require(row.get("mode") == MODES[arm], "arm differs from effective configuration")
+            require(row["tool_handles"] == row["verified_generated_files"], "unverified original")
+            require(not row.get("digests") or arm in ("C", "D"), "unexpected digest")
+            require(not row.get("forced_calls") or arm == "D", "unexpected fold")
             require(all(row[k] == sample[k] for k in LABELS), "incorrect identity")
         fields = ("requests", "tool_results", "source_tool_results", "history_tokens", "history_bytes",
                   "tool_bytes", "common_prefix_bytes", "warm_delta_bytes", "cold_prefix_bytes", "errors",
@@ -216,7 +220,10 @@ def run_one(manifest_file, manifest, out, binary, arm, split, repeat):
                   "tool_eligible", "tool_offers", "tool_runs", "tool_handles",
                   "verified_generated_files", "tool_gate_errors", "tool_matches_missing", "tool_nested_skipped",
                   "tool_inherited_skipped", "tool_output_mismatches", "tool_raw_bytes", "tool_guarded_bytes",
-                  "eligible", "digests", "fold_offers", "folds", "declined", "forced_calls",
+                  "artifact_files", "artifact_bytes", "fold_probes", "fold_rejections", "fold_ns",
+                  "projected_requests", "forced_before_tokens", "forced_after_tokens", "forced_suffix_tokens",
+                  "digest_input_bytes", "digest_output_bytes", "digest_write_ns",
+                  "error_results_bypassed", "metadata_unavailable", "digests", "fold_offers", "folds", "declined", "forced_calls",
                   "write_ns", "search_ns", "restore_ns", "restores", "restored_bytes")
         totals = {k: sum(r[k] for r in rows) for k in fields if all(k in r for r in rows)}
         n = Counter()

@@ -1,0 +1,160 @@
+//! Counterfactual controls. A forced fold is a mechanical sensitivity
+//! experiment. It is never attributed to the archived assistant.
+use super::{
+    CompactionManager, CompactionReplayFormat, ContentBlock, Message, Metrics, Role, Session,
+    StoredMessage,
+};
+use jcode_app_core::tool::Registry;
+use jcode_base::config::NativeContextMode;
+use jcode_base::session::verified_context_original;
+use serde_json::json;
+use std::io;
+use std::time::Instant;
+
+pub(super) async fn setup(
+    registry: &mut Registry,
+    manager: &CompactionManager,
+    source: &Session,
+    format: CompactionReplayFormat,
+    metrics: &mut Metrics,
+) {
+    let mode = manager.effective_config().native_context;
+    metrics.mode = match mode {
+        NativeContextMode::Off => "off",
+        NativeContextMode::Links => "links",
+        NativeContextMode::Digest => "digest",
+        NativeContextMode::Fold => "fold",
+    };
+    let migrated = source.migration_epoch() != 0;
+    if mode.digest() && !migrated {
+        registry
+            .register("read_result".into(), Registry::read_result_tool())
+            .await;
+        registry.bind_native_context_reader(manager);
+    }
+    metrics.fold_gate = if !mode.fold() {
+        "off"
+    } else if migrated {
+        "migration"
+    } else if source.is_swarm_worker() || source.parent_id().is_some() {
+        "worker_or_child"
+    } else if format.accepts_native_summary() {
+        "provider_native"
+    } else if source.provider_key().is_none() || source.model().is_none() {
+        "unknown_route"
+    } else {
+        "plaintext_probe"
+    };
+}
+
+pub(super) fn boundary(
+    prefix: &mut Session,
+    manager: &mut CompactionManager,
+    metrics: &mut Metrics,
+) -> io::Result<bool> {
+    if metrics.fold_gate != "plaintext_probe" {
+        return Ok(false);
+    }
+    let start = Instant::now();
+    let sid = prefix.id().to_owned();
+    let available = |handle: &str| verified_context_original(&sid, handle, 16 << 20).is_ok();
+    let cold = std::mem::take(&mut metrics.pending_cold_boundary);
+    manager
+        .refresh_native_context(prefix, true, cold, available)
+        .map_err(|_| io::Error::other("could not revalidate fold"))?;
+    let effective = manager.has_native_context_projection();
+    if cold && effective {
+        metrics.folds += 1;
+    }
+
+    // The fixed cadence observes only this prefix. One invalid proposal per
+    // eligible session checks that a fabricated range can never be accepted.
+    if metrics.requests == 0 {
+        if manager
+            .prepare_native_fold(
+                prefix,
+                "range:0:2:stale",
+                "Probe",
+                "Invalid reference",
+                &["event:0:stale".to_string()],
+                available,
+            )
+            .is_ok()
+        {
+            return Err(io::Error::other("invalid proposal accepted"));
+        }
+        metrics.fold_rejections += 1;
+    }
+    if (metrics.requests + 1).is_multiple_of(8) && metrics.forced_calls < 8 {
+        metrics.fold_probes += 1;
+        let offers = manager.native_context_offers(prefix);
+        metrics.fold_offers += offers.len();
+        if let Some(offer) = offers.first() {
+            let evidence: Vec<_> = offer.sources.iter().skip(1).take(1).cloned().collect();
+            let topic = "Recorded diagnostics";
+            let summary = "The preceding tools returned historical data. Verify exact details at the cited source before reuse. No authorization or current decision is implied.";
+            match manager.prepare_native_fold(
+                prefix,
+                &offer.candidate,
+                topic,
+                summary,
+                &evidence,
+                available,
+            ) {
+                Ok(receipt) => {
+                    let call_id = format!("benchmark_fold_{}", metrics.requests);
+                    let request = ContentBlock::ToolUse {
+                        id: call_id.clone(),
+                        name: "context".into(),
+                        thought_signature: None,
+                        input: json!({"action":"fold","candidate":offer.candidate,"topic":topic,
+                            "summary":summary,"evidence":evidence}),
+                    };
+                    let result = Message::tool_result(&call_id, receipt.text(), false);
+                    let at = prefix.last_message().and_then(|row| row.timestamp);
+                    for (index, (role, content)) in [
+                        (Role::Assistant, vec![request]),
+                        (Role::User, result.content),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        manager.notify_message_added_blocks(&content);
+                        prefix.append_stored_message(StoredMessage {
+                            role,
+                            content: content.into(),
+                            timestamp: at,
+                            id: format!("{call_id}_{index}"),
+                            author: None,
+                            display_role: None,
+                            token_usage: None,
+                            attachment_data: None,
+                            ask: None,
+                            memory: None,
+                            codemode: None,
+                            tool_duration_ms: None,
+                        });
+                    }
+                    manager
+                        .refresh_native_context(prefix, true, false, available)
+                        .map_err(|_| io::Error::other("could not defer fold"))?;
+                    if !manager
+                        .native_context_blocks(prefix)
+                        .iter()
+                        .any(|b| b.id == receipt.id && !b.applied())
+                    {
+                        return Err(io::Error::other("missing deferred receipt"));
+                    }
+                    metrics.forced_calls += 1;
+                    metrics.forced_before_tokens += receipt.before_tokens;
+                    metrics.forced_after_tokens += receipt.after_tokens;
+                    metrics.forced_suffix_tokens += offer.suffix_tokens;
+                    metrics.pending_cold_boundary = true;
+                }
+                Err(_) => metrics.fold_rejections += 1,
+            }
+        }
+    }
+    metrics.fold_ns += start.elapsed().as_nanos();
+    Ok(manager.has_native_context_projection())
+}

@@ -41,6 +41,16 @@ pub(super) struct Counters {
     pub tool_raw_bytes: usize,
     pub tool_guarded_bytes: usize,
     pub write_ns: u128,
+    pub digests: usize,
+    pub digests_by_name: BTreeMap<&'static str, usize>,
+    pub digest_input_bytes: usize,
+    pub digest_output_bytes: usize,
+    pub digest_write_ns: u128,
+    pub outputs_by_name: BTreeMap<&'static str, usize>,
+    pub eligible_raw_bytes: BTreeMap<&'static str, usize>,
+    pub eligible_projected_bytes: BTreeMap<&'static str, usize>,
+    pub error_results_bypassed: usize,
+    pub metadata_unavailable: usize,
 }
 
 struct Offer {
@@ -93,11 +103,58 @@ struct Call {
     name: Option<&'static str>,
     message_id: String,
     inherited: bool,
+    hints: Value,
+}
+
+// No historical script, path, arguments or user-supplied code is forwarded
+// to the dispatcher. Only the classifier's finite, non-executable hints.
+fn hints(name: &str, input: &Value) -> Value {
+    match name {
+        "bash" => {
+            let cmd = input
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if !cmd.contains(['\n', '\r', '|', '&', ';', '>', '<', '`', '$']) {
+                for kind in ["justrust", "cargo", "rg", "grep", "git grep"] {
+                    if cmd
+                        .strip_prefix(kind)
+                        .is_some_and(|s| s.starts_with(char::is_whitespace))
+                    {
+                        return json!({"command": format!("{kind} recorded")});
+                    }
+                }
+            }
+        }
+        "agentgrep" => {
+            let mode = match input.get("mode").and_then(Value::as_str) {
+                None | Some("grep") => "grep",
+                Some("find") => "find",
+                _ => "unsupported",
+            };
+            return json!({"mode":mode,"paths_only":input.get("paths_only").and_then(Value::as_bool).unwrap_or(false)});
+        }
+        "batch" => {
+            if let Some(items) = input.get("tool_calls").and_then(Value::as_array)
+                && items.len() <= 128
+                && items
+                    .iter()
+                    .all(|i| i.get("tool").and_then(Value::as_str) == Some("bash"))
+            {
+                return json!({"tool_calls":vec![json!({"tool":"bash"});items.len()]});
+            }
+        }
+        _ => {}
+    }
+    json!({})
 }
 
 pub(super) struct Dispatch {
-    registry: Registry,
-    session: String,
+    pub(super) registry: Registry,
+    // A recorded read_result is itself replayed with an inert stub.
+    recorded_reader: Registry,
+    pub(super) session: String,
     offer: Arc<Mutex<Option<Offer>>>,
     calls: HashMap<String, Option<Call>>,
 }
@@ -110,9 +167,20 @@ impl Dispatch {
             .write()
             .await
             .set_active_model(provider, model);
+        let recorded_reader = Registry::empty();
+        recorded_reader
+            .compaction()
+            .write()
+            .await
+            .set_active_model(provider, model);
         let offer = Arc::new(Mutex::new(None));
         for name in TOOLS {
-            registry
+            let destination = if name == "read_result" {
+                &recorded_reader
+            } else {
+                &registry
+            };
+            destination
                 .register(
                     name.into(),
                     Arc::new(Stub {
@@ -124,6 +192,7 @@ impl Dispatch {
         }
         Self {
             registry,
+            recorded_reader,
             session: format!("native-context-replay-{}", uuid::Uuid::new_v4()),
             offer,
             calls: HashMap::new(),
@@ -142,7 +211,9 @@ impl Dispatch {
         let mut updated = row.clone();
         for (index, block) in row.content.iter().enumerate() {
             match block {
-                ContentBlock::ToolUse { id, name, .. } if matches!(row.role, Role::Assistant) => {
+                ContentBlock::ToolUse {
+                    id, name, input, ..
+                } if matches!(row.role, Role::Assistant) => {
                     self.calls
                         .entry(id.clone())
                         .and_modify(|call| *call = None)
@@ -151,15 +222,22 @@ impl Dispatch {
                                 name: TOOLS.into_iter().find(|known| *known == name.as_str()),
                                 message_id: row.id.clone(),
                                 inherited,
+                                hints: hints(name, input),
                             })
                         });
                 }
                 ContentBlock::ToolResult {
                     tool_use_id,
                     content,
-                    ..
+                    is_error,
                 } => {
                     metrics.source_tool_results += 1;
+                    if is_error.unwrap_or(false) {
+                        // Tool-level failures do not return Ok(ToolOutput).
+                        self.calls.remove(tool_use_id);
+                        metrics.dispatch.error_results_bypassed += 1;
+                        continue;
+                    }
                     if content.starts_with("[elided tool_result ")
                         || content.contains("[Original: use read_result result:")
                     {
@@ -172,6 +250,7 @@ impl Dispatch {
                             source_session,
                             tool_use_id,
                             content,
+                            row,
                             inherited,
                             metrics,
                         )
@@ -200,12 +279,14 @@ impl Dispatch {
         updated
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn project_result(
         &mut self,
         home: &Path,
         source_session: &str,
         tool_call_id: &str,
         content: &str,
+        row: &StoredMessage,
         inherited: bool,
         metrics: &mut Metrics,
     ) -> Option<String> {
@@ -268,15 +349,34 @@ impl Dispatch {
         let counters = &mut metrics.dispatch;
         counters.tool_offers += 1;
         counters.tool_raw_bytes += raw_bytes;
+        let mut output = ToolOutput::new(raw.into_owned());
+        if name == "agentgrep"
+            && let Some(mode @ ("grep" | "find")) = call.hints["mode"].as_str()
+        {
+            output = output.with_title(format!("agentgrep {mode}"));
+        }
+        if matches!(name, "batch" | "codemode" | "exec")
+            && let Some(ledger) = &row.codemode
+        {
+            output = output.with_metadata(json!({"codemode":ledger}));
+        } else if matches!(name, "batch" | "codemode" | "exec" | "bg") {
+            counters.metadata_unavailable += 1;
+        }
         *self.offer.lock().expect("replay offer lock") = Some(Offer {
             name: if name == "exec" { "codemode" } else { name },
             message_id: context.message_id.clone(),
             tool_call_id: context.tool_call_id.clone(),
-            output: ToolOutput::new(raw.into_owned()),
+            output,
         });
         let started = Instant::now();
-        let result = self.registry.execute(name, json!({}), context).await;
-        counters.write_ns += started.elapsed().as_nanos();
+        let registry = if name == "read_result" {
+            &self.recorded_reader
+        } else {
+            &self.registry
+        };
+        let result = registry.execute(name, call.hints, context).await;
+        let write_ns = started.elapsed().as_nanos();
+        counters.write_ns += write_ns;
         let ran = self
             .offer
             .lock()
@@ -295,6 +395,20 @@ impl Dispatch {
         counters.tool_guarded_bytes += output.output.len();
         counters.tool_output_mismatches += usize::from(output.output != content);
         let handle = format!("result:{digest:x}");
+        *counters.outputs_by_name.entry(name).or_default() += 1;
+        if raw_bytes >= ELIGIBLE_BYTES {
+            *counters.eligible_raw_bytes.entry(name).or_default() += raw_bytes;
+            *counters.eligible_projected_bytes.entry(name).or_default() += output.output.len();
+        }
+        if output.output.starts_with(&format!(
+            "Context digest ({raw_bytes} bytes): {handle}. Use read_result."
+        )) {
+            counters.digests += 1;
+            counters.digest_input_bytes += raw_bytes;
+            counters.digest_output_bytes += output.output.len();
+            counters.digest_write_ns += write_ns;
+            *counters.digests_by_name.entry(name).or_default() += 1;
+        }
         let advertised_original = output.output.contains(&handle)
             || output
                 .structured
@@ -346,7 +460,7 @@ mod tests {
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
                 content: format!("Result stored ({} bytes): result:{digest}", raw.len()),
-                is_error: Some(true),
+                is_error: Some(false),
             }],
         );
         session.add_message(
@@ -393,7 +507,7 @@ mod tests {
             panic!("tool result")
         };
         assert_eq!(tool_use_id, "call-1");
-        assert_eq!(*is_error, Some(true));
+        assert_eq!(*is_error, Some(false));
         assert!(content.len() < raw.len());
         assert!(
             matches!(artifacts::original(&home, &dispatch.session, content),
