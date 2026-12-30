@@ -81,10 +81,14 @@ def observe(wire, arm, call, goal):
     projection = result(body, call)
     require(projection, "missing agentgrep result on serialized wire")
     text = TIMING.sub("", projection)
-    require("lease.rs" in text or HANDLE.search(text), f"unexpected grep output: {text[:200]}")
+    path, count = witness_grep.header(text)
+    require(path and count, "missing fixture path or match count")
+    visible = witness_grep.observed_lines(text)
+    if goal == "absent":
+        require(goal_marker(goal) not in text, "unknown fixture marker appeared")
     return dict(**surface(body, arm), wire_bytes=wire["wire_bytes"], wire_sha256=wire["wire_sha256"],
                 tool_message_bytes=len(projection.encode()), tool_result_bytes=len(text.encode()),
-                goal=goal, goal_visible=goal_marker(goal) in text, result_sha256=digest(text.encode()), result=text)
+                goal=goal, goal_visible=goal in visible, result_sha256=digest(text.encode()), result=text)
 
 
 def original(root, sid, text):
@@ -94,8 +98,8 @@ def original(root, sid, text):
         require(digest(contents) == match[1], "stored original digest mismatch")
     else:
         contents = text.encode()
-    require(all(line.rstrip().encode() in contents for line in witness_grep.fixture_lines()),
-            "agentgrep original loses fixture lines")
+    require(witness_grep.complete_original(contents.decode("utf-8")), "agentgrep original loses fixture lines")
+    require(goal_marker("absent").encode() not in contents, "unknown marker in original")
     return contents, match[0] if match else None
 
 
@@ -262,7 +266,12 @@ def comparisons(rows, names, goals):
     worker = rows.get("C-L-worker")
     if worker and not all(item["goal_visible"] for item in worker["observations"]):
         issues.append("parallel lexical worker lost a distinct goal")
-    return dict(original_sha256=sorted(originals), normalized_A_A0=off, issues=issues)
+    # A measured miss is different from a failed wire or retrieval check.
+    misses = {name: [goal for goal in goals if goal != "absent"
+                     and (item := rows.get(f"{name}-{goal}")) and item.get("goal_visible") is False]
+              for name in names}
+    return dict(original_sha256=sorted(originals), normalized_A_A0=off,
+                missed_positions=misses, issues=issues)
 
 
 def main():
@@ -284,7 +293,7 @@ def main():
     build = {"A": matrix.executable(args.base_binary), "P2": matrix.executable(args.binary)}
     require(build["A"]["sha256"] != build["P2"]["sha256"], "A and candidate binaries match")
     plan = dict(
-        format="wirelab-v1", builds=build, scorer=matrix.scorer_assets(scorer) if scorer else None,
+        format="wirelab-v2", builds=build, scorer=matrix.scorer_assets(scorer) if scorer else None,
         fixture_sha256=checksum(witness_grep.fixture_lines()),
         implementation={name: matrix.sha(Path(__file__).with_name(name))
                         for name in ("wirelab.py", "wirelab_provider.py", "wirelab_worker.py",

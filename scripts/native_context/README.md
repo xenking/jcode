@@ -199,7 +199,13 @@ Use the same verified binaries. These tests send synthetic material to loopback
 providers only. Allow one heavy scorer workload at a time. The wire lab
 checks search goals at positions 1, 50, 97, 100 and a missing identifier,
 including worker, restart, restoration and foreign-session controls.
-The Metal example below enables genuine local weights.
+The Metal example below enables genuine local weights. Wire lab v2 requires
+the exact file header, line coordinate and entire fixture row. It checks
+the fixture count and all original rows after retrieval. See
+`missed_positions` in `wirelab.json` for quality losses even when a neural
+or hybrid run passed the wire checks. The missing goal is a synthetic
+negative control. An omission on a general search page cannot establish
+that an identifier is absent in the workspace.
 
 ```bash
 python3 "$S/wirelab.py" --base-binary "$BASE" --binary "$NEURAL" \

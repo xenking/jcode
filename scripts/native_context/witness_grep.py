@@ -19,6 +19,32 @@ def fixture_lines():
             f' marker_{i:03d} ' + ('paddingword ' * 2) for i in range(1, 101)]
 
 
+def observed_lines(output):
+    """Require the file, coordinate, and entire fixture text on the same rendered match."""
+    fixture = fixture_lines()
+    current = False
+    found = set()
+    for line in output.splitlines():
+        if line and not line[0].isspace():
+            current = line == "lease.rs"
+            continue
+        if current and (hit := re.fullmatch(r"\s+- @ (\d+) (.*)", line)):
+            n = int(hit[1])
+            if 1 <= n <= len(fixture) and hit[2].rstrip() == fixture[n - 1].rstrip():
+                found.add(n)
+    return found
+
+
+def header(output):
+    lines = output.splitlines()
+    return "lease.rs" in lines, "matches: 100 in 1 files" in lines
+
+
+def complete_original(stored):
+    path, count = header(stored)
+    return path and count and observed_lines(stored) == set(range(1, 101))
+
+
 def target_for(goal):
     return ('Find the lease event where ownership was lost, marker_097' if goal == 97
             else f'Find lease event marker_{goal:03d}')
@@ -53,7 +79,7 @@ def run(binary, ranking, goal, output, scorer=None, misleading_intent=False, req
             match = re.search(r'result:([a-f0-9]{64})', result)
             stored = (root / 'data/session-tool-results' / sid / match[1]).read_text() if match else None
             trace = stage_fixture.read_json_lines(root / 'data/context_selection_v1.jsonl')
-            require(stored is not None and all(line in stored for line in lines), 'stored original incomplete')
+            require(stored is not None and complete_original(stored), 'stored original incomplete')
             require(hashlib.sha256(stored.encode()).hexdigest() == match[1], 'stored digest mismatch')
             restorations = []
             for restart in range(2):
@@ -79,8 +105,9 @@ def run(binary, ranking, goal, output, scorer=None, misleading_intent=False, req
             if require_trace:
                 require(any(t.get('schema') == 'context_selection_v1' and t.get('requested') == ranking
                             for t in trace), 'missing selection trace for requested ranking')
-            record = dict(ranking=ranking, goal=goal, misleading_intent=misleading_intent, visible_goal=f'marker_{goal:03d}' in result,
-                          visible_path='lease.rs' in result, visible_count='100' in result,
+            path, count = header(result)
+            record = dict(ranking=ranking, goal=goal, misleading_intent=misleading_intent,
+                          visible_goal=goal in observed_lines(result), visible_path=path, visible_count=count,
                           result=result, stored=stored, trace=trace, session=sid, restart_restored_bytes=restorations,
                           binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
             (output / f'{ranking}-{goal}{"-misleading" if misleading_intent else ""}.json').write_text(json.dumps(record, ensure_ascii=False, indent=2))
