@@ -60,8 +60,7 @@ with prefix_file.open("x") as prefixes, selections.open("x") as evidence:
                    rank_eligible=int(ranked), rank_items=int(ranked),
                    history_bytes=size, history_tokens=size, runtime_provider="claude", route="plain_text",
                    fold_gate=("plaintext_probe" if indexed == 1 else "provider_native") if mode == "fold" else "off",
-                   semantic_calls=int(indexed == 2 and mode == "fold" and settings.get("native_semantic_search", False)),
-                   cold_calls=int(indexed == 1 and settings.get("native_cold_resume", False)), profile_reader=True,
+                   profile_reader=True,
                    profile_navigation=True, issues=[], input_sha256=digest("dispatch"),
                    dispatch_samples_ns=[], digest_samples_ns=[], partial=False, unconfirmed_tail=False,
                    cold_prefix_bytes=size, warm_delta_bytes=size, peak_tokens=size, peak_bytes=size,
@@ -87,6 +86,15 @@ if arm == "D-H-S-K":
 def private_json(path, obj):
     path.write_text(json.dumps(obj))
     path.chmod(0o600)
+
+
+def write_probe(path, source, bad_intent=False):
+    zeros = dict.fromkeys((*compare.REQUIRED, *compare.OPTIONAL, *matrix.P2_FIELDS), 0)
+    counters = ("outputs_by_name", "tool_eligible_by_name", "digests_by_name",
+                "eligible_raw_bytes", "eligible_projected_bytes", "inferred_by_name")
+    path.write_text(f"#!{sys.executable}\n# {source}\nZERO = {zeros!r}\nCOUNTERS = {counters!r}\n"
+                    f"BAD_INTENT = {bad_intent!r}\n" + PROBE)
+    path.chmod(0o700)
 
 
 class MatrixCLI(unittest.TestCase):
@@ -117,16 +125,8 @@ class MatrixCLI(unittest.TestCase):
         private_json(self.manifest, dict(version=3, sessions=rows, extra={}, seed=31, compaction_sha256=sha(config)))
         self.base = self.root / "base-probe"
         self.candidate = self.root / "candidate-probe"
-        self.write_probe(self.base, "base")
-        self.write_probe(self.candidate, "candidate")
-
-    def write_probe(self, path, source, bad_intent=False):
-        zeros = dict.fromkeys((*compare.REQUIRED, *compare.OPTIONAL, *matrix.P2_FIELDS), 0)
-        counters = ("outputs_by_name", "tool_eligible_by_name", "digests_by_name",
-                    "eligible_raw_bytes", "eligible_projected_bytes", "inferred_by_name")
-        path.write_text(f"#!{sys.executable}\n# {source}\nZERO = {zeros!r}\nCOUNTERS = {counters!r}\n"
-                        f"BAD_INTENT = {bad_intent!r}\n" + PROBE)
-        path.chmod(0o700)
+        write_probe(self.base, "base")
+        write_probe(self.candidate, "candidate")
 
     def cli(self, *args, ok=True):
         result = subprocess.run([sys.executable, "-B", SCRIPT, "--out", self.out, *args],
@@ -146,6 +146,7 @@ class MatrixCLI(unittest.TestCase):
         self.assertEqual(first.stdout, self.plan().stdout)
         self.assertEqual(json.loads(first.stdout)["planned"], 196)
         plan = json.loads((self.out / "plan.json").read_text())
+        self.assertEqual(plan["implementation"]["quality.py"], sha(SCRIPT.with_name("quality.py")))
         slots = plan["slots"]
         self.assertEqual([s["arm"] for s in slots[28:56]], EXPECTED_ARMS)
         self.assertEqual([s["arm"] for s in slots[:28]], EXPECTED_ARMS[1:] + ["A"])
@@ -172,6 +173,9 @@ class MatrixCLI(unittest.TestCase):
         self.assertFalse((run / "replica").exists())
         summary = run / "summary.json"
         previous = summary.read_bytes()
+        totals = json.loads(previous)["totals"]
+        self.assertNotIn("semantic_calls", totals)
+        self.assertNotIn("cold_calls", totals)
         self.cli("--run", "--arms", "D-H-S-K")
         self.assertEqual(summary.read_bytes(), previous)
 
@@ -187,7 +191,7 @@ class MatrixCLI(unittest.TestCase):
                       self.cli("--run", "--arms", "D-H-S-K", ok=False).stderr)
 
     def test_original_work_and_intent_must_match_before_completion(self):
-        self.write_probe(self.candidate, "candidate", bad_intent=True)
+        write_probe(self.candidate, "candidate", bad_intent=True)
         self.plan("--split", "all")
         self.cli("--run", "--arms", "A")
         self.assertIn("inputs fingerprint mismatch", self.cli("--run", "--arms", "A0", ok=False).stderr)
@@ -205,7 +209,9 @@ class MatrixCLI(unittest.TestCase):
         result = json.loads((self.out / "matrix.json").read_text())
         self.assertEqual((result["status"], result["completed_slots"], result["next_slot"]), ("PARTIAL", 3, 1))
         self.assertEqual(result["comparisons"]["all"]["A0/A"]["status"], "missing")
-        self.assertEqual(result["comparisons"]["all"]["C-S/C"]["activated_trees"], {"activated_S": 0})
+        semantic = result["comparisons"]["all"]["C-S/C"]
+        self.assertEqual(semantic["activated_trees"], {})
+        self.assertEqual(semantic["intervention_activation"]["S"], "unavailable_on_replay")
 
         self.cli("--run")
         self.cli("--report", "--final")
@@ -222,13 +228,32 @@ class MatrixCLI(unittest.TestCase):
         self.assertEqual(pair["activated_R"]["delta_ci95_lo"], "-20")
         self.assertEqual(pair["compatible_no_inferred_envelope"]["trees"], "1")
         combo = result["comparisons"]["all"]["D-S-K/D"]
-        self.assertEqual(combo["activated_trees"],
-                         {"activated_S": 1, "activated_K": 1, "activated_any": 2, "activated_all": 0})
+        self.assertEqual(combo["activated_trees"], {})
+        self.assertEqual(combo["assigned_trees"], 2)
         self.assertEqual(combo["unsupported_cold_sessions"], 1)
-        self.assertEqual(result["comparisons"]["all"]["interaction:D-S-K/D"]["status"], "paired")
-        self.assertEqual(len(self.csv_rows("coverage.csv")), 28)
-        self.assertTrue(any(row["reason"] == "no_activation" and row["item"] == "C-S/C"
-                            for row in self.csv_rows("exclusions.csv")))
+        self.assertEqual(combo["intervention_activation"], {
+            "S": "unavailable_on_replay", "K": "unavailable_on_replay",
+        })
+        interaction = result["comparisons"]["all"]["interaction:D-S-K/D"]
+        self.assertEqual(interaction["status"], "paired")
+        self.assertEqual(interaction["intervention_activation"], combo["intervention_activation"])
+        self.assertTrue(all("separate real wire campaigns" in note
+                            for note in result["unobserved_interventions"].values()))
+        coverage = self.csv_rows("coverage.csv")
+        self.assertEqual(len(coverage), 28)
+        self.assertTrue(all(row[field] == "unavailable_on_replay" for row in coverage
+                            for field in ("semantic_calls", "cold_calls", "semantic_activated_trees",
+                                          "cold_activated_trees")))
+        estimates = self.csv_rows("paired_results.csv")
+        self.assertTrue(any(row["pair"] == "D-S-K/D" and row["subset"] == "assigned" for row in estimates))
+        self.assertTrue(any(row["pair"] == "interaction:D-S-K/D" and row["subset"] == "assigned"
+                            for row in estimates))
+        self.assertTrue(all(row["scope"] == "offline_replay" and
+                            row["semantic_activation"] == row["cold_activation"] == "unavailable_on_replay"
+                            for row in estimates))
+        self.assertFalse(any(row["subset"] in ("activated_S", "activated_K", "activated_all", "activated_any")
+                             or row["metric"] in ("semantic_calls", "cold_calls") for row in estimates))
+        self.assertFalse(any(row["reason"] == "no_activation" for row in self.csv_rows("exclusions.csv")))
         self.assertTrue(any(row["pair"] == "C-L/C" and row["tree"] == "1" * 20 and row["delta"] == "-20"
                             for row in self.csv_rows("tree_results.csv")))
 
@@ -247,7 +272,7 @@ class MatrixCLI(unittest.TestCase):
 
     def test_replaced_binary_cannot_run_frozen_plan(self):
         self.plan("--split", "dev")
-        self.write_probe(self.candidate, "replaced")
+        write_probe(self.candidate, "replaced")
         self.assertIn("probe changed", self.cli("--run", "--arms", "A0", ok=False).stderr)
         self.assertFalse((self.out / "A0-dev-1").exists())
 

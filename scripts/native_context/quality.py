@@ -15,7 +15,10 @@ import stat
 import sys
 import tempfile
 
-from matrix import ARMS, identity, load_plan, run_path
+from matrix import (
+    ARMS, SEAL_NAME, VERSION, campaign_lock, complete_run, identity, load_plan,
+    parity_inputs, run_path, verify_builds, verify_inputs,
+)
 
 TOOLS = ("agentgrep", "bash", "batch", "bg", "codemode", "exec", "read", "read_result")
 COMMANDS = {"bash", "bg"}
@@ -23,7 +26,6 @@ EDITS = {"edit", "write", "apply_patch", "multi_edit"}
 KS = (1, 3, 5, 10, 20)
 HEX = re.compile(r"[a-f0-9]{64}")
 LABEL = re.compile(r"[a-f0-9]{20}")
-SESSION = re.compile(r"session_[A-Za-z0-9_-]+")
 HANDLE = re.compile(r"result:([a-f0-9]{64})")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 FILE = r"(?:[A-Za-z0-9_.+@~/-]+)"
@@ -646,7 +648,7 @@ def pair_group():
                 paired_activated={"left": Counter(), "right": Counter()})
 
 
-def add_pairs(pairs, present, valid, missing, sample, info):
+def add_pairs(pairs, present, valid, missing, sample):
     for left_name, right_name, left, right, factor, groups in pairs:
         if left not in present and right not in present:
             continue
@@ -657,7 +659,7 @@ def add_pairs(pairs, present, valid, missing, sample, info):
             assigned["observed_union_calls"] += 1
             for side, slot in (("left", left), ("right", right)):
                 if slot not in valid:
-                    reason = missing.get(slot, info[slot].get("slot_exclusion", "no_selection_record"))
+                    reason = missing.get(slot, "no_selection_record")
                     group["missing"][side][reason] += 1
             if left not in valid or right not in valid:
                 continue
@@ -684,7 +686,7 @@ def add_pairs(pairs, present, valid, missing, sample, info):
             group["paired_activated"]["right"].update(right_counts)
 
 
-def score(rows, root, samples, buckets, pairs, info):
+def score(rows, root, samples, buckets, pairs):
     # Share only source evaluation across arms. Each slot owns its view evidence.
     all_calls = defaultdict(set)
     for slot_rows in rows.values():
@@ -738,13 +740,13 @@ def score(rows, root, samples, buckets, pairs, info):
                 reasons = {slot: str(err) for slot in present}
                 for slot, reason in reasons.items():
                     buckets[slot]["exclusions"][reason] += 1
-                add_pairs(pairs, present, {}, reasons, sample, info)
+                add_pairs(pairs, present, {}, reasons, sample)
                 continue
             except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 reasons = dict.fromkeys(present, "unavailable_original")
                 for slot in present:
                     buckets[slot]["exclusions"]["unavailable_original"] += 1
-                add_pairs(pairs, present, {}, reasons, sample, info)
+                add_pairs(pairs, present, {}, reasons, sample)
                 continue
 
             changed = set()
@@ -786,7 +788,7 @@ def score(rows, root, samples, buckets, pairs, info):
                 if slot in changed:
                     group["changed_here"].update(counts)
                     group[f"changed_here:tool:{call.name}"].update(counts)
-            add_pairs(pairs, present, valid, reasons, sample, info)
+            add_pairs(pairs, present, valid, reasons, sample)
 
 
 def evaluate(manifest_path, matrix_path, evidence_files):
@@ -794,39 +796,41 @@ def evaluate(manifest_path, matrix_path, evidence_files):
     snapshot = private_root(manifest_path.parent / "snapshot")
     manifest_bytes = private_bytes(manifest_path)
     manifest = json.loads(manifest_bytes)
-    check(manifest["version"] == 3, "unsupported_manifest")
-    samples = {}
-    for sample in manifest["sessions"]:
-        alias, tree = sample["alias"], sample["tree"]
-        check(match(LABEL, alias) and match(LABEL, tree) and match(SESSION, sample["id"])
-              and alias not in samples, "invalid_manifest_sample")
-        files = [file["path"] for file in sample["files"]]
-        check(len(files) == len(set(files)), "duplicate_snapshot_file")
-        samples[alias] = sample
     plan = load_plan(matrix_path)
-    check(plan["manifest"]["sha256"] == sha(manifest_bytes), "matrix_manifest_mismatch")
-    rows, buckets, info = {}, {}, {}
+    check(plan["manifest"]["path"] == str(manifest_path)
+          and plan["manifest"]["sha256"] == sha(manifest_bytes), "matrix_manifest_mismatch")
+    verify_builds(plan)
+    _, _, planned_samples = verify_inputs(plan)
+    check("all" in planned_samples, "no_all_slots")
+    samples = {sample["alias"]: sample for sample in manifest["sessions"]}
+    inputs = dict(
+        manifest_sha256=plan["manifest"]["sha256"],
+        plan_sha256=private_bytes(matrix_path / SEAL_NAME, matrix_path).decode().strip(),
+        builds={name: spec["sha256"] for name, spec in plan["builds"].items()},
+        analysis=plan["implementation"],
+        scorer_assets_sha256=(plan["scorer"]["assets"] or {}).get("sha256"),
+    )
+    rows, buckets, info, sources = {}, {}, {}, {}
     for slot in plan["slots"]:
-        if slot["split"] != "all":
+        split = slot["split"]
+        if split == "timing":
+            continue
+        result = complete_run(matrix_path, plan, slot, planned_samples[split])
+        if split not in sources:
+            sources[split] = parity_inputs(result)
+        if split != "all":
             continue
         index = slot["slot"]
-        exclusions = Counter()
-        buckets[index] = dict(exclusions=exclusions, groups=defaultdict(Counter))
         arm = ARMS[slot["arm"]]
         info[index] = dict(slot=index, arm=slot["arm"], mode=arm.mode, ranking=arm.rank,
                            semantic=arm.semantic, cold=arm.cold, status="complete")
-        try:
-            rows[index], invalid = selection_rows(matrix_path, plan, slot, evidence_files)
-            exclusions.update(invalid)
-        except (FileNotFoundError, Invalid, OSError, ValueError, TypeError, KeyError) as err:
-            reason = str(err) if isinstance(err, Invalid) else (
-                "missing_slot_evidence" if isinstance(err, FileNotFoundError) else "invalid_slot_evidence")
-            exclusions[reason] += 1
-            info[index]["status"] = "excluded"
-            info[index]["slot_exclusion"] = reason
+        rows[index], exclusions = selection_rows(matrix_path, plan, slot, evidence_files)
+        buckets[index] = dict(exclusions=exclusions, groups=defaultdict(Counter))
     check(info, "no_all_slots")
+    check(all(source.items() <= sources["all"].items() for source in sources.values()),
+          "subset_source_parity_mismatch")
     pairs = [(*pair, defaultdict(pair_group)) for pair in comparisons(info)]
-    score(rows, snapshot, samples, buckets, pairs, info)
+    score(rows, snapshot, samples, buckets, pairs)
     for slot_rows in rows.values():
         slot_rows.verify_unchanged()
     sample_counts = Counter(sample["tree"] for sample in samples.values())
@@ -836,10 +840,6 @@ def evaluate(manifest_path, matrix_path, evidence_files):
         for tree, n in sample_counts.items():
             groups[f"tree:{tree}"]["assignments"]["planned_sessions_per_arm"] = n
         for group in groups.values():
-            for side, slot in (("left", left), ("right", right)):
-                if reason := info[slot].get("slot_exclusion"):
-                    group["assignments"][side + "_sessions_missing_slot_evidence"] = group["assignments"]["planned_sessions_per_arm"]
-                    group["assignments"][side + "_slot_exclusion"] = reason
             for subset in ("full", "paired_changed", "paired_activated"):
                 group[subset] = {side: serialize(counts) if counts else {} for side, counts in group[subset].items()}
         paired.append(dict(left=left_name, right=right_name, factor=factor, groups=dict(groups)))
@@ -852,9 +852,9 @@ def evaluate(manifest_path, matrix_path, evidence_files):
             aggregate[entry["mode"] + "/" + label].update(counts)
             aggregate["all/" + label].update(counts)
         totals.update(box["exclusions"])
-        slots.append(dict(entry, selection_rows=len(rows.get(index, {})), exclusions=dict(box["exclusions"]),
+        slots.append(dict(entry, selection_rows=len(rows[index]), exclusions=dict(box["exclusions"]),
                           groups={label: serialize(counts) for label, counts in box["groups"].items()}))
-    return dict(schema=1, matrix_protocol=9, label_source="weak_same_session_followup",
+    return dict(schema=1, matrix_protocol=VERSION, label_source="weak_same_session_followup", inputs=inputs,
                 methods=dict(
                     next12="Up to 12 distinct later tool calls after the result, and prose through the last call or session end.",
                     tail="Remaining recorded calls and assistant or user prose in the same session.",
@@ -862,8 +862,8 @@ def evaluate(manifest_path, matrix_path, evidence_files):
                     rank="One-based rendered line position including generated lines. Candidate rank is reported separately on observed ranks.",
                     coverage="Exact observed matches divided by weak lines. Ambiguous duplicates and opaque views lack exact ranks.",
                     changed_in_any_slot="Descriptive per-arm slice. For comparisons use paired_changed, which requires verified evidence in both arms and a changed view in either.",
-                    paired="Pair denominators use the observed union and verified intersection. Calls absent from both selections are uncounted. Missing slot assignments are counted separately by session.",
-                    activation="Conditional ranking estimates require recorded effective ranking on both ranked arms. Semantic and cold activation are unobservable here. Conditional estimates are descriptive.",
+                    paired="Pair denominators use the observed union and verified intersection. Calls absent from both selections are uncounted.",
+                    activation="Conditional ranking estimates require recorded effective ranking on both ranked arms. Semantic and cold activation require separate real wire campaigns. Conditional estimates are descriptive.",
                     aggregation="Call-weighted arm observations. Tree and task labels are manifest aliases. A task is a tree and session pair.",
                     repeats="Exact command string equality and recorded read calls. Overlap counts a later read after a same-path edit with an intersecting preceding pre-edit read.",
                 ), exclusions=dict(totals), slots=slots, pairs=paired,
@@ -899,9 +899,9 @@ def main():
         corpus = args.manifest.resolve().parent
         check(not out.is_relative_to(matrix) and not out.is_relative_to(corpus / "snapshot")
               and out != corpus, "output_overlaps_input")
-        with ExitStack() as evidence_files:
+        with campaign_lock(matrix), ExitStack() as evidence_files:
             report = evaluate(args.manifest, matrix, evidence_files)
-        write_report(out, report)
+            write_report(out, report)
     except Invalid as err:
         print(f"quality: {err}", file=sys.stderr)
         return 2

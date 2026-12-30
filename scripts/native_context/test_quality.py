@@ -8,7 +8,8 @@ import sys
 import tempfile
 import unittest
 
-from matrix import ARMS, identity, protocol_files, slots_for
+import matrix
+import test_matrix
 
 
 def digest(raw):
@@ -49,31 +50,41 @@ class QualityTest(unittest.TestCase):
             "      - @ 10 fn private_symbol() {}\n      - @ 20 repeated\n"
             "src/second.rs\n      - @ 20 repeated\n"
         )
-        self.rows = []
         self.files = []
 
     def source(self, rel, raw):
         put(self.snapshot / rel, raw)
-        self.files.append(dict(path=rel, sha256=digest(raw), size=len(raw)))
+        self.files.append(dict(path=rel, sha256=digest(raw), size=len(raw),
+                               mtime_ns=(self.snapshot / rel).stat().st_mtime_ns))
 
     def freeze(self, events, partial=(), tail=()):
         self.source(f"sessions/{self.sid}.json", json.dumps({"messages": events}).encode())
         if tail:
             self.source(f"sessions/{self.sid}.journal.jsonl",
                         (json.dumps({"append_messages": tail}) + "\n").encode())
-        put(self.manifest, {"version": 3, "sessions": [
-            dict(alias=self.alias, tree=self.alias, id=self.sid, files=self.files, partial=partial)
-        ]})
-        self.slots = slots_for(["all", "timing"], 1, False)
-        self.plan = dict(schema=9, implementation=protocol_files(),
-                         manifest={"sha256": digest(self.manifest.read_bytes()), "seed": 1},
-                         splits=["all", "timing"], repeat=1, warmup=False, slots=self.slots,
-                         settings={name: name for name in ARMS},
-                         builds={"base": {"sha256": "base"}, "candidate": {"sha256": "candidate"}},
-                         samples={split: {"selection": "fixture"} for split in ("all", "timing")})
-        path = self.matrix / "plan.json"
-        put(path, self.plan)
-        put(self.matrix / "plan.sha256", (digest(path.read_bytes()) + "\n").encode())
+        put(self.manifest, dict(version=3, extra={}, seed=1, sessions=[
+            dict(alias=self.alias, tree=self.alias, id=self.sid, files=self.files, partial=partial,
+                 split="dev", role="main", profile="default", family="claude",
+                 requests_approx=1, compressed=False)
+        ]))
+        put(self.root / "compaction.json", {"models": {"toy": {"native_ranking": "hybrid"}}})
+        self.base = self.root / "base-probe"
+        self.candidate = self.root / "candidate-probe"
+        for probe, source in ((self.base, "base"), (self.candidate, "candidate")):
+            test_matrix.write_probe(probe, source)
+        self.plan = matrix.make_plan(self.manifest, self.base, self.candidate,
+                                     ["all", "dev", "timing"], 1, False, None, "cpu")
+        matrix.freeze_plan(self.matrix, self.plan)
+        self.slots = self.plan["slots"]
+        for split in ("all", "dev"):
+            run = subprocess.run(
+                [sys.executable, "-B", str(Path(__file__).with_name("matrix.py")),
+                 "--out", str(self.matrix), "--run", "--split", split],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+        for arm in matrix.ARMS:
+            self.complete(arm, [])
 
     def evidence(self, key, shown, *, tool="agentgrep", raw=None, spans=None, **overrides):
         raw = self.raw if raw is None else raw
@@ -92,8 +103,9 @@ class QualityTest(unittest.TestCase):
         run = self.matrix / f"{arm}-all-{slot['index']}"
         raw = "".join(json.dumps(row) + "\n" for row in rows).encode()
         put(run / "selections.jsonl", raw)
-        put(run / "summary.json", dict(identity=identity(self.plan, slot),
-                                      hashes={"selections.jsonl": digest(raw)}))
+        summary = json.loads((run / "summary.json").read_text())
+        summary["hashes"]["selections.jsonl"] = digest(raw)
+        put(run / "summary.json", summary)
         return run
 
     def run_cli(self):
@@ -189,22 +201,49 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(report["groups"]["digest/overall"]["tail.incomplete_window"], 1)
         self.assertIsNone(report["groups"]["digest/overall"]["tail.covered_pct"])
 
-    def test_symlink_artifact_and_tampered_evidence_are_excluded(self):
-        target = self.root / "payload"
-        put(target, self.raw.encode())
-        artifact = f"session-tool-results/{self.sid}/{digest(self.raw)}"
-        file = self.snapshot / artifact
-        file.parent.mkdir(mode=0o700, parents=True)
-        file.symlink_to(target)
-        self.files.append(dict(path=artifact, sha256=digest(self.raw), size=len(self.raw)))
-        self.freeze([call("search", "agentgrep"),
-                     result("search", f"Result stored ({len(self.raw)} bytes): result:{digest(self.raw)}. Use read_result.")])
-        self.complete("C", [self.evidence("search", self.raw)])
-        tampered = self.complete("D", [self.evidence("search", self.raw)])
-        put(tampered / "selections.jsonl", b"")
+    def test_tampered_selection_refuses_to_publish(self):
+        self.freeze([call("search", "agentgrep"), result("search", self.raw)])
+        run = self.complete("D", [self.evidence("search", self.raw)])
+        put(run / "selections.jsonl", b"")
+        self.assert_rejected()
+
+    def assert_rejected(self):
+        run = self.run_cli()
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertFalse((self.out / "quality.json").exists())
+
+    def test_missing_primary_subset_refuses_to_publish(self):
+        self.freeze([])
+        (self.matrix / "D-dev-1" / "summary.json").unlink()
+        self.assert_rejected()
+
+    def test_changed_frozen_build_refuses_to_publish(self):
+        self.freeze([])
+        with self.candidate.open("a") as stream:
+            stream.write("\n# changed build\n")
+        self.assert_rejected()
+
+    def test_changed_frozen_settings_refuses_to_publish(self):
+        self.freeze([])
+        put(self.root / "compaction.json", {"native_context": "off"})
+        self.assert_rejected()
+
+    def test_changed_source_refuses_to_publish(self):
+        self.freeze([])
+        put(self.snapshot / "sessions" / (self.sid + ".json"), {"messages": [call("extra", "bash")]})
+        self.assert_rejected()
+
+    def test_report_records_sealed_provenance_while_timing_is_pending(self):
+        self.freeze([])
         report = self.report()
-        self.assertEqual(report["exclusions"]["unsafe_input_path"], 1)
-        self.assertEqual(report["exclusions"]["selection_file_mismatch"], 1)
+        inputs = report["inputs"]
+        self.assertEqual(inputs["manifest_sha256"], digest(self.manifest.read_bytes()))
+        self.assertEqual(inputs["plan_sha256"], digest((self.matrix / "plan.json").read_bytes()))
+        self.assertEqual(inputs["builds"], {"base": digest(self.base.read_bytes()),
+                                            "candidate": digest(self.candidate.read_bytes())})
+        self.assertEqual(inputs["analysis"]["quality.py"], digest(Path(__file__).with_name("quality.py").read_bytes()))
+        self.assertEqual(len(report["slots"]), len(matrix.ARMS))
+        self.assertFalse((self.matrix / "A-timing-1").exists())
 
     def test_missing_header_opaque_view_and_tail_prose(self):
         events = [call("search", "agentgrep"), result("search", self.raw)]
@@ -250,8 +289,7 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(group["assignments"]["paired_changed_calls"], 1)
         self.assertEqual(pairs["C", "C-L"][f"tree:{self.alias}"], group)
         missing = pairs["C-L", "C-Q"]["overall"]
-        self.assertEqual(missing["missing"]["right"]["missing_slot_evidence"], 3)
-        self.assertEqual(missing["assignments"]["right_sessions_missing_slot_evidence"], 1)
+        self.assertEqual(missing["missing"]["right"]["no_selection_record"], 3)
         self.assertEqual(missing["full"]["left"], {})
 
     def test_nonprivate_output_rejected(self):

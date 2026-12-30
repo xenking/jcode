@@ -28,9 +28,10 @@ VERSION = 9
 SPLITS = ("all", "dev", "holdout", "timing")
 RANKING = {"0": "off", "L": "lexical", "Q": "neural", "H": "hybrid"}
 P2_KEYS = ("native_ranking", "native_semantic_search", "native_cold_resume")
+REPLAY_UNAVAILABLE_FIELDS = ("semantic_calls", "cold_calls")
 P2_FIELDS = (
     "intent_seen", "intent_unavailable", "rank_eligible", "rank_applied", "rank_fallback",
-    "rank_lexical", "rank_neural", "rank_hybrid", "semantic_calls", "cold_calls", "queue_ns",
+    "rank_lexical", "rank_neural", "rank_hybrid", *REPLAY_UNAVAILABLE_FIELDS, "queue_ns",
     "scoring_ns", "read_excluded", "rank_items",
 )
 EVIDENCE = ("rows.jsonl", "prefix.jsonl", "selections.jsonl", "process.json")
@@ -43,7 +44,7 @@ WORK_FIELDS = (*compare.WORK_FIELDS, "intent_seen", "intent_unavailable")
 
 def protocol_files():
     names = ("matrix.py", "matrix_report.py", "compare.py", "exposure.py",
-             "runner.py", "corpus.py", "cases.py")
+             "runner.py", "corpus.py", "cases.py", "quality.py")
     return {name: sha(Path(__file__).with_name(name)) for name in names}
 
 
@@ -291,8 +292,10 @@ def read_evidence(run, arm, hashes):
         require(row["tool_handles"] == row["verified_generated_files"], "unverified staged original")
         require(not row["digests"] or arm.base in ("C", "D"), "unexpected digest")
         require(not row["forced_calls"] or arm.base == "D", "unexpected fold")
-        require(not row["semantic_calls"] or arm.semantic, "semantic search invoked while off")
-        require(not row["cold_calls"] or arm.cold, "cold resume invoked while off")
+        require(not any(row[field] for field in REPLAY_UNAVAILABLE_FIELDS),
+                "unexpected semantic or cold invocation on fixed replay")
+        for field in REPLAY_UNAVAILABLE_FIELDS:
+            metrics.pop(field)
         require(not row["rank_applied"] or arm.rank != "0", "ranking applied while off")
         scopes[alias] = exposure.labels(row)
         exposure.by_tool({}, row)

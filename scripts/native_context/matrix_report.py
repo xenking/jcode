@@ -13,10 +13,19 @@ import tempfile
 import compare
 import exposure
 from matrix import (
-    ARMS, P2_FIELDS, RANKING, VERSION, Arm, atomic_json, complete_run, parity_inputs,
-    run_path, verify_builds, verify_inputs,
+    ARMS, P2_FIELDS, RANKING, REPLAY_UNAVAILABLE_FIELDS, VERSION, Arm, atomic_json,
+    complete_run, parity_inputs, run_path, verify_builds, verify_inputs,
 )
 from runner import LABELS, require
+
+REPLAY_SCOPE = "offline_replay"
+UNAVAILABLE = "unavailable_on_replay"
+REPLAY_ACTIVATION = {"S": UNAVAILABLE, "K": UNAVAILABLE}
+REPLAY_FIELDS = {
+    "scope": REPLAY_SCOPE, "semantic_activation": UNAVAILABLE, "cold_activation": UNAVAILABLE,
+}
+REPLAY_COLUMNS = tuple(REPLAY_FIELDS)
+OBSERVED_P2_FIELDS = tuple(field for field in P2_FIELDS if field not in REPLAY_UNAVAILABLE_FIELDS)
 
 REPORT_FIELDS = (
     "requests", "source_tool_results", "history_bytes", "history_tokens", "tool_bytes",
@@ -25,15 +34,15 @@ REPORT_FIELDS = (
     "omitted_responses", "uncertain_history_requests", "tool_offers", "digests", "fold_offers",
     "folds", "forced_calls", "forced_request_bytes", "forced_request_tokens", "projected_requests",
     "restores", "restored_bytes", "load_ns", "prepare_ns", "replay_ns", "elapsed_ns",
-    "write_ns", "digest_write_ns", "search_ns", "restore_ns", "fold_ns", *P2_FIELDS,
+    "write_ns", "digest_write_ns", "search_ns", "restore_ns", "fold_ns", *OBSERVED_P2_FIELDS,
 )
 TIER_FIELDS = (
     "requests", "history_bytes", "history_tokens", "tool_bytes", "warm_delta_bytes", "errors",
     "partial", "intent_seen", "intent_unavailable", "rank_eligible", "rank_applied",
-    "semantic_calls", "cold_calls", "forced_calls", "folds", "projected_requests",
+    "forced_calls", "folds", "projected_requests",
 )
-TREE_FIELDS = ("requests", "history_tokens", "history_bytes", "errors", "partial", *P2_FIELDS)
-ACTIVATION = {"R": "rank_applied", "S": "semantic_calls", "K": "cold_calls"}
+TREE_FIELDS = ("requests", "history_tokens", "history_bytes", "errors", "partial", *OBSERVED_P2_FIELDS)
+
 
 
 @dataclass(frozen=True)
@@ -140,7 +149,8 @@ def timing_summary(timing):
             if not pair.components:
                 deltas[key]["percent"] = distribution([compare.percent(a - b, b) for a, b in values if b],
                                                         points=True)
-        pairs[pair.name] = dict(cycles=[index for index, _ in rows], metrics=deltas)
+        pairs[pair.name] = dict(cycles=[index for index, _ in rows], metrics=deltas,
+                                intervention_activation=REPLAY_ACTIVATION)
     hosts = {json.dumps(row["process"]["host"], sort_keys=True)
              for group in timing.values() for row in group.values() if "host" in row["process"]}
     return dict(
@@ -182,11 +192,6 @@ def cohorts_for(result, fold_scope):
         length = "short" if count <= 5 else "long" if count >= 30 else "mid"
         groups[f"length/{length}"][tree].extend(aliases)
     return groups
-
-
-def activated_mechanisms(pair, runs, aliases):
-    return {name for name, metric in ACTIVATION.items() if name in pair.effect
-            and any(runs[arm].sessions[alias][metric] > 0 for arm in pair.arms for alias in aliases)}
 
 
 def metric_bins(aliases, pair, runs):
@@ -245,7 +250,7 @@ def write_estimates(writer, key, pair, cohort, subset, bins, fields, bootstrap, 
             lo, hi = result.pop(name) or (None, None)
             result[f"{name}_lo"], result[f"{name}_hi"] = lo, hi
         statistic = "sum_of_tree_peaks" if field in compare.PEAK_FIELDS else "total"
-        writer.writerow(dict(**key, pair=pair.name, effect=pair.effect, cohort=cohort, subset=subset,
+        writer.writerow(dict(**key, **REPLAY_FIELDS, pair=pair.name, effect=pair.effect, cohort=cohort, subset=subset,
                              metric=field, statistic=statistic, **result))
     return len(trees)
 
@@ -254,9 +259,9 @@ def analyze_pair(writers, key, pair, runs, cohorts):
     metrics, per_tree, exclusions = writers
     if not all(name in runs for name in pair.arms):
         exclusions.writerow(dict(**key, scope="pair", item=pair.name, reason="missing_run", count=1))
-        return {"status": "missing"}
+        return dict(status="missing", intervention_activation=REPLAY_ACTIVATION)
     bootstrap, cache = compare.Bootstrap(), {}
-    activated = Counter()
+    activated = {}
     unsupported = 0
     all_members = cohorts["all"]
     prefixes = prefix_bins(all_members, pair, runs)
@@ -264,7 +269,7 @@ def analyze_pair(writers, key, pair, runs, cohorts):
     for subset, bins in prefixes.items():
         fields = (*compare.PREFIX_FIELDS, "requests", "warm_delta_bytes", "cold_prefix_bytes")
         compatible[subset] = write_estimates(metrics, key, pair, "all", subset, bins, fields, bootstrap, cache)
-    active_fields = set(pair.effect) & ACTIVATION.keys()
+    check_rank = "R" in pair.effect
     for cohort, members in cohorts.items():
         fields = REPORT_FIELDS if cohort == "all" else TIER_FIELDS
         bins = metric_bins(members, pair, runs)
@@ -274,67 +279,66 @@ def analyze_pair(writers, key, pair, runs, cohorts):
                 for field in TREE_FIELDS:
                     if all(field in group[tree] for group in bins.values()):
                         left, right = pair.metrics(bins, tree, field)
-                        per_tree.writerow(dict(**key, pair=pair.name, tree=tree, sessions=len(aliases),
+                        per_tree.writerow(dict(**key, **REPLAY_FIELDS, pair=pair.name, tree=tree, sessions=len(aliases),
                                                  metric=field, observed=left, reference=right, delta=left - right))
-        if active_fields:
-            active = {tree: activated_mechanisms(pair, runs, aliases) for tree, aliases in members.items()}
-            subsets = {f"activated_{name}": {t: members[t] for t, flags in active.items() if name in flags}
-                       for name in sorted(active_fields)}
-            if len(active_fields) > 1:
-                subsets["activated_all"] = {t: members[t] for t, flags in active.items() if flags == active_fields}
-                subsets["activated_any"] = {t: members[t] for t, flags in active.items() if flags}
-            for subset, selected in subsets.items():
-                bins = metric_bins(selected, pair, runs)
-                count = write_estimates(metrics, key, pair, cohort, subset, bins, fields, bootstrap, cache)
-                if cohort == "all":
-                    activated[subset] = count
-            if "K" in active_fields and cohort == "all":
-                eligible = {t: supported_cold_aliases(pair, runs, aliases) for t, aliases in members.items()}
-                unsupported = sum(len(members[t]) - len(permitted) for t, permitted in eligible.items())
-                supported = {t: aliases for t, aliases in eligible.items() if aliases}
-                bins = metric_bins(supported, pair, runs)
-                write_estimates(metrics, key, pair, cohort, "cold_supported_route", bins, fields, bootstrap, cache)
+        if check_rank:
+            selected = {tree: aliases for tree, aliases in members.items()
+                        if any(runs[arm].sessions[alias]["rank_applied"]
+                               for arm in pair.arms for alias in aliases)}
+            count = write_estimates(metrics, key, pair, cohort, "activated_R",
+                                    metric_bins(selected, pair, runs), fields, bootstrap, cache)
+            if cohort == "all":
+                activated["activated_R"] = count
+        if "K" in pair.effect and cohort == "all":
+            eligible = {t: supported_cold_aliases(pair, runs, aliases) for t, aliases in members.items()}
+            unsupported = sum(len(members[t]) - len(permitted) for t, permitted in eligible.items())
+            supported = {t: aliases for t, aliases in eligible.items() if aliases}
+            write_estimates(metrics, key, pair, cohort, "cold_supported_route",
+                            metric_bins(supported, pair, runs), fields, bootstrap, cache)
     if unsupported:
         exclusions.writerow(dict(**key, scope="pair", item=pair.name, reason="unsupported_cold_route",
                                   count=unsupported))
-    if active_fields and not any(activated.values()):
-        exclusions.writerow(dict(**key, scope="pair", item=pair.name, reason="no_activation", count=len(all_members)))
+    if check_rank and not any(activated.values()):
+        exclusions.writerow(dict(**key, scope="pair", item=pair.name, reason="no_rank_activation", count=len(all_members)))
     return dict(status="paired", assigned_trees=len(all_members), activated_trees=dict(activated),
-                unsupported_cold_sessions=unsupported, compatible_trees=compatible)
+                unsupported_cold_sessions=unsupported, compatible_trees=compatible,
+                intervention_activation=REPLAY_ACTIVATION)
 
 
 COVERAGE_FIELDS = (
     "slot", "split", "index", "arm", "status", "sessions", "trees", "main", "worker", "requests",
     "compatible_requests", "compatible_without_inference", "partial", "errors", "digests", "folds",
     "forced_calls", "projected_requests", "rank_activated_trees", "semantic_activated_trees",
-    "cold_activated_trees", *P2_FIELDS,
+    "cold_activated_trees", "semantic_calls", "cold_calls", *OBSERVED_P2_FIELDS, *REPLAY_COLUMNS,
 )
 PAIR_FIELDS = (
     "split", "index", "pair", "effect", "cohort", "subset", "metric", "statistic", "trees",
     "observed", "reference", "delta", "percent", "delta_ci95_lo", "delta_ci95_hi",
-    "percent_ci95_lo", "percent_ci95_hi", "percent_resamples",
+    "percent_ci95_lo", "percent_ci95_hi", "percent_resamples", *REPLAY_COLUMNS,
 )
 EXCLUSION_FIELDS = ("split", "index", "scope", "item", "reason", "count")
-TREE_RESULT_FIELDS = ("split", "index", "pair", "tree", "sessions", "metric", "observed", "reference", "delta")
+TREE_RESULT_FIELDS = ("split", "index", "pair", "tree", "sessions", "metric", "observed", "reference", "delta",
+                      *REPLAY_COLUMNS)
 
 
 def coverage(slot, row):
     values = Counter()
-    activated = {name: set() for name in ACTIVATION}
+    activated = set()
     for alias, result in row.rows.items():
         tree = result["tree"]
         values[result["role"]] += 1
         values["compatible_requests"] += sum(not u for u, _, _ in row.traces.get(alias, []))
         values["compatible_without_inference"] += sum(not u and not i for u, i, _ in row.traces.get(alias, []))
-        for name, metric in ACTIVATION.items():
-            if row.sessions[alias][metric]:
-                activated[name].add(tree)
-    result = dict(**slot, status="complete", sessions=len(row.rows),
+        if row.sessions[alias]["rank_applied"]:
+            activated.add(tree)
+    result = dict(**slot, status="complete", **REPLAY_FIELDS, sessions=len(row.rows),
                   trees=len({r["tree"] for r in row.rows.values()}), **values)
-    for field, key in (("rank_activated_trees", "R"), ("semantic_activated_trees", "S"), ("cold_activated_trees", "K")):
-        result[field] = len(activated[key])
-    for metric in ("requests", "partial", "errors", "digests", "folds", "forced_calls", "projected_requests", *P2_FIELDS):
+    result["rank_activated_trees"] = len(activated)
+    for metric in ("requests", "partial", "errors", "digests", "folds", "forced_calls",
+                   "projected_requests", *OBSERVED_P2_FIELDS):
         result[metric] = sum(s.get(metric, 0) for s in row.sessions.values())
+    result.update(dict.fromkeys((*REPLAY_UNAVAILABLE_FIELDS, "semantic_activated_trees",
+                                 "cold_activated_trees"), UNAVAILABLE))
     return result
 
 
@@ -371,7 +375,7 @@ def read_group(out, plan, slots, samples, coverage_writer, exclusions):
         else:
             status = "interrupted" if path.exists() else "missing"
         omissions.append(dict(**slot, status=status))
-        coverage_writer.writerow(omissions[-1])
+        coverage_writer.writerow(dict(**omissions[-1], **REPLAY_FIELDS))
         exclusions.writerow(dict(split=split, index=index, scope="slot", item=arm, reason=status, count=1))
     for issue, count in sorted(issues.items()):
         exclusions.writerow(dict(split=slots[0]["split"], index=slots[0]["index"],
@@ -421,7 +425,7 @@ def report(out, plan, *, final=False):
             valid = False
             exclusions.writerow(dict(scope="plan", item="timing", reason="requires_warmup_and_five_cycles", count=1))
     complete = valid and not pending
-    report = dict(schema=VERSION, status="COMPLETE" if complete else "PARTIAL", scope="offline_replay",
+    report = dict(schema=VERSION, status="COMPLETE" if complete else "PARTIAL", scope=REPLAY_SCOPE,
                   planned_splits=plan["splits"], planned_slots=len(plan["slots"]),
                   completed_slots=len(plan["slots"]) - len(pending), pending_slots=pending,
                   next_slot=pending[0]["slot"] if pending else None,
@@ -431,10 +435,11 @@ def report(out, plan, *, final=False):
                   bootstrap=dict(unit="execution_tree", seed=compare.SEED, resamples=compare.RESAMPLES),
                   timing=timing_summary(timing) if timing else None, comparisons=comparisons,
                   statistical_note="Intervals are pointwise. The report does not select a holdout winner.",
-                  activation_note="Activated trees contain a recorded invocation or applied rank in a paired arm.",
+                  activation_note="Rank-activated trees contain an applied rank in a paired arm.",
+                  intervention_activation=REPLAY_ACTIVATION,
                   unobserved_interventions={
-                      "S": "Fixed history cannot request a new semantic search. Use resumelab and live continuations.",
-                      "K": "Fixed history does not synthesize new cold questions. Use cloned cold continuations.",
+                      "S": "Fixed history issues no new semantic queries. Assess S in separate real wire campaigns.",
+                      "K": "Fixed history issues no new cold-resume requests. Assess K in separate real wire campaigns.",
                   },
                   fold_note="Forced folds follow the replay probe cadence. They are simulated actions.",
                   exclusions_file="exclusions.csv", coverage_file="coverage.csv", pairs_file="paired_results.csv",
