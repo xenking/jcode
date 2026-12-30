@@ -35,6 +35,7 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
                 timestamp: None,
                 tool_started_at_ms: None,
                 tool_duration_ms: None,
+                attempts_without_usage: None,
                 token_usage: None,
             });
         let transfer_compaction = crate::session::StoredCompactionState {

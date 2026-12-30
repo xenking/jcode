@@ -251,6 +251,7 @@ fn load_startup_stub_preserves_metadata_but_skips_heavy_vectors() -> Result<()> 
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.record_env_snapshot(EnvSnapshot {
@@ -2069,6 +2070,7 @@ fn reasoning_trace_survives_session_save_and_load() -> Result<()> {
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save()?;
@@ -2754,6 +2756,7 @@ fn env_snapshot_past_cap_appends_instead_of_rewriting_snapshot() -> Result<()> {
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     let snapshot = |reason: &str| EnvSnapshot {
@@ -2835,6 +2838,7 @@ fn metadata_change_on_large_session_is_journaled_not_rewritten() -> Result<()> {
             timestamp: Some(Utc::now()),
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
     }
@@ -2907,6 +2911,7 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save()?;
@@ -3033,6 +3038,7 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     };
     session.append_stored_message(msg(0));
@@ -3107,6 +3113,7 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save()?;
@@ -3160,6 +3167,7 @@ fn write_compaction_elision_compat_fixture() -> Result<()> {
             timestamp: Some(Utc::now()),
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         if i == 0 {

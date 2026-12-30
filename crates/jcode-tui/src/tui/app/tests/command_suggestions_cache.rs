@@ -99,6 +99,7 @@ fn advancing_the_epoch_forces_recomputation_for_identical_input() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
     app.advance_command_suggestions_epoch();

@@ -148,6 +148,7 @@ fn imported_history_is_bounded_for_fast_initial_render() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
     }
@@ -485,6 +486,7 @@ fn cached_imported_session_preserves_existing_history_verbatim() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     legacy.append_stored_message(StoredMessage {
@@ -505,6 +507,7 @@ fn cached_imported_session_preserves_existing_history_verbatim() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     legacy.append_stored_message(StoredMessage {
@@ -524,6 +527,7 @@ fn cached_imported_session_preserves_existing_history_verbatim() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     legacy.save().unwrap();
@@ -1068,6 +1072,7 @@ fn test_reimporting_claude_session_preserves_jcode_continuation() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().unwrap();

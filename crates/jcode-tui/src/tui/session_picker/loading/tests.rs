@@ -685,6 +685,7 @@ fn save_title_session(session_id: &str, title: Option<&str>, prompt: &str) {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save session");
@@ -862,6 +863,7 @@ fn load_sessions_preserves_snapshot_saved_when_journal_meta_omits_saved() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save saved session");
@@ -956,6 +958,7 @@ fn session_matches_query_searches_jcode_transcript_contents() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save session");
@@ -1008,6 +1011,7 @@ fn jcode_search_index_keeps_late_turns_after_reaching_its_budget() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
     }
@@ -1300,6 +1304,7 @@ fn benchmark_resume_loading_reports_timings() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.append_stored_message(crate::session::StoredMessage {
@@ -1319,6 +1324,7 @@ fn benchmark_resume_loading_reports_timings() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save().expect("save benchmark session");

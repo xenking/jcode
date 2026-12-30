@@ -1730,13 +1730,12 @@ impl Agent {
             let hosted_reply = hosted.reply_id(&self.session)?;
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
-                let token_usage = self.stored_token_usage(
+                let message_id = self.add_model_response(
+                    content_blocks,
                     &usage,
                     api_elapsed,
                     std::mem::take(&mut attempt_timings),
                 );
-                let message_id =
-                    self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
                 let message_id = hosted.bind_reply(&mut self.session, message_id, hosted_reply);
                 self.push_embedding_snapshot_if_semantic(&text_content);
                 self.session.save()?;

@@ -33,6 +33,7 @@ fn invalidated_in_flight_load_does_not_repopulate_session_list_cache() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save().expect("save race session");
@@ -136,6 +137,7 @@ fn onboarding_scoped_loader_returns_only_codex_sessions() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     jcode_session.save().expect("save jcode session");
@@ -185,6 +187,7 @@ fn parallel_fill_skips_many_recent_empty_sessions_to_reach_scan_limit() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
     };
@@ -252,6 +255,7 @@ fn hidden_debug_sessions_do_not_consume_default_resume_budget() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
     };
@@ -324,6 +328,7 @@ fn session_matches_picker_query_requires_all_tokens_order_independent() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save session");

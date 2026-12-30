@@ -18,6 +18,7 @@ fn message() -> StoredMessage {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }
 }
@@ -64,6 +65,14 @@ fn stored_metadata_all_options_exact_bytes_and_snapshot_sizes() {
                             unpriced: false,
                             metered_cost_nanos: (mask & 1 != 0).then_some(u64::MAX),
                         });
+                        if mask == 16 {
+                            let clock = jcode_session_types::AttemptClock::new(
+                                std::time::Instant::now(),
+                                chrono::Utc::now(),
+                            );
+                            message.attempts_without_usage =
+                                Some(Box::new([clock.finish(std::time::Instant::now(), None)]));
+                        }
                         assert_eq!(
                             serde_json::to_vec(&metadata(&message)).unwrap(),
                             serde_json::to_vec(&legacy_metadata(&message)).unwrap()

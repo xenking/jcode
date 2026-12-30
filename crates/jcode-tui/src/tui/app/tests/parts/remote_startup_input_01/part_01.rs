@@ -508,6 +508,7 @@ fn test_new_for_remote_restores_display_history_without_retaining_session_transc
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save().expect("save remote restore session");
@@ -549,6 +550,7 @@ fn test_remote_startup_restores_swarm_delivery_as_compact_card() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save_prepared().expect("save persisted DM");

@@ -343,6 +343,9 @@ pub struct StoredMessage {
     pub tool_duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_usage: Option<StoredTokenUsage>,
+    /// Local attempts for an assistant response without a provider usage report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts_without_usage: Option<Box<[AttemptTiming]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode: Option<Box<CodemodeSummary>>,
     /// The typed answer of an `ask` result; the result text is derived from it.

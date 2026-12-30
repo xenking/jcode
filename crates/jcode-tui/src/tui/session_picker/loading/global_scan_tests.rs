@@ -28,6 +28,7 @@ fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     saved_session.save().expect("save saved session");
@@ -55,6 +56,7 @@ fn load_sessions_caps_saved_sessions_within_global_scan_limit() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save().expect("save unsaved session");

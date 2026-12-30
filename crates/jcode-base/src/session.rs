@@ -500,6 +500,7 @@ struct MessageMeta {
     tool_started_at_ms: Option<i64>,
     tool_duration_ms: Option<u64>,
     token_usage: Option<StoredTokenUsage>,
+    attempts_without_usage: Option<Box<[jcode_session_types::AttemptTiming]>>,
     display_role: Option<StoredDisplayRole>,
     codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
     ask: Option<Box<jcode_session_types::AskRecord>>,
@@ -1457,6 +1458,7 @@ impl Session {
             tool_started_at_ms,
             tool_duration_ms,
             token_usage,
+            attempts_without_usage,
             display_role,
             codemode,
             ask,
@@ -1474,6 +1476,7 @@ impl Session {
             tool_started_at_ms,
             tool_duration_ms,
             token_usage,
+            attempts_without_usage,
             codemode,
             ask,
             memory,
@@ -1638,14 +1641,6 @@ impl Session {
     pub fn inherit_history(&mut self, parent: &Self) {
         self.copy_inherited_transcript(parent);
         self.compaction = parent.compaction.clone();
-    }
-
-    /// Recovery assigns a fresh ID, so move the gap with the surviving row.
-    pub fn add_recovered_message(&mut self, source: &Self, msg: StoredMessage) {
-        let id = self.add_message_ext(msg.role, msg.content, msg.tool_duration_ms, msg.token_usage);
-        if source.has_omitted_response_after(&msg.id) {
-            self.omitted_response_after.insert(id);
-        }
     }
 
     pub fn truncate_messages(&mut self, len: usize) {

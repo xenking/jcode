@@ -32,6 +32,7 @@ fn load_for_remote_startup_preserves_messages_and_replay_but_skips_heavy_vectors
         timestamp: Some(Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.record_env_snapshot(EnvSnapshot {

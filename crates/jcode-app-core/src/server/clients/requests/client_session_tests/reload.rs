@@ -74,6 +74,7 @@ fn restored_active_pending_tool_counts_as_interrupted() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     };
     let agent = test_agent(vec![message]);
@@ -99,6 +100,7 @@ fn restored_active_completed_assistant_does_not_count_as_interrupted() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }]);
     assert!(!transcript_needs_continuation(&agent));
@@ -123,6 +125,7 @@ fn detects_reload_interrupted_generation_text() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }]);
 
@@ -149,6 +152,7 @@ fn detects_reload_interrupted_tool_result() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }]);
 
@@ -175,6 +179,7 @@ fn detects_reload_skipped_tool_result() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }]);
 
@@ -201,6 +206,7 @@ fn detects_selfdev_reload_tool_result_even_when_not_marked_error() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }]);
 
@@ -227,6 +233,7 @@ fn ignores_normal_tool_errors() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }]);
 

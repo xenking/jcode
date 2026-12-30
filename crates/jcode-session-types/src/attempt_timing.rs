@@ -13,7 +13,7 @@ pub struct AttemptIdentity {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptTiming {
-    /// Captured alongside the successful response's counters. Prior attempts
+    /// Captured on the final attempt of a stored response. Prior attempts
     /// and old sessions have no identity to look up from the current route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<Box<AttemptIdentity>>,

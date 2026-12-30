@@ -439,6 +439,7 @@ fn msg(role: Role, content: Vec<ContentBlock>) -> StoredMessage {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }
 }

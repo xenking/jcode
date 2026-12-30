@@ -269,6 +269,7 @@ pub(super) fn restore(
                 tool_duration_ms: message.tool_duration_ms,
                 display_role: None,
                 author: None,
+                attempts_without_usage: None,
                 token_usage: None,
                 attachment_data: None,
                 codemode: None,

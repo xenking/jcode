@@ -130,8 +130,11 @@ fn attach(
             continue;
         }
         round += 1;
-        let Some(usage) = message.token_usage.as_ref().filter(|u| !u.response_only) else {
-            continue;
+        let usage = message.token_usage.as_ref();
+        let timings = match (usage, message.attempts_without_usage.as_deref()) {
+            (Some(u), _) if !u.response_only => u.attempt_timings.as_slice(),
+            (None, Some(timings)) => timings,
+            _ => continue,
         };
         // Tool-only assistant rounds may have no rendered text. Only a visible
         // matching result can carry the timing for such a round.
@@ -147,7 +150,7 @@ fn attach(
         let Some(trace) = index.and_then(|i| traces[i].as_mut()) else {
             continue;
         };
-        for (attempt, timing) in usage.attempt_timings.iter().enumerate() {
+        for (attempt, timing) in timings.iter().enumerate() {
             let started_at_ms = timing.sent_at.timestamp_millis();
             if trace.attempts.len() >= MAX_HISTORY_ATTEMPTS
                 || !i64::try_from(timing.total_ms)
@@ -162,7 +165,7 @@ fn attach(
                 started_at_ms,
                 duration_ms: timing.total_ms,
                 cancelled: timing.cancel_completed_ms.is_some(),
-                usage: if attempt + 1 == usage.attempt_timings.len() {
+                usage: if attempt + 1 == timings.len() {
                     receipt(usage, timing, prices)
                 } else {
                     None
@@ -173,24 +176,27 @@ fn attach(
 }
 
 fn receipt(
-    usage: &jcode_session_types::StoredTokenUsage,
+    usage: Option<&jcode_session_types::StoredTokenUsage>,
     timing: &jcode_session_types::AttemptTiming,
     prices: &LazyCell<ApiEquivalents, impl FnOnce() -> ApiEquivalents>,
 ) -> Option<HistoryUsage> {
     let identity = timing.identity.as_deref();
-    let row = HistoryUsage {
+    let mut row = HistoryUsage {
         request_id: identity.and_then(|id| id.request_id.clone()),
         provider: identity.map(|id| id.provider.clone()),
         model: identity.map(|id| id.model.clone()),
-        prompt_tokens: usage.prompt_tokens.filter(|_| !usage.partial),
-        output_tokens: (!usage.partial).then_some(usage.output_tokens),
-        cache_read_tokens: usage.cache_read_input_tokens,
-        metered_cost_nanos: usage.response_cost_nanos().map(|n| n.to_string()),
-        api_equivalent_nanos: identity
+        ..HistoryUsage::default()
+    };
+    if let Some(usage) = usage {
+        row.prompt_tokens = usage.prompt_tokens.filter(|_| !usage.partial);
+        row.output_tokens = (!usage.partial).then_some(usage.output_tokens);
+        row.cache_read_tokens = usage.cache_read_input_tokens;
+        row.metered_cost_nanos = usage.response_cost_nanos().map(|n| n.to_string());
+        row.api_equivalent_nanos = identity
             .filter(|id| id.request_id.is_some() && usage.metered_cost_nanos.is_none())
             .and_then(|id| prices.nanos(id, usage))
-            .map(|n| n.to_string()),
-    };
+            .map(|n| n.to_string());
+    }
     (row.valid() && row != HistoryUsage::default()).then_some(row)
 }
 
@@ -220,7 +226,8 @@ mod tests {
         let mut timing = data.attempt_timings[0].clone();
         timing.identity = None;
         let prices = LazyCell::new(ApiEquivalents::default);
-        let result = receipt(&data, &timing, &prices).unwrap();
+        assert!(receipt(None, &timing, &prices).is_none());
+        let result = receipt(Some(&data), &timing, &prices).unwrap();
         assert_eq!(result.cache_read_tokens, Some(4));
         assert!(result.model.is_none());
         assert!(result.prompt_tokens.is_none() && result.output_tokens.is_none());
@@ -228,7 +235,7 @@ mod tests {
         data.partial = false;
         data.unpriced = true;
         assert!(
-            receipt(&data, &timing, &prices)
+            receipt(Some(&data), &timing, &prices)
                 .unwrap()
                 .metered_cost_nanos
                 .is_none()
@@ -261,12 +268,18 @@ mod tests {
                         timing: &jcode_session_types::AttemptTiming,
                         session: &str| {
             let prices = LazyCell::new(|| ApiEquivalents::for_session(session));
-            receipt(data, timing, &prices).unwrap().api_equivalent_nanos
+            receipt(Some(data), timing, &prices)
+                .unwrap()
+                .api_equivalent_nanos
         };
         let host = "history-price";
         assert_eq!(estimate(&data, &timing, host), None);
         data.metered_cost_nanos = None;
         assert_eq!(estimate(&data, &timing, host).as_deref(), Some("451000"));
+        let prices = LazyCell::new(|| ApiEquivalents::for_session(host));
+        let unmetered = receipt(None, &timing, &prices).unwrap();
+        assert_eq!(unmetered.model.as_deref(), Some("model-55"));
+        assert!(unmetered.api_equivalent_nanos.is_none());
         assert_eq!(estimate(&data, &timing, "other"), None);
         data.unpriced = true;
         assert_eq!(estimate(&data, &timing, host), None);
@@ -288,14 +301,17 @@ mod tests {
         assert_eq!(estimate(&data, &timing, host), None);
     }
 
+    fn text(s: &str) -> ContentBlock {
+        ContentBlock::Text {
+            text: s.into(),
+            cache_control: None,
+        }
+    }
+
     #[test]
     fn history_trace_accepts_typed_openrig_delivery_without_changing_prompt_offsets() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let mut session = Session::create_with_id("history-openrig".into(), None, None);
-        let text = |s: &str| ContentBlock::Text {
-            text: s.into(),
-            cache_control: None,
-        };
         session.add_message(Role::User, vec![text("Automation openrig")]);
         session.set_last_message_author(Some(jcode_session_types::MessageAuthor::Automation {
             source: "unrelated".into(),
@@ -368,14 +384,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn history_trace_uses_visible_rows_once_and_omits_derived_views() {
-        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    fn tool_turn() -> Session {
         let mut session = Session::create_with_id("history-trace".into(), None, None);
-        let text = |s: &str| ContentBlock::Text {
-            text: s.into(),
-            cache_control: None,
-        };
         session.add_message(Role::User, vec![text("check")]);
         session.add_message_ext(
             Role::Assistant,
@@ -406,6 +416,113 @@ mod tests {
             None,
             Some(usage(500)),
         );
+        session
+    }
+
+    fn raw_rows(session: &Session) -> Vec<Value> {
+        records(session, HistoryPresentation::Raw)
+            .unwrap()
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn history_trace_restores_tool_and_text_identities_without_usage() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = tool_turn();
+        let mut messages = session.iter_messages().as_slice().to_vec();
+        for (index, mut attempts) in [(1usize, usage(75).attempt_timings), (3, Vec::new())] {
+            let message = &mut messages[index];
+            attempts.extend(message.token_usage.take().unwrap().attempt_timings);
+            message.attempts_without_usage = Some(attempts.into_boxed_slice());
+        }
+        session.replace_messages(messages);
+
+        let restored: Session =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        let totals = restored.token_usage_totals();
+        assert!(totals.partial && totals.metered_cost_nanos.is_none());
+        assert_eq!(totals.messages_with_token_usage, 0);
+        let rows = raw_rows(&restored);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["message"]["tool"]["id"], "t");
+        assert_eq!(
+            rows[2]["message"]["response_stats"],
+            json!({"tool_calls":1})
+        );
+        let retry = &rows[1]["trace"]["attempts"][0];
+        assert_eq!(retry["duration_ms"], 75);
+        assert!(retry.get("usage").is_none());
+        for (round, count, duration) in [(1usize, 2, 250), (2, 1, 500)] {
+            let attempts = rows[round]["trace"]["attempts"].as_array().unwrap();
+            assert_eq!(attempts.len(), count);
+            let last = attempts.last().unwrap();
+            assert_eq!(last["round"], round);
+            assert_eq!(last["attempt"], count);
+            assert_eq!(last["duration_ms"], duration);
+            assert_eq!(
+                last["usage"],
+                json!({
+                    "request_id":format!("request-{duration}"), "provider":"example",
+                    "model":format!("model-{duration}")
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn history_trace_extra_timings_never_override_counters_mirrors_or_sender() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = tool_turn();
+        let mut messages = session.iter_messages().as_slice().to_vec();
+        for message in &mut messages {
+            message.attempts_without_usage = Some(usage(77).attempt_timings.into_boxed_slice());
+        }
+        messages[3].token_usage.as_mut().unwrap().response_only = true;
+        session.replace_messages(messages.clone());
+        let rows = raw_rows(&session);
+        assert!(rows[0]["trace"].get("attempts").is_none());
+        let attempts = rows[1]["trace"]["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0]["duration_ms"], 250);
+        assert_eq!(attempts[0]["usage"]["prompt_tokens"], 24);
+        assert!(rows[2]["trace"].get("attempts").is_none());
+
+        messages[0].author = Some(jcode_session_types::MessageAuthor::Automation {
+            source: "unrelated".into(),
+        });
+        messages[1].token_usage = None;
+        messages[3].token_usage = None;
+        session.replace_messages(messages);
+        assert!(
+            raw_rows(&session)
+                .iter()
+                .all(|row| row.get("trace").is_none())
+        );
+    }
+
+    #[test]
+    fn history_trace_unmetered_retries_are_bounded_and_do_not_promote_a_retry() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = tool_turn();
+        let mut messages = session.iter_messages().as_slice().to_vec();
+        messages[3].token_usage = None;
+        let timing = usage(500).attempt_timings.remove(0);
+        messages[3].attempts_without_usage =
+            Some(vec![timing; MAX_HISTORY_ATTEMPTS + 1].into_boxed_slice());
+        session.replace_messages(messages);
+        let rows = raw_rows(&session);
+        let trace: HistoryTrace = serde_json::from_value(rows[2]["trace"].clone()).unwrap();
+        assert_eq!(trace.omitted_attempts, 1);
+        assert_eq!(trace.attempts.len(), MAX_HISTORY_ATTEMPTS);
+        assert!(trace.attempts.iter().all(|a| a.usage.is_none()));
+    }
+
+    #[test]
+    fn history_trace_uses_visible_rows_once_and_omits_derived_views() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut session = tool_turn();
         let raw = records(&session, HistoryPresentation::Raw).unwrap();
         let rows: Vec<Value> = raw
             .iter()

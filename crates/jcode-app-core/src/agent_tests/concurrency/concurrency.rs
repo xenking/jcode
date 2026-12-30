@@ -142,6 +142,7 @@ async fn deferred_restore_save_persists_when_called() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     stored.mark_closed();

@@ -25,6 +25,7 @@ fn stored_actionable_reminders_render_as_short_system_notices() {
             timestamp: None,
             tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         };
         let display = display_message_from_stored_message(&stored)
@@ -53,6 +54,7 @@ fn interruption_notices_never_display_as_user_prompts() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     };
     let notice = jcode_session_types::interruption_notice_text(2);

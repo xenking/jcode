@@ -32,6 +32,7 @@ fn test_new_for_remote_uses_startup_stub_without_loading_full_transcript() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save remote session");

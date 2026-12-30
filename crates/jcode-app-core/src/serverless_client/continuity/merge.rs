@@ -17,6 +17,7 @@ fn row(turn: &str, role: Role, text: &str) -> StoredMessage {
         timestamp: Some(chrono::Utc::now()),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
         attachment_data: None,
         author: None,

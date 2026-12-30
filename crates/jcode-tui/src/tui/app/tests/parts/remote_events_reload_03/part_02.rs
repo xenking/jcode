@@ -109,6 +109,7 @@ fn test_metadata_only_history_preserves_fast_restored_startup_state() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save fast resume session");

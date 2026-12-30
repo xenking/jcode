@@ -14,6 +14,7 @@ fn run_turn_tool_call_detection_only_looks_at_new_messages() {
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     };
     let text = || ContentBlock::Text {

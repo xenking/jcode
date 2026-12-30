@@ -374,6 +374,7 @@ pub(super) fn test_loading_preview_refreshes_search_index_for_picker_filtering()
         timestamp: None,
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save session");

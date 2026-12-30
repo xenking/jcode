@@ -30,6 +30,7 @@ fn user_message(second: i64) -> StoredMessage {
         timestamp: Some(at(second)),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }
 }
@@ -52,6 +53,7 @@ fn assistant_message(second: i64, prompt_tokens: u64) -> StoredMessage {
         timestamp: Some(at(second)),
         tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: Some(StoredTokenUsage {
             prompt_tokens: Some(prompt_tokens),
             input_tokens: 1_000,

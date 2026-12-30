@@ -284,24 +284,27 @@ impl Agent {
         }
     }
 
-    pub(super) fn stored_token_usage(
-        &self,
+    pub(super) fn add_model_response(
+        &mut self,
+        content: Vec<ContentBlock>,
         usage: &AttemptUsage,
         elapsed: Duration,
-        attempts: Vec<jcode_session_types::AttemptTiming>,
-    ) -> Option<crate::session::StoredTokenUsage> {
-        let mut stored = crate::session::stored_token_usage(
+        mut attempts: Vec<jcode_session_types::AttemptTiming>,
+    ) -> String {
+        let stored = crate::session::stored_token_usage(
             &usage.counters,
             usage.prompt_tokens,
             elapsed,
             usage.pricing(),
             usage.mirror,
-        )?;
-        stored.attempt_timings = attempts;
+        );
+        if usage.mirror && stored.is_none() {
+            attempts.clear();
+        }
         // These counters belong only to the final response in this round.
         // Never distribute them over rolled-back attempts or a remote mirror.
         if !usage.mirror
-            && let Some(last) = stored.attempt_timings.last_mut()
+            && let Some(last) = attempts.last_mut()
             && let Some(model) = jcode_provider_core::display_response_model(
                 usage
                     .reported_model
@@ -315,7 +318,9 @@ impl Agent {
                 request_id: usage.request_id.clone(),
             }));
         }
-        Some(stored)
+        let id = self.session.add_model_response(content, stored, attempts);
+        self.note_session_message_added();
+        id
     }
 
     /// Called by the continuation owner, not by individual model retries.
@@ -518,6 +523,7 @@ impl Agent {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn add_message_ext(
         &mut self,
         role: Role,
@@ -706,6 +712,62 @@ mod durable_error_tests {
         fn fork(&self) -> Arc<dyn crate::provider::Provider> {
             Arc::new(Self)
         }
+    }
+
+    #[test]
+    fn timing_without_counters_preserves_the_serving_model_and_single_unknown_attempt() {
+        use jcode_session_types::{AttemptClock, UnknownSpendReason};
+
+        let _lock = crate::storage::lock_test_env();
+        let _home = TestHome::new();
+        let mut agent = Agent::new(Arc::new(NoNetworkProvider), Registry::empty());
+        agent.add_message(Role::User, Message::user("Check the build").content);
+        let mut usage = AttemptUsage::for_request(&agent, Some("request-local"));
+        usage.resolve_model("actual-model");
+        let timing =
+            AttemptClock::new(Instant::now(), chrono::Utc::now()).finish(Instant::now(), None);
+        let add = |agent: &mut Agent, usage: &AttemptUsage| {
+            agent.add_model_response(
+                vec![ContentBlock::Text {
+                    text: "Done".into(),
+                    cache_control: None,
+                }],
+                usage,
+                Duration::from_millis(12),
+                vec![timing.clone()],
+            )
+        };
+
+        agent
+            .session
+            .record_unknown_spend(UnknownSpendReason::NoUsageReported, 9);
+        let id = add(&mut agent, &usage);
+        agent.session.save().unwrap();
+        let session = Session::load(agent.session_id()).unwrap();
+        let message = session.last_message().unwrap();
+        assert_eq!(message.id, id);
+        assert!(message.token_usage.is_none());
+        let attempts = message.attempts_without_usage.as_deref().unwrap();
+        let identity = attempts[0].identity.as_deref().unwrap();
+        assert_eq!(identity.request_id.as_deref(), Some("request-local"));
+        assert_eq!(identity.model, "actual-model");
+        assert_eq!(identity.provider, "mock");
+        let totals = session.token_usage_totals();
+        assert!(totals.partial);
+        assert_eq!(totals.messages_with_token_usage, 0);
+        assert_eq!(totals.metered_cost_nanos, None);
+        let charges = session.historical_spawn_usage();
+        assert_eq!((charges.requests, charges.unknown_cost_attempts), (1, 1));
+
+        let mut recovered = Session::create_with_id("recovered".into(), None, None);
+        recovered.add_recovered_message(&session, message.clone());
+        let restored = recovered.last_message().unwrap();
+        assert_ne!(restored.id, id);
+        assert_eq!(restored.attempts_without_usage.as_deref(), Some(attempts));
+        usage.mirror = true;
+        add(&mut agent, &usage);
+        let mirror = agent.session.last_message().unwrap();
+        assert!(mirror.token_usage.is_none() && mirror.attempts_without_usage.is_none());
     }
 
     #[test]
