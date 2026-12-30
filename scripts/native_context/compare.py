@@ -390,7 +390,8 @@ def timing_report(root, replay):
 
     def distribution(values):
         ordered = sorted(values)
-        return dict(min=ordered[0], max=ordered[-1], p50=median(ordered), p95=percentile(ordered, 0.95))
+        return dict(min=ordered[0], max=ordered[-1], p50=median(ordered),
+                    p95=ordered[math.ceil(.95 * len(ordered)) - 1])
 
     arms = {arm: {field: distribution([row[field] for row in rows]) for field in TIMING_FIELDS}
             for arm, rows in by_arm.items()}

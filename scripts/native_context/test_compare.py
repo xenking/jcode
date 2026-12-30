@@ -206,7 +206,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads((self.out / "comparison.json").read_bytes())
         timing_pair = report["timing"]["pairs"]["B/A"]["elapsed_ns"]["delta"]
-        self.assertEqual(timing_pair, dict(min=2, max=10, p50=6, p95=9.6))
+        self.assertEqual(timing_pair, dict(min=2, max=10, p50=6, p95=10))
         self.assertEqual(report["live"]["scope"], "short_diagnostics")
         self.assertEqual(report["live"]["p1"], "not_measured")
         self.assertEqual(report["live"]["arms"]["A"]["observed_model_calls_per_accepted"], 4)
