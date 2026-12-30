@@ -22,7 +22,7 @@ pub(in crate::server) async fn handle_history_page(
     before: Option<String>,
     limit: usize,
     presentation: HistoryPresentation,
-) -> Result<()> {
+) -> Result<bool> {
     let (rows, context_occupancy) = if let Ok(guard) = agent.try_lock() {
         Agent::read_session(&guard, |session| {
             (
@@ -73,16 +73,13 @@ pub(in crate::server) async fn handle_history_page(
             retry_after_secs: None,
         },
     };
-    let page_built = matches!(&event, ServerEvent::HistoryPage { .. });
-    let sent = super::super::client_writer::write_direct_event(writer, &event).await;
-    if page_built
-        && before.is_none()
-        && sent.is_ok()
-        && let Some(occupancy) = super::context_occupancy_event(session_id, context_occupancy)
+    let latest = before.is_none() && matches!(&event, ServerEvent::HistoryPage { .. });
+    super::super::client_writer::write_direct_event(writer, &event).await?;
+    if latest && let Some(occupancy) = super::context_occupancy_event(session_id, context_occupancy)
     {
-        return super::super::client_writer::write_direct_event(writer, &occupancy).await;
+        super::super::client_writer::write_direct_event(writer, &occupancy).await?;
     }
-    sent
+    Ok(latest)
 }
 
 pub(in crate::server) async fn handle_session_images(

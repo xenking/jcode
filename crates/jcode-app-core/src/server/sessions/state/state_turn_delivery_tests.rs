@@ -484,3 +484,124 @@ async fn turn_channel_fallback_and_attached_delivery_move_live_and_drained_paylo
         }
     }
 }
+
+#[tokio::test]
+async fn live_prefix_is_scoped_to_the_attached_reader_and_precedes_the_next_delta() {
+    use jcode_session_types::assistant_text::AssistantTextFrame::{Append, Replace};
+    async fn receive(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) -> ServerEvent {
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    let _guard = crate::storage::lock_test_env();
+    let _home = IsolatedHome::new();
+    let provider: Arc<dyn Provider> = Arc::new(UnusedProvider);
+    let registry = crate::tool::Registry::new(Arc::clone(&provider)).await;
+    let agent = crate::agent::Agent::new(provider, registry);
+    let sid = agent.session_id().to_owned();
+    let observer = agent.server_turn_observer();
+    let lease = agent.claim_server_turn().unwrap();
+    let (owner, mut owner_rx) = mpsc::unbounded_channel();
+    let (other, mut other_rx) = mpsc::unbounded_channel();
+    let (fallback, mut fallback_rx) = mpsc::unbounded_channel();
+    let mut room = member(&sid, owner.clone());
+    room.event_txs.insert("owner".into(), owner);
+    let mut foreign = member("other", other.clone());
+    foreign.event_txs.insert("foreign".into(), other);
+    let members = Arc::new(RwLock::new(HashMap::from([
+        (sid.clone(), room),
+        ("other".to_owned(), foreign),
+    ])));
+    let channel = TurnEventChannel::new(sid.clone(), Arc::clone(&members), fallback, &lease);
+    let events = channel.sender();
+    assert!(matches!(
+        receive(&mut owner_rx).await,
+        ServerEvent::TurnStarted { .. }
+    ));
+    let prefix = "first \u{732b}";
+    events
+        .send(ServerEvent::TextDelta {
+            text: prefix.into(),
+        })
+        .unwrap();
+    let ServerEvent::TurnEvent {
+        text_frames: Some(frames),
+        ..
+    } = receive(&mut owner_rx).await
+    else {
+        panic!("missing first block")
+    };
+    let [
+        Append {
+            message_id,
+            offset: 0,
+        },
+    ] = frames.as_slice()
+    else {
+        panic!("missing first append")
+    };
+
+    let (viewer, mut viewer_rx) = mpsc::unbounded_channel();
+    let (detached, mut detached_rx) = mpsc::unbounded_channel();
+    let (slow, _slow_rx) = mpsc::unbounded_channel();
+    {
+        let mut map = members.write().await;
+        let clients = &mut map.get_mut(&sid).unwrap().event_txs;
+        clients.insert("viewer".into(), viewer);
+        clients.insert("detached".into(), detached);
+        clients.insert("slow".into(), slow);
+        for id in ["detached", "foreign", "slow", "viewer"] {
+            observer.request_text_snapshot(id).await;
+        }
+        clients.remove("detached");
+    }
+    let ServerEvent::TurnEvent {
+        identity,
+        text_frames: Some(snapshot),
+        event,
+    } = receive(&mut viewer_rx).await
+    else {
+        panic!("missing live prefix")
+    };
+    assert_eq!(&identity, lease.identity());
+    assert!(
+        matches!(snapshot.as_slice(), [Replace { message_id: id, text }] if id == message_id && text == prefix)
+    );
+    assert!(matches!(*event, ServerEvent::TextReplace { text } if text == prefix));
+    for rx in [
+        &mut owner_rx,
+        &mut detached_rx,
+        &mut other_rx,
+        &mut fallback_rx,
+    ] {
+        assert!(rx.try_recv().is_err());
+    }
+    events
+        .send(ServerEvent::TextDelta {
+            text: " next".into(),
+        })
+        .unwrap();
+    for rx in [&mut viewer_rx, &mut owner_rx] {
+        let ServerEvent::TurnEvent {
+            text_frames: Some(next),
+            ..
+        } = receive(rx).await
+        else {
+            panic!("missing append")
+        };
+        assert!(
+            matches!(next.as_slice(), [Append{message_id:id, offset}] if id == message_id && *offset == prefix.len())
+        );
+    }
+    events.send(ServerEvent::TextDone).unwrap();
+    channel.finish().await;
+    drop(lease);
+    assert!(observer.snapshot().1.is_none());
+    observer.request_text_snapshot("viewer").await;
+    assert!(
+        matches!(receive(&mut viewer_rx).await, ServerEvent::TurnEvent {event, ..} if matches!(*event, ServerEvent::TextDone))
+    );
+    assert!(viewer_rx.try_recv().is_err());
+}

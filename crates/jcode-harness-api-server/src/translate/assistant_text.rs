@@ -64,3 +64,51 @@ impl AssistantTextProjection {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_prefix_recovers_a_skipped_tail_once_then_uses_byte_offsets() {
+        let mut projection = AssistantTextProjection::default();
+        let prefix = "first \u{732b}";
+        let append = |offset| {
+            vec![AssistantTextFrame::Append {
+                message_id: "m".into(),
+                offset,
+            }]
+        };
+        assert!(
+            projection
+                .project("s", Some("\u{732b}"), append(6))
+                .is_empty()
+        );
+        let restored = projection.project(
+            "s",
+            None,
+            vec![AssistantTextFrame::Replace {
+                message_id: "m".into(),
+                text: prefix.into(),
+            }],
+        );
+        assert!(matches!(&restored[0].event, ApiEvent::TextReplace {text, ..} if text == prefix));
+        assert!(
+            projection
+                .project("s", Some("\u{732b}"), append(6))
+                .is_empty()
+        );
+        let next = projection.project("s", Some(" next"), append(prefix.len()));
+        assert!(matches!(&next[0].event, ApiEvent::TextDelta {text, ..} if text == " next"));
+        let done = projection.project(
+            "s",
+            None,
+            vec![AssistantTextFrame::Complete {
+                message_id: "m".into(),
+                text: format!("{prefix} next"),
+            }],
+        );
+        assert_eq!(done.len(), 1);
+        assert!(matches!(&done[0].event, ApiEvent::TextDone { .. }));
+    }
+}
