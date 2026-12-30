@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "changing-goal",
+      "context": "Inventory of the observatory.",
+      "items": [
+        "The telescope lens is stored in the blue cabinet.",
+        "The backup generator fuel is in the north shed.",
+        "The meeting begins after lunch.",
+        "The boiler inspection is on Tuesday."
+      ],
+      "goals": ["the location of the telescope lens", "the location of the generator fuel"],
+      "top_k": 3,
+      "budget_bytes": 101
+    },
+    {
+      "name": "unicode-multi-window",
+      "context": "Field notebook for the winter survey.",
+      "items": [
+        "旧桥的钥匙在红色盒子里。",
+        "The backup relay uses port 4127.",
+        "Le café de secours ouvre à 7 h.",
+        "The glacier camera battery is in locker C.",
+        "Ari's note says café and 🧭.",
+        "The snow gauge was cleaned yesterday."
+      ],
+      "goals": ["the backup relay port", "the glacier camera battery location"],
+      "window_tokens": 24,
+      "top_k": 4,
+      "budget_bytes": 115
+    }
+  ]
+}
