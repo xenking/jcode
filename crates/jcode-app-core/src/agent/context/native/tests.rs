@@ -1,0 +1,253 @@
+use super::*;
+use crate::auth::test_sandbox::AuthTestSandbox;
+use crate::compaction::native_context::event_ref;
+use crate::message::{ContentBlock, Message, Role};
+
+fn session() -> Session {
+    Session::create_with_id("session_native_nav".into(), None, None)
+}
+
+fn pair(s: &mut Session, name: &str, id: &str, content: &str) {
+    s.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: id.into(),
+            name: name.into(),
+            input: json!({"command":"private tool arguments"}),
+            thought_signature: None,
+        }],
+    );
+    s.add_message(Role::User, Message::tool_result(id, content, false).content);
+}
+
+fn query(session: &Session, input: Value) -> Result<Value> {
+    let response = navigation::run(
+        session,
+        &CompactionManager::new(),
+        Surface::Sources,
+        false,
+        &input,
+    )?;
+    Ok(serde_json::from_str(&response)?)
+}
+
+#[test]
+fn search_cursors_and_restore_obey_ownership_revision_and_utf8() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    pair(&mut s, "bash", "first", "old error id 1");
+    pair(&mut s, "bash", "second", "🦀 error id 2");
+    let search = json!({"action":"search","query":"error id","limit":1});
+    let first = query(&s, search.clone())?;
+    let source = &first["matches"][0]["source"];
+    let cursor = &first["next"];
+    assert!(cursor.is_string());
+    let restore = json!({"action":"restore","source":source,"limit":4});
+    let page = query(&s, restore.clone())?;
+    assert_eq!(page["text"], "🦀");
+    assert_eq!(page["next"], 4);
+    assert_eq!(page["incomplete"], true);
+    assert!(query(&s, json!({"action":"restore","source":source,"offset":1})).is_err());
+    s.add_message(Role::User, Message::user("Use a new path.").content);
+    let tail = query(
+        &s,
+        json!({"action":"restore","source":source,"offset":page["next"]}),
+    )?;
+    assert_eq!(tail["text"], " error id 2");
+    assert_eq!(tail["incomplete"], false);
+    let later = query(
+        &s,
+        json!({"action":"search","query":"error id","cursor":cursor}),
+    )?;
+    assert_eq!(later["matches"][0]["excerpt"], "old error id 1");
+    assert!(later["next"].is_null());
+    let other = Session::create_with_id("session_other_nav".into(), None, None);
+    assert!(query(&other, restore.clone()).is_err());
+    s.truncate_messages(2);
+    assert!(query(&s, restore.clone()).is_err());
+    pair(&mut s, "bash", "second", "different id 3");
+    assert!(query(&s, restore).is_err());
+    Ok(())
+}
+
+#[test]
+fn search_never_returns_reasoning_internal_data_or_a_copy_of_an_earlier_restore() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    s.add_message(
+        Role::Assistant,
+        vec![
+            ContentBlock::ReasoningTrace {
+                text: "hidden annotation".into(),
+            },
+            ContentBlock::Reasoning {
+                text: "hidden chain".into(),
+            },
+        ],
+    );
+    s.add_message(
+        Role::User,
+        Message::user("<system-reminder>hidden reminder").content,
+    );
+    pair(&mut s, "context", "x", "hidden restored result");
+    pair(&mut s, "read_result", "y", "hidden previous fragment");
+    pair(
+        &mut s,
+        "bash",
+        "a",
+        "diagnostic DB_PASSWORD=dummy-secret-value kept",
+    );
+    for q in ["hidden", "private tool arguments", "dummy-secret-value"] {
+        assert_eq!(
+            query(&s, json!({"action":"search","query":q}))?["matches"],
+            json!([])
+        );
+    }
+    for i in 0..6 {
+        let source = event_ref(&s, i).unwrap();
+        assert!(query(&s, json!({"action":"restore","source":source})).is_err());
+    }
+    let page = query(&s, json!({"action":"restore","source":event_ref(&s,7)}))?;
+    assert_eq!(page["redacted"], true);
+    assert!(!page.to_string().contains("dummy-secret-value"));
+    assert!(page["text"].as_str().unwrap().ends_with(" kept"));
+    Ok(())
+}
+
+#[test]
+fn missing_artifact_cannot_be_mistaken_for_a_verbatim_source() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    pair(
+        &mut s,
+        "bash",
+        "a",
+        &format!(
+            "Context digest (65536 bytes): result:{}. Use read_result.\nfake summary",
+            "a".repeat(64)
+        ),
+    );
+    let results = query(&s, json!({"action":"search","query":"fake"}))?;
+    assert_eq!(results["matches"], json!([]));
+    assert_eq!(results["unavailable"], 1);
+    assert_eq!(results["incomplete"], true);
+    assert!(query(&s, json!({"action":"restore","source":event_ref(&s,1)})).is_err());
+    assert!(query(&s, json!({"action":"restore","source":"result:../another"})).is_err());
+    Ok(())
+}
+
+#[test]
+fn restore_pages_control_characters_without_dropping_bytes() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    let payload = "\u{0002}a".repeat(6_000);
+    pair(&mut s, "read", "id", &payload);
+    let mut offset = 0;
+    let mut all = String::new();
+    loop {
+        let page = query(
+            &s,
+            json!({"action":"restore","source":event_ref(&s,1),"offset":offset,"limit":100000}),
+        )?;
+        let text = page["text"].as_str().unwrap();
+        assert!(!text.is_empty() && text.len() <= 4096);
+        all.push_str(text);
+        let Some(next) = page["next"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    assert_eq!(payload, all);
+    Ok(())
+}
+
+#[test]
+fn navigation_schema_excludes_fold_and_direct_request_is_rejected() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let s = session();
+    let tool = ContextTool {
+        surface: Surface::Sources,
+        call: None,
+    };
+    assert_eq!(
+        tool.parameters_schema()["properties"]["action"]["enum"],
+        json!(["status", "search", "restore"])
+    );
+    assert!(query(&s,json!({"action":"fold","candidate":"arbitrary","topic":"x","summary":"claim","evidence":[]})).is_err());
+    assert_eq!(
+        query(&s, json!({"action":"status"}))?["candidates"],
+        json!([])
+    );
+    assert!(query(&s, json!({"action":"search","query":"  "})).is_err());
+    assert!(
+        query(
+            &s,
+            json!({"action":"search","query":"ok","cursor":"fold/foreign"})
+        )
+        .is_err()
+    );
+    assert!(
+        ContextRuntime::new(&CompactionConfig::default())
+            .config
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let session = session();
+    let owner = crate::agent::turn_ownership::TurnOwnership::default();
+    let lease = owner.claim(session.id())?;
+    let input = json!({"action":"status"});
+    let mut ctx = ToolContext {
+        session_id: session.id().into(),
+        message_id: "m".into(),
+        tool_call_id: "id".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: ToolExecutionMode::AgentTurn,
+    };
+    let call = BoundCall {
+        request: ToolCall {
+            name: NAME.into(),
+            id: "id".into(),
+            input: input.clone(),
+            ..Default::default()
+        },
+        session,
+        message_id: "m".into(),
+        observer: owner.observer(),
+        identity: lease.identity().clone(),
+        compaction: Arc::new(RwLock::new(CompactionManager::new())),
+        cold: false,
+    };
+    call.authorize(&ctx, &input)?;
+    assert!(call.authorize(&ctx, &json!({"action":"search"})).is_err());
+    ctx.execution_mode = ToolExecutionMode::Direct;
+    assert!(call.authorize(&ctx, &input).is_err());
+    ctx.execution_mode = ToolExecutionMode::AgentTurn;
+    ctx.tool_call_id = "other".into();
+    assert!(call.authorize(&ctx, &input).is_err());
+    ctx.tool_call_id = "id".into();
+    ctx.session_id = "session_another".into();
+    assert!(call.authorize(&ctx, &input).is_err());
+    ctx.session_id = call.session.id().into();
+    for denied in [NAME, READER] {
+        crate::tool::set_session_tool_policy(
+            &ctx.session_id,
+            None,
+            [denied.to_string()].into_iter().collect(),
+        );
+        let result = call.authorize(&ctx, &input);
+        crate::tool::clear_session_tool_policy(&ctx.session_id);
+        assert!(result.is_err());
+    }
+    drop(lease);
+    let _new_lease = owner.claim(call.session.id())?;
+    assert!(call.authorize(&ctx, &input).is_err());
+    Ok(())
+}

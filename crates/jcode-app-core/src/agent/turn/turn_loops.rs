@@ -1553,7 +1553,7 @@ impl Agent {
                         .scope(
                             std::cell::RefCell::new(approvals.remove(&tc.id)),
                             super::tool_handoff::execute_with_background(
-                                self.registry.clone(),
+                                self.registry_for_call(&tc, &ctx).await,
                                 tc.name.clone(),
                                 tc.input.clone(),
                                 ctx,

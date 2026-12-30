@@ -450,6 +450,12 @@ fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolConte
 }
 
 impl Registry {
+    pub(crate) async fn bind_context_call(&mut self, tool: Arc<dyn Tool>) {
+        let mut local = self.tools.read().await.clone();
+        local.entry(tool.name().to_owned()).or_insert(tool);
+        self.tools = Arc::new(RwLock::new(local));
+    }
+
     pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
         let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         if sdk::custom(&ctx.session_id, resolved) {

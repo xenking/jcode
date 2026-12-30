@@ -13,6 +13,8 @@ struct Scope {
     desktop_selfdev: bool,
     #[serde(default)]
     client_tool_surface_version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_context: Option<super::native_context::Surface>,
 }
 
 /// The provider-visible surface, not executable tool implementations. A saved
@@ -47,6 +49,7 @@ impl Agent {
             canary: self.session.is_canary(),
             desktop_selfdev: self.is_desktop_selfdev(),
             client_tool_surface_version: 1,
+            native_context: self.context_surface(),
         })
     }
 
@@ -66,6 +69,7 @@ impl Agent {
         else {
             return;
         };
+        self.restore_context_surface(scope.native_context);
         self.tool_lock.restore(
             &saved.tools,
             scope.native_deferred,

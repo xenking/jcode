@@ -101,6 +101,8 @@ pub use tool_snapshot::enable_daemon_tool_sharing;
 mod tool_handoff;
 #[cfg(test)]
 pub(crate) use tool_handoff::execute_with_background_budget as execute_callback_tool_for_test;
+#[path = "agent/context/native.rs"]
+mod native_context;
 mod session_lease_check;
 #[path = "agent/tools/status_guidance.rs"]
 mod status_guidance;
@@ -299,6 +301,7 @@ pub struct Agent {
     _tool_policy_registration: crate::tool::SessionToolPolicyRegistration,
     /// The tool list the provider has seen, frozen for prompt-cache stability.
     tool_lock: tool_lock::ToolLock,
+    context_runtime: native_context::ContextRuntime,
     /// Provider-specific session ID for conversation resume (e.g., Claude Code CLI session)
     provider_session_id: Option<String>,
     /// The routing service has another account for this session, so a spent
@@ -541,6 +544,9 @@ impl Agent {
             base_tool_selection,
             _tool_policy_registration: tool_policy_registration,
             tool_lock: tool_lock::ToolLock::new(tool_config.mcp_tools),
+            context_runtime: native_context::ContextRuntime::new(
+                &crate::config::config().compaction,
+            ),
             rejected_mcp_tools: Default::default(),
             provider_session_id: None,
             routing_fail_fast_limits: false,
@@ -1301,6 +1307,7 @@ impl Agent {
                         crate::compaction::CompactionAction::None => {}
                     }
                 }
+                self.refresh_context_projection(&mut manager);
                 let replay = manager.messages_for_api_session(
                     &mut self.session,
                     supports_archive,
@@ -1385,26 +1392,28 @@ impl Agent {
             return;
         }
 
-        let fast_snapshot =
-            if !self.provider.uses_jcode_compaction() && self.session.compaction().is_none() {
-                let previous_count = self.cache_tracker.previous_message_count();
-                let prefix_hashes = self.session.provider_message_prefix_hashes();
-                let current_count = prefix_hashes.len();
-                let current_full_hash = prefix_hashes.last().copied();
-                let prefix_hash_at_previous_count =
-                    if previous_count == 0 || previous_count > current_count {
-                        None
-                    } else {
-                        Some(prefix_hashes[previous_count - 1])
-                    };
-                Some((
-                    current_count,
-                    prefix_hash_at_previous_count,
-                    current_full_hash,
-                ))
-            } else {
-                None
-            };
+        let fast_snapshot = if !self.context_runtime.projected
+            && !self.provider.uses_jcode_compaction()
+            && self.session.compaction().is_none()
+        {
+            let previous_count = self.cache_tracker.previous_message_count();
+            let prefix_hashes = self.session.provider_message_prefix_hashes();
+            let current_count = prefix_hashes.len();
+            let current_full_hash = prefix_hashes.last().copied();
+            let prefix_hash_at_previous_count =
+                if previous_count == 0 || previous_count > current_count {
+                    None
+                } else {
+                    Some(prefix_hashes[previous_count - 1])
+                };
+            Some((
+                current_count,
+                prefix_hash_at_previous_count,
+                current_full_hash,
+            ))
+        } else {
+            None
+        };
 
         let violation =
             if let Some((current_count, prefix_hash_at_previous_count, current_full_hash)) =
