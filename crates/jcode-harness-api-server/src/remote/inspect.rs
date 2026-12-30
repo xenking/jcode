@@ -209,6 +209,7 @@ impl Gate {
                             | SESSION_GIT_INDEX
                             | SESSION_GIT_VIEW
                             | SESSION_FILE_REPLACE
+                            | jcode_harness_api::RESOLVE_SESSIONS_CAPABILITY
                     )
                 )
             });

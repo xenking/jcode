@@ -354,8 +354,9 @@ impl DaemonCapabilities {
     }
 }
 
-const BRIDGE_CAPABILITIES: [&str; 23] = [
+const BRIDGE_CAPABILITIES: [&str; 24] = [
     "sessions",
+    jcode_harness_api::RESOLVE_SESSIONS_CAPABILITY,
     "draft_model_catalog",
     jcode_harness_api::DRAFT_SKILLS_CAPABILITY,
     "bridge_lifecycle_v1",

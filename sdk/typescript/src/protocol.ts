@@ -943,6 +943,7 @@ export type ApiRequest =
   | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_project_directories"; directory: string }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
+  | { req: "resolve_sessions"; session_ids: string[] }
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
   | { req: "set_retention_policy"; archive_after_days?: number }
@@ -1793,6 +1794,7 @@ export const KNOWN_REQUEST_KINDS = [
   "cancel_background_task",
   "list_project_directories",
   "list_sessions",
+  "resolve_sessions",
   "archive_session",
   "restore_session",
   "set_retention_policy",

@@ -21,6 +21,9 @@ struct CatalogPolicy {
 
 impl BridgeState {
     pub(super) fn list_sessions(&mut self, api_id: u64, request: &Value) -> Vec<Outbound> {
+        if request["req"] == "resolve_sessions" {
+            return self.resolve_sessions(api_id, request);
+        }
         let list_started = std::time::Instant::now();
         // A fresh API connection has not received a daemon `state`
         // snapshot. Start with every persisted record, then merge the
@@ -101,6 +104,53 @@ impl BridgeState {
             completed.as_secs_f64() * 1_000.0,
             sessions.len()
         );
+        vec![Outbound::Reply(ServerFrame::reply(
+            api_id,
+            ApiEvent::Sessions { sessions, workers },
+        ))]
+    }
+
+    fn resolve_sessions(&mut self, api_id: u64, request: &Value) -> Vec<Outbound> {
+        let invalid = || {
+            Self::error_reply(
+                api_id,
+                ErrorCode::InvalidRequest,
+                "Expected at most 256 native session IDs",
+            )
+        };
+        let Some(values) = request["session_ids"].as_array().filter(|v| v.len() <= 256) else {
+            return invalid();
+        };
+        let mut ids = BTreeSet::new();
+        for value in values {
+            let Some(id) = value
+                .as_str()
+                .filter(|id| jcode_todo_policy::store::is_safe_session_id(id))
+            else {
+                return invalid();
+            };
+            ids.insert(id.to_owned());
+        }
+        let policy = CatalogPolicy {
+            hidden: Self::hidden_side_question_ids(),
+            include_archived: false,
+            now: Self::now_ms(),
+        };
+        let mut archive = Self::load_archive_state();
+        ids.retain(|id| {
+            !policy.hidden.contains(id)
+                && !archive.sessions.contains_key(id)
+                && Self::session_record_path(id)
+                    .is_some_and(|path| path.symlink_metadata().is_ok_and(|m| m.is_file()))
+                && Self::resolve_session_metadata(id).is_some_and(|m| !m.hidden)
+        });
+        let sessions = self.session_catalog_rows(
+            ids,
+            &mut Self::indexed_session_metadata(),
+            &mut archive,
+            &policy,
+        );
+        let workers = jcode_harness_api::local_worker_meta(&sessions);
         vec![Outbound::Reply(ServerFrame::reply(
             api_id,
             ApiEvent::Sessions { sessions, workers },

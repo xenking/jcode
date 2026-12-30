@@ -62,6 +62,15 @@ change is `{key, value}`; a missing `value` deletes the entry.
   subscriber that fell behind receives an unsolicited `desktop_state` (no
   request id) and replaces what it holds.
 
+## Resolving open sessions
+
+A client with `resolve_sessions_v1` in the harness API handshake can send
+`{"req":"resolve_sessions","session_ids":["session_a","session_b"]}` with a
+request ID. The reply has the same catalog rows as `list_sessions`, even for
+older chats outside its recency window. Match rows by ID to preserve panel
+order. Missing, hidden and archived records are omitted. Each request accepts
+up to 256 native IDs and does not attach to sessions or fetch history.
+
 ## Storage and durability
 
 `$JCODE_HOME/desktop-state-v1.sqlite3`, mode 0600 (SQLite, WAL), the same kind

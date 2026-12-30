@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+fn resolve_sessions_wire_shape() {
+    let request = jcode_harness_api::ApiRequest::ResolveSessions {
+        session_ids: vec!["old".into(), "current".into()],
+    };
+    let frame = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        frame,
+        json!({"req":"resolve_sessions", "session_ids":["old","current"]})
+    );
+    assert_eq!(
+        serde_json::from_value::<jcode_harness_api::ApiRequest>(frame).unwrap(),
+        request
+    );
+}
+
+#[test]
+fn resolve_sessions_only_returns_requested_visible_records_outside_the_recent_page() {
+    let home = ScopedJcodeHome::new("resolve-sessions");
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    for id in ["old", "archived", "hidden", "side", "other", "attached"] {
+        let record =
+            json!({"id":id,"title":format!("{id} name"),"hidden":id=="hidden","messages":[]});
+        std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    let visibility = home
+        .path
+        .join("state")
+        .join(jcode_session_types::SIDE_QUESTION_VISIBILITY_DIR);
+    std::fs::create_dir_all(&visibility).unwrap();
+    std::fs::write(visibility.join("side.json"), b"true").unwrap();
+    let mut bridge = BridgeState::default();
+    assert!(matches!(
+        only_reply_event(bridge.api_request_to_legacy(&json!({
+            "req": "archive_session", "id": 1, "session_id": "archived"
+        }))),
+        ApiEvent::Ok
+    ));
+    bridge.session_id = Some("attached".into());
+    bridge.user_connected_sessions.insert("other".into());
+    let req = json!({"id":2, "req":"resolve_sessions", "include_archived":true, "limit":0,
+        "session_ids":["old","old","archived","missing","hidden","side"]});
+    let ApiEvent::Sessions { sessions, .. } = only_reply_event(bridge.api_request_to_legacy(&req))
+    else {
+        panic!("expected catalog");
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, "old");
+    assert_eq!(sessions[0].title.as_deref(), Some("old name"));
+    assert_eq!(bridge.session_id.as_deref(), Some("attached"));
+}
+
+#[test]
+fn resolve_sessions_rejects_invalid_ids_before_touching_the_catalog() {
+    for session_ids in [
+        json!(null),
+        json!(["valid", "../bad"]),
+        json!(["paired://x"]),
+        json!([1]),
+        json!(vec!["one"; 257]),
+    ] {
+        let event = only_reply_event(BridgeState::default().api_request_to_legacy(
+            &json!({"req":"resolve_sessions","id":1,"session_ids":session_ids}),
+        ));
+        assert!(matches!(
+            event,
+            ApiEvent::Error {
+                code: ErrorCode::InvalidRequest,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn session_list_reports_agent_origin_and_latest_reply_from_legacy_records() {
     let home = ScopedJcodeHome::new("session-catalog-activity");
     let sessions = home.path.join("sessions");

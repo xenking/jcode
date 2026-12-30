@@ -55,6 +55,7 @@ pub fn request_is_heavy(request: &serde_json::Value) -> bool {
         request["req"].as_str(),
         Some(
             "list_sessions"
+                | "resolve_sessions"
                 | "list_project_directories"
                 | "attach_session"
                 | "create_session"

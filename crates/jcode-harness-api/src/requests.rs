@@ -258,6 +258,9 @@ impl From<QueuedPromptWire> for QueuedPrompt {
 /// on uploaded audio. Check it before sending `TranscribeAudio`.
 pub const TRANSCRIBE_CAPABILITY: &str = "transcribe_v1";
 
+/// Advertised when the bridge can resolve up to 256 session IDs without attaching.
+pub const RESOLVE_SESSIONS_CAPABILITY: &str = "resolve_sessions_v1";
+
 /// `hello_ok` advertises this when the bridge answers `ListDraftSkills`.
 pub const DRAFT_SKILLS_CAPABILITY: &str = "draft_skills";
 
@@ -322,6 +325,12 @@ pub enum ApiRequest {
         /// and then recency. Connected user sessions are included separately.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+    },
+
+    /// Return catalog rows for these IDs only, including those outside the
+    /// recency page. Omit missing, hidden or archived sessions.
+    ResolveSessions {
+        session_ids: Vec<String>,
     },
 
     /// Reversibly hide a session from the default list. Its transcript remains

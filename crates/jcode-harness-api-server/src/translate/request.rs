@@ -681,7 +681,7 @@ impl BridgeState {
                 self.pending_simple.push((id, api_id, SimpleKind::Ping));
                 vec![Outbound::Legacy(json!({"type": "ping", "id": id}))]
             }
-            "list_sessions" => self.list_sessions(api_id, request),
+            "list_sessions" | "resolve_sessions" => self.list_sessions(api_id, request),
             // Answered from the cached catalog. The daemon pushes it on attach
             // and on every change, so asking again would add a round trip to
             // an interaction (opening a picker) that must feel instant.
