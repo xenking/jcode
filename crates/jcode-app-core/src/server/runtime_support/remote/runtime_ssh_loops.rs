@@ -127,6 +127,14 @@ fn state_path(session_id: &str) -> Result<PathBuf> {
     state_path_at(&crate::storage::jcode_dir()?, session_id)
 }
 
+fn with_state_file<T>(session_id: &str, action: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    super::run_blocking_io(|| {
+        let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let path = state_path(session_id)?;
+        action(&path)
+    })
+}
+
 fn read_state(path: &Path) -> Result<LoopState> {
     if !path.exists() {
         return Ok(LoopState::default());
@@ -248,12 +256,12 @@ fn followup_policy_snapshot(session_id: &str) -> Result<SessionFollowupPolicy> {
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
 /// /poke off or reset completion gates when another client attaches.
 pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Result<()> {
-    let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-    let path = state_path(session_id)?;
-    if path.exists() {
-        return Ok(());
-    }
-    crate::storage::write_json(&path, &LoopState::initial(enabled))
+    with_state_file(session_id, |path| {
+        if path.exists() {
+            return Ok(());
+        }
+        crate::storage::write_json(path, &LoopState::initial(enabled))
+    })
 }
 
 /// Cancel pauses daemon continuation until the next user prompt.
@@ -333,12 +341,12 @@ fn update_state<T>(
     session_id: &str,
     action: impl FnOnce(&mut LoopState) -> Result<T>,
 ) -> Result<T> {
-    let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-    let path = state_path(session_id)?;
-    let mut state = read_state(&path)?;
-    let value = action(&mut state)?;
-    crate::storage::write_json(&path, &state)?;
-    Ok(value)
+    with_state_file(session_id, |path| {
+        let mut state = read_state(path)?;
+        let value = action(&mut state)?;
+        crate::storage::write_json(path, &state)?;
+        Ok(value)
+    })
 }
 
 pub(super) fn handles(command: &str) -> bool {
@@ -666,11 +674,13 @@ pub(super) fn maybe_flag_sync_wait(
 ) -> Result<()> {
     let now = chrono::Utc::now();
     let imbalanced = todo::throughput::imbalance_nudge(&snapshot.todos).is_some();
-    let flagged = update_state(session_id, |state| {
+    let flagged = with_state_file(session_id, |path| {
+        let mut state = read_state(path)?;
         let sample = recent_sync_wait(agent.iter_messages_from(0), now, state.sync_wait_flagged_at);
         let note = todo::sync_wait::sync_wait_nudge(&sample, imbalanced);
         if note.is_some() {
             state.sync_wait_flagged_at = Some(now);
+            crate::storage::write_json(path, &state)?;
         }
         Ok(note.map(|note| (note, sample)))
     })?;
