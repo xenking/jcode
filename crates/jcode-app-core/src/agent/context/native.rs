@@ -282,6 +282,9 @@ impl Agent {
             }
         };
         let projected = manager.has_native_context_projection();
+        if allowed {
+            jcode_base::compaction::native_proof::observe_offers(manager, &self.session, cold);
+        }
         if changed || self.context_runtime.projected != projected {
             manager.clear_observed_input_tokens();
             self.provider.reset_request_continuation();

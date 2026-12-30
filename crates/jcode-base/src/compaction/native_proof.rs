@@ -62,6 +62,107 @@ fn fixture_key() -> Option<uuid::Uuid> {
     None
 }
 
+/// Measure the candidates at a real boundary without adding a tool call,
+/// instruction or reminder to an autonomous trial.
+pub fn observe_offers(
+    manager: &super::CompactionManager,
+    session: &crate::session::Session,
+    cold: bool,
+) {
+    if fixture_key().is_none() || session.message_count() > MAX_MESSAGES {
+        return;
+    }
+    if let Err(error) = append_offers(manager, session, cold) {
+        crate::logging::warn(&format!(
+            "Synthetic context observation unavailable: {}",
+            error.kind()
+        ));
+    }
+}
+
+fn append_offers(
+    manager: &super::CompactionManager,
+    session: &crate::session::Session,
+    cold: bool,
+) -> std::io::Result<()> {
+    use serde_json::json;
+    use std::fs::OpenOptions;
+    use std::io::{ErrorKind, Write};
+
+    let Some(home) = jcode_env::var_os("JCODE_HOME") else {
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(home).join("native-offers.jsonl");
+    let digest = |text: &str| hex::encode(Sha256::digest(text.as_bytes()));
+    let mut groups = 0;
+    for row in session.iter_messages() {
+        for block in row.content.iter() {
+            if let super::ContentBlock::ToolResult {
+                content,
+                tool_use_id,
+                ..
+            } = block
+                && tool_use_id.starts_with("call_synthetic_group_")
+                && content.contains("JCODE_PROOF_")
+            {
+                groups += 1;
+            }
+        }
+    }
+    if groups < 3 {
+        return Ok(());
+    }
+    let candidates: Vec<_> = manager
+        .native_context_offers(session)
+        .into_iter()
+        .map(|offer| {
+            let sources: Vec<_> = offer
+                .sources
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .filter_map(|source| {
+                    let index = super::native_context::resolve_event(session, source)?;
+                    let row = session.message_at(index)?;
+                    let [
+                        super::ContentBlock::ToolResult {
+                            content,
+                            tool_use_id,
+                            ..
+                        },
+                    ] = row.content.as_ref()
+                    else {
+                        return None;
+                    };
+                    (tool_use_id.starts_with("call_synthetic_group_")
+                        && content.contains("JCODE_PROOF_"))
+                    .then(|| json!({"source":digest(source), "digest":digest(content)}))
+                })
+                .collect();
+            json!({"candidate":digest(&offer.candidate), "sources":sources})
+        })
+        .collect();
+    let record = json!({"session":digest(session.id()), "cold":cold, "groups":groups, "candidates":candidates,
+        "projected":manager.has_native_context_projection()});
+    let mut bytes = serde_json::to_vec(&record)?;
+    bytes.push(b'\n');
+    let mut options = OpenOptions::new();
+    options.append(true);
+    if let Ok(metadata) = path.symlink_metadata() {
+        if !metadata.is_file() || metadata.len() > 256 * 1024 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    } else {
+        options.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(&bytes)
+}
+
 fn fingerprint(messages: &[Message]) -> Option<[u8; 32]> {
     let bytes = serde_json::to_vec(messages).ok()?;
     (bytes.len() <= MAX_BYTES).then(|| Sha256::digest(bytes).into())
