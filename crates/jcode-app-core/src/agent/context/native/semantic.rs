@@ -1,6 +1,6 @@
 //! Bounded, on-demand retrieval over a call's authorized historical prefix.
 use super::{BoundCall, CompactionManager, Session, ToolContext, ToolOutput, navigation};
-use crate::context_selection::{self, Scores, SearchStats};
+use crate::context_selection::{self, SearchStats};
 use crate::message::{ContentBlock, Role, redact_preview_secrets};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -75,6 +75,41 @@ impl Ranking {
             Self::Neural => "semantic",
             Self::ExactFallback => "exact_fallback",
             Self::ExactOnly => "exact",
+        }
+    }
+}
+
+struct RankedPassages {
+    scores: Vec<f32>,
+    queue_ms: u64,
+    question_trimmed: bool,
+}
+
+enum RankedSearch {
+    Neural(RankedPassages),
+    Exact(Option<&'static str>),
+}
+
+impl RankedSearch {
+    fn mode(&self) -> Ranking {
+        match self {
+            Self::Neural(_) => Ranking::Neural,
+            Self::Exact(Some(_)) => Ranking::ExactFallback,
+            Self::Exact(None) => Ranking::ExactOnly,
+        }
+    }
+
+    fn fallback(&self) -> Option<&'static str> {
+        match self {
+            Self::Exact(reason) => *reason,
+            Self::Neural(_) => None,
+        }
+    }
+
+    fn scored(&self) -> Option<&RankedPassages> {
+        match self {
+            Self::Neural(scored) => Some(scored),
+            Self::Exact(_) => None,
         }
     }
 }
@@ -580,17 +615,20 @@ impl Corpus {
         &self,
         request: &Request,
         ranking_revision: &str,
-        ranking: Ranking,
-        scores: Option<&[f32]>,
-        fallback_reason: Option<&'static str>,
+        ranked: &RankedSearch,
     ) -> Result<(String, bool)> {
-        let hits = self.exact_first(scores);
+        let ranking = ranked.mode();
+        let question_trimmed = ranked
+            .scored()
+            .is_some_and(|scored| scored.question_trimmed);
+        let hits = self.exact_first(ranked.scored().map(|scored| scored.scores.as_slice()));
         let revision = hash(&(
             VERSION,
             &self.scope_revision,
             &request.query,
             ranking_revision,
             ranking.name(),
+            question_trimmed,
             hits.iter()
                 .map(|hit| (hit.source, hit.span.start, hit.span.end, hit.exact))
                 .collect::<Vec<_>>(),
@@ -614,12 +652,14 @@ impl Corpus {
             let incomplete = self.bounded
                 || self.unavailable > 0
                 || next.is_some()
+                || question_trimmed
                 || ranking == Ranking::ExactFallback;
             let matches: Vec<_> = hits[offset..end].iter().map(|hit| self.hit(hit)).collect();
             let output = serde_json::to_string(&json!({
                 "historical": navigation::HISTORY, "requested_mode":"semantic", "mode":ranking.name(),
-                "fallback":fallback_reason, "matches":matches, "next":next,
+                "fallback":ranked.fallback(), "matches":matches, "next":next,
                 "incomplete":incomplete, "scan_limited":self.bounded, "unavailable":self.unavailable,
+                "question_trimmed":question_trimmed,
             }))?;
             if output.len() <= navigation::MAX_PAGE {
                 return Ok((output, incomplete));
@@ -654,7 +694,13 @@ pub(super) async fn run(
         settings.revision(),
         settings.timeout(),
         move |windows, query, stopped| {
-            context_selection::score(&settings, RANKING_CONTEXT, windows, query, stopped)
+            context_selection::score(&settings, RANKING_CONTEXT, windows, query, stopped).map(
+                |scored| RankedPassages {
+                    scores: scored.scores,
+                    queue_ms: scored.queue_ms,
+                    question_trimmed: scored.question_trimmed,
+                },
+            )
         },
     )
     .await
@@ -668,7 +714,9 @@ async fn run_with_score(
     ctx: ToolContext,
     revision: String,
     timeout: Duration,
-    score: impl FnOnce(&[&str], &str, &Stopped<'_>) -> Result<Scores, &'static str> + Send + 'static,
+    score: impl FnOnce(&[&str], &str, &Stopped<'_>) -> Result<RankedPassages, &'static str>
+    + Send
+    + 'static,
 ) -> Result<ToolOutput> {
     let started = Instant::now();
     let request = Arc::new(Request::parse(&input)?);
@@ -731,19 +779,14 @@ async fn run_with_score(
     };
     recheck()?;
 
-    let (ranking, scores, fallback, queue_ms) = if corpus.windows.is_empty() {
-        (Ranking::ExactOnly, None, None, 0)
+    let ranked = if corpus.windows.is_empty() {
+        RankedSearch::Exact(None)
     } else if request
         .cursor
         .as_ref()
         .is_some_and(|cursor| cursor.ranking == Ranking::ExactFallback)
     {
-        (
-            Ranking::ExactFallback,
-            None,
-            Some("continued_exact_fallback"),
-            0,
-        )
+        RankedSearch::Exact(Some("continued_exact_fallback"))
     } else {
         let deadline = tokio::time::Instant::now() + timeout;
         let count = corpus.windows.len();
@@ -774,19 +817,22 @@ async fn run_with_score(
                         .all(|score| (0.0..=1.0).contains(score))
                     && result.scores.iter().any(|score| *score > 0.0) =>
             {
-                (Ranking::Neural, Some(result.scores), None, result.queue_ms)
+                RankedSearch::Neural(result)
             }
-            Ok(Ok(Ok(_))) => (Ranking::ExactFallback, None, Some("invalid_scores"), 0),
-            Ok(Ok(Err(reason))) => (Ranking::ExactFallback, None, Some(reason), 0),
-            Ok(Err(_)) => (Ranking::ExactFallback, None, Some("scorer_task_failed"), 0),
+            Ok(Ok(Ok(_))) => RankedSearch::Exact(Some("invalid_scores")),
+            Ok(Ok(Err(reason))) => RankedSearch::Exact(Some(reason)),
+            Ok(Err(_)) => RankedSearch::Exact(Some("scorer_task_failed")),
             Err(_) => {
                 scoring.abort();
-                (Ranking::ExactFallback, None, Some("timeout"), 0)
+                RankedSearch::Exact(Some("timeout"))
             }
         }
     };
 
     let candidates = corpus.windows.len() + corpus.exact.len();
+    let effective = ranked.mode().name();
+    let fallback_reason = ranked.fallback();
+    let queue_ms = ranked.scored().map_or(0, |scored| scored.queue_ms);
     let (output, incomplete) = {
         let (call, recheck) = (Arc::clone(&call), recheck.clone());
         tokio::task::spawn_blocking(move || {
@@ -800,14 +846,14 @@ async fn run_with_score(
                     "historical summaries changed; restart search without a cursor"
                 );
             }
-            corpus.render(&request, &revision, ranking, scores.as_deref(), fallback)
+            corpus.render(&request, &revision, &ranked)
         })
         .await??
     };
     recheck()?;
     let stats = SearchStats {
-        effective: ranking.name(),
-        fallback_reason: fallback,
+        effective,
+        fallback_reason,
         candidates,
         incomplete,
         elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),

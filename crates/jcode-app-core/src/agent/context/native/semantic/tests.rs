@@ -65,8 +65,8 @@ fn query(query: &str, limit: usize, cursor: Value) -> Value {
     json!({"action":"search", "mode":"semantic", "query":query, "limit":limit, "cursor":cursor})
 }
 
-fn scores(windows: &[&str], signals: &[(&str, f32)]) -> Scores {
-    Scores {
+fn scores(windows: &[&str], signals: &[(&str, f32)]) -> RankedPassages {
+    RankedPassages {
         scores: windows
             .iter()
             .map(|window| {
@@ -77,7 +77,7 @@ fn scores(windows: &[&str], signals: &[(&str, f32)]) -> Scores {
             })
             .collect(),
         queue_ms: 0,
-        elapsed_ms: 0,
+        question_trimmed: false,
     }
 }
 
