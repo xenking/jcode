@@ -117,6 +117,12 @@ fn hints(name: &str, input: &Value) -> Value {
                 .unwrap_or_default()
                 .trim();
             if !cmd.contains(['\n', '\r', '|', '&', ';', '>', '<', '`', '$']) {
+                if cmd.starts_with("git ls-files ") || cmd == "git ls-files" {
+                    return json!({"command": "git ls-files recorded"});
+                }
+                if cmd.starts_with("rg ") && cmd.split_whitespace().any(|arg| arg == "--files") {
+                    return json!({"command": "rg --files recorded"});
+                }
                 for kind in ["justrust", "cargo", "rg", "grep", "git grep"] {
                     if cmd
                         .strip_prefix(kind)

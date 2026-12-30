@@ -26,7 +26,9 @@ pub(super) async fn setup(
         NativeContextMode::Fold => "fold",
     };
     let migrated = source.migration_epoch() != 0;
-    if mode.digest() && !migrated {
+    let supported =
+        !matches!(metrics.runtime_provider, "unknown" | "antigravity") && source.model().is_some();
+    if mode.digest() && !migrated && metrics.profile_reader && supported {
         registry
             .register("read_result".into(), Registry::read_result_tool())
             .await;
@@ -36,12 +38,14 @@ pub(super) async fn setup(
         "off"
     } else if migrated {
         "migration"
+    } else if !supported {
+        "unknown_or_owned_route"
+    } else if !metrics.profile_navigation {
+        "profile"
     } else if source.is_swarm_worker() || source.parent_id().is_some() {
         "worker_or_child"
     } else if format.accepts_native_summary() {
         "provider_native"
-    } else if source.provider_key().is_none() || source.model().is_none() {
-        "unknown_route"
     } else {
         "plaintext_probe"
     };
@@ -83,6 +87,27 @@ pub(super) fn boundary(
         }
     }
 
+    if let Some(hint) = manager.native_stage_hint(prefix) {
+        let message = Message::user(hint);
+        manager.notify_message_added_blocks(&message.content);
+        prefix.append_stored_message(StoredMessage {
+            role: Role::User,
+            content: message.content,
+            timestamp: prefix.last_message().and_then(|row| row.timestamp),
+            id: "benchmark_stage_hint".into(),
+            author: None,
+            display_role: Some(jcode_base::session::StoredDisplayRole::System),
+            token_usage: None,
+            attachment_data: None,
+            ask: None,
+            memory: None,
+            codemode: None,
+            tool_duration_ms: None,
+        });
+        metrics.hints += 1;
+        metrics.hint_bytes += hint.len();
+    }
+
     // The fixed cadence observes only this prefix. One invalid proposal per
     // eligible session checks that a fabricated range can never be accepted.
     if metrics.requests == 0 {
@@ -100,6 +125,7 @@ pub(super) fn boundary(
             return Err(io::Error::other("invalid proposal accepted"));
         }
         metrics.fold_rejections += 1;
+        metrics.fold_rejected_control += 1;
     }
     if (metrics.requests + 1).is_multiple_of(8) && metrics.forced_calls < 8 {
         metrics.fold_probes += 1;
@@ -167,8 +193,13 @@ pub(super) fn boundary(
                     metrics.forced_suffix_tokens += offer.suffix_tokens;
                     metrics.pending_cold_boundary = true;
                 }
-                Err(_) => metrics.fold_rejections += 1,
+                Err(_) => {
+                    metrics.fold_rejections += 1;
+                    metrics.fold_denied += 1;
+                }
             }
+        } else {
+            metrics.no_candidate += 1;
         }
     }
     metrics.fold_ns += start.elapsed().as_nanos();

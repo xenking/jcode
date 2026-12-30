@@ -39,6 +39,14 @@ struct Metrics {
     mode: &'static str,
     route: &'static str,
     fold_gate: &'static str,
+    runtime_provider: &'static str,
+    profile_reader: bool,
+    profile_navigation: bool,
+    hints: usize,
+    hint_bytes: usize,
+    fold_denied: usize,
+    no_candidate: usize,
+    fold_rejected_control: usize,
     artifact_bytes: u64,
     artifact_files: usize,
     fold_offers: usize,
@@ -187,7 +195,7 @@ async fn run() -> Result<(), &'static str> {
         write_row(
             &mut output,
             &Report {
-                schema: 6,
+                schema: 7,
                 scope: "logical_history_at_saved_response_boundaries",
                 sample: &sample,
                 metrics,
@@ -310,6 +318,54 @@ fn load(home: &Path, path: &Path, metrics: &mut Metrics) -> Option<Session> {
     loaded
 }
 
+// The stored provider key describes a credential family (and may contain
+// an account label). The live Agent selects replay by execution provider.
+// Resolve the fixed experimental route once and never export a raw key.
+fn runtime_provider(session_key: Option<&str>) -> Option<&'static str> {
+    use jcode_provider_core::{AuthRoute, parse_provider_hint, provider_key};
+    let key = session_key?.split(':').next()?;
+    if let Some(auth) = AuthRoute::parse(key) {
+        return Some(provider_key(auth.active_provider()));
+    }
+    match key {
+        "opencode-go" | "openai-compatible" => Some("openrouter"),
+        _ => parse_provider_hint(key).map(provider_key),
+    }
+}
+
+fn profile_access(source: &Session) -> (bool, bool) {
+    let mut allowed = None;
+    let mut disabled = std::collections::HashSet::new();
+    let grant = source.spawn_grant();
+    if let Some(grant) = grant {
+        allowed = grant
+            .tools
+            .as_ref()
+            .map(|names| names.iter().cloned().collect());
+        disabled.extend(grant.exclude_tools.iter().cloned());
+    }
+    if let Some(name) = source
+        .agent_profile()
+        .or_else(|| grant.and_then(|g| g.profile.as_deref()))
+        && name != "default"
+    {
+        // No user-supplied profile code or instructions files in a replay.
+        let Ok(profile) = jcode_base::agent_profile::resolve_profile(name, &Default::default())
+        else {
+            return (false, false);
+        };
+        profile.narrow_selection(&mut allowed, &mut disabled);
+    }
+    let permits = |name: &str| {
+        !disabled.contains(name) && allowed.as_ref().is_none_or(|names| names.contains(name))
+    };
+    let reader = permits("read_result");
+    (
+        reader,
+        reader && permits("context") && permits("conversation_search"),
+    )
+}
+
 async fn replay(
     source: &Session,
     home: &Path,
@@ -330,9 +386,12 @@ async fn replay(
     }
     // Agent tool dispatch clones the Registry and gets a fresh guard manager.
     // History accumulation belongs to the request projection manager.
-    let mut dispatch = dispatch::Dispatch::new(source.provider_key(), source.model()).await;
+    let provider = runtime_provider(source.provider_key());
+    metrics.runtime_provider = provider.unwrap_or("unknown");
+    (metrics.profile_reader, metrics.profile_navigation) = profile_access(source);
+    let mut dispatch = dispatch::Dispatch::new(provider, source.model()).await;
     let mut manager = CompactionManager::new();
-    manager.set_active_model(source.provider_key(), source.model());
+    manager.set_active_model(provider, source.model());
     metrics.token_budget = manager.token_budget();
     metrics.model_family = format!("{:?}", manager.token_family());
     metrics.config_sha256 = format!(
@@ -340,10 +399,10 @@ async fn replay(
         Sha256::digest(serde_json::to_vec(manager.effective_config())?)
     );
     let format = CompactionReplayFormat::for_route(
-        source.provider_key().unwrap_or_default(),
+        provider.unwrap_or_default(),
         source.model().unwrap_or_default(),
     );
-    if source.provider_key().is_none() || source.model().is_none() {
+    if provider.is_none() || source.model().is_none() {
         metrics.loss("unknown_route");
     }
 
@@ -407,7 +466,15 @@ async fn replay(
                 &mut uncertain_prefix,
             )
             .await;
-        if metrics.unknown_originals > 0 || metrics.missing_originals > 0 {
+        if metrics.unknown_originals > 0
+            || metrics.missing_originals > 0
+            || metrics.dispatch.tool_matches_missing > 0
+            || metrics.dispatch.tool_gate_errors > 0
+        {
+            uncertain_prefix = true;
+        }
+        if metrics.mode == "off" && metrics.dispatch.tool_output_mismatches > 0 {
+            metrics.loss("stock_guard_changed_saved_result");
             uncertain_prefix = true;
         }
         manager.notify_message_added_blocks(&row.content);
@@ -600,6 +667,25 @@ mod tests {
             text: text.into(),
             cache_control: None,
         }]
+    }
+
+    #[test]
+    fn replay_selects_provider_protocol_without_forwarding_account_labels() {
+        for key in ["openai-oauth", "openai-api-key", "openai-oauth:demo"] {
+            let provider = runtime_provider(Some(key)).unwrap();
+            assert_eq!(provider, "openai");
+            assert_eq!(
+                CompactionReplayFormat::for_route(provider, "gpt-6.2-sol"),
+                CompactionReplayFormat::OpenAiResponses
+            );
+        }
+        assert_eq!(runtime_provider(Some("claude-oauth:demo")), Some("claude"));
+        assert_eq!(
+            runtime_provider(Some("openai-compatible:demo")),
+            Some("openrouter")
+        );
+        assert_eq!(runtime_provider(Some("private-slot")), None);
+        assert_eq!(runtime_provider(None), None);
     }
 
     #[tokio::test]

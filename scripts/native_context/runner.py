@@ -19,7 +19,7 @@ from corpus import SNAP, dump, sha
 MODES = {"A": "off", "A0": "off", "B": "links", "C": "digest", "D": "fold"}
 LABELS = ("alias", "tree", "split", "role", "profile", "family")
 SNAPSHOT_VERSION = 3
-VERSION = 6
+VERSION = 7
 
 
 def require(ok, reason):
@@ -75,6 +75,10 @@ def settings(compaction, mode):
         return json.dumps(v, ensure_ascii=False, allow_nan=False)
     values = dict(compaction)
     values.pop("native_context", None)
+    for category in ("models", "providers"):
+        if category in values:
+            values[category] = {name: {k: v for k, v in opts.items() if k != "native_context"}
+                                for name, opts in values[category].items()}
     if mode != "off":
         values["native_context"] = mode
     return "[compaction]\n" + "".join(f"{json.dumps(k)} = {toml(v)}\n" for k, v in values.items())
@@ -222,6 +226,7 @@ def run_one(manifest_file, manifest, out, binary, arm, split, repeat):
                   "tool_inherited_skipped", "tool_output_mismatches", "tool_raw_bytes", "tool_guarded_bytes",
                   "artifact_files", "artifact_bytes", "fold_probes", "fold_rejections", "fold_ns",
                   "projected_requests", "forced_before_tokens", "forced_after_tokens", "forced_suffix_tokens",
+                  "hints", "hint_bytes", "fold_denied", "no_candidate", "fold_rejected_control",
                   "digest_input_bytes", "digest_output_bytes", "digest_write_ns",
                   "error_results_bypassed", "metadata_unavailable", "digests", "fold_offers", "folds", "declined", "forced_calls",
                   "write_ns", "search_ns", "restore_ns", "restores", "restored_bytes")

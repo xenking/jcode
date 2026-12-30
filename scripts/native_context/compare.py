@@ -22,7 +22,7 @@ ARMS = ("A", "A0", "B", "C", "D")
 PAIRS = (("A0", "A"), ("B", "A"), ("C", "B"), ("C", "A"), ("D", "C"), ("D", "A"))
 SEED = 30122026
 RESAMPLES = 2000
-SCHEMA = 6
+SCHEMA = 7
 DIGEST = re.compile(r"[a-f0-9]{64}")
 ALIAS = re.compile(r"[a-f0-9]{20}")
 LABEL_VALUES = {
@@ -45,6 +45,9 @@ OPTIONAL = tuple("""
     tool_inherited_skipped tool_output_mismatches tool_raw_bytes tool_guarded_bytes
     eligible digests digest_input_bytes digest_output_bytes folds fold_offers forced_calls declined
     projected_requests write_ns search_ns restore_ns restores restored_bytes artifact_bytes
+    artifact_files fold_probes fold_rejections fold_ns forced_before_tokens forced_after_tokens
+    forced_suffix_tokens digest_write_ns error_results_bypassed metadata_unavailable
+    hints hint_bytes fold_denied no_candidate fold_rejected_control
 """.split())
 BOOL_FIELDS = {"partial", "unconfirmed_tail"}
 PEAK_FIELDS = {"peak_bytes", "peak_tokens", "peak_active_messages"}
