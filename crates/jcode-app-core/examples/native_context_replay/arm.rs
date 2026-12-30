@@ -62,8 +62,12 @@ pub(super) fn boundary(
     manager
         .refresh_native_context(prefix, true, cold, available)
         .map_err(|_| io::Error::other("could not revalidate fold"))?;
-    let effective = manager.has_native_context_projection();
-    if cold && effective {
+    if cold
+        && manager
+            .native_context_blocks(prefix)
+            .last()
+            .is_some_and(|newest| manager.native_context_block_effective(prefix, newest))
+    {
         metrics.folds += 1;
     }
 
@@ -110,11 +114,11 @@ pub(super) fn boundary(
                         input: json!({"action":"fold","candidate":offer.candidate,"topic":topic,
                             "summary":summary,"evidence":evidence}),
                     };
-                    let result = Message::tool_result(&call_id, receipt.text(), false);
+                    let result = Message::tool_result(&call_id, &receipt.text(), false);
                     let at = prefix.last_message().and_then(|row| row.timestamp);
                     for (index, (role, content)) in [
                         (Role::Assistant, vec![request]),
-                        (Role::User, result.content),
+                        (Role::User, result.content.as_slice().to_vec()),
                     ]
                     .into_iter()
                     .enumerate()
