@@ -1,0 +1,651 @@
+//! Level-one fold overlays. The original rows and the ordinary compaction
+//! checkpoint keep their original positions. The canonical call is the only
+//! copy of the summary.
+
+mod history;
+mod projection;
+pub(super) use projection::NativeContextRuntime;
+
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+
+use super::{CompactionManager, ContentBlock, Role, TokenFamily};
+use crate::session::{Session, StoredMessage};
+use history::{History, fingerprint, serialized_fingerprint};
+use jcode_compaction_core::content_token_estimate;
+
+const VERSION: u8 = 1;
+const OFFER_LOOKBACK: usize = 256;
+const RECEIPT_LOOKBACK: usize = 64;
+const MAX_PAIRS: usize = 6;
+const MAX_OFFERS: usize = 4;
+const MAX_BLOCKS: usize = 32;
+const MIN_SAVINGS: usize = 128;
+const RESTORE_RESERVE: usize = 96;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct FoldLedger {
+    version: u8,
+    session_id: String,
+    migration_epoch: u64,
+    pub(crate) blocks: Vec<FoldBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FoldBlock {
+    pub id: String,
+    pub topic: String,
+    pub sources: Vec<String>,
+    pub evidence: Vec<String>,
+    range: Range<usize>,
+    carrier: usize,
+    acknowledged_prefix: [u8; 32],
+    result_handles: Vec<String>,
+    state: FoldState,
+    pub before_tokens: usize,
+    pub after_tokens: usize,
+}
+
+type FoldRoute = (Option<String>, Option<String>);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum FoldState {
+    Deferred,
+    Applied { route: FoldRoute },
+}
+
+impl FoldBlock {
+    pub fn applied(&self) -> bool {
+        matches!(self.state, FoldState::Applied { .. })
+    }
+
+    fn defer(&mut self) {
+        self.state = FoldState::Deferred;
+    }
+
+    pub fn summary<'a>(&self, session: &'a Session) -> Option<&'a str> {
+        let ledger = session.native_context_ledger()?.owns(session);
+        let (id, input) = input_at(session, self.carrier)?;
+        let receipt = receipt_at(session, self.carrier, id)?;
+        (ledger && receipt.id == self.id && block_id(&input)? == self.id).then_some(input.summary)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FoldOffer {
+    pub candidate: String,
+    pub sources: Vec<String>,
+    pub before_tokens: usize,
+    pub suffix_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FoldReceipt {
+    pub id: String,
+    pub before_tokens: usize,
+    pub after_tokens: usize,
+}
+
+impl FoldReceipt {
+    pub fn text(&self) -> String {
+        format!(
+            "Context fold {} deferred. Estimated tokens before {} after {}. Applies at a safe rebuild after this tool group closes.",
+            self.id, self.before_tokens, self.after_tokens
+        )
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (id, rest) = text
+            .strip_prefix("Context fold ")?
+            .split_once(" deferred. Estimated tokens before ")?;
+        let (before, after) = rest.split_once(" after ")?;
+        let (after, _) = after.split_once('.')?;
+        let (Ok(before_tokens), Ok(after_tokens)) = (before.parse(), after.parse()) else {
+            return None;
+        };
+        let parsed = Self {
+            id: id.to_owned(),
+            before_tokens,
+            after_tokens,
+        };
+        (text == parsed.text()).then_some(parsed)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FoldInput<'a> {
+    action: &'a str,
+    candidate: &'a str,
+    topic: &'a str,
+    summary: &'a str,
+    evidence: Vec<String>,
+}
+
+fn event_fingerprint(session: &Session, index: usize) -> Option<[u8; 32]> {
+    let row = session.message_at(index)?;
+    serialized_fingerprint(&(
+        session.id(),
+        session.migration_epoch(),
+        index,
+        session.has_omitted_response_after(&row.id),
+        &row.id,
+        &row.role,
+        &row.display_role,
+        &row.author,
+        &row.attachment_data,
+        &row.ask,
+        &row.memory,
+        &row.codemode,
+        row.timestamp,
+        &row.content,
+    ))
+}
+
+fn encode_event(index: usize, hash: &[u8; 32]) -> String {
+    format!("event:{index}:{}", hex::encode(&hash[..16]))
+}
+
+/// Stable reference to one current transcript row, scoped to the session and migration epoch.
+pub fn event_ref(session: &Session, index: usize) -> Option<String> {
+    event_fingerprint(session, index).map(|hash| encode_event(index, &hash))
+}
+
+/// Resolve an event reference against the current canonical row and provenance.
+pub fn resolve_event(session: &Session, source: &str) -> Option<usize> {
+    let (position, _) = source.strip_prefix("event:")?.split_once(':')?;
+    let Ok(position) = position.parse::<usize>() else {
+        return None;
+    };
+    (event_ref(session, position)?.as_str() == source).then_some(position)
+}
+
+fn plain_row(row: &StoredMessage, role: Role) -> bool {
+    row.role == role
+        && row.display_role.is_none()
+        && row.author.is_none()
+        && row.attachment_data.is_none()
+        && row.ask.is_none()
+        && row.memory.is_none()
+}
+
+fn standalone_call<'a>(
+    row: &'a StoredMessage,
+    tool_name: &str,
+) -> Option<(&'a str, &'a serde_json::Value)> {
+    if !plain_row(row, Role::Assistant) {
+        return None;
+    }
+    let mut content = row
+        .content
+        .iter()
+        .filter(|block| !matches!(block, ContentBlock::ReasoningTrace { .. }));
+    match (content.next()?, content.next()) {
+        (
+            ContentBlock::ToolUse {
+                id,
+                name,
+                input,
+                thought_signature: None,
+            },
+            None,
+        ) if tool_name.is_empty() || name == tool_name => Some((id, input)),
+        _ => None,
+    }
+}
+
+fn standalone_result<'a>(row: &'a StoredMessage, id: &str) -> Option<(&'a str, bool)> {
+    if !plain_row(row, Role::User) {
+        return None;
+    }
+    match row.content.as_slice() {
+        [
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            },
+        ] if tool_use_id == id => Some((content, is_error.unwrap_or(false))),
+        _ => None,
+    }
+}
+
+fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> {
+    let (id, input) = standalone_call(session.message_at(carrier)?, "context")?;
+    let Ok(input) = FoldInput::deserialize(input) else {
+        return None;
+    };
+    (input.action == "fold").then_some((id, input))
+}
+
+fn receipt_at(session: &Session, carrier: usize, id: &str) -> Option<FoldReceipt> {
+    let (text, error) = standalone_result(session.message_at(carrier + 1)?, id)?;
+    if error {
+        None
+    } else {
+        FoldReceipt::parse(text)
+    }
+}
+
+fn result_handles(text: &str) -> Result<Vec<&str>, &'static str> {
+    if text.contains("[Tool output truncated by jcode:") {
+        return Err("original result unavailable");
+    }
+    let has_receipt = text.contains("Context digest ")
+        || text.contains("Result stored (")
+        || text.contains("[elided tool_result ")
+        || text.contains("[Original: use read_result ");
+    if !has_receipt {
+        return Ok(Vec::new());
+    }
+    let mut handles = Vec::new();
+    for (start, _) in text.match_indices("result:") {
+        let handle = text
+            .get(start..start + 71)
+            .filter(|handle| {
+                handle[7..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+            .ok_or("malformed result artifact reference")?;
+        if !handles.contains(&handle) {
+            handles.push(handle);
+        }
+    }
+    if handles.is_empty() {
+        return Err("missing result artifact reference");
+    }
+    Ok(handles)
+}
+
+fn range_pair(
+    session: &Session,
+    hist: &History,
+    start: usize,
+    mut available: impl FnMut(&str) -> bool,
+) -> Result<Vec<String>, &'static str> {
+    if !hist.boundary(start) || !hist.boundary(start + 2) {
+        return Err("parallel or incomplete tool group");
+    }
+    let call = session.message_at(start).ok_or("missing tool call")?;
+    let result = session.message_at(start + 1).ok_or("missing tool result")?;
+    let (id, input) = standalone_call(call, "").ok_or("protected call")?;
+    let name = call.content.iter().find_map(|block| match block {
+        ContentBlock::ToolUse { name, .. } => Some(name.as_str()),
+        _ => None,
+    });
+    let (text, _) = standalone_result(result, id).ok_or("protected tool result")?;
+    let finished_background_output = name == Some("bg")
+        && matches!(
+            input.get("action").and_then(|action| action.as_str()),
+            Some("output" | "tail")
+        )
+        && text.lines().next().is_some_and(|line| {
+            line.starts_with("[task ")
+                && line.split_once(" · status: ").is_some_and(|(_, status)| {
+                    status.starts_with("completed")
+                        || status.starts_with("failed")
+                        || status.starts_with("superseded")
+                })
+        });
+    if !matches!(
+        name,
+        Some("bash" | "read" | "grep" | "agentgrep" | "exec" | "codemode")
+    ) && !finished_background_output
+    {
+        return Err("protected tool");
+    }
+    if input
+        .get("run_in_background")
+        .and_then(|value| value.as_bool())
+        == Some(true)
+        || text.lines().take(4).any(|line| {
+            line.starts_with("Command started in background")
+                || line.starts_with("Command moved to background")
+                || line.starts_with("Bash moved to background")
+                || line.starts_with("Tool 'bash' was moved to background")
+        })
+    {
+        return Err("unfinished background operation");
+    }
+    if name == Some("codemode")
+        && !result.codemode.as_ref().is_some_and(|receipt| {
+            use jcode_session_types::CodemodeCallStatus::{Error, Success};
+            receipt.calls_omitted == 0
+                && receipt.calls.iter().all(|call| {
+                    !call.external
+                        && matches!(call.status, Success | Error)
+                        && matches!(call.tool.as_str(), "read" | "grep" | "agentgrep")
+                })
+        })
+    {
+        return Err("unverified nested tool dependencies");
+    }
+    if !hist.unique_pair(id)
+        || session.has_omitted_response_after(&call.id)
+        || session.has_omitted_response_after(&result.id)
+    {
+        return Err("ambiguous or interrupted tool group");
+    }
+    let handles = result_handles(text)?;
+    if handles.iter().any(|handle| !available(handle)) {
+        return Err("result artifact unavailable");
+    }
+    Ok(handles.into_iter().map(str::to_owned).collect())
+}
+
+fn encode_candidate(hist: &History, range: &Range<usize>) -> Option<String> {
+    let prefix = hist.prefix(range.end)?;
+    let proof = fingerprint(&[prefix, &range.start.to_be_bytes(), &range.end.to_be_bytes()]);
+    Some(format!(
+        "range:{}:{}:{}",
+        range.start,
+        range.end,
+        hex::encode(&proof[..16])
+    ))
+}
+
+fn parse_candidate(hist: &History, token: &str) -> Option<Range<usize>> {
+    let (start, rest) = token.strip_prefix("range:")?.split_once(':')?;
+    let (end, _) = rest.split_once(':')?;
+    let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) else {
+        return None;
+    };
+    let range = start..end;
+    if encode_candidate(hist, &range)?.as_str() != token {
+        return None;
+    }
+    let len = range.end.checked_sub(range.start)?;
+    (len > 0 && len % 2 == 0 && len <= MAX_PAIRS * 2).then_some(range)
+}
+
+fn block_id(input: &FoldInput<'_>) -> Option<String> {
+    let hash =
+        serialized_fingerprint(&(input.candidate, input.topic, input.summary, &input.evidence))?;
+    Some(format!("fold:{}", hex::encode(&hash[..16])))
+}
+
+fn evidence_refs(hist: &History, range: &Range<usize>) -> Vec<String> {
+    range
+        .clone()
+        .map(|index| encode_event(index, &hist.events[index]))
+        .collect()
+}
+
+fn range_tokens(session: &Session, family: TokenFamily, range: &Range<usize>) -> usize {
+    session
+        .iter_messages_from(range.start)
+        .take(range.len())
+        .map(|row| content_token_estimate(family, &row.content))
+        .sum()
+}
+
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+impl FoldLedger {
+    pub(crate) fn defer_applied(ledger: &mut std::sync::Arc<Self>) {
+        if ledger.blocks.iter().any(FoldBlock::applied) {
+            for block in &mut std::sync::Arc::make_mut(ledger).blocks {
+                block.defer();
+            }
+        }
+    }
+
+    fn for_session(session: &Session) -> Self {
+        Self {
+            version: VERSION,
+            session_id: session.id().to_owned(),
+            migration_epoch: session.migration_epoch(),
+            blocks: Vec::new(),
+        }
+    }
+
+    fn owns(&self, session: &Session) -> bool {
+        self.version == VERSION
+            && self.session_id == session.id()
+            && self.migration_epoch == session.migration_epoch()
+    }
+}
+
+impl CompactionManager {
+    fn native_history(&self) -> std::sync::MutexGuard<'_, History> {
+        self.native_context
+            .history
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn can_offer_native_fold(&self, session: &Session) -> bool {
+        session.can_publish_native_context()
+            && !self.is_compacting()
+            && session
+                .native_context_ledger()
+                .filter(|ledger| ledger.owns(session))
+                .is_none_or(|ledger| ledger.blocks.len() < MAX_BLOCKS)
+    }
+
+    pub fn native_context_offers(&self, session: &Session) -> Vec<FoldOffer> {
+        if !self.can_offer_native_fold(session) {
+            return Vec::new();
+        }
+        let mut hist = self.native_history();
+        hist.update(session);
+        let protected_tail = hist.protected_tail();
+        let floor = self
+            .compacted_count
+            .max(session.message_count().saturating_sub(OFFER_LOOKBACK));
+        let mut end = protected_tail;
+        let mut offers = Vec::new();
+        while end >= floor + 2 && offers.len() < MAX_OFFERS {
+            let mut start = end;
+            while start >= floor + 2 && end - start < MAX_PAIRS * 2 {
+                let next = start - 2;
+                let pair = next..start;
+                if !hist.safe_suffix(next)
+                    || range_pair(session, &hist, next, |_| true).is_err()
+                    || session
+                        .native_context_ledger()
+                        .filter(|ledger| ledger.owns(session))
+                        .is_some_and(|ledger| {
+                            ledger
+                                .blocks
+                                .iter()
+                                .any(|block| overlaps(&block.range, &pair))
+                        })
+                {
+                    break;
+                }
+                start = next;
+            }
+            if start == end {
+                end -= 1;
+                continue;
+            }
+            let range = start..end;
+            let before_tokens = range_tokens(session, self.family, &range);
+            if before_tokens >= MIN_SAVINGS + RESTORE_RESERVE + 128
+                && let Some(candidate) = encode_candidate(&hist, &range)
+            {
+                offers.push(FoldOffer {
+                    candidate,
+                    sources: evidence_refs(&hist, &range),
+                    before_tokens,
+                    suffix_tokens: hist.estimated_suffix(session, start, self.family),
+                });
+            }
+            end = start;
+        }
+        offers
+    }
+
+    pub fn prepare_native_fold(
+        &self,
+        session: &Session,
+        candidate: &str,
+        topic: &str,
+        summary: &str,
+        evidence: &[String],
+        available: impl FnMut(&str) -> bool,
+    ) -> Result<FoldReceipt, String> {
+        if !self.can_offer_native_fold(session) {
+            return Err("context fold unavailable for this session or checkpoint".into());
+        }
+        let input = FoldInput {
+            action: "fold",
+            candidate,
+            topic,
+            summary,
+            evidence: evidence.to_vec(),
+        };
+        let mut hist = self.native_history();
+        hist.update(session);
+        let range = self.candidate_range(session, &hist, &input)?;
+        self.candidate_receipt(session, &hist, &range, &input, available)
+            .map(|(receipt, _)| receipt)
+            .map_err(str::to_owned)
+    }
+
+    fn candidate_range(
+        &self,
+        session: &Session,
+        hist: &History,
+        input: &FoldInput<'_>,
+    ) -> Result<Range<usize>, &'static str> {
+        if input.topic.trim().is_empty()
+            || input.topic.len() > 160
+            || input.summary.trim().is_empty()
+            || input.summary.len() > 2400
+            || input.evidence.is_empty()
+            || input.evidence.len() > MAX_PAIRS * 2
+        {
+            return Err("expected bounded topic, summary and evidence");
+        }
+        let range =
+            parse_candidate(hist, input.candidate).ok_or("unknown or stale fold candidate")?;
+        if range.start < self.compacted_count
+            || range.end > hist.protected_tail()
+            || !hist.safe_suffix(range.start)
+        {
+            return Err("range intersects protected history or checkpoint");
+        }
+        if session
+            .native_context_ledger()
+            .filter(|ledger| ledger.owns(session))
+            .is_some_and(|ledger| {
+                ledger.blocks.iter().any(|block| {
+                    overlaps(&block.range, &range)
+                        && hist.prefix(block.carrier.saturating_add(2))
+                            == Some(&block.acknowledged_prefix)
+                })
+            })
+        {
+            return Err("fold range already acknowledged");
+        }
+        let refs = evidence_refs(hist, &range);
+        if input
+            .evidence
+            .iter()
+            .any(|reference| !refs.contains(reference))
+            || input
+                .evidence
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != input.evidence.len()
+        {
+            return Err("evidence must identify distinct rows in the candidate");
+        }
+        Ok(range)
+    }
+
+    fn candidate_receipt(
+        &self,
+        session: &Session,
+        hist: &History,
+        range: &Range<usize>,
+        input: &FoldInput<'_>,
+        mut available: impl FnMut(&str) -> bool,
+    ) -> Result<(FoldReceipt, Vec<String>), &'static str> {
+        let mut handles = Vec::new();
+        for start in range.clone().step_by(2) {
+            for handle in range_pair(session, hist, start, &mut available)? {
+                if !handles.contains(&handle) {
+                    handles.push(handle);
+                }
+            }
+        }
+        let id = block_id(input).ok_or("invalid context fold")?;
+        let before_tokens = range_tokens(session, self.family, range);
+        let modeled_call = ContentBlock::ToolUse {
+            id: "context-fold".into(),
+            name: "context".into(),
+            input: serde_json::json!({
+                "action": input.action, "candidate": input.candidate, "topic": input.topic,
+                "summary": input.summary, "evidence": input.evidence,
+            }),
+            thought_signature: None,
+        };
+        let mut receipt = FoldReceipt {
+            id,
+            before_tokens,
+            after_tokens: 0,
+        };
+        let result = ContentBlock::ToolResult {
+            tool_use_id: "context-fold".into(),
+            content: receipt.text(),
+            is_error: None,
+        };
+        // Include the full carrier, restore reserve and headroom for IDs and intent.
+        receipt.after_tokens = content_token_estimate(self.family, &[modeled_call, result])
+            .saturating_add(RESTORE_RESERVE + 48);
+        if receipt.before_tokens.saturating_sub(receipt.after_tokens) < MIN_SAVINGS {
+            return Err("fold savings do not cover carrier and restore cost");
+        }
+        Ok((receipt, handles))
+    }
+
+    fn block_canon_valid(&self, session: &Session, hist: &History, block: &FoldBlock) -> bool {
+        if hist.prefix(block.carrier.saturating_add(2)) != Some(&block.acknowledged_prefix)
+            || block.range.start >= block.range.end
+            || block.range.end > block.carrier
+        {
+            return false;
+        }
+        let Some((tool_id, input)) = input_at(session, block.carrier) else {
+            return false;
+        };
+        let Some(receipt) = receipt_at(session, block.carrier, tool_id) else {
+            return false;
+        };
+        parse_candidate(hist, input.candidate).as_ref() == Some(&block.range)
+            && block_id(&input).as_ref() == Some(&block.id)
+            && receipt.id == block.id
+            && receipt.before_tokens == block.before_tokens
+            && receipt.after_tokens == block.after_tokens
+            && input.topic == block.topic
+            && input.evidence == block.evidence
+            && evidence_refs(hist, &block.range) == block.sources
+    }
+
+    pub fn native_context_blocks<'a>(&self, session: &'a Session) -> Vec<&'a FoldBlock> {
+        let Some(ledger) = session
+            .native_context_ledger()
+            .filter(|ledger| session.can_publish_native_context() && ledger.owns(session))
+        else {
+            return Vec::new();
+        };
+        let mut hist = self.native_history();
+        hist.update(session);
+        ledger
+            .blocks
+            .iter()
+            .filter(|block| self.block_canon_valid(session, &hist, block))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -15,6 +15,7 @@
 //! - **Semantic**: compact based on embedding-detected topic shifts and
 //!   relevance scoring. Falls back to proactive if embeddings are unavailable.
 
+pub mod native_context;
 mod replay;
 mod session_replay;
 mod snap_decisions;
@@ -338,6 +339,7 @@ pub use image_history::compact_request_images;
 /// records `compacted_count` — the number of leading messages that have
 /// been summarized and should be skipped when building API payloads.
 pub struct CompactionManager {
+    native_context: native_context::NativeContextRuntime,
     /// Number of leading messages that have been compacted into the summary.
     /// When building API messages, skip the first `compacted_count` messages.
     compacted_count: usize,
@@ -631,6 +633,7 @@ impl CompactionManager {
         let cfg = crate::config::config().compaction.clone();
         let mode = cfg.effective_mode(None);
         Self {
+            native_context: native_context::NativeContextRuntime::default(),
             compacted_count: 0,
             active_summary: None,
             plan_context: None,

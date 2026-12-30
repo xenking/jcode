@@ -34,6 +34,9 @@ pub(super) struct SessionJournalMeta {
     /// forced a full snapshot rewrite of large sessions every time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) compaction_unchanged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) native_context:
+        Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
     pub(super) provider_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) model_usage_turn_id: Option<String>,
@@ -179,6 +182,7 @@ impl Session {
             updated_at: self.updated_at,
             compaction: self.compaction.clone(),
             compaction_unchanged: false,
+            native_context: self.native_context.clone(),
             provider_session_id: self.provider_session_id.clone(),
             model_usage_turn_id: self.model_usage_turn_id.clone(),
             unknown_spend: self.unknown_spend,
@@ -259,6 +263,9 @@ impl Session {
         self.updated_at = meta.updated_at;
         if !meta.compaction_unchanged {
             self.compaction = meta.compaction;
+        }
+        if let Some(ledger) = meta.native_context {
+            self.native_context = Some(ledger);
         }
         self.provider_session_id = meta.provider_session_id;
         self.model_usage_turn_id = meta.model_usage_turn_id;

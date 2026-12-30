@@ -1,0 +1,546 @@
+use super::*;
+use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
+use serde_json::{Value, json};
+
+const FORMAT: CompactionReplayFormat = CompactionReplayFormat::AppendOnlyText;
+const SUMMARY: &str = "Build diagnostics exposed a missing input. Fixed the fixture. Rerun tests.";
+
+struct TestHome {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    _dir: tempfile::TempDir,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        let guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let previous = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", home.path());
+        Self {
+            _guard: guard,
+            _dir: home,
+            previous,
+        }
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        if let Some(path) = &self.previous {
+            crate::env::set_var("JCODE_HOME", path);
+        } else {
+            crate::env::remove_var("JCODE_HOME");
+        }
+    }
+}
+
+fn use_tool(id: &str, name: &str, input: Value) -> ContentBlock {
+    ContentBlock::ToolUse {
+        id: id.into(),
+        name: name.into(),
+        input,
+        thought_signature: None,
+    }
+}
+
+fn result(session: &mut Session, id: &str, text: &str, error: bool) {
+    session.add_message(Role::User, Message::tool_result(id, text, error).content);
+}
+
+fn pair(session: &mut Session, id: &str, tool: &str, text: &str, error: bool) {
+    session.add_message(
+        Role::Assistant,
+        vec![use_tool(id, tool, json!({"intent":"collect diagnostics"}))],
+    );
+    result(session, id, text, error);
+}
+
+fn fixture(id: &str) -> Session {
+    let mut session = Session::create_with_id(format!("session_native_context_{id}"), None, None);
+    session.add_message(
+        Role::User,
+        Message::user("Keep this user instruction.").content,
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![
+            ContentBlock::ReasoningTrace {
+                text: "history only".into(),
+            },
+            use_tool("old-build", "bash", json!({"command":"build"})),
+        ],
+    );
+    result(
+        &mut session,
+        "old-build",
+        &"old diagnostics produced a build error\n".repeat(300),
+        true,
+    );
+    pair(
+        &mut session,
+        "previous",
+        "read",
+        "retain older protected group",
+        false,
+    );
+    pair(
+        &mut session,
+        "newest",
+        "grep",
+        "retain newest protected group",
+        false,
+    );
+    session
+}
+
+fn proposal(manager: &CompactionManager, session: &Session, offer: &FoldOffer) -> FoldReceipt {
+    manager
+        .prepare_native_fold(
+            session,
+            &offer.candidate,
+            "Build",
+            SUMMARY,
+            &[offer.sources[1].clone()],
+            |_| true,
+        )
+        .unwrap()
+}
+
+fn carrier(session: &mut Session, id: &str, offer: &FoldOffer) {
+    session.add_message(
+        Role::Assistant,
+        vec![use_tool(
+            id,
+            "context",
+            json!({
+                "action":"fold", "candidate":offer.candidate, "topic":"Build", "summary": SUMMARY,
+                "evidence":[offer.sources[1]], "intent":"free context"
+            }),
+        )],
+    );
+}
+
+fn inspection(manager: &CompactionManager, session: &Session) -> CompactionProjection {
+    manager.inspect_provider_messages(
+        session,
+        &session.messages_for_provider_uncached(),
+        true,
+        FORMAT,
+    )
+}
+
+fn tool_ids(messages: &[Message]) -> Vec<&str> {
+    messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn warm_receipt_survives_restart_and_cold_replay_preserves_the_canonical_history() {
+    let _home = TestHome::new();
+    let mut session = fixture("replay");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    assert_eq!(offer.sources.len(), 2);
+    assert_eq!(resolve_event(&session, &offer.sources[1]), Some(2));
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    assert!(!session.has_native_context_blocks());
+    result(&mut session, "fold", &receipt.text(), false);
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert!(!manager.native_context_blocks(&session)[0].applied());
+    let stock_tokens = manager.native_context_projected_tokens(&inspection(&manager, &session));
+
+    let mut session = Session::load(session.id()).unwrap();
+    let mut manager = CompactionManager::new();
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    assert_eq!(session.message_count(), 9);
+    assert_eq!(manager.compacted_count, 0);
+    assert_eq!(
+        manager.native_context_blocks(&session)[0].summary(&session),
+        Some(SUMMARY)
+    );
+    assert_eq!(
+        tool_ids(&session.messages_for_provider_uncached()),
+        ["old-build", "previous", "newest", "fold"]
+    );
+    assert_eq!(resolve_event(&session, &offer.sources[1]), Some(2));
+
+    let inspected = inspection(&manager, &session);
+    assert_eq!(
+        tool_ids(&inspected.messages),
+        ["previous", "newest", "fold"]
+    );
+    assert!(manager.native_context_projected_tokens(&inspected) < stock_tokens);
+    assert_eq!(
+        tool_ids(
+            &manager
+                .messages_for_api_session(&mut session, true, FORMAT)
+                .messages
+        ),
+        ["previous", "newest", "fold"]
+    );
+    let materialized = session.messages_for_provider_uncached();
+    let mut other = materialized.clone();
+    other[0] = Message::user("Different caller-history prefix");
+    assert_eq!(
+        tool_ids(
+            &manager
+                .messages_for_api_session_with(&mut session, &other, true, FORMAT)
+                .messages
+        ),
+        ["old-build", "previous", "newest", "fold"]
+    );
+    assert_eq!(
+        tool_ids(
+            &manager
+                .messages_for_api_session_with(&mut session, &materialized, true, FORMAT)
+                .messages
+        ),
+        ["previous", "newest", "fold"]
+    );
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    assert_eq!(manager.native_context_blocks(&session).len(), 1);
+
+    let mut session = Session::load(session.id()).unwrap();
+    let mut resumed = CompactionManager::new();
+    assert!(
+        resumed
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert_eq!(
+        tool_ids(&inspection(&resumed, &session).messages),
+        ["previous", "newest", "fold"]
+    );
+    resumed.set_active_model(Some("different-provider"), Some("different-model"));
+    assert_eq!(
+        tool_ids(&inspection(&resumed, &session).messages)[0],
+        "old-build"
+    );
+    assert!(
+        resumed
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert_eq!(
+        tool_ids(&inspection(&resumed, &session).messages)[0],
+        "old-build"
+    );
+}
+
+#[test]
+fn stale_and_cross_session_candidates_reject_and_fork_sources_stay_scoped() {
+    let mut session = fixture("stale");
+    let manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let mut fork = Session::create_with_id(
+        "session_native_context_fork".into(),
+        Some(session.id().to_owned()),
+        None,
+    );
+    fork.inherit_history(&session);
+    assert!(manager.native_context_offers(&fork).is_empty());
+    assert_eq!(resolve_event(&fork, &offer.sources[1]), None);
+    let mut edited: Vec<_> = session.iter_messages_from(0).cloned().collect();
+    edited[0].content = Message::user("Edited canonical user instruction").content;
+    session.replace_messages(edited);
+    assert!(
+        manager
+            .prepare_native_fold(
+                &session,
+                &offer.candidate,
+                "Build",
+                SUMMARY,
+                &offer.sources,
+                |_| true,
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn duplicate_wrong_or_error_carriers_never_hide_sources() {
+    let _home = TestHome::new();
+    for (suffix, error, text) in [("error", true, false), ("fake", false, true)] {
+        let mut session = fixture(suffix);
+        let mut manager = CompactionManager::new();
+        let offer = manager.native_context_offers(&session).remove(0);
+        let mut receipt = proposal(&manager, &session, &offer);
+        carrier(&mut session, "fold", &offer);
+        if text {
+            receipt.before_tokens += 1;
+        }
+        result(&mut session, "fold", &receipt.text(), error);
+        assert!(
+            !manager
+                .refresh_native_context(&mut session, true, true, |_| true)
+                .unwrap()
+        );
+        assert_eq!(
+            tool_ids(&inspection(&manager, &session).messages),
+            ["old-build", "previous", "newest", "fold"]
+        );
+    }
+}
+
+#[test]
+fn signed_suffix_partial_and_parallel_batches_protect_canonical_replay() {
+    let _home = TestHome::new();
+    let mut session = fixture("parallel");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    session.add_message(
+        Role::Assistant,
+        vec![
+            use_tool("parallel-a", "read", json!({})),
+            use_tool("parallel-b", "grep", json!({})),
+        ],
+    );
+    result(&mut session, "parallel-b", "second came back first", false);
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    assert!(!session.has_native_context_blocks());
+    result(&mut session, "parallel-a", "first came back second", false);
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    let ids = tool_ids(&inspection(&manager, &session).messages)
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["previous", "newest", "fold", "parallel-a", "parallel-b"]
+    );
+
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::AnthropicThinking {
+            thinking: "provider-bound".into(),
+            signature: "opaque".into(),
+        }],
+    );
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert!(!manager.has_native_context_projection());
+}
+
+#[test]
+fn overlapping_checkpoint_permission_loss_and_rewind_restore_stock_view() {
+    let _home = TestHome::new();
+    let mut session = fixture("rollback");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    let shadowed = session.message_at(2).unwrap().content.clone();
+    manager.compacted_count = 2;
+    assert!(
+        inspection(&manager, &session)
+            .messages
+            .iter()
+            .any(|message| message.content.shares_storage_with(&shadowed))
+    );
+    assert!(
+        manager
+            .refresh_native_context(&mut session, false, false, |_| true)
+            .unwrap()
+    );
+    manager.compacted_count = 0;
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+    session.truncate_messages(7);
+    assert!(manager.native_context_blocks(&session).is_empty());
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+}
+
+#[test]
+fn unavailable_originals_and_persistence_failure_do_not_publish() {
+    let _home = TestHome::new();
+    let mut session = fixture("missing");
+    let mut rows: Vec<_> = session.iter_messages_from(0).cloned().collect();
+    let handle = format!("result:{}", "a".repeat(64));
+    rows[2].content = Message::tool_result(
+        "old-build",
+        &format!(
+            "Context digest (16000 bytes): {handle}. Use read_result.\n{}",
+            "preview lines\n".repeat(300)
+        ),
+        false,
+    )
+    .content;
+    session.replace_messages(rows);
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    assert!(
+        manager
+            .prepare_native_fold(
+                &session,
+                &offer.candidate,
+                "Build",
+                SUMMARY,
+                &offer.sources,
+                |_| false,
+            )
+            .is_err()
+    );
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, true, |_| false)
+            .unwrap()
+    );
+    let path = crate::session::session_path(session.id()).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |key| key == handle)
+            .is_err()
+    );
+    assert!(!session.has_native_context_blocks());
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+}
+
+#[test]
+fn independent_blocks_keep_their_own_carriers_and_overlap_is_rejected() {
+    let _home = TestHome::new();
+    let mut session = fixture("independent");
+    let mut manager = CompactionManager::new();
+    session.add_message(Role::User, Message::user("Start a separate phase.").content);
+    pair(
+        &mut session,
+        "other-build",
+        "bash",
+        &"other build succeeded with a warning
+"
+        .repeat(250),
+        false,
+    );
+    pair(
+        &mut session,
+        "other-previous",
+        "read",
+        "retain previous",
+        false,
+    );
+    pair(
+        &mut session,
+        "other-current",
+        "grep",
+        "retain current",
+        false,
+    );
+
+    let offers = manager.native_context_offers(&session);
+    assert_eq!(offers.len(), 2);
+    let first = proposal(&manager, &session, &offers[0]);
+    let second = proposal(&manager, &session, &offers[1]);
+    for (name, offer, receipt) in [
+        ("fold1", &offers[0], &first),
+        ("fold2", &offers[1], &second),
+        ("repeat1", &offers[0], &first),
+    ] {
+        carrier(&mut session, name, offer);
+        result(&mut session, name, &receipt.text(), false);
+    }
+
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    let blocks = manager.native_context_blocks(&session);
+    assert_eq!(blocks.len(), 2);
+    assert!(
+        blocks
+            .iter()
+            .all(|block| manager.native_context_block_effective(&session, block))
+    );
+    assert!(
+        manager
+            .prepare_native_fold(
+                &session,
+                &offers[0].candidate,
+                "Build",
+                SUMMARY,
+                &offers[0].sources,
+                |_| true,
+            )
+            .is_err()
+    );
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages),
+        [
+            "other-previous",
+            "other-current",
+            "fold1",
+            "fold2",
+            "repeat1"
+        ]
+    );
+}

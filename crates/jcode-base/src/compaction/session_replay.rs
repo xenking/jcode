@@ -28,6 +28,7 @@ impl CompactionManager {
             accepts_native,
             retained,
         );
+        self.project_native_context(session, None, format, &mut projection);
         self.project_session_plan(session, retained_len, format, &mut projection);
         CompactionReplay {
             messages: projection.messages,
@@ -58,6 +59,7 @@ impl CompactionManager {
         let retained_len = retained.len();
         let mut projection =
             self.project_messages(all_messages, supports_image_input, accepts_native, retained);
+        self.project_native_context(session, Some(all_messages), format, &mut projection);
         if let Some(message) = &mut appended_plan_update {
             self.append_plan_update(session, message);
             projection.messages.push(message.clone());
@@ -100,6 +102,7 @@ impl CompactionManager {
             format.accepts_native_summary(),
             retained,
         );
+        self.project_native_context(session, Some(all_messages), format, &mut projection);
         self.project_session_plan(session, retained_len, format, &mut projection);
         projection
     }
