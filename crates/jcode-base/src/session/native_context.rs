@@ -8,6 +8,26 @@ pub(super) fn new_revision() -> u64 {
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
 }
 
+// The projection is derived. A newer or malformed ledger must never
+// prevent a valid canonical transcript from loading.
+pub(super) fn deserialize_ledger<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<std::sync::Arc<FoldLedger>>, D::Error> {
+    use serde::Deserialize;
+    let Some(value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    match serde_json::from_value::<FoldLedger>(value) {
+        Ok(ledger) => Ok(Some(ledger.into())),
+        Err(_) => {
+            crate::logging::warn(
+                "Ignoring unreadable context ledger and retaining the original history",
+            );
+            Ok(None)
+        }
+    }
+}
+
 impl Session {
     pub(crate) fn mark_native_context_indexed(&self, end: usize) {
         self.native_context_indexed_to
@@ -34,10 +54,17 @@ impl Session {
         self.native_context_revision
     }
 
+    /// A metadata stub, external store or another migration epoch does
+    /// not prove ownership of any local result artifacts.
+    pub fn owns_native_context_sources(&self) -> bool {
+        !self.externally_stored
+            && !self.persist_state.transcript_stripped
+            && self.migration_epoch() == 0
+    }
+
     pub(crate) fn can_publish_native_context(&self) -> bool {
         !self.is_ephemeral()
-            && !self.externally_stored
-            && !self.persist_state.transcript_stripped
+            && self.owns_native_context_sources()
             && !self.is_swarm_worker()
             && self.parent_id.is_none()
     }

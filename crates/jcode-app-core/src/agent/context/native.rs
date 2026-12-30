@@ -53,7 +53,10 @@ impl ContextRuntime {
         let Some(config) = &self.config else {
             return NativeContextMode::Off;
         };
-        if agent.provider.owns_agent_loop() || restricted_session(&agent.session) {
+        if agent.provider.owns_agent_loop()
+            || agent.registry.turn_scope().is_some()
+            || restricted_session(&agent.session)
+        {
             return NativeContextMode::Off;
         }
         if config.providers.is_empty() && config.models.is_empty() {
@@ -67,10 +70,14 @@ impl ContextRuntime {
 
 fn restricted_session(session: &Session) -> bool {
     let sid = session.id();
-    session.migration_epoch() != 0
+    !session.owns_native_context_sources()
         || crate::tool::remote_exec::reserved_worker_scope(sid)
         || crate::tool::remote_exec::sandbox::managed(sid)
         || crate::tool::sdk::config(sid).is_some()
+        || !matches!(
+            crate::server::harness_listener::federation::has_budget_binding(sid),
+            Ok(false)
+        )
 }
 
 fn permits(sid: &str, name: &str) -> bool {

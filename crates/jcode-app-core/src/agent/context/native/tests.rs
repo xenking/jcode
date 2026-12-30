@@ -251,3 +251,27 @@ fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()>
     assert!(call.authorize(&ctx, &input).is_err());
     Ok(())
 }
+
+#[test]
+fn local_transcript_authority_does_not_transfer_with_identity_or_budget() -> Result<()> {
+    let home = AuthTestSandbox::new()?;
+    let s = session();
+    assert!(!restricted_session(&s));
+    let mut moved = s.clone();
+    moved.apply_lineage(crate::session::Lineage {
+        migration_epoch: 1,
+        ..moved.lineage()
+    });
+    assert!(restricted_session(&moved));
+    let mut hosted = s.clone();
+    hosted.use_external_store();
+    assert!(restricted_session(&hosted));
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::tool::sdk::configure(s.id(), "isolated-native-context", Default::default(), tx)?;
+    let unavailable = restricted_session(&s);
+    crate::tool::sdk::remove_session(s.id());
+    assert!(unavailable);
+    crate::server::harness_listener::federation::register_bound_session(home.root(), s.id());
+    assert!(restricted_session(&s));
+    Ok(())
+}

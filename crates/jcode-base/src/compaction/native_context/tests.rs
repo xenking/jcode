@@ -730,3 +730,54 @@ fn status_reports_last_request_during_an_open_tool_group() {
     manager.set_active_model(Some("different-provider"), Some("different-model"));
     assert!(!manager.native_context_block_in_last_request(&session, &block));
 }
+
+#[test]
+fn corrupt_optional_ledger_preserves_a_valid_transcript() {
+    let _home = TestHome::new();
+    let session = fixture("corrupt_ledger");
+    let mut snapshot = serde_json::to_value(&session).unwrap();
+    assert!(snapshot.get("native_context").is_none());
+    snapshot["native_context"] = json!({"version": 1, "blocks": [{"range":"invalid"}]});
+    let mut recovered: Session = serde_json::from_value(snapshot).unwrap();
+    assert!(!recovered.has_native_context_blocks());
+    assert_eq!(recovered.message_count(), session.message_count());
+    assert_eq!(
+        tool_ids(recovered.provider_messages()),
+        ["old-build", "previous", "newest"]
+    );
+}
+
+#[test]
+fn competing_reduction_is_skipped_only_while_the_verified_request_fits() {
+    let _home = TestHome::new();
+    let mut session = fixture("measured_occupancy");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    let now = std::time::SystemTime::now();
+    manager
+        .refresh_native_context(&mut session, true, false, |_| true)
+        .unwrap();
+    assert!(!manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
+    manager
+        .refresh_native_context(&mut session, true, true, |_| true)
+        .unwrap();
+    let projected = manager.token_estimate_for_session(&mut session, FORMAT);
+    manager.compaction_threshold_override = Some(projected + 1);
+    assert!(manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
+    assert!(!manager.native_context_fits(
+        &mut session,
+        CompactionReplayFormat::OpenAiResponses,
+        now,
+        None
+    ));
+    manager.compaction_threshold_override = Some(projected);
+    assert!(!manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
+    manager.compaction_threshold_override = None;
+    manager
+        .refresh_native_context(&mut session, false, false, |_| true)
+        .unwrap();
+    assert!(!manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
+}

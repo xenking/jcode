@@ -190,7 +190,11 @@ pub struct Session {
     /// Shared with persistence metadata and session clones. Mutation must use
     /// Arc::make_mut so exported/redacted or forked views remain isolated.
     compaction: Option<std::sync::Arc<StoredCompactionState>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "native_context::deserialize_ledger"
+    )]
     native_context: Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
     /// Provider-specific session ID (e.g., Claude Code CLI session for resume)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,7 +392,11 @@ struct SessionStartupStub {
     updated_at: DateTime<Utc>,
     #[serde(default)]
     compaction: Option<std::sync::Arc<StoredCompactionState>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "native_context::deserialize_ledger"
+    )]
     native_context: Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
     #[serde(default)]
     provider_session_id: Option<String>,

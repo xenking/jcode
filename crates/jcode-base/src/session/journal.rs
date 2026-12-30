@@ -34,7 +34,11 @@ pub(super) struct SessionJournalMeta {
     /// forced a full snapshot rewrite of large sessions every time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) compaction_unchanged: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::native_context::deserialize_ledger"
+    )]
     pub(super) native_context:
         Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
     pub(super) provider_session_id: Option<String>,
