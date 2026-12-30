@@ -210,7 +210,7 @@ pub use client::{
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, PairedFailure, Result};
 #[cfg(feature = "iroh")]
-pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohIdentity, IrohTransport};
+pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohEndpoint, IrohIdentity, IrohTransport};
 pub use jcode_applet_types as applet;
 pub use jcode_harness_api::{
     ApprovalChoice, AskAnswer, AskOption, AskQuestion, AskResponse, PendingAwait, SessionEditStats,

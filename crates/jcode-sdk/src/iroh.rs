@@ -1,8 +1,9 @@
 use std::{
+    collections::HashMap,
     future::Future,
     io::{self, BufRead, BufReader, Write},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, Weak},
     task::{Context, Poll},
     time::Duration,
 };
@@ -24,6 +25,8 @@ use tokio_util::{
 use crate::{ConnectOptions, Error, ErrorKind, JcodeClient, Result, Transport};
 
 mod identity;
+#[cfg(test)]
+mod tests;
 pub use identity::IrohIdentity;
 
 /// The QUIC ALPN for the newline-delimited Harness API.
@@ -77,11 +80,70 @@ fn on_runtime_with_timeout<T: Send + 'static>(
     rx.recv().map_err(|error| connect_error(action, error))?
 }
 
+type PeerSlot = Arc<tokio::sync::Mutex<Weak<Connection>>>;
+
+/// A local Iroh identity and transport policy. Keep one per identity and
+/// policy while clients are active. Concurrent dials to the same peer share
+/// a live QUIC connection. Each IrohTransport still owns an independent stream.
+pub struct IrohEndpoint {
+    bound: Endpoint,
+    peers: tokio::sync::Mutex<HashMap<iroh::EndpointId, PeerSlot>>,
+}
+
+impl IrohEndpoint {
+    /// Bind on the SDK runtime. Call from a blocking thread.
+    pub fn bind(builder: Builder) -> Result<Arc<Self>> {
+        on_runtime("bind iroh client endpoint", async move {
+            let bound = builder
+                .bind()
+                .await
+                .map_err(|error| connect_error("bind iroh client endpoint", error))?;
+            Ok(Arc::new(Self {
+                bound,
+                peers: Default::default(),
+            }))
+        })
+    }
+
+    /// Dial this peer or reuse its live connection. Call from a blocking thread.
+    /// Address hints are used when dialing a new connection.
+    pub fn dial(self: &Arc<Self>, address: EndpointAddr) -> Result<IrohConnection> {
+        let endpoint = self.clone();
+        on_runtime_with_timeout(
+            "dial iroh peer",
+            DIAL_TIMEOUT + Duration::from_secs(2),
+            async move {
+                let slot = {
+                    let mut peers = endpoint.peers.lock().await;
+                    peers.retain(|_, slot| {
+                        Arc::strong_count(slot) > 1
+                            || slot.try_lock().map_or(true, |c| c.strong_count() > 0)
+                    });
+                    peers.entry(address.id).or_default().clone()
+                };
+                let mut current = slot.lock().await;
+                let connection = match current.upgrade().filter(|c| c.close_reason().is_none()) {
+                    Some(c) => c,
+                    None => {
+                        let c = Arc::new(connect_peer(&endpoint.bound, address).await?);
+                        *current = Arc::downgrade(&c);
+                        c
+                    }
+                };
+                Ok(IrohConnection {
+                    connection,
+                    _endpoint: endpoint,
+                })
+            },
+        )
+    }
+}
+
 /// A connection to an iroh peer. Open one bidirectional stream per API client.
 #[derive(Clone)]
 pub struct IrohConnection {
-    connection: Connection,
-    _endpoint: Endpoint,
+    connection: Arc<Connection>,
+    _endpoint: Arc<IrohEndpoint>,
 }
 
 impl IrohConnection {
@@ -113,21 +175,7 @@ impl IrohConnection {
 
     /// Dial with a caller-configured endpoint. Use a blocking thread from async code.
     pub fn dial(builder: Builder, address: EndpointAddr) -> Result<Self> {
-        on_runtime_with_timeout(
-            "dial iroh peer",
-            DIAL_TIMEOUT + Duration::from_secs(2),
-            async move {
-                let endpoint = builder
-                    .bind()
-                    .await
-                    .map_err(|error| connect_error("bind iroh client endpoint", error))?;
-                let connection = connect_peer(&endpoint, address).await?;
-                Ok(Self {
-                    connection,
-                    _endpoint: endpoint,
-                })
-            },
-        )
+        IrohEndpoint::bind(builder)?.dial(address)
     }
 
     /// Open one bidirectional stream for callers that carry raw frames.
