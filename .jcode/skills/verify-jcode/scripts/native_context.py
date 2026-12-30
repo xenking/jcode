@@ -1,0 +1,457 @@
+"""Native context journey through the verifier's private tmux, daemon, and provider."""
+
+import base64
+import hashlib
+import json
+import re
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+MODES = {"A0": "off", "B": "links", "C": "digest", "D": "fold"}
+ERROR = "error[E0001]: fixture failed to compile"
+SPOT = "fixture_source_marker"
+DIGEST = re.compile(r"^Context digest \((\d+) bytes\): (result:[0-9a-f]{64})\. Use read_result\.$")
+HANDLE = re.compile(r"result:([0-9a-f]{64})")
+
+
+def build_log(role):
+    units = "".join(f"   Compiling fixture_unit_{i:04} v0.1.0 (/tmp/fixture/{i:04})\n"
+                    for i in range(180))
+    return units + (f"{ERROR}\n  --> src/item_abcd.rs:50:23\n"
+                    f"   = note: verification id build_abcdef_{role}\n"
+                    "error: could not compile fixture due to 1 previous error\n")
+
+
+def guard_log():
+    rows = [f"Legacy result threshold fixture row {i:04}. This text must remain retrievable.\n"
+            for i in range(280)]
+    rows.insert(140, "legacy_guard_middle_marker\n")
+    return "".join(rows)
+
+
+def prepare(root, variant):
+    workspace = root / "workspace"
+    for role in ("root", "worker"):
+        (workspace / f"native-{role}.log").write_text(build_log(role))
+    (workspace / "native-off-guard.log").write_text(guard_log())
+    for number in range(9):
+        source = f"// {SPOT}_{number}\n" + "".join(
+            f"pub fn fixture_{number}_unit_{i:03}() -> (usize, usize) {{ ({i}, {i * i}) }}\n"
+            for i in range(102))
+        (workspace / f"native-source-{number}.rs").write_text(source)
+    config = ('[agents]\nswarm_model = "openai-compatible:fake-model"\n'
+              '[compaction]\ncache_ttl_secs = 1\nidle_precompact = false\n')
+    if variant in MODES:
+        config += f'native_context = "{MODES[variant]}"\n'
+    (root / "data/config.toml").write_text(config)
+
+
+def wire_result(records, call_id):
+    for record in records:
+        for message in record["messages"]:
+            if message.get("role") == "tool" and message.get("tool_call_id") == call_id:
+                return re.sub(r"^\[tool timing: [^\n]*\][ \n]", "", message["content"])
+    return None
+
+
+def normalized_wire(records, manifest, proof):
+    roles = {"session": "coordinator", "worker_session": "worker"}
+    replacements = {manifest["runtime"]: "<runtime>"}
+    for key, role in roles.items():
+        session = proof[key]
+        replacements[session] = f"<{role}>"
+        # Exact synthetic short names are used in the swarm notices.
+        short_name = session.split("_")[1]
+        replacements[f"Agent {short_name} finished their work"] = f"Agent <{role}> finished their work"
+        replacements[f"DM from {short_name}:"] = f"DM from <{role}>:"
+        replacements[f"direct swarm message from {short_name}."] = f"direct swarm message from <{role}>."
+    for pair in proof["restarts"]:
+        replacements[pair["before"]] = "<daemon>"
+        replacements[pair["after"]] = "<daemon>"
+
+    def normalize(value):
+        if isinstance(value, dict):
+            return {key: normalize(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+        if isinstance(value, str):
+            for old, new in replacements.items():
+                value = value.replace(old, new)
+            value = re.sub(r"(?m)^Time: \d{2}:\d{2}:\d{2}$", "Time: <clock>", value)
+            value = re.sub(r"(?m)^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\]", "[<timestamp>]", value)
+            value = re.sub(r"^\[tool timing: [^\n]*\]", "[tool timing]", value)
+        return value
+
+    return [normalize({key: value for key, value in record.items() if key != "time"})
+            for record in records]
+
+
+def stored_results(session, call_id):
+    return [block for message in session["messages"] for block in message.get("content", [])
+            if isinstance(block, dict) and block.get("tool_use_id") == call_id]
+
+
+class Journey:
+    def __init__(self, h, variant, helper):
+        self.h = h
+        self.variant = variant
+        self.api = helper
+        self.require = helper["require"]
+        self.wait = helper["wait_for"]
+        self.dump = helper["dump"]
+        self.sid = h.observe("state")["remote_session_id"]
+        self.worker = None
+        self.proof = {"session": self.sid, "variant": variant, "stages": {}, "restarts": []}
+        self.start = len(h.records())
+
+    def stage(self, action, argument=None):
+        marker = f"[e2e:native-context:{action}{':' + str(argument) if argument is not None else ''}]"
+        start = len(self.h.records())
+        self.h.send(marker)
+        saved = self.h.persisted(self.sid, marker)
+        self.h.idle()
+        prefix = f"native-context-{action}" + (f"-{argument}" if argument is not None else "")
+        self.dump(self.h.evidence / f"{prefix}-session.json", saved)
+        records = [record for record in self.h.records()[start:] if record["agent"] and any(
+            message.get("role") == "user" and marker in json.dumps(message.get("content"))
+            for message in record["messages"])]
+        self.require(records, f"{action} did not reach provider")
+        self.proof["stages"][prefix] = len(records)
+        return saved, records
+
+    def workers(self):
+        return {m["session_id"]: m for m in self.h.debug("swarm:members") if m["is_headless"]}
+
+    def worker_stage(self, action, start):
+        marker = f"[e2e:native-context:worker-{action}]"
+        saved = self.h.persisted(self.worker, marker)
+        self.wait(lambda: self.workers()[self.worker]["status"] == "ready", "native context worker ready")
+        records = [record for record in self.h.records()[start:] if record["agent"] and any(
+            message.get("role") == "user" and marker in json.dumps(message.get("content"))
+            and f"[e2e:native-context:dm-{action}:" not in json.dumps(message.get("content"))
+            for message in record["messages"])]
+        self.require(records, f"worker {action} did not reach provider")
+        self.dump(self.h.evidence / f"native-context-worker-{action}-session.json", saved)
+        return saved, records
+
+    def output(self, role, saved, records):
+        call_id = f"native_{role}-build"
+        projection = wire_result(records, call_id)
+        original = (build_log(role) + "\n\nExit code: 101").encode()
+        self.require(projection is not None, f"{role}: no Bash result reached provider")
+        stored = stored_results(saved, call_id)
+        self.require(len(stored) == 1, f"{role}: expected one persisted result for {call_id}")
+        self.require(stored[0].get("is_error", False) is False,
+                     f"{role}: command exit changed tool execution error flag")
+        self.require(stored[0]["content"].encode() == original,
+                     f"{role}: canonical saved Bash output changed")
+        paired = [m for r in records for m in r["messages"]
+                  if any(tool.get("id") == call_id and tool["function"]["name"] == "bash"
+                         for tool in m.get("tool_calls", []))]
+        timed = any(m.get("tool_call_id") == call_id and m.get("content", "").startswith("[tool timing: ")
+                    for r in records for m in r["messages"])
+        self.require(paired and timed, f"{role}: provider tool pairing or timing changed")
+        if self.variant in {"A", "A0"}:
+            self.require(projection.encode() == original, f"{role}: legacy payload changed")
+            self.require(not HANDLE.search(projection), f"{role}: unexpected handle with native context off")
+        else:
+            match = HANDLE.search(projection)
+            self.require(match and len(projection.encode()) < len(original), f"{role}: missing or oversized projection")
+            sha = hashlib.sha256(original).hexdigest()
+            self.require(match[1] == sha, f"{role}: handle differs from SHA-256 of full original")
+            artifact = self.h.root / "data/session-tool-results" / saved["id"] / sha
+            self.require(artifact.read_bytes() == original, f"{role}: independently read artifact changed")
+            proof_file = self.h.evidence / f"native-context-{role}-original.bin"
+            if not proof_file.exists():
+                proof_file.write_bytes(artifact.read_bytes())
+            self.proof[f"{role}_original_sha256"] = sha
+            if self.variant in {"C", "D"}:
+                headline = DIGEST.fullmatch(projection.splitlines()[0])
+                self.require(headline and int(headline[1]) == len(original),
+                             f"{role}: invalid digest header")
+                for detail in (ERROR, "src/item_abcd.rs:50:23", "could not compile", "exit code: 101"):
+                    self.require(detail.lower() in projection.lower(), f"{role}: digest lost {detail}")
+            else:
+                self.require(not projection.startswith("Context digest"), f"{role}: links mode produced a digest")
+        return original
+
+    def restored(self, role, step, records, original):
+        if self.variant in {"A", "A0"}:
+            return
+        data = bytearray()
+        for offset in range(0, len(original), 4096):
+            response = self.json_result(records, f"native_{role}-{step}_{offset}")
+            self.require(response["offset"] == offset and response["encoding"] == "base64",
+                         f"{role} {step}: invalid artifact page")
+            page = base64.b64decode(response["data"], validate=True)
+            self.require(len(page) == response["bytes"], f"{role} {step}: incorrect page size")
+            data.extend(page)
+            expected_next = offset + len(page)
+            self.require(response["next_offset"] == (expected_next if expected_next < len(original) else None),
+                         f"{role} {step}: incorrect pagination")
+        self.require(data == original, f"{role} {step}: restored bytes differ from original")
+
+    def json_result(self, records, call):
+        result = wire_result(records, call)
+        self.require(result is not None, f"No tool response reached provider for {call}")
+        return json.loads(result)
+
+    def restart(self):
+        old = self.h.stop_daemon()
+        self.h.tmux("kill-session", "-t", "verify")
+        self.wait(lambda: not self.api["alive"](self.h.state["processes"]["tmux"]["pid"]),
+                  "old terminal closed", 10)
+        replacement = self.h.start_replacement(old)
+        members = self.workers()
+        self.require(set(members) == {self.worker} and members[self.worker]["status"] == "ready",
+                     "Same headless worker must restore ready on the replacement daemon")
+        self.h.start_tui(resume=self.sid)
+        self.h.doctor()
+        current = self.h.observe("state")["remote_session_id"]
+        self.require(current == self.sid, "TUI resumed a different session")
+        self.proof["restarts"].append({"before": old, "after": replacement})
+
+    def budget(self):
+        dbpath = self.h.root / "data/worker-budgets.sqlite3"
+        self.require(dbpath.is_file(), "Worker budget ledger missing")
+        with sqlite3.connect(f"file:{dbpath}?mode=ro", uri=True) as db:
+            row = db.execute("SELECT state FROM worker_budgets WHERE session = ?", (self.worker,)).fetchone()
+        self.require(row, "Worker budget row missing")
+        return json.loads(row[0])
+
+    def card(self, label, original):
+        self.h.frame(label)
+        history = self.h.observe("history")
+        self.dump(self.h.evidence / f"{label}-history.json", history)
+        self.require(any(original.decode() in row.get("content", "") for row in history),
+                     "TUI tool card lost part of the original Bash result")
+
+    def compare_off(self, baseline):
+        wire = normalized_wire(self.h.records(), self.h.state, self.proof)
+        self.dump(self.h.evidence / "native-context-normalized-wire.json", wire)
+        files = [path.relative_to(self.h.root / "data").parts
+                 for path in (self.h.root / "data").rglob("*") if path.is_file()]
+        self.require(not any("native-context" in part or "native_context" in part
+                             for parts in files for part in parts),
+                     "Native context created a persistent index with the feature off")
+        self.dump(self.h.evidence / "native-context-data-inventory.json", sorted(files))
+        if self.variant == "A":
+            return
+        baseline = Path(baseline).resolve(strict=True)
+        expected = json.loads((baseline / "native-context-normalized-wire.json").read_text())
+        old = json.loads((baseline / "native-context.json").read_text())
+        cleaned = json.loads((baseline / "cleanup.json").read_text())
+        manifest = json.loads((baseline / "run.json").read_text())
+        self.require(old["variant"] == "A" and old["status"] == "passed" and cleaned["runtime_removed"],
+                     "A0 comparison requires completed and cleaned variant A evidence")
+        self.require(len(wire) == len(expected),
+                     f"A0 request count changed ({len(wire)} vs A {len(expected)})")
+        for index, (actual, original) in enumerate(zip(wire, expected)):
+            self.require(actual == original, f"A0 normalized wire differs from A at request {index}")
+        self.proof["a0_wire_equal"] = len(wire)
+        self.check_old_session(baseline, old, manifest)
+
+    def check_old_session(self, baseline, old, manifest):
+        sid = old["session"]
+        self.require(re.fullmatch(r"session_[a-z0-9_]+", sid), "Invalid baseline session ID")
+        old_root = Path(manifest["runtime"])
+        self.require(old_root.parent in {Path("/tmp"), Path("/private/tmp")}
+                     and old_root.name.startswith("jv-") and not old_root.exists(),
+                     "Baseline runtime was not an isolated removed verifier directory")
+        path = baseline / "sessions" / f"{sid}.json"
+        saved = self.api["load_persisted"](path)
+        workdir = Path(saved["working_dir"])
+        self.require(workdir.resolve() == (old_root / "workspace").resolve(),
+                     "Baseline session did not originate in the isolated workspace")
+        self.require(saved["id"] == sid and stored_results(saved, "native_root-build"),
+                     "Baseline session lacks the original tool result")
+        old_ids = [message["id"] for message in saved["messages"]]
+        self.h.tmux("kill-session", "-t", "verify")
+        self.wait(lambda: not self.api["alive"](self.h.state["processes"]["tmux"]["pid"]),
+                  "fresh A0 terminal closed", 10)
+        for source in (path, path.with_suffix(".journal.jsonl")):
+            if source.is_file():
+                shutil.copyfile(source, self.h.root / "data/sessions" / source.name)
+        self.h.start_tui(resume=sid)
+        self.h.doctor()
+        self.sid = sid
+        resumed, records = self.stage("old-off-guard")
+        self.require([m["id"] for m in resumed["messages"][:len(old_ids)]] == old_ids,
+                     "Restoring A in A0 changed existing message IDs")
+        self.require(wire_result(records, "native_root-build") == build_log("root") + "\n\nExit code: 101",
+                     "Restoring A in A0 changed original history on the provider wire")
+        self.require(not any(tool.get("function", {}).get("name") == "context"
+                             for record in records for tool in record["tools"]),
+                     "A0 old session exposed the experimental tool")
+        self.proof["a0_old_session"] = sid
+
+    def fold(self):
+        seeds = {}
+        for number in range(9):
+            saved, records = self.stage("seed", number)
+            key = f"native_seed_{number}"
+            original = wire_result(records, key)
+            self.require(original and f"{SPOT}_{number}" in original and 5000 < len(original) < 16384,
+                         f"Completed read group {number} lacks the full source fixture")
+            seeds[number] = original
+        _, status_wire = self.stage("status")
+        status = self.json_result(status_wire, "native_status_status")
+        self.require(status.get("candidates"), "Context status did not show eligible completed groups")
+        _, fold_wire = self.stage("fold")
+        receipt = wire_result(fold_wire, "native_fold")
+        match = re.fullmatch(r"Context fold (\S+) deferred\. Estimated tokens before (\d+) after (\d+)\."
+                             r" Applies at a safe rebuild after this tool group closes\.", receipt or "")
+        self.require(match and int(match[3]) < int(match[2]), f"Fold did not return a useful deferred receipt: {receipt}")
+        block_id = match[1]
+        uncompressed = fold_wire[0]
+        self.require(all(wire_result([uncompressed], f"native_seed_{n}") == text
+                         for n, text in seeds.items()), "Warm prefix changed before accepting fold")
+        time.sleep(1.25)  # Start a new user turn after the configured one-second cache TTL.
+        applied_saved, applied_wire = self.stage("applied")
+        after = self.json_result(applied_wire, "native_applied_status")
+        self.require(any(block.get("id") == block_id and block.get("applied") is True
+                         for block in after["blocks"]), "Context status did not report the fold applied")
+        compressed = applied_wire[0]
+        missing = [n for n in seeds if wire_result([compressed], f"native_seed_{n}") is None]
+        self.require(missing, "The actual provider request kept all original tool bodies")
+        before_size = len(json.dumps(uncompressed["messages"]).encode())
+        after_size = len(json.dumps(compressed["messages"]).encode())
+        self.require(after_size < before_size, "Applied fold did not shorten the actual provider request")
+        self.require("Reviewed the isolated Rust fixture sources." in json.dumps(compressed["messages"]),
+                     "Applied summary did not reach provider")
+        number = missing[0]
+        original = seeds[number]
+        blocks = stored_results(applied_saved, f"native_seed_{number}")
+        self.require(len(blocks) == 1 and blocks[0]["content"] == original,
+                     "Fold changed the canonical source in snapshot and journal")
+        _, search = self.stage("search", number)
+        match = self.json_result(search, "native_search")["matches"][0]
+        self.require(f"{SPOT}_{number}" in match["excerpt"] and isinstance(match["offset"], int),
+                     "Search did not find the original source after fold")
+        self.folded_original = original
+        self.folded_call = f"native_seed_{number}"
+        self.proof["fold"] = {"block": block_id, "source": match["source"],
+                              "wire_bytes_before": before_size, "wire_bytes_after": after_size}
+        self.check_fold_restore()
+
+    def check_fold_restore(self, step=None):
+        action = f"restore-{step}" if step else "restore"
+        saved, records = self.stage(action)
+        page = self.json_result(records, f"native_{action}")
+        self.require(page["text"] == self.folded_original[:4096],
+                     "Context restore did not return the exact original excerpt")
+        self.require(page["next"] == 4096, "Context restore did not report the next offset")
+        self.require(wire_result(records[:1], self.folded_call) is None,
+                     "Restoring an excerpt unfolded old provider history")
+        blocks = stored_results(saved, self.folded_call)
+        self.require(len(blocks) == 1 and blocks[0]["content"] == self.folded_original,
+                     "Canonical source changed after restoring an excerpt")
+
+    def run(self):
+        self.h.frame("native-context-before")
+        root_saved, root_wire = self.stage("root-build")
+        root_original = self.output("root", root_saved, root_wire)
+        self.restored("root", "original", root_wire, root_original)
+        self.card("native-context-root-card", root_original)
+        worker_start = len(self.h.records())
+        self.stage("spawn")
+        self.worker = self.wait(lambda: next(iter(self.workers()), None), "native context worker spawned")
+        worker_saved, worker_wire = self.worker_stage("build", worker_start)
+        self.require(worker_saved.get("agent_profile") == "task" and worker_saved.get("parent_id") == self.sid,
+                     "The daemon-owned worker did not use its assigned task profile")
+        worker_original = self.output("worker", worker_saved, worker_wire)
+        self.restored("worker", "original", worker_wire, worker_original)
+        self.proof["worker_session"] = self.worker
+        budget_before = self.budget()
+        self.dump(self.h.evidence / "native-context-worker-budget-before.json", budget_before)
+        calls_per_read = 3 if self.variant in {"B", "C", "D"} else 0
+        self.require(budget_before["usage"]["tool_calls"] == 1 + calls_per_read,
+                     "Worker budget did not account for Bash and the retrieval pages")
+        self.require(len(worker_wire) == 2 + calls_per_read,
+                     "Unexpected extra worker provider request in the original turn")
+
+        if self.variant == "D":
+            self.fold()
+        elif self.variant in {"A", "A0"}:
+            _, records = self.stage("off-guard")
+            receipt = wire_result(records, "native_off_guard")
+            match = HANDLE.search(receipt or "")
+            self.require(match and receipt.startswith("Result stored"),
+                         "Existing large-result guard did not return its original handle")
+            sha = match[1]
+            artifact = (self.h.root / "data/session-tool-results" / self.sid / sha).read_bytes()
+            self.require(artifact.startswith(guard_log().encode()) and hashlib.sha256(artifact).hexdigest() == sha,
+                         "Legacy guard artifact differs from the original result")
+            result = self.json_result(records, "native_off_guard_read")
+            self.require(any("legacy_guard_middle_marker" in str(item) for item in result["items"]),
+                         "Production read_result could not reopen the legacy guard artifact")
+            self.proof["legacy_guard_sha256"] = sha
+        for step in ("again", "last"):
+            self.restart()
+            root_saved, root_wire = self.stage(f"root-{step}")
+            self.output("root", root_saved, root_wire)
+            self.restored("root", step, root_wire, root_original)
+            worker_start = len(self.h.records())
+            self.stage(f"dm-{step}", self.worker)
+            worker_saved, worker_wire = self.worker_stage(step, worker_start)
+            self.output("worker", worker_saved, worker_wire)
+            self.restored("worker", step, worker_wire, worker_original)
+            self.require(len(worker_wire) == 1 + calls_per_read,
+                         "Unexpected extra worker inference during artifact recovery")
+            if self.variant == "D":
+                self.check_fold_restore(step)
+        budget_after = self.budget()
+        self.dump(self.h.evidence / "native-context-worker-budget-after.json", budget_after)
+        self.require(budget_after["usage"]["tool_calls"] == 1 + 3 * calls_per_read,
+                     "Worker budget changed unexpectedly across restart and artifact reads")
+        self.require(budget_after["limits"] == budget_before["limits"], "Worker budget limits changed on restart")
+        self.card("native-context-root-card-resumed", root_original)
+        names = {schema.get("function", {}).get("name") for record in self.h.records()[self.start:]
+                 for schema in record["tools"]}
+        self.require(("context" in names) == (self.variant in {"B", "C", "D"}),
+                     "Context tool exposure differs from the selected mode")
+        for role in ("root", "worker"):
+            marker = self.h.root / "workspace" / f"native-{role}.count"
+            self.require(marker.read_text() == "executed\n", f"{role}: action reran during recovery")
+            (self.h.evidence / marker.name).write_bytes(marker.read_bytes())
+        self.h.frame("native-context-after")
+        return self.proof
+
+
+def run(args, api):
+    evidence = Path(args.evidence).resolve()
+    h = None
+    journey = None
+    result = {"variant": args.variant, "status": "failed"}
+    api["require"](args.variant != "A0" or args.baseline_evidence,
+                   "A0 requires --baseline-evidence from an A journey")
+    api["require"](not evidence.exists(), "Native context requires a new evidence directory")
+    try:
+        api["launch"](SimpleNamespace(binary=args.binary, evidence=evidence, cols=160, rows=48,
+                                     loopback_exec_worker=False),
+                      prepare_workspace=lambda root: prepare(root, args.variant))
+        h = api["Harness"](evidence)
+        journey = Journey(h, args.variant, api)
+        result.update(journey.run())
+        if args.variant in {"A", "A0"}:
+            journey.compare_off(args.baseline_evidence)
+            result.update(journey.proof)
+        result["status"] = "passed"
+        return result
+    except BaseException as error:
+        result["error"] = str(error)
+        if journey:
+            result.update(journey.proof)
+        raise
+    finally:
+        if h:
+            try:
+                h.cleanup()
+            except BaseException as error:
+                result.update(status="failed", cleanup_error=str(error))
+                raise
+            finally:
+                api["dump"](evidence / "native-context.json", result)

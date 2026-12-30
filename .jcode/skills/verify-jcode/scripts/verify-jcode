@@ -20,6 +20,7 @@ import urllib.request
 import uuid
 
 import ask_exec
+import native_context
 
 REPO = Path(__file__).resolve().parents[4]
 ACK = "[verify-jcode] ack. saw_cloud_notice=False"
@@ -1936,6 +1937,11 @@ def main():
     native.add_argument("--baseline", required=True, help="Executable from before the threshold fix")
     native.add_argument("--binary", required=True)
     native.add_argument("--evidence", required=True, help="New evidence directory, survives cleanup")
+    context = sub.add_parser("native-context", help="Verify the native tool-result and fold journey")
+    context.add_argument("--binary", required=True)
+    context.add_argument("--evidence", required=True, help="New evidence directory, survives cleanup")
+    context.add_argument("--variant", choices=["A", "A0", "B", "C", "D"], required=True)
+    context.add_argument("--baseline-evidence", help="Completed variant A evidence for an A0 comparison")
     for name in ("doctor", "drive", "frame", "cleanup"):
         command = sub.add_parser(name)
         command.add_argument("--evidence", required=True)
@@ -1964,6 +1970,9 @@ def main():
         return
     if args.command == "native-compaction":
         print(json.dumps(native_compaction(args), indent=2))
+        return
+    if args.command == "native-context":
+        print(json.dumps(native_context.run(args, globals()), indent=2))
         return
     evidence = Path(args.evidence).resolve()
     # Fail closed instead of racing file-debug requests from two agents.

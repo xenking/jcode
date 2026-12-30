@@ -212,6 +212,73 @@ def budget_response(messages, hold):
     return f"BUDGET_WAITING_{token}", None
 
 
+def native_context_response(prompt, messages, tools, ack):
+    marker = re.search(r"\[e2e:native-context:([a-z0-9_-]+)(?::([a-zA-Z0-9_-]+))?\]", prompt)
+    if not marker:
+        return None
+    action, argument = marker.groups()
+    replies = {m["tool_call_id"]: text_of(m) for m in messages if m.get("role") == "tool"}
+    names = {tool["function"]["name"] for tool in tools if "function" in tool}
+
+    def call(step, name, **args):
+        return "", [{"id": f"native_{step}", "type": "function", "function": {
+            "name": name, "arguments": json.dumps(dict(args, intent=f"Verify native context {step}")),
+        }}]
+
+    if action == "spawn" and "native_spawn" not in replies:
+        return call("spawn", "swarm", action="spawn", isolation="shared", spawn_mode="headless",
+                    profile="task", label="native-context-worker",
+                    prompt="[e2e:native-context:worker-build] Run the isolated synthetic build.")
+    if action in {"root-build", "worker-build"}:
+        role = action.split("-")[0]
+        if f"native_{action}" not in replies:
+            command = f"printf '%s\\n' executed >> native-{role}.count && cat native-{role}.log; exit 101"
+            return call(action, "bash", command=command)
+        action = f"{role}-original"
+    if action.startswith("dm-") and f"native_{action}" not in replies:
+        return call(action, "swarm", action="message", to_session=argument, delivery="wake",
+                    message=f"[e2e:native-context:worker-{action[3:]}]")
+    if re.fullmatch(r"(root|worker)-(original|again|last)", action):
+        role = action.split("-")[0]
+        original = replies.get(f"native_{role}-build", "")
+        handle = re.search(r"result:[a-f0-9]{64}", original)
+        if handle and "read_result" in names:
+            for offset in (0, 4096, 8192):
+                step = f"{action}_{offset}"
+                if f"native_{step}" not in replies:
+                    return call(step, "read_result", handle=handle[0],
+                                select={"kind": "bytes", "offset": offset, "limit": 4096})
+    if action == "seed" and f"native_seed_{argument}" not in replies:
+        return call(f"seed_{argument}", "read", file_path=f"native-source-{argument}.rs")
+    if action in {"status", "fold", "applied", "search", "restore", "restore-again", "restore-last", "off-guard"}:
+        if action == "off-guard":
+            if "native_off_guard" not in replies:
+                return call("off_guard", "bash", command="cat native-off-guard.log")
+            handle = re.search(r"result:[a-f0-9]{64}", replies["native_off_guard"])
+            if handle and "native_off_guard_read" not in replies:
+                return call("off_guard_read", "read_result", handle=handle[0],
+                            select={"kind": "search", "query": "legacy_guard_middle_marker", "limit": 1})
+        if action in {"status", "fold", "applied"}:
+            step = f"{action}_status"
+            if f"native_{step}" not in replies:
+                return call(step, "context", action="status")
+        if action == "fold" and "native_fold" not in replies:
+            status = json.loads(replies["native_fold_status"])
+            if candidates := status.get("candidates"):
+                candidate = candidates[0]
+                return call("fold", "context", action="fold", candidate=candidate["candidate"],
+                            topic="Fixture sources reviewed", summary="Reviewed the isolated Rust fixture sources.",
+                            evidence=candidate["sources"][:1])
+        if action == "search" and "native_search" not in replies:
+            return call("search", "context", action="search", query=f"fixture_source_marker_{argument}")
+        if action.startswith("restore") and f"native_{action}" not in replies:
+            search = json.loads(replies.get("native_search", "{}"))
+            if matches := search.get("matches"):
+                return call(action, "context", action="restore", source=matches[0]["source"],
+                            offset=0, limit=4096)
+    return ack, None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -264,12 +331,15 @@ class H(BaseHTTPRequestHandler):
                     last_user, prompt = previous_user, previous_prompt
         has_tool_result = any(m.get("role") == "tool" for m in msgs[last_user + 1:])
         tool_calls = None
+        native = native_context_response(prompt, msgs, req["tools"], text) if CONTROL and req.get("tools") else None
         if CONTROL and (next_turn := re.search(r"\[e2e:stream-next:([a-z0-9_]+)\]", prompt)):
             text = "STAGEC_" + next_turn.group(1)
         nested = nested_response(msgs, text_of, self.hold) if CONTROL and req.get("tools") else None
         if nested is False:
             return
-        if nested:
+        if native:
+            text, tool_calls = native
+        elif nested:
             text, tool_calls = nested
         elif CONTROL and req.get("tools") and "[e2e:image-share-" in prompt:
             if "[e2e:image-share-worker]" in prompt and not self.hold("image-share-worker"):
