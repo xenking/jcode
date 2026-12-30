@@ -420,7 +420,12 @@ fn codemode_preserves_the_ledger_footer_and_program_result() {
     let body = format!("console:\n{}\n\nresult:\nretained value\n", log("codemode"));
     let footer = "\ncalls:\n  #1 bash failed 10ms 2400B\n[1 tool call, 0.1s, stored: retained]";
     let output = ToolOutput::new(format!("{body}{footer}")).with_metadata(json!({
-        "codemode": {"status": "success", "calls": [], "calls_omitted": 0, "report_body_bytes": body.len()}
+        "codemode": jcode_session_types::CodemodeSummary {
+            status: jcode_session_types::CodemodeStatus::Success,
+            calls: Vec::new(),
+            calls_omitted: 0,
+            report_body_bytes: Some(body.len()),
+        }
     }));
     let pool = Pool::extract("codemode", &json!({}), &output, "").unwrap();
     let view = pool
