@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Safety-contract tests for the verification helper. Real-app proof is separate."""
+import base64
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -11,11 +13,58 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import native_context_rollback as rollback
+
 SCRIPT = Path(__file__).with_name("verify-jcode")
 LOADER = importlib.machinery.SourceFileLoader("verify_jcode", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 HELPER = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(HELPER)
+
+
+class NativeContextRollbackTests(unittest.TestCase):
+    def test_rollback_requires_fresh_pages_even_if_d_already_retrieved_original(self):
+        token = "a" * 32
+        sha = hashlib.sha256(rollback.root_original()).hexdigest()
+        prompt = f"[verify-rollback:{token}:result:{sha}]"
+        messages = [{"role": "tool", "tool_call_id": "native_root-original_0", "content": "old page"}]
+        for offset in range(0, len(rollback.root_original()), 4096):
+            _, [call] = rollback.rollback_response(prompt, messages, [], "ack")
+            self.assertEqual(call["function"]["name"], "read_result")
+            self.assertEqual(json.loads(call["function"]["arguments"])["select"]["offset"], offset)
+            self.assertEqual(json.loads(call["function"]["arguments"])["handle"], f"result:{sha}")
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": "fresh page"})
+        self.assertEqual(rollback.rollback_response(prompt, messages, [], "ack"), ("ack", None))
+
+    def test_rollback_requires_complete_canonical_reads_and_exact_artifact_bytes(self):
+        original = b"original bytes"
+        sha = hashlib.sha256(original).hexdigest()
+        canonical = {"native_seed_0": "full canonical source"}
+        call = {"id": "native_seed_0", "function": {"name": "read"}}
+        receipt = {"role": "tool", "tool_call_id": "native_seed_0", "content": canonical["native_seed_0"]}
+        historical = [{"role": "assistant", "tool_calls": [call]}, receipt]
+        page = {"role": "tool", "tool_call_id": "fresh", "content": json.dumps({
+            "offset": 0, "encoding": "base64", "bytes": len(original), "next_offset": None,
+            "data": base64.b64encode(original).decode(),
+        })}
+        first = {"tools": [], "messages": historical}
+        last = {"tools": [], "messages": historical + [page]}
+
+        def verify(records):
+            rollback.assert_wire(records, canonical, ["fresh"], sha, original, HELPER.require)
+
+        verify([first, last])
+        for bad in [
+            dict(first, tools=[{"function": {"name": "context"}}]),
+            dict(first, messages=historical[:1]),
+            dict(first, messages=historical[:1] + [dict(receipt, content="truncated")]),
+            dict(first, messages=historical + [receipt]),
+        ]:
+            with self.assertRaises(RuntimeError):
+                verify([bad, last])
+        corrupt_page = dict(page, content=page["content"].replace("b3Jp", "Y29y"))
+        with self.assertRaises(RuntimeError):
+            verify([first, dict(last, messages=historical + [corrupt_page])])
 
 
 class VerificationSafetyTests(unittest.TestCase):
