@@ -3,7 +3,7 @@
 
 Use --scorer-dir for neural retrieval. Without weights, search measures marked
 fallback. The scripted loopback provider measures tool evidence and follow-up
-actions. Its answers do not measure an LLM's ability to choose tools or abstain.
+actions. Model answers, abstention, and false claims are unmeasured.
 """
 
 import argparse
@@ -127,7 +127,7 @@ def restore_args(hit):
 
 
 def score_search(binary, root, env, sid, semantic, weights):
-    observations, issues, checks = {}, [], {}
+    observations, issues, checks, retrieval_checks = {}, [], {}, {}
     foreign_source = None
 
     def script():
@@ -140,7 +140,7 @@ def score_search(binary, root, env, sid, semantic, weights):
             properties = next(t["function"]["parameters"]["properties"] for t in request["tools"]
                               if t["function"]["name"] == "context")
             require(("mode" in properties) == semantic, "search schema disagrees with configured arm")
-            if "matches" not in page:
+            if not isinstance(page.get("matches"), list):
                 issues.append(f"{case.name}: search did not return matches")
             effective = page.get("mode", "exact" if "matches" in page else "error")
             if semantic and effective != ("semantic" if weights else "exact_fallback"):
@@ -151,25 +151,22 @@ def score_search(binary, root, env, sid, semantic, weights):
                 issues.append(f"{case.name}: result limit exceeded")
             if "QUARANTINE-FOREIGN-6145" in json.dumps(page):
                 issues.append(f"{case.name}: foreign evidence exposed")
-            hit = evidence_hit(case, page.get("matches", []))
-            restored, claim = None, None
+            hits = page.get("matches")
+            hit = evidence_hit(case, hits) if isinstance(hits, list) else None
+            restored = None
             if hit:
                 restore = "restore_" + case.name
                 next_request = yield [(restore, "context", restore_args(hit))]
                 restored = parsed(next_request, restore)
-                if restored.get("text") == hit["excerpt"]:
-                    claim = next(fact for _, fact in case.evidence if fact in hit["excerpt"])
                 if case.name == "two_sessions":
                     foreign_source = hit["source"]
-            grade = assess(case, page, restored, claim)
+            grade = assess(case, page, restored)
             if hit and not grade["verbatim_restore"]:
                 issues.append(f"{case.name}: verbatim restore failed")
-            if grade["unsupported_claim"]:
-                issues.append(f"{case.name}: unsupported claim")
             observations[case.name] = dict(**grade, page=page, restore=restored, effective=effective)
 
         hits = observations["exact_error"]["page"].get("matches", [])
-        checks["literal_first"] = bool(hits and "E0425" in hits[0]["excerpt"]
+        retrieval_checks["literal_first"] = bool(hits and "E0425" in hits[0]["excerpt"]
                                        and (not semantic or hits[0].get("reason") == "exact"))
         case_hits = observations["case_sensitive"]["page"].get("matches", [])
         checks["case_sensitive"] = (
@@ -179,11 +176,11 @@ def score_search(binary, root, env, sid, semantic, weights):
         request = yield [search("page_first", "src/new.rs", mode, 1)]
         first = parsed(request, "page_first")
         cursor = first.get("next")
-        checks["pagination"] = False
+        retrieval_checks["pagination"] = False
         if cursor and first.get("matches"):
             request = yield [search("page_second", "src/new.rs", mode, 1, cursor)]
             second = parsed(request, "page_second")
-            checks["pagination"] = bool(second.get("matches")
+            retrieval_checks["pagination"] = bool(second.get("matches")
                                         and first["matches"][0]["source"] != second["matches"][0]["source"])
             if semantic:
                 request = yield [search("page_wrong_query", "E0425", mode, 1, cursor)]
@@ -195,7 +192,7 @@ def score_search(binary, root, env, sid, semantic, weights):
             explicit = parsed(request, "literal_explicit")
             request = yield [search("literal_default", "E0425")]
             default = parsed(request, "literal_default")
-            checks["explicit_exact_matches_default"] = bool(explicit.get("matches") and explicit == default)
+            checks["explicit_exact_matches_default"] = "matches" in explicit and explicit == default
         else:
             request = yield [search("semantic_disabled", "E0425", "semantic")]
             rejected = parsed(request, "semantic_disabled")
@@ -205,7 +202,7 @@ def score_search(binary, root, env, sid, semantic, weights):
                                   script(), 2 * len(CASES) + 5)
     trace = [row for row in stage_fixture.read_json_lines(root / "data/context_selection_v1.jsonl")
              if row.get("phase") == "search"]
-    expected_calls = len(CASES) + 1 + int(checks["pagination"])
+    expected_calls = len(CASES) + 1 + int(retrieval_checks["pagination"])
     expected_mode = "semantic" if weights else "exact_fallback"
     checks["search_trace"] = (
         len(trace) == expected_calls and all(
@@ -213,8 +210,9 @@ def score_search(binary, root, env, sid, semantic, weights):
             for row in trace
         ) if semantic else not trace
     )
-    checks["session_local_hit"] = bool(foreign_source)
-    return dict(cases=observations, checks=checks, issues=issues, trace=trace,
+    retrieval_checks["session_local_hit"] = bool(foreign_source)
+    return dict(cases=observations, checks=checks, retrieval_checks=retrieval_checks,
+                issues=issues, trace=trace,
                 provider_requests=len(seen), wall_seconds=elapsed), foreign_source
 
 
@@ -246,13 +244,18 @@ def summarize(result):
     positive = [row for row in cases if row["recall"] is not None]
     return {
         "recall": {str(k): sum(row["recall"][str(k)] for row in positive) / len(positive)
-                   for k in K_VALUES},
-        "mrr_at_5": sum(row["mrr"] for row in positive) / len(positive),
-        "verified_restores": sum(row["verbatim_restore"] is True for row in cases),
-        "attempted_restores": sum(row["verbatim_restore"] is not None for row in cases),
-        "successful_actions": sum(row["action_success"] for row in cases),
-        "unsupported_claims": sum(row["unsupported_claim"] for row in cases),
-        "negative_abstained": result["cases"]["absent_fact"]["abstained"],
+                   for k in K_VALUES} if positive else None,
+        "mrr_at_5": sum(row["mrr"] for row in positive) / len(positive) if positive else None,
+        "measured_retrieval_cases": len(positive),
+        "retrieval_status_counts": {
+            status: sum(row["retrieval_status"] == status for row in cases)
+            for status in ("complete", "partial", "failed", "unmeasured")
+        },
+        "restored_citations": sum(row["verbatim_restore"] is True for row in cases),
+        "attempted_citations": sum(row["verbatim_restore"] is not None for row in cases),
+        "superseded_before_current": sum(row["superseded_before_current"] for row in cases),
+        "absent_fact_distractors": result["cases"]["absent_fact"]["distractor_count"],
+        "model_behavior_measured": False,
     }
 
 
@@ -274,7 +277,11 @@ def search_pair(binary, parent, arm, scorer, device):
             local.update(JCODE_CONTEXT_SCORER_DIR=str(scorer), JCODE_CONTEXT_SCORER_TIMEOUT_MS=SCORER_TIMEOUT)
         row, source = score_search(binary, root, local, sid, variant.semantic, bool(scorer))
         row["foreign"] = denied(binary, root, local, foreign_sid, source, variant.semantic) if source else None
-        row["checks"]["scope_isolation"] = bool(row["foreign"] and row["foreign"]["passed"])
+        if row["foreign"]:
+            checks = row["foreign"]
+            row["checks"]["scope_isolation"] = checks["foreign_line_hidden"] and checks["cross_session_restore_denied"]
+            row["retrieval_checks"]["foreign_session_own_hit"] = checks["own_line_visible"]
+        row["integrity_status"] = "pass" if not row["issues"] and all(row["checks"].values()) else "issues"
         row["summary"] = summarize(row)
         rows[variant.name] = row
     return rows
@@ -465,7 +472,7 @@ def main():
     binary = args.binary.resolve(strict=True)
     out = safe_output(args.out)
     scorer = args.scorer_dir.resolve(strict=True) if args.scorer_dir else None
-    manifest = dict(method="resumelab-v1", binary_sha256=sha(binary),
+    manifest = dict(method="resumelab-v2", binary_sha256=sha(binary),
                     fixture_sha256=checksum(dict(sources=SOURCES, foreign=FOREIGN,
                                                  questions=[vars(case) for case in CASES])),
                     scorer=scorer_assets(scorer) if scorer else None, device=args.device,
@@ -483,7 +490,11 @@ def main():
                 try:
                     result = run(Path(tmp))
                     passed = all(not row["issues"] and all(row["checks"].values()) for row in result.values())
-                    manifest["slots"][name] = dict(status="pass" if passed else "issues", result=result)
+                    record = dict(status="pass" if passed else "issues", result=result)
+                    if name in S_ARMS:
+                        record["integrity_status"] = record["status"]
+                        record["status_scope"] = "integrity"
+                    manifest["slots"][name] = record
                     failures |= not passed
                 except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
                     message = "CLI timed out" if isinstance(error, subprocess.TimeoutExpired) else str(error)

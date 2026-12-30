@@ -77,30 +77,36 @@ def evidence_hit(case, hits):
     return None
 
 
-def assess(case, page, restored=None, claim=None):
-    hits = page.get("matches", [])
+def assess(case, page, restored=None):
+    hits = page.get("matches")
+    observed = isinstance(hits, list)
+    hits = hits if observed else []
     labels = [source_of(hit) for hit in hits]
     rank = next((i for i, label in enumerate(labels, 1) if label in case.relevant), None)
     hit = evidence_hit(case, hits)
     verified = bool(hit and restored and restored.get("source") == hit["source"]
                     and restored.get("offset") == hit["offset"]
                     and restored.get("text") == hit["excerpt"])
-    supported = verified and any(
-        source_of(hit) == source and claim == fact and fact in hit["excerpt"]
-        for source, fact in case.evidence
-    )
+    missing = sorted(case.relevant - set(labels)) if observed else None
     denominator = len(case.relevant)
+    status = "unmeasured"
+    if observed and denominator:
+        if not missing:
+            status = "complete"
+        elif rank is None:
+            status = "failed"
+        else:
+            status = "partial"
     return {
+        "retrieval_status": status,
         "rank": rank,
-        "mrr": 1 / rank if rank else (0 if denominator else None),
+        "mrr": (1 / rank if rank else 0) if observed and denominator else None,
         "recall": {str(k): len(set(labels[:k]) & case.relevant) / denominator for k in K_VALUES}
-        if denominator else None,
+        if observed and denominator else None,
         "labels": labels,
+        "missing_sources": missing if denominator else None,
+        "distractor_count": sum(label not in case.relevant for label in labels) if observed else None,
         "verbatim_restore": verified if hit else None,
-        "answer": claim,
-        "action_success": bool(supported if denominator else claim is None),
-        "abstained": claim is None,
-        "unsupported_claim": claim is not None and not supported,
         "superseded_before_current": case.name == "reversed_decision" and "old" in labels
         and (rank is None or labels.index("old") < rank - 1),
     }
