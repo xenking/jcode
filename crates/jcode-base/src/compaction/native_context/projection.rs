@@ -375,9 +375,19 @@ impl CompactionManager {
             .saturating_sub(omitted)
     }
 
-    /// Last request occupancy for a status call made during an open group.
-    pub fn effective_token_count_with_folds(&self, omitted: usize) -> usize {
-        self.anchored_token_count(self.token_estimate().saturating_sub(omitted))
+    /// Status runs in an open tool group. Start from the live transcript and
+    /// subtract just the source rows hidden in the last authorized request.
+    pub fn native_context_usage(&self, session: &Session, omitted: usize) -> (usize, usize) {
+        let active = range_tokens(
+            session,
+            self.family,
+            &(self.compacted_count.min(session.message_count())..session.message_count()),
+        );
+        let history = active.saturating_sub(omitted);
+        (
+            history,
+            self.anchored_token_count(self.token_estimate().saturating_add(history)),
+        )
     }
 
     /// Conservative occupancy for an authorized replay. A stock reduction can

@@ -452,7 +452,6 @@ impl CompactionManager {
         if session.message_count() < 8
             || !self.can_offer_native_fold(session)
             || session.has_native_context_blocks()
-            || self.effective_token_count().saturating_add(512) >= self.token_budget()
         {
             return None;
         }
@@ -497,7 +496,9 @@ impl CompactionManager {
             .iter()
             .map(|o| o.before_tokens)
             .sum::<usize>();
-        (tokens >= STAGE_MIN_TOKENS).then_some(STAGE_HINT)
+        (tokens >= STAGE_MIN_TOKENS
+            && self.native_context_usage(session, 0).1.saturating_add(512) < self.token_budget())
+        .then_some(STAGE_HINT)
     }
 
     pub fn native_context_offers(&self, session: &Session) -> Vec<FoldOffer> {

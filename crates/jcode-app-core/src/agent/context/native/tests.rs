@@ -330,3 +330,56 @@ fn a_warm_fold_rechecks_file_identity_without_caching_text() -> Result<()> {
     assert!(!sources.available(sid, &handle));
     Ok(())
 }
+
+#[test]
+fn status_counts_real_messages_and_only_offers_restorable_evidence() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    let payload = "release evidence entry ".repeat(1000);
+    pair(&mut s, "read", "old", &payload);
+    pair(&mut s, "read", "previous", "last reviewed");
+    pair(&mut s, "read", "latest", "still active");
+    let manager = CompactionManager::new();
+    let status = |s: &Session| -> Result<Value> {
+        Ok(serde_json::from_str(&navigation::run(
+            s,
+            &manager,
+            Surface::Stages,
+            false,
+            &json!({"action":"status"}),
+        )?)?)
+    };
+    let page = status(&s)?;
+    assert!(page["history_estimate"].as_u64().unwrap() > 1000);
+    assert_eq!(page["active_messages"], 6);
+    assert_eq!(
+        page["occupied_estimate"].as_u64().unwrap() + page["remaining_estimate"].as_u64().unwrap(),
+        page["budget"]
+    );
+    assert_eq!(page["candidates"][0]["sources"], json!([event_ref(&s, 1)]));
+    let result = query(
+        &s,
+        json!({"action":"restore","source":page["candidates"][0]["sources"][0]}),
+    )?;
+    assert!(
+        result["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("release evidence entry ")
+    );
+    let mut broken = session();
+    pair(
+        &mut broken,
+        "bash",
+        "old",
+        &format!(
+            "Context digest (16000 bytes): result:{}. Use read_result.\n{}",
+            "b".repeat(64),
+            payload
+        ),
+    );
+    pair(&mut broken, "read", "previous", "last reviewed");
+    pair(&mut broken, "read", "latest", "still active");
+    assert_eq!(status(&broken)?["candidates"], json!([]));
+    Ok(())
+}

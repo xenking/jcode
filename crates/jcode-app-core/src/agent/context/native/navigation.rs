@@ -114,7 +114,20 @@ fn status(session: &Session, manager: &CompactionManager, surface: Surface, cold
     })).collect();
     let question = crate::tool::interactive::has_pending(session.id());
     let offers = if surface == Surface::Stages && !question {
-        manager.native_context_offers(session)
+        manager
+            .native_context_offers(session)
+            .into_iter()
+            .filter_map(|mut offer| {
+                // Each pair stores call, result. Only publish references that a
+                // restore can read. The ledger retains the complete pair identity.
+                offer.sources = offer.sources.into_iter().skip(1).step_by(2).collect();
+                offer
+                    .sources
+                    .iter()
+                    .all(|id| event_source(session, id).is_ok())
+                    .then_some(offer)
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -129,22 +142,28 @@ fn status(session: &Session, manager: &CompactionManager, surface: Surface, cold
     } else {
         "only listed candidates are eligible. Keep decisions, corrections and pending work"
     };
-    let omitted = blocks
-        .iter()
-        .filter(|block| {
-            surface == Surface::Stages
-                && manager.native_context_block_in_last_request(session, block)
-        })
-        .map(|b| b.before_tokens)
-        .sum::<usize>();
+    let mut omitted = 0usize;
+    let mut hidden_messages = 0usize;
+    for block in &blocks {
+        if surface == Surface::Stages
+            && manager.native_context_block_in_last_request(session, block)
+        {
+            omitted = omitted.saturating_add(block.before_tokens);
+            hidden_messages += block.sources.len();
+        }
+    }
+    let (history, occupied) = manager.native_context_usage(session, omitted);
     json!({
-        "budget": manager.token_budget(), "occupied_estimate": manager.effective_token_count_with_folds(omitted),
-        "history_estimate": manager.token_estimate().saturating_sub(omitted),
-        "source_tokens_hidden":omitted, "summary_estimate": manager.summary_tokens(),
-        "active_messages":manager.active_messages_count(), "checkpoint":manager.compacted_count(),
+        "budget":manager.token_budget(), "occupied_estimate":occupied,
+        "remaining_estimate": manager.token_budget().saturating_sub(occupied),
+        "history_estimate":history, "source_tokens_hidden":omitted,
+        "summary_estimate":manager.summary_tokens(),
+        "system_tools_estimate":manager.token_estimate().saturating_sub(manager.summary_tokens()),
+        "active_messages":session.message_count().saturating_sub(manager.compacted_count()).saturating_sub(hidden_messages),
+        "checkpoint":manager.compacted_count(),
         "candidates":offers, "protected":protected, "blocks":listed, "block_count":blocks.len(),
         "cache":if cold {"cold or rebuilding"} else {"defer until cold or rebuilding"},
-        "cost":"Token estimates. A warm rewrite risks suffix_tokens. Compare 3 future calls with one summary and a possible restore. Prices unknown."
+        "cost":"Estimated tokens only, prices unknown. A warm rewrite risks suffix_tokens. For 3 future calls compare 3 x (before - after) to one summary generation. After includes the receipt and a 96-token restore allowance per call."
     })
 }
 
@@ -155,7 +174,7 @@ fn visible(session: &Session, row: &StoredMessage) -> bool {
         && row.author.is_none()
         && row.attachment_data.is_none()
         && (session.parent_id().is_none() && !session.is_swarm_worker()
-            || row.timestamp.is_some_and(|t| t >= session.created_at()))
+            || row.timestamp.is_some_and(|t| t > session.created_at()))
 }
 
 fn result_handle(text: &str) -> Option<&str> {
