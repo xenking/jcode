@@ -645,3 +645,52 @@ fn budget_discounts_only_the_authorized_replay() {
         "old-build"
     );
 }
+
+#[test]
+fn warm_replay_survives_suffix_metadata_edits_until_its_verified_prefix_changes() {
+    let _home = TestHome::new();
+    let mut session = fixture("appended_suffix");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+
+    session.add_message_with_display_role(
+        Role::User,
+        Message::user("An inbound swarm message.").content,
+        Some(crate::session::StoredDisplayRole::Swarm),
+    );
+    session.add_message_with_display_role(
+        Role::User,
+        Message::user("Delivery complete.").content,
+        Some(crate::session::StoredDisplayRole::System),
+    );
+    session.rename_last_message("queued:swarm-reply".into());
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages),
+        ["previous", "newest", "fold"]
+    );
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+
+    session.rename_last_message("queued:changed-confirmed-identity".into());
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert!(!manager.has_native_context_projection());
+}

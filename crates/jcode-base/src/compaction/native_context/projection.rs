@@ -24,20 +24,23 @@ struct ProjectedFold {
     source_tokens: usize,
 }
 
-#[derive(PartialEq, Eq)]
 struct ProjectionOwner {
     session_id: String,
     migration_epoch: u64,
-    revision: u64,
     route: FoldRoute,
+    verified_len: usize,
+    verified_prefix: Option<[u8; 32]>,
 }
 
 impl ProjectionOwner {
-    fn matches(&self, session: &Session, route: &FoldRoute) -> bool {
+    fn matches_scope(&self, session: &Session, route: &FoldRoute) -> bool {
         self.session_id == session.id()
             && self.migration_epoch == session.migration_epoch()
-            && self.revision == session.native_context_revision()
             && &self.route == route
+    }
+
+    fn matches_verified_prefix(&self, history: &History) -> bool {
+        history.prefix(self.verified_len) == self.verified_prefix.as_ref()
     }
 }
 
@@ -61,16 +64,17 @@ impl CompactionManager {
     }
 
     fn effective_native_folds<'a>(&'a self, session: &Session) -> Vec<&'a ProjectedFold> {
-        if !session.can_publish_native_context()
-            || !self.has_native_context_projection()
-            || !self
-                .native_context
-                .owner
-                .as_ref()
-                .is_some_and(|owner| owner.matches(session, &self.active_route))
-        {
+        if !session.can_publish_native_context() || !self.has_native_context_projection() {
             return Vec::new();
         }
+        let Some(owner) = self
+            .native_context
+            .owner
+            .as_ref()
+            .filter(|owner| owner.matches_scope(session, &self.active_route))
+        else {
+            return Vec::new();
+        };
         let Some(ledger) = session
             .native_context_ledger()
             .filter(|ledger| ledger.owns(session))
@@ -79,7 +83,7 @@ impl CompactionManager {
         };
         let mut hist = self.native_history();
         hist.update(session);
-        if !hist.boundary(session.message_count()) {
+        if !hist.boundary(session.message_count()) || !owner.matches_verified_prefix(&hist) {
             return Vec::new();
         }
         self.native_context
@@ -114,12 +118,6 @@ impl CompactionManager {
             return Ok(!old_projection.is_empty());
         }
         let end = session.message_count();
-        let owner = ProjectionOwner {
-            session_id: session.id().to_owned(),
-            migration_epoch: session.migration_epoch(),
-            revision: session.native_context_revision(),
-            route: self.active_route.clone(),
-        };
         let recent = end.saturating_sub(RECEIPT_LOOKBACK)..end.saturating_sub(1);
         let receipts: Vec<_> = recent
             .filter_map(|carrier| {
@@ -141,6 +139,8 @@ impl CompactionManager {
             .cloned()
             .unwrap_or_else(|| FoldLedger::for_session(session));
         let mut projection = Vec::new();
+        let owner;
+        let previously_verified;
         let mut artifacts = HashMap::new();
         let mut verified = |handle: &str| {
             *artifacts
@@ -153,6 +153,17 @@ impl CompactionManager {
             if hist.events.len() != end || !hist.boundary(end) {
                 return Ok(!old_projection.is_empty());
             }
+            owner = ProjectionOwner {
+                session_id: session.id().to_owned(),
+                migration_epoch: session.migration_epoch(),
+                route: self.active_route.clone(),
+                verified_len: end,
+                verified_prefix: hist.prefix(end).copied(),
+            };
+            previously_verified = old_owner.as_ref().is_some_and(|previous| {
+                previous.matches_scope(session, &self.active_route)
+                    && previous.matches_verified_prefix(&hist)
+            });
             next.blocks.sort_unstable_by_key(|block| block.range.start);
             let mut covered_until = 0;
             next.blocks.retain(|block| {
@@ -225,14 +236,13 @@ impl CompactionManager {
                         route: self.active_route.clone(),
                     };
                 }
-                let previous = old_owner
-                    .as_ref()
-                    .filter(|previous| *previous == &owner)
-                    .and_then(|_| {
+                let previous = previously_verified
+                    .then(|| {
                         old_projection
                             .iter()
                             .find(|fold| fold.id == block.id && fold.range == block.range)
-                    });
+                    })
+                    .flatten();
                 if matches!(&block.state, FoldState::Applied { route } if route == &self.active_route)
                     && (cold || resuming || previous.is_some())
                 {
@@ -257,8 +267,8 @@ impl CompactionManager {
             session.publish_native_context(next)?;
         }
         projection.sort_unstable_by_key(|fold| fold.range.start);
-        let changed = old_projection != projection
-            || (!projection.is_empty() && old_owner.as_ref() != Some(&owner));
+        let changed =
+            old_projection != projection || (!projection.is_empty() && !previously_verified);
         self.native_context.owner = Some(owner);
         self.native_context.projection = projection;
         Ok(changed)
