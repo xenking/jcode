@@ -195,8 +195,8 @@ fn navigation_schema_excludes_fold_and_direct_request_is_rejected() -> Result<()
     Ok(())
 }
 
-#[test]
-fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()> {
+#[tokio::test]
+async fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()> {
     let _home = AuthTestSandbox::new()?;
     let session = session();
     let owner = crate::agent::turn_ownership::TurnOwnership::default();
@@ -222,7 +222,7 @@ fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()>
         message_id: "m".into(),
         observer: owner.observer(),
         identity: lease.identity().clone(),
-        compaction: Arc::new(RwLock::new(CompactionManager::new())),
+        registry: Registry::native_context_test_registry().await,
         cold: false,
     };
     call.authorize(&ctx, &input)?;
@@ -262,9 +262,35 @@ fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()>
         assert!(call.authorize(&ctx, &input).is_err());
     }
     call.authorize(&ctx, &input)?;
+    let mut changed = call.registry.for_tool_subcall();
+    changed
+        .bind_context_call(Arc::new(ContextTool {
+            surface: Surface::Sources,
+            call: None,
+        }))
+        .await;
+    assert_eq!(changed.try_native_readers(), Some(false));
+    call.authorize(&ctx, &input)?;
     drop(lease);
     let _new_lease = owner.claim(call.session.id())?;
     assert!(call.authorize(&ctx, &input).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_navigation_needs_the_original_readers_and_an_unclaimed_name() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    for name in REQUIRED {
+        let registry = Registry::native_context_test_registry().await;
+        let live = registry.for_tool_subcall();
+        assert_eq!(live.try_native_readers(), Some(true));
+        let replacement = Arc::new(ContextTool {
+            surface: Surface::Sources,
+            call: None,
+        });
+        registry.register(name.to_owned(), replacement).await;
+        assert_eq!(live.try_native_readers(), Some(false));
+    }
     Ok(())
 }
 

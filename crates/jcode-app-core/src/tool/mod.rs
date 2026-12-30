@@ -405,6 +405,7 @@ pub struct Registry {
     validators: Arc<validation::Validators>,
     compaction: Arc<RwLock<CompactionManager>>,
     native_context_reader: Option<crate::message::TokenFamily>,
+    native_transcript: Option<std::sync::Weak<dyn Tool>>,
 }
 
 impl Clone for Registry {
@@ -418,6 +419,7 @@ impl Clone for Registry {
             validators: self.validators.clone(),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
             native_context_reader: None,
+            native_transcript: self.native_transcript.clone(),
         }
     }
 }
@@ -450,12 +452,6 @@ fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolConte
 }
 
 impl Registry {
-    pub(crate) async fn bind_context_call(&mut self, tool: Arc<dyn Tool>) {
-        let mut local = self.tools.read().await.clone();
-        local.entry(tool.name().to_owned()).or_insert(tool);
-        self.tools = Arc::new(RwLock::new(local));
-    }
-
     pub(crate) async fn effect(&self, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
         let resolved = Self::resolve_tool_name_for_session(&ctx.session_id, name);
         if sdk::custom(&ctx.session_id, resolved) {
@@ -484,7 +480,7 @@ impl Registry {
     /// Cloning there made every sub-call see a default budget and a synthetic
     /// usage count, so a batch could refuse or admit outputs on numbers that had
     /// nothing to do with the session.
-    fn for_tool_subcall(&self) -> Self {
+    pub(crate) fn for_tool_subcall(&self) -> Self {
         Self {
             tools: self.tools.clone(),
             turn_scope: self.turn_scope.clone(),
@@ -494,6 +490,7 @@ impl Registry {
             validators: Arc::clone(&self.validators),
             compaction: Arc::clone(&self.compaction),
             native_context_reader: None,
+            native_transcript: self.native_transcript.clone(),
         }
     }
 
@@ -516,6 +513,7 @@ impl Registry {
                 validators: Arc::clone(&validators),
                 compaction: Arc::clone(&compaction),
                 native_context_reader: None,
+                native_transcript: None,
             };
             Some(Arc::new(registry) as Arc<dyn ToolHost>)
         })
@@ -533,6 +531,7 @@ impl Registry {
             validators: Arc::default(),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
             native_context_reader: None,
+            native_transcript: None,
         }
     }
 

@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::SystemTime;
-use tokio::sync::RwLock;
 
 #[path = "native/navigation.rs"]
 mod navigation;
@@ -95,6 +94,7 @@ impl Agent {
     pub(super) fn context_surface(&self) -> Option<Surface> {
         let mode = self.context_runtime.mode(self);
         if !mode.navigation()
+            || self.registry.try_native_readers() != Some(true)
             || REQUIRED.iter().any(|name| {
                 !permits(self.session.id(), name) || self.validate_tool_allowed(name).is_err()
             })
@@ -118,6 +118,7 @@ impl Agent {
     pub(super) fn add_context_definition(&self, tools: &mut Vec<ToolDefinition>) {
         if let Some(surface) = self.context_surface()
             && tools.iter().any(|t| t.name == READER)
+            && tools.iter().any(|t| t.name == TRANSCRIPT)
             && !tools.iter().any(|t| t.name == NAME)
         {
             tools.push(
@@ -132,6 +133,10 @@ impl Agent {
 
     pub(super) fn sync_context_surface(&mut self) {
         if self.context_runtime.config.is_none() {
+            return;
+        }
+        // A concurrent registry update should not evict an otherwise stable schema.
+        if self.tool_lock.is_locked() && self.registry.try_native_readers().is_none() {
             return;
         }
         let surface = self.context_surface();
@@ -184,7 +189,7 @@ impl Agent {
         let observer = self.server_turn_observer();
         if call.name != NAME
             || !self.advertised_context_tool(NAME)
-            || self.registry.try_has_tool(NAME) != Some(false)
+            || self.registry.try_native_readers() != Some(true)
         {
             return registry;
         }
@@ -200,7 +205,7 @@ impl Agent {
             message_id: ctx.message_id.clone(),
             observer,
             identity,
-            compaction,
+            registry: self.registry.for_tool_subcall(),
             cold,
         };
         registry
@@ -294,7 +299,7 @@ struct BoundCall {
     message_id: String,
     observer: TurnObserver,
     identity: TurnIdentity,
-    compaction: Arc<RwLock<CompactionManager>>,
+    registry: Registry,
     cold: bool,
 }
 
@@ -311,6 +316,7 @@ impl BoundCall {
                 && self.observer.snapshot().1.as_ref() == Some(&self.identity)
                 && !restricted_session(&self.session)
                 && self.session.migration_lease_block().is_none()
+                && self.registry.try_native_readers() == Some(true)
                 && REQUIRED.iter().all(|name| permits(self.session.id(), name)),
             "context unavailable for this call"
         );
@@ -371,7 +377,8 @@ impl Tool for ContextTool {
         call.authorize(&ctx, &input)?;
         tokio::task::spawn_blocking(move || {
             call.authorize(&ctx, &input)?;
-            let manager = call.compaction.blocking_read();
+            let compaction = call.registry.compaction();
+            let manager = compaction.blocking_read();
             let output = navigation::run(&call.session, &manager, surface, call.cold, &input)?;
             call.authorize(&ctx, &input)?;
             Ok(ToolOutput::new(output))

@@ -1,4 +1,4 @@
-use super::{CompactionManager, Registry, ToolContext, ToolExecutionMode, ToolOutput};
+use super::{CompactionManager, Registry, Tool, ToolContext, ToolExecutionMode, ToolOutput};
 use super::{codemode_ledger, creation_allows, remote_exec, result_artifact, sdk};
 use crate::message::TokenFamily;
 use jcode_message_types::token_estimate::estimate_text;
@@ -10,6 +10,47 @@ const MIN_ORIGINAL_TOKENS: usize = 750;
 const MIN_SAVED_TOKENS: usize = 128;
 
 impl Registry {
+    // A matching name alone can refer to a replacement or a hosted history.
+    // Keep a weak identity for the original session-specific transcript tool.
+    fn native_readers_match(
+        &self,
+        tools: &std::collections::HashMap<String, Arc<dyn Tool>>,
+    ) -> bool {
+        !tools.contains_key("context")
+            && tools
+                .get("read_result")
+                .is_some_and(|tool| Arc::ptr_eq(tool, &result_artifact::READER))
+            && self
+                .native_transcript
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+                .is_some_and(|reader| {
+                    tools
+                        .get("conversation_search")
+                        .is_some_and(|tool| Arc::ptr_eq(tool, &reader))
+                })
+    }
+
+    pub(crate) fn try_native_readers(&self) -> Option<bool> {
+        self.tools
+            .try_read()
+            .ok()
+            .map(|tools| self.native_readers_match(&tools))
+    }
+
+    pub(crate) async fn bind_context_call(&mut self, tool: Arc<dyn Tool>) {
+        let mut local = self.tools.read().await.clone();
+        if self.native_readers_match(&local) {
+            local.insert(tool.name().to_owned(), tool);
+            self.tools = Arc::new(tokio::sync::RwLock::new(local));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn native_context_test_registry() -> Self {
+        Self::new(Arc::new(super::tests::MockProvider)).await
+    }
+
     #[doc(hidden)]
     pub fn bind_native_context_reader(&mut self, manager: &CompactionManager) {
         self.native_context_reader = manager

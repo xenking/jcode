@@ -210,6 +210,9 @@ impl Registry {
         let compaction = Arc::new(RwLock::new(CompactionManager::new()));
         let compaction_ms = compaction_start.elapsed().as_millis();
         let registry_struct_start = std::time::Instant::now();
+        let transcript: Arc<dyn Tool> = Arc::new(conversation_search::ConversationSearchTool::new(
+            compaction.clone(),
+        ));
         let registry = Self {
             tools: Arc::new(RwLock::new(HashMap::new())),
             turn_scope,
@@ -219,6 +222,7 @@ impl Registry {
             validators: Arc::default(),
             compaction: compaction.clone(),
             native_context_reader: None,
+            native_transcript: Some(Arc::downgrade(&transcript)),
         };
         let registry_struct_ms = registry_struct_start.elapsed().as_millis();
 
@@ -234,11 +238,7 @@ impl Registry {
             "batch",
             batch::BatchTool::new(registry.downgrade()),
         );
-        insert_tool(
-            &mut tools_map,
-            "conversation_search",
-            conversation_search::ConversationSearchTool::new(compaction),
-        );
+        tools_map.insert("conversation_search".into(), transcript);
         register_optional_tools(
             &mut tools_map,
             codemode::enabled().then(|| registry.downgrade()),
