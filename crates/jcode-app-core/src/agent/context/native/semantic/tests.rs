@@ -524,3 +524,58 @@ async fn semantic_search_real_runtime_finds_english_paraphrase_for_russian_query
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn semantic_search_labels_a_reversed_decision_as_historical() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut session = session("rename");
+    let owner = TurnOwnership::default();
+    let _lease = owner.claim(session.id())?;
+    let registry = Registry::native_context_test_registry().await;
+    let earlier = "Keep the retry logic in src/legacy.rs.";
+    let reversal =
+        "Reverse the previous decision. The backoff implementation moved into src/retry_policy.rs.";
+    session.add_message(Role::User, Message::user(earlier).content);
+    session.add_message(Role::User, Message::user(reversal).content);
+    let input = query("src/legacy.rs", 2, Value::Null);
+    let page = injected(
+        &owner,
+        &registry,
+        &mut session,
+        input,
+        &[("backoff implementation", 1.0)],
+    )
+    .await?;
+    assert_eq!(page["matches"][0]["reason"], "exact");
+    assert_eq!(page["matches"][0]["excerpt"], earlier);
+    assert_eq!(page["matches"][0]["historical_status"], "unverified");
+    assert_eq!(page["matches"][1]["excerpt"], reversal);
+    assert_eq!(page["matches"][1]["historical_status"], "unverified");
+    Ok(())
+}
+
+#[tokio::test]
+async fn semantic_search_without_a_signal_does_not_claim_an_answer() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut session = session("negative");
+    let owner = TurnOwnership::default();
+    let _lease = owner.claim(session.id())?;
+    let registry = Registry::native_context_test_registry().await;
+    pair(
+        &mut session,
+        "agentgrep",
+        "unrelated",
+        "The path handles cache warmup.",
+    );
+    let input = query(
+        "Какой comorbidity identifier определён для этого случая?",
+        3,
+        Value::Null,
+    );
+    let page = injected(&owner, &registry, &mut session, input, &[]).await?;
+    assert_eq!(page["matches"], json!([]));
+    assert_eq!(page["mode"], "exact_fallback");
+    assert_eq!(page["incomplete"], true);
+    assert!(page["next"].is_null());
+    Ok(())
+}

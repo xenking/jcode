@@ -163,7 +163,7 @@ fn fold_summaries(
 struct Source {
     id: String,
     kind: &'static str,
-    text: String,
+    bytes: usize,
     redacted: bool,
     error: bool,
     artifact: Option<(String, usize)>,
@@ -172,7 +172,33 @@ struct Source {
 struct Passage {
     source: usize,
     span: Range<usize>,
+    lines: [usize; 2],
+    text: String,
     exact: bool,
+}
+
+impl Passage {
+    fn new(source: usize, text: &str, span: Range<usize>, exact: bool) -> Self {
+        let excerpt = &text[span.clone()];
+        let first = 1 + text[..span.start]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count();
+        let last = first
+            + excerpt
+                .strip_suffix('\n')
+                .unwrap_or(excerpt)
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count();
+        Self {
+            source,
+            span,
+            lines: [first, last],
+            text: excerpt.to_owned(),
+            exact,
+        }
+    }
 }
 
 struct Corpus {
@@ -223,6 +249,12 @@ fn hash(value: &impl serde::Serialize) -> String {
     )
 }
 
+enum SourceRead {
+    Ready(Source, String),
+    Limited,
+    Unavailable,
+}
+
 fn source(
     session: &Session,
     index: usize,
@@ -230,14 +262,14 @@ fn source(
     block: &ContentBlock,
     bytes: &mut usize,
     authorize: &impl Fn() -> Result<()>,
-) -> Result<Option<Source>> {
+) -> Result<SourceRead> {
     let len = match block {
         ContentBlock::Text { text, .. } => text.len(),
         ContentBlock::ToolResult { content, .. } => content.len(),
         _ => unreachable!("source descriptor only holds eligible content"),
     };
     if len > navigation::MAX_ARTIFACT {
-        return Ok(None);
+        return Ok(SourceRead::Limited);
     }
     let (raw, kind, error, artifact) = match block {
         ContentBlock::Text { text, .. } => (
@@ -255,15 +287,15 @@ fn source(
                     .and_then(|file| Ok(file.metadata()?.len()))
                     .and_then(|size| Ok(usize::try_from(size)?))
                 else {
-                    return Ok(None);
+                    return Ok(SourceRead::Unavailable);
                 };
                 if size > (*bytes).min(navigation::MAX_ARTIFACT) {
-                    return Ok(None);
+                    return Ok(SourceRead::Limited);
                 }
                 *bytes -= size;
                 let Ok(raw) = crate::session::verified_context_original(session.id(), handle, size)
                 else {
-                    return Ok(None);
+                    return Ok(SourceRead::Unavailable);
                 };
                 (
                     std::borrow::Cow::Owned(raw),
@@ -273,7 +305,7 @@ fn source(
                 )
             } else {
                 if content.contains("[Tool output truncated by jcode:") {
-                    return Ok(None);
+                    return Ok(SourceRead::Unavailable);
                 }
                 (
                     std::borrow::Cow::Borrowed(content.as_str()),
@@ -287,21 +319,24 @@ fn source(
     };
     if artifact.is_none() {
         if raw.len() > *bytes {
-            return Ok(None);
+            return Ok(SourceRead::Limited);
         }
         *bytes -= raw.len();
     }
     let text = redact_preview_secrets(&raw);
     let id = navigation::passage_id(session, index, part, block)
         .context("source revision unavailable")?;
-    Ok(Some(Source {
-        id,
-        kind,
-        redacted: text != raw,
+    Ok(SourceRead::Ready(
+        Source {
+            id,
+            kind,
+            bytes: text.len(),
+            redacted: text != raw,
+            error,
+            artifact,
+        },
         text,
-        error,
-        artifact,
-    }))
+    ))
 }
 
 impl Corpus {
@@ -366,23 +401,28 @@ impl Corpus {
         for (index, part, block) in scan_order {
             authorize()?;
             match source(session, index, part, block, &mut remaining, &authorize)? {
-                Some(source) => sources.push(((index, part), source)),
-                None => unavailable += 1,
+                SourceRead::Ready(source, text) => sources.push(((index, part), (source, text))),
+                SourceRead::Limited => bounded = true,
+                SourceRead::Unavailable => unavailable += 1,
             }
         }
         sources.sort_by_key(|(idx, _)| *idx);
         let mut sources: Vec<_> = sources.into_iter().map(|(_, source)| source).collect();
         for summary in summaries {
             let text = redact_preview_secrets(&summary.text);
-            sources.push(Source {
-                id: summary.id.clone(),
-                kind: "fold_summary",
-                redacted: text != summary.text,
+            sources.push((
+                Source {
+                    id: summary.id.clone(),
+                    kind: "fold_summary",
+                    bytes: text.len(),
+                    redacted: text != summary.text,
+                    error: false,
+                    artifact: None,
+                },
                 text,
-                error: false,
-                artifact: None,
-            });
+            ));
         }
+        let (sources, texts): (Vec<_>, Vec<_>) = sources.into_iter().unzip();
         let scope_revision = hash(&(
             session.id(),
             session.migration_epoch(),
@@ -407,24 +447,23 @@ impl Corpus {
             unavailable,
             bounded,
         };
-        corpus.prepare(query);
+        corpus.prepare(query, &texts);
         Ok(corpus)
     }
 
-    fn prepare(&mut self, query: &str) {
+    fn prepare(&mut self, query: &str, texts: &[String]) {
         let mut counts = vec![0; self.sources.len()];
         let mut remaining = MAX_WINDOWS;
         let sizes: Vec<_> = self
             .sources
             .iter()
+            .zip(texts)
             .enumerate()
-            .map(|(index, source)| {
-                let exact_span = if let Some(at) = source.text.find(query) {
+            .map(|(index, (source, text))| {
+                let exact_span = if let Some(at) = text.find(query) {
                     Some(
-                        source.text.ceil_char_boundary(at.saturating_sub(64))
-                            ..source.text.floor_char_boundary(
-                                (at + query.len() + 96).min(source.text.len()),
-                            ),
+                        text.ceil_char_boundary(at.saturating_sub(64))
+                            ..text.floor_char_boundary((at + query.len() + 96).min(text.len())),
                     )
                 } else if query == source.id
                     || source.id.strip_suffix("#summary") == Some(query)
@@ -433,23 +472,15 @@ impl Corpus {
                         .as_ref()
                         .is_some_and(|(handle, _)| handle == query)
                 {
-                    Some(
-                        0..source
-                            .text
-                            .floor_char_boundary(source.text.len().min(WINDOW_BYTES)),
-                    )
+                    Some(0..text.floor_char_boundary(text.len().min(WINDOW_BYTES)))
                 } else {
                     None
                 };
                 if let Some(span) = exact_span.filter(|span| !span.is_empty()) {
-                    self.exact.push(Passage {
-                        source: index,
-                        span,
-                        exact: true,
-                    });
+                    self.exact.push(Passage::new(index, text, span, true));
                     0
                 } else {
-                    source.text.len().div_ceil(WINDOW_BYTES)
+                    text.len().div_ceil(WINDOW_BYTES)
                 }
             })
             .collect();
@@ -465,19 +496,19 @@ impl Corpus {
             }
         }
         for (index, count) in counts.into_iter().enumerate() {
-            let text = &self.sources[index].text;
-            self.bounded |= count < sizes[index];
+            let text = &texts[index];
+            let mut covered_through = 0;
             for at in spread(text.len().saturating_sub(WINDOW_BYTES) + 1, count) {
                 let start = text.ceil_char_boundary(at);
                 let end = text.floor_char_boundary((at + WINDOW_BYTES).min(text.len()));
                 if start < end {
-                    self.windows.push(Passage {
-                        source: index,
-                        span: start..end,
-                        exact: false,
-                    });
+                    self.bounded |= start > covered_through;
+                    covered_through = end;
+                    self.windows
+                        .push(Passage::new(index, text, start..end, false));
                 }
             }
+            self.bounded |= sizes[index] > 0 && covered_through < text.len();
         }
     }
 
@@ -529,22 +560,14 @@ impl Corpus {
         let source = &self.sources[passage.source];
         let start = passage.span.start;
         let end = passage.span.end;
-        let text = &source.text[start..end];
-        let first_line = 1 + source.text[..start].bytes().filter(|b| *b == b'\n').count();
-        let last_line = first_line
-            + text
-                .strip_suffix('\n')
-                .unwrap_or(text)
-                .bytes()
-                .filter(|b| *b == b'\n')
-                .count();
         let mut hit = json!({
             "source": source.id, "kind": source.kind, "offset": start,
-            "excerpt": text, "reason": if passage.exact { "exact" } else { "semantic_candidate" },
+            "excerpt": passage.text, "reason": if passage.exact { "exact" } else { "semantic_candidate" },
             "is_error": source.error, "redacted": source.redacted,
             "historical_status": "unverified",
             "coordinate_space": if source.redacted { "redacted_restore" } else { "original" },
-            "byte_range": [start,end], "line_range": [first_line,last_line],
+            "byte_range": [start,end], "line_range": passage.lines,
+            "source_bytes": source.bytes,
             "restore": {"action":"restore", "source":source.id, "offset":start, "limit":end-start},
         });
         if let Some((handle, _)) = &source.artifact {
@@ -687,10 +710,12 @@ async fn run_with_score(
         );
         tokio::task::spawn_blocking(move || {
             recheck()?;
-            let (summaries, bounded) = {
+            let (summaries, bounded) = if call.session.has_native_context_blocks() {
                 let manager = compaction.blocking_read();
                 recheck()?;
                 fold_summaries(&call.session, &manager, cutoff)
+            } else {
+                (Vec::new(), false)
             };
             let corpus = Corpus::collect(
                 &call.session,
@@ -737,11 +762,7 @@ async fn run_with_score(
             if should_stop() {
                 return Err("cancelled_or_timeout");
             }
-            let windows: Vec<_> = corpus
-                .windows
-                .iter()
-                .map(|hit| &corpus.sources[hit.source].text[hit.span.clone()])
-                .collect();
+            let windows: Vec<_> = corpus.windows.iter().map(|hit| hit.text.as_str()).collect();
             score(&windows, &query.query, &should_stop)
         });
         match tokio::time::timeout_at(deadline, &mut scoring).await {

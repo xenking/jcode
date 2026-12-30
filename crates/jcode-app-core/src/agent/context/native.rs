@@ -218,11 +218,10 @@ impl Agent {
         };
         let cold = self.native_context_cold(&manager);
         drop(manager);
-        let semantic = semantic::requested(&call.input)
-            && self.context_runtime.semantic(self)
-            && self.advertised_semantic_search();
+        let semantic = self.advertised_semantic_search() && self.context_runtime.semantic(self);
         let bound = BoundCall {
-            semantic: semantic.then(|| self.context_runtime.ranking_settings(self)),
+            semantic: (semantic && semantic::requested(&call.input))
+                .then(|| self.context_runtime.ranking_settings(self)),
             session: self.session.clone(),
             request: call.clone(),
             message_id: ctx.message_id.clone(),
