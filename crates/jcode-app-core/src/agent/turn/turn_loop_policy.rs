@@ -96,6 +96,51 @@ impl Agent {
         pending && batch_available
     }
 
+    pub(super) fn finalize_request_messages(
+        &mut self,
+        messages: &mut Vec<Message>,
+        tools: &[ToolDefinition],
+        ephemeral_memory: Option<Message>,
+        guardrail_retry_prompt: &mut Option<Message>,
+        budget_notice: Option<String>,
+        finish_request: Option<(FinishRequest, Message)>,
+    ) -> usize {
+        if finish_request.is_none()
+            && guardrail_retry_prompt.is_none()
+            && budget_notice.is_none()
+            && let Some(reminder) = self.stage_reminder(tools)
+        {
+            messages.push(reminder);
+        }
+        self.record_client_cache_request(messages);
+        let durable_message_count = messages.len();
+
+        // Request-only messages follow every durable block. A reload nudge
+        // only makes this particular continuation valid on the wire.
+        messages.extend(ephemeral_memory);
+        messages.extend(guardrail_retry_prompt.take());
+        messages.extend(budget_notice.map(|notice| Message::user(&notice).into_request_only()));
+        messages.extend(finish_request.map(|(_, message)| message));
+        if let Some(mut nudge) = super::messages::trailing_assistant_nudge(messages) {
+            nudge.timestamp = None;
+            messages.push(nudge.into_request_only());
+        }
+        durable_message_count
+    }
+
+    pub(super) fn take_plan_limit_reminder(&mut self) -> Option<Message> {
+        // Background features (memory recall) can hit a plan limit with no
+        // visible failure. Surface it once through the agent so every UI
+        // shows the upgrade prompt instead of silently degrading.
+        // Agents without memory (auth smoke tests, headless probes) leave
+        // the notice for a user-facing session.
+        let notice = (self.memory_enabled && !self.provider.owns_agent_loop())
+            .then(crate::subscription_notice::take)
+            .flatten()?;
+        crate::subscription_notice::show_upgrade_card(&notice, self.session.id());
+        Some(self.append_model_reminder(&Self::plan_limit_reminder(&notice)))
+    }
+
     pub(in crate::agent) fn plan_limit_reminder(
         notice: &crate::subscription_notice::QuotaExceeded,
     ) -> String {
