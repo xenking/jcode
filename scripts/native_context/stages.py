@@ -13,6 +13,7 @@ import platform
 import time
 
 import campaign
+import live
 from corpus import sha
 from runner import require, safe_output
 from stage_fixture import (EFFORT, GROUPS, KINDS, MODEL, artifacts, digest, environment,
@@ -178,10 +179,16 @@ def main():
     evidence = safe_output(out / "observations")
     direct_route()
     ready(1800)
+    with live.series_lock(out, True):
+        resume(binary, run, evidence, options.max_attempts)
+
+
+def resume(binary, run, evidence, max_attempts):
     attempts = 0
     for ident, row in run.assignments.items():
-        if options.max_attempts is not None and attempts >= options.max_attempts:
+        if max_attempts is not None and attempts >= max_attempts:
             break
+        require(sha(binary) == row["build"], "executable changed before claim")
         if not run.start(ident):
             continue
         attempts += 1
