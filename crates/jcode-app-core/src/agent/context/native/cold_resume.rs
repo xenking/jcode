@@ -179,6 +179,7 @@ impl Agent {
             ranked.domain,
             limit,
             &ranked.selected,
+            || !(ranked.stopped)(),
         ) {
             Ok(applied) if !applied.is_empty() => {
                 self.reset_context_projection_continuation(manager);

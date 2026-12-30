@@ -13,7 +13,7 @@ use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
 pub(in crate::compaction) struct NativeContextRuntime {
     pub(super) history: Mutex<History>,
     projection: Vec<ProjectedFold>,
-    pub(super) cold_resume: Vec<super::cold_resume::ProjectedExcerpt>,
+    pub(super) cold_resume: Option<super::cold_resume::ColdProjection>,
     owner: Option<ProjectionOwner>,
     refreshed: bool,
 }

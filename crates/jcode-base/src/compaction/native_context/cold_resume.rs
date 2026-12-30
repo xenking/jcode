@@ -44,11 +44,16 @@ pub struct ColdResumeApplied {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) struct ProjectedExcerpt {
+struct ProjectedExcerpt {
     fold: String,
     carrier: usize,
     text: String,
     tokens: usize,
+}
+
+pub(super) struct ColdProjection {
+    manifest: ColdResumeManifest,
+    excerpts: Vec<ProjectedExcerpt>,
 }
 
 fn receipt_index(block: &FoldBlock) -> usize {
@@ -301,8 +306,10 @@ impl CompactionManager {
         domain: [u8; 32],
         request_limit: usize,
         ranked: &[usize],
+        authorized: impl Fn() -> bool,
     ) -> anyhow::Result<Vec<ColdResumeApplied>> {
-        if self.is_compacting()
+        if !authorized()
+            || self.is_compacting()
             || draft.domain != domain
             || draft.owner != session.id()
             || draft.checkpoint != self.compacted_count
@@ -359,7 +366,13 @@ impl CompactionManager {
                 break;
             }
         }
-        if projected.is_empty() || self.native_context.cold_resume == projected {
+        if projected.is_empty()
+            || self
+                .native_context
+                .cold_resume
+                .as_ref()
+                .is_some_and(|previous| previous.excerpts == projected)
+        {
             return Ok(Vec::new());
         }
         let applied = manifest
@@ -388,9 +401,15 @@ impl CompactionManager {
                 })
             })
             .collect();
-        next.cold_resume = Some(manifest);
+        if !authorized() {
+            return Ok(Vec::new());
+        }
+        next.cold_resume = Some(manifest.clone());
         session.publish_native_context(next)?;
-        self.native_context.cold_resume = projected;
+        self.native_context.cold_resume = Some(ColdProjection {
+            manifest,
+            excerpts: projected,
+        });
         Ok(applied)
     }
 
@@ -399,35 +418,65 @@ impl CompactionManager {
             .native_context_ledger()
             .filter(|ledger| ledger.owns(session))
         else {
-            return !std::mem::take(&mut self.native_context.cold_resume).is_empty();
+            return self.native_context.cold_resume.take().is_some();
         };
         let Some(manifest) = ledger.cold_resume.as_ref() else {
-            return !std::mem::take(&mut self.native_context.cold_resume).is_empty();
+            return self.native_context.cold_resume.take().is_some();
         };
-        let materialized = domain
+        if let Some(cached) = &self.native_context.cold_resume
+            && &cached.manifest == manifest
+            && domain == Some(manifest.domain)
+            && self.cold_projection_authorized(
+                session,
+                cached,
+                &self.effective_native_folds(session),
+            )
+        {
+            return false;
+        }
+        let restored = domain
             .and_then(|domain| self.materialize_cold_resume(session, manifest, domain))
             .filter(|excerpts| {
                 excerpts.iter().map(|excerpt| excerpt.tokens).sum::<usize>() <= MAX_RESUME_TOKENS
             });
-        let next = match materialized {
-            Some(excerpts) => excerpts,
-            None => {
-                let mut invalidated = ledger.clone();
-                invalidated.cold_resume = None;
-                if session.can_publish_native_context()
-                    && session.migration_lease_block().is_none()
-                    && let Err(error) = session.publish_native_context(invalidated)
-                {
-                    crate::logging::warn(&format!(
-                        "Could not invalidate cold resume projection: {error:#}"
-                    ));
-                }
-                Vec::new()
-            }
-        };
-        let changed = self.native_context.cold_resume != next;
-        self.native_context.cold_resume = next;
-        changed
+        if let Some(excerpts) = restored {
+            self.native_context.cold_resume = Some(ColdProjection {
+                manifest: manifest.clone(),
+                excerpts,
+            });
+            return true;
+        }
+        let mut invalidated = ledger.clone();
+        invalidated.cold_resume = None;
+        if session.can_publish_native_context()
+            && session.migration_lease_block().is_none()
+            && session.publish_native_context(invalidated).is_err()
+        {
+            crate::logging::warn("Could not invalidate cold resume projection");
+        }
+        self.native_context.cold_resume.take().is_some()
+    }
+
+    fn cold_projection_authorized(
+        &self,
+        session: &Session,
+        cached: &ColdProjection,
+        effective: &[&ProjectedFold],
+    ) -> bool {
+        if cached.manifest.checkpoint != self.compacted_count
+            || cached
+                .excerpts
+                .iter()
+                .any(|excerpt| !effective.iter().any(|fold| fold.id == excerpt.fold))
+        {
+            return false;
+        }
+        let mut history = self.native_history();
+        history.update(session);
+        history.prefix(cached.manifest.end) == Some(&cached.manifest.prefix)
+            && history
+                .last_dependency
+                .is_none_or(|index| index < self.compacted_count)
     }
 
     fn materialize_cold_resume(
@@ -529,10 +578,16 @@ impl CompactionManager {
         effective: &[&ProjectedFold],
         projection: &mut CompactionProjection,
     ) {
-        for excerpt in &self.native_context.cold_resume {
-            if !effective.iter().any(|fold| fold.id == excerpt.fold)
-                || excerpt.carrier < self.compacted_count
-            {
+        let Some(cached) = self
+            .native_context
+            .cold_resume
+            .as_ref()
+            .filter(|cached| self.cold_projection_authorized(session, cached, effective))
+        else {
+            return;
+        };
+        for excerpt in &cached.excerpts {
+            if excerpt.carrier < self.compacted_count {
                 continue;
             }
             let Some(row) = session.message_at(excerpt.carrier) else {
@@ -569,18 +624,21 @@ impl CompactionManager {
         session: &Session,
         format: CompactionReplayFormat,
     ) -> usize {
-        if format.accepts_native_summary() || self.native_context.cold_resume.is_empty() {
+        if format.accepts_native_summary() {
             return 0;
         }
-        let effective = self.effective_native_folds(session);
         self.native_context
             .cold_resume
-            .iter()
-            .filter(|excerpt| {
-                effective.iter().any(|fold| fold.id == excerpt.fold)
-                    && excerpt.carrier >= self.compacted_count
+            .as_ref()
+            .filter(|cached| {
+                self.cold_projection_authorized(
+                    session,
+                    cached,
+                    &self.effective_native_folds(session),
+                )
             })
-            .map(|excerpt| excerpt.tokens)
-            .sum()
+            .map_or(0, |cached| {
+                cached.excerpts.iter().map(|excerpt| excerpt.tokens).sum()
+            })
     }
 }

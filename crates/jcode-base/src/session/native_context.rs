@@ -11,7 +11,11 @@ pub(crate) struct FoldLedger {
     pub(crate) session_id: String,
     pub(crate) migration_epoch: u64,
     pub(crate) blocks: Vec<FoldBlock>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_cold_resume"
+    )]
     pub(crate) cold_resume: Option<ColdResumeManifest>,
 }
 
@@ -76,6 +80,13 @@ impl FoldLedger {
             }
         }
     }
+}
+
+fn deserialize_cold_resume<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ColdResumeManifest>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 pub(super) fn new_revision() -> u64 {

@@ -1193,7 +1193,14 @@ fn cold_resume_different_goals_keep_fold_and_restore_warm_representation_on_disk
             .position(|item| item.text.contains(fact))
             .unwrap();
         let projected = manager
-            .apply_cold_resume(&mut session, draft, COLD_DOMAIN, 20_000, &[selected])
+            .apply_cold_resume(
+                &mut session,
+                draft,
+                COLD_DOMAIN,
+                20_000,
+                &[selected],
+                || true,
+            )
             .unwrap();
         assert_eq!(projected.len(), 1);
         let wire = wire_receipt(&manager, &session);
@@ -1248,7 +1255,14 @@ fn rejects_stale_cold_selection_and_missing_originals() {
     std::fs::remove_file(path.unwrap()).unwrap();
     assert!(
         manager
-            .apply_cold_resume(&mut session, draft, COLD_DOMAIN, 20_000, &[selected])
+            .apply_cold_resume(
+                &mut session,
+                draft,
+                COLD_DOMAIN,
+                20_000,
+                &[selected],
+                || true
+            )
             .unwrap()
             .is_empty()
     );
@@ -1264,7 +1278,14 @@ fn rejects_stale_cold_selection_and_missing_originals() {
     session.add_message(Role::User, Message::user("Changed question").content);
     assert!(
         manager
-            .apply_cold_resume(&mut session, draft, COLD_DOMAIN, 20_000, &[selected])
+            .apply_cold_resume(
+                &mut session,
+                draft,
+                COLD_DOMAIN,
+                20_000,
+                &[selected],
+                || true
+            )
             .unwrap()
             .is_empty()
     );
@@ -1281,9 +1302,71 @@ fn rejects_stale_cold_selection_and_missing_originals() {
         .unwrap();
     assert!(
         manager
-            .apply_cold_resume(&mut session, draft, COLD_DOMAIN, 20_000, &[selected])
+            .apply_cold_resume(
+                &mut session,
+                draft,
+                COLD_DOMAIN,
+                20_000,
+                &[selected],
+                || true
+            )
             .unwrap()
             .is_empty()
     );
     assert_eq!(wire_receipt(&manager, &session), stock);
+}
+
+#[test]
+fn cold_resume_requires_causal_input_budget_and_live_permission() {
+    let _home = TestHome::new();
+    let (mut session, mut manager, _) = cold_fixture("cold_boundaries", false);
+    let stock = wire_receipt(&manager, &session);
+    let index = session.message_count();
+    let reminder_id = session.add_message_with_display_role(
+        Role::User,
+        Message::user("Simulated system input").content,
+        Some(crate::session::StoredDisplayRole::System),
+    );
+    assert!(
+        manager
+            .prepare_cold_resume(&mut session, index, &reminder_id, COLD_DOMAIN, 20_000)
+            .is_none()
+    );
+    let index = session.message_count();
+    let id = session.add_message(Role::User, Message::user("Find forestcache").content);
+    assert!(
+        manager
+            .prepare_cold_resume(&mut session, index, &id, COLD_DOMAIN, 16)
+            .is_none()
+    );
+    let draft = manager
+        .prepare_cold_resume(&mut session, index, &id, COLD_DOMAIN, 20_000)
+        .unwrap();
+    let selected = draft
+        .candidates
+        .iter()
+        .position(|item| item.text.contains("GREEN-15"))
+        .unwrap();
+    let checks = std::cell::Cell::new(0);
+    let applied = manager
+        .apply_cold_resume(
+            &mut session,
+            draft,
+            COLD_DOMAIN,
+            20_000,
+            &[selected],
+            || {
+                let previous = checks.get();
+                checks.set(previous + 1);
+                previous == 0
+            },
+        )
+        .unwrap();
+    assert!(applied.is_empty());
+    assert_eq!(wire_receipt(&manager, &session), stock);
+    assert!(
+        !Session::load(session.id())
+            .unwrap()
+            .has_cold_resume_projection()
+    );
 }
