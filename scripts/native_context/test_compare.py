@@ -50,7 +50,7 @@ def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_
         size = sizes[arm][index]
         row = dict.fromkeys(METRICS, 0)
         row.update(alias=alias, tree=tree, role=role, split=cohort, profile="default", family="openai",
-                   schema=5, partial=False, requests=requests, source_messages=requests + 1,
+                   schema=6, partial=False, requests=requests, source_messages=requests + 1,
                    history_bytes=size * requests, history_tokens=requests * 2,
                    cold_prefix_bytes=size, warm_delta_bytes=size,
                    common_prefix_bytes=size * (requests - 1),
@@ -70,7 +70,7 @@ def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_
                                  common_prefix_bytes=size if req > 1 else 0))
     hashes = {"rows.jsonl": save_lines(root / "rows.jsonl", rows),
               "prefix.jsonl": save_lines(root / "prefix.jsonl", prefixes)}
-    identity = dict(method=5, manifest="0" * 64, build=("1" if arm == "A" else "2") * 64,
+    identity = dict(method=6, manifest="0" * 64, build=("1" if arm == "A" else "2") * 64,
                     arm=arm, split=split, repeat=repeat, seed=23,
                     settings={"A": "a", "A0": "a", "B": "b", "C": "c", "D": "d"}[arm] * 64,
                     selection=digest(json.dumps([r["alias"] for r in rows]).encode()))

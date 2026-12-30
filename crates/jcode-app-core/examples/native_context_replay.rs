@@ -167,7 +167,7 @@ async fn run() -> Result<(), &'static str> {
         }
         let started = Instant::now();
         let mut metrics = Metrics::default();
-        match load(&home, &sample.file, &mut metrics) {
+        match load(&home.join("staged"), &sample.file, &mut metrics) {
             Some(source) => {
                 let replay_started = Instant::now();
                 replay(
@@ -187,7 +187,7 @@ async fn run() -> Result<(), &'static str> {
         write_row(
             &mut output,
             &Report {
-                schema: 5,
+                schema: 6,
                 scope: "logical_history_at_saved_response_boundaries",
                 sample: &sample,
                 metrics,
@@ -293,7 +293,13 @@ fn load(home: &Path, path: &Path, metrics: &mut Metrics) -> Option<Session> {
     }
 
     let started = Instant::now();
-    let loaded = Session::load_from_path(&snapshot).ok();
+    let loaded = Session::load_from_path(&snapshot).ok().filter(|s| {
+        snapshot.file_stem().and_then(|v| v.to_str()) == Some(s.id())
+            && s.id().starts_with("session_")
+            && s.id()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    });
     metrics.load_ns = started.elapsed().as_nanos();
     if journal_backup.is_file() {
         metrics.loss("journal_corruption");
@@ -311,16 +317,14 @@ async fn replay(
     metrics: &mut Metrics,
     fingerprints: &mut Option<impl Write>,
 ) -> io::Result<()> {
-    // A private, deterministic session for newly published artifacts and
-    // synthetic fold receipts. Never publish into the staged source identity.
+    // Image markers include the original session identity. Keep it in
+    // this private process. Staged inputs live below home/staged, outside
+    // the ordinary sessions and artifact directories used by the arm.
     let mut prefix = Session::create_with_id(
-        format!("session_replay_{alias}"),
-        source.parent_id().map(|_| "session_replay_parent".into()),
+        source.id().to_owned(),
+        source.parent_id().map(str::to_owned),
         None,
     );
-    if prefix.id() == source.id() {
-        return Err(io::Error::other("invalid staging identity"));
-    }
     if source.is_swarm_worker() {
         prefix.mark_swarm_worker();
     }

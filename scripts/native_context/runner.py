@@ -19,7 +19,7 @@ from corpus import SNAP, dump, sha
 MODES = {"A": "off", "A0": "off", "B": "links", "C": "digest", "D": "fold"}
 LABELS = ("alias", "tree", "split", "role", "profile", "family")
 SNAPSHOT_VERSION = 3
-VERSION = 5
+VERSION = 6
 
 
 def require(ok, reason):
@@ -181,7 +181,7 @@ def run_one(manifest_file, manifest, out, binary, arm, split, repeat):
         (home / "config.toml").write_text(config)
         env.update(NATIVE_CONTEXT_REPLAY_FINGERPRINTS=str(run / "prefix.jsonl"),
                    NATIVE_CONTEXT_VARIANT=arm)
-        inputs = [stage(s, home, manifest_file.parent / "snapshot") for s in samples]
+        inputs = [stage(s, home / "staged", manifest_file.parent / "snapshot") for s in samples]
         payload = "".join(json.dumps(r) + "\n" for r in inputs).encode()
         start_load = os.getloadavg()
         before = time.perf_counter_ns()

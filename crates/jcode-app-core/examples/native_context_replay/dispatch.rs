@@ -313,7 +313,7 @@ impl Dispatch {
             return None;
         };
         let started = Instant::now();
-        let original = artifacts::original(home, source_session, content);
+        let original = artifacts::original(&home.join("staged"), source_session, content);
         metrics.original_read_ns += started.elapsed().as_nanos();
         let raw = match original {
             artifacts::Original::Inline => Cow::Borrowed(content),
@@ -452,7 +452,10 @@ mod tests {
         );
         let raw = "synthetic output\n".repeat(1600);
         let digest = format!("{:x}", Sha256::digest(raw.as_bytes()));
-        let source_artifacts = home.join("session-tool-results").join(session.id());
+        let source_artifacts = home
+            .join("staged")
+            .join("session-tool-results")
+            .join(session.id());
         std::fs::create_dir_all(&source_artifacts).unwrap();
         std::fs::write(source_artifacts.join(&digest), &raw).unwrap();
         session.add_message(
