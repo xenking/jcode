@@ -472,6 +472,22 @@ fn unavailable_originals_and_persistence_failure_do_not_publish() {
             .unwrap()
     );
     assert!(manager.native_context_blocks(&session)[0].applied());
+    let mut snapshot = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        snapshot["native_context"]["blocks"][0]["result_handles"],
+        json!([handle])
+    );
+    snapshot["native_context"]["blocks"][0]["result_handles"] = json!([]);
+    let mut corrupt: Session = serde_json::from_value(snapshot).unwrap();
+    let mut resumed = CompactionManager::new();
+    resumed
+        .refresh_native_context(&mut corrupt, true, true, |_| false)
+        .unwrap();
+    assert!(!resumed.has_native_context_projection());
+    assert_eq!(
+        tool_ids(&inspection(&resumed, &corrupt).messages)[0],
+        "old-build"
+    );
     assert!(
         manager
             .refresh_native_context(&mut session, true, false, |_| false)

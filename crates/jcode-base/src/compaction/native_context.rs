@@ -337,6 +337,23 @@ fn range_pair(
     Ok(handles.into_iter().map(str::to_owned).collect())
 }
 
+fn verified_handles(
+    session: &Session,
+    hist: &History,
+    range: &Range<usize>,
+    mut available: impl FnMut(&str) -> bool,
+) -> Result<Vec<String>, &'static str> {
+    let mut handles = Vec::new();
+    for start in range.clone().step_by(2) {
+        for handle in range_pair(session, hist, start, &mut available)? {
+            if !handles.contains(&handle) {
+                handles.push(handle);
+            }
+        }
+    }
+    Ok(handles)
+}
+
 fn encode_candidate(hist: &History, range: &Range<usize>) -> Option<String> {
     let prefix = hist.prefix(range.end)?;
     let proof = fingerprint(&[prefix, &range.start.to_be_bytes(), &range.end.to_be_bytes()]);
@@ -625,14 +642,7 @@ impl CompactionManager {
         input: &FoldInput<'_>,
         mut available: impl FnMut(&str) -> bool,
     ) -> Result<(FoldReceipt, Vec<String>), &'static str> {
-        let mut handles = Vec::new();
-        for start in range.clone().step_by(2) {
-            for handle in range_pair(session, hist, start, &mut available)? {
-                if !handles.contains(&handle) {
-                    handles.push(handle);
-                }
-            }
-        }
+        let handles = verified_handles(session, hist, range, &mut available)?;
         let id = block_id(input).ok_or("invalid context fold")?;
         let before_tokens = range_tokens(session, self.family, range);
         let modeled_call = ContentBlock::ToolUse {

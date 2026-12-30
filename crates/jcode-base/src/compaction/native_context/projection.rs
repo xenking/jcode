@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use super::{
     CompactionManager, FoldBlock, FoldLedger, FoldRoute, FoldState, History, MAX_BLOCKS,
     RECEIPT_LOOKBACK, Range, Session, content_token_estimate, evidence_refs, input_at, overlaps,
-    range_tokens, receipt_at,
+    range_tokens, receipt_at, verified_handles,
 };
 
 use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
@@ -22,6 +22,7 @@ struct ProjectedFold {
     id: String,
     range: Range<usize>,
     source_tokens: usize,
+    handles: Vec<String>,
 }
 
 struct ProjectionOwner {
@@ -251,7 +252,6 @@ impl CompactionManager {
                 if !self.block_canon_valid(session, &hist, block)
                     || block.range.start < self.compacted_count
                     || !hist.safe_suffix(block.range.start)
-                    || block.result_handles.iter().any(|handle| !verified(handle))
                 {
                     block.defer();
                     continue;
@@ -271,6 +271,19 @@ impl CompactionManager {
                 if matches!(&block.state, FoldState::Applied { route } if route == &self.active_route)
                     && (cold || resuming || previous.is_some())
                 {
+                    // The persisted handle list is derived. Recover it from
+                    // the canonical events before accepting a resumed block.
+                    let available = if let Some(known) = previous {
+                        known.handles == block.result_handles
+                            && known.handles.iter().all(|handle| verified(handle))
+                    } else {
+                        verified_handles(session, &hist, &block.range, &mut verified)
+                            .is_ok_and(|handles| handles == block.result_handles)
+                    };
+                    if !available {
+                        block.defer();
+                        continue;
+                    }
                     let source_tokens = previous.map_or_else(
                         || range_tokens(session, self.family, &block.range),
                         |fold| fold.source_tokens,
@@ -279,6 +292,7 @@ impl CompactionManager {
                         id: block.id.clone(),
                         range: block.range.clone(),
                         source_tokens,
+                        handles: block.result_handles.clone(),
                     });
                 } else {
                     block.defer();
