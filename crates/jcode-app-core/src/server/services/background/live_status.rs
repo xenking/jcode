@@ -14,7 +14,18 @@ pub(super) fn subscribe_changes() -> tokio::sync::watch::Receiver<u64> {
     CHANGED.subscribe()
 }
 
+// Tokio watch can coalesce notifications from multiple workers.
+pub(super) fn changed_sessions(after: u64, through: u64) -> Vec<String> {
+    LIVE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, p)| after < p.revision && p.revision <= through)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
 struct Projection {
+    revision: u64,
     value: SwarmLiveStatus,
     started: Instant,
     ended: Option<Instant>,
@@ -32,6 +43,7 @@ struct Projection {
 impl Projection {
     fn new(now: Instant) -> Self {
         Self {
+            revision: 0,
             value: SwarmLiveStatus {
                 phase: "sending".into(),
                 ..Default::default()
@@ -234,9 +246,7 @@ impl Projection {
         }
     }
 
-    /// Fold one event into a live projection. Returns whether the visible
-    /// status changed.
-    fn observe_live(&mut self, event: &ServerEvent, now: Instant) -> bool {
+    fn observe_live(&mut self, event: &ServerEvent, now: Instant) {
         let previous = self.value.clone();
         let final_phase = self.ended.map(|_| self.value.phase.clone());
         self.observe(event, now);
@@ -245,7 +255,12 @@ impl Projection {
         if let Some(phase) = final_phase {
             self.value.phase = phase;
         }
-        previous != self.value
+        if previous != self.value {
+            CHANGED.send_modify(|generation| {
+                *generation = generation.wrapping_add(1);
+                self.revision = *generation;
+            });
+        }
     }
 
     fn finish(&mut self, status: &str, reason: Option<&str>, now: Instant) {
@@ -382,9 +397,8 @@ pub(super) fn observe(session_id: &str, event: &ServerEvent) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_mut(session_id)
-        && p.observe_live(event, Instant::now())
     {
-        CHANGED.send_modify(|generation| *generation = generation.wrapping_add(1));
+        p.observe_live(event, Instant::now());
     }
 }
 
