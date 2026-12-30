@@ -26,6 +26,14 @@ ACK = "[verify-jcode] ack. saw_cloud_notice=False"
 TOOL_CONTENT = "verification tool side effect\n"
 
 
+def startup_prompt(text):
+    return "Ready to use" in text or (
+        "jcode · client" in text
+        and "/model to switch" in text
+        and re.search(r"(?m)^ *1> *$", text) is not None
+    )
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -324,7 +332,9 @@ class Harness:
 
     def send(self, text):
         self.event(action="terminal-input", text=text, keys=["Enter"])
-        self.tmux("send-keys", "-t", "verify", "-l", text)
+        self.tmux("set-buffer", "-b", "verify-input", "--", text)
+        self.tmux("paste-buffer", "-p", "-d", "-b", "verify-input", "-t", "verify")
+        wait_for(lambda: text in self.observe("state").get("input", ""), "complete terminal input", 10)
         self.tmux("send-keys", "-t", "verify", "Enter")
 
     def observe(self, command):
@@ -1035,7 +1045,7 @@ class Harness:
             if "Welcome to jcode" in text:
                 self.event(action="onboarding", keys=["Right", "Enter"], purpose="skip optional setup")
                 self.tmux("send-keys", "-t", "verify", "Right", "Enter")
-            return "Ready to use" in text or (resume and ACK in text)
+            return (not resume and startup_prompt(text)) or (resume and ACK in text)
         def attached():
             try:
                 return bool(self.observe("state").get("remote_session_id"))
@@ -1730,6 +1740,8 @@ def launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root / "home"),
            "LANG": "en_US.UTF-8", "TERM": "xterm-256color", "TMPDIR": str(root),
            "JCODE_HOME": str(root / "data"), "JCODE_RUNTIME_DIR": str(root),
+           "XDG_RUNTIME_DIR": str(root), "JCODE_RUN_MCP": "0", "JCODE_MEMORY_ENABLED": "false",
+           "JCODE_MEMORY_SIDECAR_ENABLED": "false",
            "XDG_CONFIG_HOME": str(root / "home/.config"), "XDG_CACHE_HOME": str(root / "home/.cache"),
            "JCODE_TEST_SESSION": "1", "JCODE_DEBUG_CONTROL": "1", "JCODE_NO_MENUBAR": "1",
            "JCODE_VERIFY_EXEC_RELOAD": "1",
@@ -1750,6 +1762,7 @@ def launch_runtime(args, binary, binary_sha256, evidence, root, tmux, repo_head,
     try:
         for name in ("home", "data", "workspace", "control"):
             (root / name).mkdir()
+        dump(root / "data/setup_hints.json", {"onboarding_start_choice_shown": True})
         shutil.copy2(binary, root / "jcode")
         if getattr(args, "approval_fixture", False):
             ask_exec.prepare_approval(root, REPO)

@@ -19,6 +19,14 @@ LOADER.exec_module(HELPER)
 
 
 class VerificationSafetyTests(unittest.TestCase):
+    def test_welcome_and_normal_startup_require_a_usable_prompt(self):
+        self.assertTrue(HELPER.startup_prompt("Ready to use"))
+        screen = " jcode · client · perf:reduced\n /model to switch · Fake Model\n1>  \n"
+        self.assertTrue(HELPER.startup_prompt(screen))
+        for marker in ("jcode · client", "/model to switch", "1>"):
+            self.assertFalse(HELPER.startup_prompt(screen.replace(marker, "")))
+        self.assertFalse(HELPER.startup_prompt(screen.replace("1>", "11>")))
+
     def test_terminal_journey_rejects_missing_duplicate_and_late_output(self):
         good = "STAGEA_fresh STAGEB_fresh"
         HELPER.check_journey_capture(good, "fresh", True)
@@ -30,7 +38,7 @@ class VerificationSafetyTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()
         self.root = self.base / "runtime"
         self.root.mkdir()
         (self.root / "owner").write_text("test-owner")
