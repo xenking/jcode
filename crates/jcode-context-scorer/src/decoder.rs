@@ -8,7 +8,7 @@ use tokenizers::Tokenizer;
 use crate::Error;
 
 pub(crate) const HEADS: [(usize, usize); 4] = [(19, 4), (20, 6), (18, 11), (19, 5)];
-const LAYERS: usize = 21;
+const FULL_LAYERS: usize = 20;
 const HIDDEN: usize = 2048;
 const MLP: usize = 6144;
 const QUERY_HEADS: usize = 16;
@@ -85,17 +85,35 @@ pub(crate) struct Decoder {
     device: Device,
     embeddings: Tensor,
     layers: Vec<Layer>,
+    // The final calibrated layer emits attention scores directly.
+    last: Qk,
     sin: Tensor,
     cos: Tensor,
 }
 
-struct Layer {
+struct Qk {
     input_norm: Tensor,
     q_proj: Tensor,
     k_proj: Tensor,
-    v_proj: Tensor,
     q_norm: Tensor,
     k_norm: Tensor,
+}
+
+impl Qk {
+    fn load(w: impl Fn(&str, &[usize]) -> Result<Tensor, Error>) -> Result<Self, Error> {
+        Ok(Self {
+            input_norm: w("input_layernorm", &[HIDDEN])?,
+            q_proj: w("self_attn.q_proj", &[QUERY_HEADS * HEAD_DIM, HIDDEN])?,
+            k_proj: w("self_attn.k_proj", &[KV_HEADS * HEAD_DIM, HIDDEN])?,
+            q_norm: w("self_attn.q_norm", &[HEAD_DIM])?,
+            k_norm: w("self_attn.k_norm", &[HEAD_DIM])?,
+        })
+    }
+}
+
+struct Layer {
+    qk: Qk,
+    v_proj: Tensor,
     out_proj: Tensor,
     mlp_norm: Tensor,
     gate: Tensor,
@@ -111,10 +129,11 @@ struct Kv {
 pub(crate) struct PrefixCache {
     positions: usize,
     layers: Vec<Kv>,
+    last_key: Tensor,
 }
 
 enum Forward<'a> {
-    Prefill(&'a mut PrefixCache),
+    Prefill(&'a mut Vec<Kv>),
     Question {
         prefix: Option<&'a PrefixCache>,
         rows: &'a mut HeadRows,
@@ -125,25 +144,29 @@ impl Decoder {
     pub fn load(checkpoint: &VerifiedCheckpoint<'_>, device: Device) -> Result<Self, Error> {
         let weights = checkpoint.weights()?;
         let source = SliceSafetensors::new(&weights)?;
-        let load = |name, dims| load_weight(&source, &device, name, dims);
-        let embeddings = load("model.embed_tokens.weight", &[VOCAB, HIDDEN])?;
-        let mut layers = Vec::with_capacity(LAYERS);
-        for index in 0..LAYERS {
-            let w = |suffix, dims: &[usize]| {
-                load_weight(
-                    &source,
-                    &device,
-                    &format!("model.layers.{index}.{suffix}.weight"),
-                    dims,
-                )
-            };
+        // Cast only the gathered embedding rows, preserving their exact BF16 values.
+        let embeddings = load_tensor(
+            &source,
+            &device,
+            "model.embed_tokens.weight",
+            &[VOCAB, HIDDEN],
+        )?;
+        let layer_weight = |index, suffix: &str, dims: &[usize]| {
+            load_tensor(
+                &source,
+                &device,
+                &format!("model.layers.{index}.{suffix}.weight"),
+                dims,
+            )?
+            .to_dtype(DType::F32)
+            .map_err(Error::from)
+        };
+        let mut layers = Vec::with_capacity(FULL_LAYERS);
+        for index in 0..FULL_LAYERS {
+            let w = |suffix: &str, dims: &[usize]| layer_weight(index, suffix, dims);
             layers.push(Layer {
-                input_norm: w("input_layernorm", &[HIDDEN])?,
-                q_proj: w("self_attn.q_proj", &[QUERY_HEADS * HEAD_DIM, HIDDEN])?,
-                k_proj: w("self_attn.k_proj", &[KV_HEADS * HEAD_DIM, HIDDEN])?,
+                qk: Qk::load(w)?,
                 v_proj: w("self_attn.v_proj", &[KV_HEADS * HEAD_DIM, HIDDEN])?,
-                q_norm: w("self_attn.q_norm", &[HEAD_DIM])?,
-                k_norm: w("self_attn.k_norm", &[HEAD_DIM])?,
                 out_proj: w("self_attn.o_proj", &[HIDDEN, QUERY_HEADS * HEAD_DIM])?,
                 mlp_norm: w("post_attention_layernorm", &[HIDDEN])?,
                 gate: w("mlp.gate_proj", &[MLP, HIDDEN])?,
@@ -151,6 +174,7 @@ impl Decoder {
                 down: w("mlp.down_proj", &[HIDDEN, MLP])?,
             });
         }
+        let last = Qk::load(|suffix, dims| layer_weight(FULL_LAYERS, suffix, dims))?;
         drop(weights);
 
         let frequencies: Vec<_> = (0..HEAD_DIM)
@@ -168,6 +192,7 @@ impl Decoder {
             device,
             embeddings,
             layers,
+            last,
             sin,
             cos,
         })
@@ -178,12 +203,13 @@ impl Decoder {
         ids: &[u32],
         check: &dyn Fn() -> Result<(), Error>,
     ) -> Result<PrefixCache, Error> {
-        let mut cache = PrefixCache {
+        let mut layers = Vec::with_capacity(FULL_LAYERS);
+        let last_key = self.forward(ids, Forward::Prefill(&mut layers), check)?;
+        Ok(PrefixCache {
             positions: ids.len(),
-            layers: Vec::with_capacity(LAYERS),
-        };
-        self.forward(ids, Forward::Prefill(&mut cache), check)?;
-        Ok(cache)
+            layers,
+            last_key,
+        })
     }
 
     pub fn question(
@@ -209,7 +235,7 @@ impl Decoder {
         ids: &[u32],
         mut forward: Forward<'_>,
         check: &dyn Fn() -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<Tensor, Error> {
         check()?;
         let prefix = match forward {
             Forward::Prefill(_) => None,
@@ -221,18 +247,21 @@ impl Decoder {
             return Err(Error::Limit("model position count"));
         }
         let token_ids = Tensor::from_slice(ids, count, &self.device)?;
-        let mut x = self.embeddings.index_select(&token_ids, 0)?;
+        let mut x = self
+            .embeddings
+            .index_select(&token_ids, 0)?
+            .to_dtype(DType::F32)?;
         let cos = self.cos.narrow(0, offset, count)?;
         let sin = self.sin.narrow(0, offset, count)?;
 
         for (index, layer) in self.layers.iter().enumerate() {
             check()?;
-            let normalized = ops::rms_norm(&x, &layer.input_norm, RMS_EPS)?;
-            let query = project(&normalized, &layer.q_proj, QUERY_HEADS)?;
-            let key = project(&normalized, &layer.k_proj, KV_HEADS)?;
+            let normalized = ops::rms_norm(&x, &layer.qk.input_norm, RMS_EPS)?;
+            let query = project(&normalized, &layer.qk.q_proj, QUERY_HEADS)?;
+            let key = project(&normalized, &layer.qk.k_proj, KV_HEADS)?;
             let value = project(&normalized, &layer.v_proj, KV_HEADS)?;
-            let query = rotate(query, &layer.q_norm, &cos, &sin)?;
-            let key = rotate(key, &layer.k_norm, &cos, &sin)?;
+            let query = rotate(query, &layer.qk.q_norm, &cos, &sin)?;
+            let key = rotate(key, &layer.qk.k_norm, &cos, &sin)?;
             let (key, value) = if let Some(prefix) = prefix {
                 let cached = &prefix.layers[index];
                 (
@@ -244,7 +273,7 @@ impl Decoder {
             };
 
             match &mut forward {
-                Forward::Prefill(cache) => cache.layers.push(Kv {
+                Forward::Prefill(cache) => cache.push(Kv {
                     key: key.clone(),
                     value: value.clone(),
                 }),
@@ -256,24 +285,42 @@ impl Decoder {
                     }
                 }
             }
-            if index + 1 < LAYERS {
-                let attention = attention(&query, &key, &value, offset, check)?;
-                let attention = attention
-                    .transpose(1, 2)?
-                    .reshape((count, QUERY_HEADS * HEAD_DIM))?;
-                x = (x + linear(&attention, &layer.out_proj)?)?;
-                let normalized = ops::rms_norm(&x, &layer.mlp_norm, RMS_EPS)?;
-                let gate = ops::silu(&linear(&normalized, &layer.gate)?)?;
-                let up = linear(&normalized, &layer.up)?;
-                x = (x + linear(&(gate * up)?, &layer.down)?)?;
-            }
+            let attention = attention(&query, &key, &value, offset, check)?;
+            let attention = attention
+                .transpose(1, 2)?
+                .reshape((count, QUERY_HEADS * HEAD_DIM))?;
+            x = (x + linear(&attention, &layer.out_proj)?)?;
+            let normalized = ops::rms_norm(&x, &layer.mlp_norm, RMS_EPS)?;
+            let gate = ops::silu(&linear(&normalized, &layer.gate)?)?;
+            let up = linear(&normalized, &layer.up)?;
+            x = (x + linear(&(gate * up)?, &layer.down)?)?;
             self.device.synchronize()?;
         }
-        check()
+
+        check()?;
+        let normalized = ops::rms_norm(&x, &self.last.input_norm, RMS_EPS)?;
+        let key = project(&normalized, &self.last.k_proj, KV_HEADS)?;
+        let key = rotate(key, &self.last.k_norm, &cos, &sin)?;
+        if let Forward::Question { rows, .. } = forward {
+            let keys = match prefix {
+                Some(prefix) => Tensor::cat(&[&prefix.last_key, &key], 2)?,
+                None => key.clone(),
+            };
+            let query = project(&normalized, &self.last.q_proj, QUERY_HEADS)?;
+            let query = rotate(query, &self.last.q_norm, &cos, &sin)?;
+            for (row, &(layer, head)) in rows.iter_mut().zip(&HEADS) {
+                if layer == FULL_LAYERS {
+                    *row = last_row(&query, &keys, head)?;
+                }
+            }
+        }
+        self.device.synchronize()?;
+        check()?;
+        Ok(key)
     }
 }
 
-fn load_weight(
+fn load_tensor(
     source: &SliceSafetensors<'_>,
     device: &Device,
     name: &str,
@@ -283,7 +330,7 @@ fn load_weight(
     if tensor.shape() != shape {
         return Err(Error::Checkpoint("model.safetensors tensor shape"));
     }
-    Ok(source.load(name, device)?.to_dtype(DType::F32)?)
+    Ok(source.load(name, device)?)
 }
 
 fn linear(x: &Tensor, weight: &Tensor) -> candle_core::Result<Tensor> {
