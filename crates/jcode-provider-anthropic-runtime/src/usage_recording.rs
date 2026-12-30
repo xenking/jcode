@@ -276,6 +276,7 @@ mod tests {
                     jcode_provider_core::request_compression::CompressionMode::Off,
                     &mut false,
                     label,
+                    None,
                 )
                 .await;
                 assert_eq!(serde_json::to_value(&request).unwrap(), original_request);

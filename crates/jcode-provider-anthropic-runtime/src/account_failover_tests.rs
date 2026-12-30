@@ -597,6 +597,7 @@ fn http_retry_decision_with_policy(
                 transport,
                 retry_settings,
                 None,
+                None,
             ));
             let result = tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 let mut rolled_back = false;
