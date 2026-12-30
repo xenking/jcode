@@ -3,6 +3,20 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const HISTORY_ATTACHMENTS_CAPABILITY: &str = "history_attachments_v1";
+pub const HISTORY_ATTACHMENT_PREFIX: &str = "attachment:v1:";
+pub const HISTORY_ATTACHMENT_LIMIT: usize = 10 * 1024 * 1024;
+
+/// A file on one stable history row. Neither variant accepts a host path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryAttachment<'a> {
+    /// One-based ordinal among the row's stored files, excluding pastes.
+    File(usize),
+    /// The exact session-file URI in an Ask or applet answer.
+    Reply(&'a str),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Attachment {

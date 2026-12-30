@@ -3,7 +3,11 @@ use crate::{
     ApiEvent, ApiRequest, HistoryMessage, JcodeClient, RenderedImage, RenderedImageAnchor,
 };
 use crate::{Error, ErrorKind, Result};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jcode_harness_api::history_trace::{HISTORY_TRACE_CAPABILITY, HistoryTrace};
+use jcode_session_types::{
+    HISTORY_ATTACHMENT_LIMIT, HISTORY_ATTACHMENT_PREFIX, HISTORY_ATTACHMENTS_CAPABILITY,
+};
 use serde::Deserialize;
 
 fn protocol(message: impl Into<String>) -> Error {
@@ -123,7 +127,35 @@ impl JcodeClient {
 
     /// Fetch a lazy history image in bounded chunks.
     pub fn get_history_image(&self, session_id: &str, key: &str) -> Result<String> {
-        image(self, session_id, key)
+        if key.starts_with(HISTORY_ATTACHMENT_PREFIX) {
+            return Err(protocol("Expected an image key"));
+        }
+        history_payload(self, session_id, key)
+    }
+
+    /// Read a stored file or reply URI from one row of the attached session.
+    /// Requires `history_attachments_v1`. No local file is opened.
+    pub fn get_history_attachment(
+        &self,
+        session_id: &str,
+        row_id: &str,
+        source: crate::HistoryAttachment<'_>,
+    ) -> Result<Vec<u8>> {
+        if !self.supports(HISTORY_ATTACHMENTS_CAPABILITY) {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "This machine does not provide history attachments.",
+            ));
+        }
+        let selector = serde_json::to_string(&(session_id, row_id, source))
+            .map_err(|_| protocol("Invalid history attachment"))?;
+        let key = format!("{HISTORY_ATTACHMENT_PREFIX}{selector}");
+        let data = history_payload(self, session_id, &key)?;
+        STANDARD
+            .decode(data)
+            .ok()
+            .filter(|bytes| bytes.len() <= HISTORY_ATTACHMENT_LIMIT)
+            .ok_or_else(|| protocol("Invalid history attachment"))
     }
 }
 
@@ -269,7 +301,9 @@ fn page(
     })
 }
 
-fn image(client: &JcodeClient, session_id: &str, key: &str) -> Result<String> {
+fn history_payload(client: &JcodeClient, session_id: &str, key: &str) -> Result<String> {
+    let file = key.starts_with(HISTORY_ATTACHMENT_PREFIX);
+    let mut expected_total = None;
     let mut result = String::new();
     loop {
         let request = if key.starts_with("img_") {
@@ -286,8 +320,12 @@ fn image(client: &JcodeClient, session_id: &str, key: &str) -> Result<String> {
             }
         };
         let frame = client.request(request)?;
+        if file && matches!(&frame.event, ApiEvent::SessionImage { .. }) {
+            return Err(protocol("Unexpected attachment response"));
+        }
         match frame.event {
             ApiEvent::HistoryImageChunk {
+                session_id: owner,
                 key: actual,
                 offset,
                 total,
@@ -295,12 +333,21 @@ fn image(client: &JcodeClient, session_id: &str, key: &str) -> Result<String> {
                 ..
             }
             | ApiEvent::SessionImage {
+                session_id: owner,
                 image_id: actual,
                 offset,
                 total,
                 data,
                 ..
             } => {
+                if file
+                    && (owner != session_id
+                        || total > HISTORY_ATTACHMENT_LIMIT.div_ceil(3) * 4
+                        || *expected_total.get_or_insert(total) != total
+                        || data.len() != total.saturating_sub(offset).min(512 * 1024))
+                {
+                    return Err(protocol("Invalid attachment chunk"));
+                }
                 if actual != key
                     || offset != result.len()
                     || data.is_empty() && offset < total

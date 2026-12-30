@@ -1156,11 +1156,32 @@ export class JcodeClient extends EventEmitter {
   }
 
   async getHistoryImage(sessionId: string, key: string): Promise<string> {
+    if (key.startsWith("attachment:v1:")) throw new HarnessError("protocol", "Expected an image key");
+    return this.historyPayload(sessionId, key);
+  }
+
+  /** Read the Nth stored file (1-based, excluding pastes) or an exact session-file URI on a history row. */
+  async getHistoryAttachment(sessionId: string, rowId: string, source: { file: number } | { reply: string }): Promise<Uint8Array> {
+    if (!this.supports("history_attachments_v1")) throw new HarnessError("unsupported", "This machine does not provide history attachments.");
+    const key = "attachment:v1:" + JSON.stringify([sessionId, rowId, source]);
+    const data = await this.historyPayload(sessionId, key);
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length > 10 * 1024 * 1024 || bytes.toString("base64") !== data) throw new HarnessError("protocol", "Invalid history attachment");
+    return bytes;
+  }
+
+  private async historyPayload(sessionId: string, key: string): Promise<string> {
     let data = "";
     let offset = 0;
+    let total: number | undefined;
     for (;;) {
       const frame = await this.expectReply({ req: "get_history_image_chunk", session_id: sessionId, key, offset }, "history_image_chunk");
       const bytes = Buffer.byteLength(frame.data, "utf8");
+      if (key.startsWith("attachment:v1:")) {
+        total ??= frame.total;
+        if (frame.session_id !== sessionId || total !== frame.total || total > Math.ceil(10 * 1024 * 1024 / 3) * 4
+          || bytes !== Math.min(total - offset, 512 * 1024)) throw new HarnessError("protocol", "Invalid attachment chunk");
+      }
       if (frame.key !== key || frame.offset !== offset || (!bytes && offset < frame.total) || offset + bytes > frame.total) throw new HarnessError("protocol", "Invalid image chunk");
       data += frame.data;
       offset += bytes;

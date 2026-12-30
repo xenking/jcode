@@ -1,6 +1,33 @@
 use super::RenderedMessage;
 use crate::session::Session;
 
+impl Session {
+    /// Resolve the stored origin and row ordinal without rendering image data.
+    /// The caller must check that the requested row exists on this message.
+    pub fn history_row_origin(&self, row_id: &str) -> Option<(usize, usize)> {
+        let mut fields = row_id
+            .strip_prefix(self.id())?
+            .strip_prefix(':')?
+            .rsplitn(4, ':');
+        let row = fields.next()?.parse::<usize>().ok()?;
+        let occurrence = fields.next()?.parse::<usize>().ok()?;
+        let stamp = match fields.next()? {
+            "none" => None,
+            value => Some(value.parse::<i64>().ok()?),
+        };
+        let id = fields.next()?;
+        let (index, _) = self
+            .iter_messages()
+            .enumerate()
+            .filter(|(_, message)| {
+                message.id == id && message.timestamp.map(|at| at.timestamp_millis()) == stamp
+            })
+            .nth(occurrence)?;
+        let stamp = stamp.map_or_else(|| "none".into(), |ms| ms.to_string());
+        (row_id == format!("{}:{id}:{stamp}:{occurrence}:{row}", self.id())).then_some((index, row))
+    }
+}
+
 pub(super) fn push_text_rows(
     rendered: &mut Vec<RenderedMessage>,
     boundaries: &mut Vec<usize>,

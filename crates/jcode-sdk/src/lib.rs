@@ -220,6 +220,7 @@ pub use jcode_harness_api::{
     worker_ids, worker_meta, worker_meta_for,
 };
 pub use jcode_harness_api::{MAX_PROMPT_PREVIEWS, PromptPreview};
+pub use jcode_session_types::HistoryAttachment;
 /// Auto-poke and todo quality-gate policy, identical to the TUI's. Fetch a
 /// snapshot with [`JcodeClient::todo_state`], run
 /// [`todo::FollowUpPolicy::decide`] at turn end, send the follow-up, and apply

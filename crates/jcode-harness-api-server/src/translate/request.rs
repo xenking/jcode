@@ -108,18 +108,30 @@ impl BridgeState {
             );
         }
 
-        // These requests run immediately, unlike forwarded daemon commands.
+        let history_attachment = req == "get_history_image_chunk"
+            && request["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with(jcode_session_types::HISTORY_ATTACHMENT_PREFIX));
+        if history_attachment && !self.history_attachments_supported {
+            return Self::error_reply(
+                api_id,
+                ErrorCode::UnknownRequest,
+                "History attachments are not supported.",
+            );
+        }
         // A pending subscription cannot authorize a session's filesystem.
-        if matches!(
-            req,
-            "list_directory"
-                | "read_file"
-                | "find_files"
-                | "search_text"
-                | "file_status"
-                | "resolve_file_references"
-                | "open_file_reference"
-        ) && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
+        if (history_attachment
+            || matches!(
+                req,
+                "list_directory"
+                    | "read_file"
+                    | "find_files"
+                    | "search_text"
+                    | "file_status"
+                    | "resolve_file_references"
+                    | "open_file_reference"
+            ))
+            && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
                 (Some(attached), Some(requested)) if !attached.is_empty() && attached == requested)
         {
             return Self::error_reply(

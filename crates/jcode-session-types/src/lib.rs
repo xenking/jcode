@@ -71,7 +71,9 @@ pub use usage::StoredTokenUsage;
 
 mod attachments;
 pub use attachments::{
-    Attachment, MessageAttachments, StoredAttachment, paste_label, paste_marker,
+    Attachment, HISTORY_ATTACHMENT_LIMIT, HISTORY_ATTACHMENT_PREFIX,
+    HISTORY_ATTACHMENTS_CAPABILITY, HistoryAttachment, MessageAttachments, StoredAttachment,
+    paste_label, paste_marker,
 };
 
 /// Identifies a local or imported session to resume.

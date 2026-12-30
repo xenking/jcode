@@ -17,6 +17,12 @@ pub(super) fn load(session_id: &str) -> anyhow::Result<Records> {
     read(&tool_result_dir(session_id)?.join("open-asks.json"))
 }
 
+impl super::Session {
+    pub fn settled_open_ask(&self, call_id: &str) -> Option<Box<AskRecord>> {
+        load(self.id()).ok()?.remove(call_id)
+    }
+}
+
 // Ask answers are accepted without the agent lock. Keep the display record
 // separate from the immutable tool result the provider has already seen.
 pub fn store_open_ask(session_id: &str, call_id: &str, record: &AskRecord) -> anyhow::Result<()> {

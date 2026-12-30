@@ -34,6 +34,27 @@ test("bounded history reassembles UTF-8 fragments and lazily fetches images", as
   assert.equal(imageRequests, 2);
 });
 
+test("attachment reads require an exact session, row and selector", async (t) => {
+  const server = await startMockHarness({
+    capabilities: ["history_attachments_v1"],
+    onRequest(request, send) {
+      if (request.req !== "get_history_image_chunk") return;
+      const [session, row, source] = JSON.parse(request.key.slice("attachment:v1:".length));
+      assert.equal(session, "s1");
+      assert.equal(row, "stable-row");
+      const owner = source.file === 2 ? "s2" : "s1";
+      const data = source.file === 3 ? "BAD!" : "YWJj";
+      send({ v: 1, reply_to: request.id, ev: "history_image_chunk", session_id: owner, key: request.key, offset: 0, total: 4, data });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  assert.deepEqual(await client.getHistoryAttachment("s1", "stable-row", { file: 1 }), Buffer.from("abc"));
+  await assert.rejects(client.getHistoryAttachment("s1", "stable-row", { file: 2 }), /Invalid attachment chunk/);
+  await assert.rejects(client.getHistoryAttachment("s1", "stable-row", { file: 3 }), /Invalid history attachment/);
+});
+
 test("compact history requests its own presentation", async (t) => {
   const requests: boolean[][] = [];
   const server = await startMockHarness({ onRequest(request, send) {

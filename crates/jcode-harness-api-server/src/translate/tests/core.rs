@@ -96,6 +96,38 @@ fn state_with_session() -> BridgeState {
 }
 
 #[test]
+fn history_attachments_require_a_confirmed_matching_session() {
+    let mut state = state_with_session();
+    let mut request = json!({
+        "req":"get_history_image_chunk", "id":18, "session_id":"s1",
+        "key":"attachment:v1:[\"s1\",\"row\",{\"file\":1}]", "offset":0
+    });
+    assert!(matches!(
+        only_reply_event(state.api_request_to_legacy(&request)),
+        ApiEvent::Error {
+            code: ErrorCode::UnknownRequest,
+            ..
+        }
+    ));
+    state.history_attachments_supported = true;
+    for wrong in ["s2", ""] {
+        request["session_id"] = json!(wrong);
+        assert!(matches!(
+            only_reply_event(state.api_request_to_legacy(&request)),
+            ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                ..
+            }
+        ));
+    }
+    request["session_id"] = json!("s1");
+    assert!(
+        matches!(&state.api_request_to_legacy(&request)[..], [Outbound::Legacy(value)]
+        if value["key"] == request["key"] && value["type"] == "get_history_image_chunk")
+    );
+}
+
+#[test]
 fn reply_attachments_require_the_daemon_capability_and_attached_session() {
     let mut state = state_with_session();
     let mut request = json!({

@@ -33,6 +33,7 @@ pub struct DaemonCapabilities {
     session_close: bool,
     history_row_ids: bool,
     history_trace: bool,
+    history_attachments: bool,
     agent_messages: bool,
     agent_messages_recipient_swarm: bool,
     soft_interrupt_ids: bool,
@@ -82,6 +83,9 @@ impl DaemonCapabilities {
             history_trace: has("bounded_history_v1")
                 && has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY)
                 && has(jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY),
+            history_attachments: has("bounded_history_v1")
+                && has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY)
+                && has(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY),
             agent_messages: has(AGENT_MESSAGES_CAPABILITY),
             agent_messages_recipient_swarm: has(AGENT_MESSAGES_CAPABILITY)
                 && has(AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY),
@@ -201,6 +205,10 @@ impl DaemonCapabilities {
         self.reply_attachments
     }
 
+    pub fn history_attachments(&self) -> bool {
+        self.history_attachments
+    }
+
     pub fn queued_prompt_batch_interrupt(&self) -> bool {
         self.queued_prompt_batch_interrupt
     }
@@ -275,6 +283,10 @@ impl DaemonCapabilities {
             (
                 self.history_trace,
                 jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY,
+            ),
+            (
+                self.history_attachments,
+                jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY,
             ),
             (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
             (
@@ -443,17 +455,21 @@ mod tests {
     }
 
     #[test]
-    fn history_trace_needs_raw_pages_and_stable_ids() {
+    fn history_trace_and_attachments_need_raw_pages_and_stable_ids() {
         let named = |names: &[&str]| {
             DaemonCapabilities::from_daemon(
                 &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             )
             .hello_capabilities(None)
         };
-        let cap = jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY;
-        assert!(!named(&[cap]).contains(&cap.into()));
-        assert!(!named(&["bounded_history_v1", cap]).contains(&cap.into()));
-        assert!(named(&["bounded_history_v1", "history_row_ids", cap]).contains(&cap.into()));
+        for cap in [
+            jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY,
+            jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY,
+        ] {
+            assert!(!named(&[cap]).contains(&cap.into()));
+            assert!(!named(&["bounded_history_v1", cap]).contains(&cap.into()));
+            assert!(named(&["bounded_history_v1", "history_row_ids", cap]).contains(&cap.into()));
+        }
     }
 
     #[test]

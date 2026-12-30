@@ -156,6 +156,10 @@ fn image_chunk(
     key: &str,
     offset: usize,
 ) -> std::result::Result<(usize, String), String> {
+    if let Some(selector) = key.strip_prefix(jcode_session_types::HISTORY_ATTACHMENT_PREFIX) {
+        return crate::attachment::history::chunk(session, selector, offset)
+            .map_err(|_| "History attachment unavailable".to_owned());
+    }
     let data = if key.starts_with("img_") {
         session
             .session_image(key)
@@ -188,13 +192,21 @@ pub(in crate::server) async fn handle_history_image_chunk(
     key: String,
     offset: usize,
 ) -> Result<()> {
+    let read = |session: &crate::session::Session| {
+        if key.starts_with(jcode_session_types::HISTORY_ATTACHMENT_PREFIX)
+            && session.id() != session_id
+        {
+            return Err("History attachment unavailable".to_owned());
+        }
+        image_chunk(session, &key, offset)
+    };
     let result = if let Ok(guard) = agent.try_lock() {
-        Agent::read_session(&guard, |session| image_chunk(session, &key, offset))
+        Agent::read_session(&guard, read)
     } else {
         crate::session::Session::load_for_remote_startup(session_id)
             .or_else(|_| crate::session::Session::load_startup_stub(session_id))
             .map_err(|e| e.to_string())
-            .and_then(|session| image_chunk(&session, &key, offset))
+            .and_then(|session| read(&session))
     };
     let event = match result {
         Ok((total, data)) => ServerEvent::HistoryImageChunk {
