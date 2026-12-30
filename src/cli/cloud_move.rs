@@ -640,6 +640,18 @@ fn mark_memory_sent(host: &str, memory: &Path, bytes: &[u8]) {
 mod timing;
 use timing::timed_move_stage;
 
+// The current archive transports the session and todo snapshot, but
+// does not transport the session-scoped tool-result directory. A remote
+// attachment to this daemon needs no migration and retains its sources.
+fn require_portable_context(session: &session::Session) -> Result<()> {
+    if session.has_native_context_digests() {
+        bail!(
+            "This session uses local context artifacts that cloud migration cannot transfer. Continue on its current daemon or start a new session on the destination."
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn run_move(
     session_ref: Option<&str>,
     target: &Target,
@@ -668,6 +680,7 @@ pub(crate) fn run_move(
             step("prepare", "snapshotting session, repo and environment");
             let mut sess = session::Session::load(&session_id)
                 .with_context(|| format!("load session {session_id}"))?;
+            require_portable_context(&sess)?;
             let auth_account = session_credentials(&sess)?.map(|credentials| CloudAccount {
                 provider: credentials.provider(),
                 label: credentials.label().to_string(),
@@ -1101,6 +1114,8 @@ pub(crate) fn run_return(
     // On conflict, restore cloud ownership rather than strand the conversation.
     // The local departure record is authoritative, including when returning
     // from an older host that does not retain the multi-account manifest field.
+    let mut sess: session::Session = read_json(&stage.join("session.json"))?;
+    require_portable_context(&sess)?;
     // Never import unrelated accounts selected or injected on the remote host.
     let departure_path = baseline_path(&session_id)?;
     let return_accounts = if departure_path.exists() {
@@ -1176,7 +1191,7 @@ pub(crate) fn run_return(
     };
 
     step("session", "installing the cloud transcript locally");
-    let mut sess: session::Session = read_json(&stage.join("session.json"))?;
+
     sess.apply_lineage(crate::session::Lineage {
         migration_epoch: epoch,
         ..sess.lineage()
@@ -1351,6 +1366,7 @@ pub(crate) fn run_receive() -> Result<()> {
         );
     }
     let sess: session::Session = read_json(&stage.join("session.json"))?;
+    require_portable_context(&sess)?;
 
     let mapped = if stage.join("portable-workspace-v1").is_file() {
         manifest
@@ -1430,6 +1446,7 @@ pub(crate) fn run_activate(session_id: &str, epoch: u64) -> Result<()> {
     }
     let manifest: MoveManifest = read_json(&dir.join("manifest.json"))?;
     let mut sess: session::Session = read_json(&dir.join("session.json"))?;
+    require_portable_context(&sess)?;
     let mut _workspace_lock = None;
     let mapped = if dir.join("mapped-repo.json").is_file() {
         let repo: RepoManifest = read_json(&dir.join("mapped-repo.json"))?;
@@ -1553,6 +1570,7 @@ fn export_return_archive(
     })?;
     let result = (|| -> Result<Vec<u8>> {
         let sess = session::Session::load(session_id).context("load cloud return session")?;
+        require_portable_context(&sess)?;
         let staging = tempfile::Builder::new()
             .prefix("jcode-cloud-export-")
             .tempdir()?;
@@ -3032,6 +3050,36 @@ fn handoff_command(handoff: crate::tui::CloudHandoff) -> Result<Command> {
 #[cfg(test)]
 mod resume_handoff_tests {
     use super::*;
+
+    #[test]
+    fn native_context_move_refuses_a_receipt_without_transporting_its_original() {
+        use crate::message::{ContentBlock, Message, Role};
+        let mut s = session::Session::create_ephemeral();
+        let receipt = format!(
+            "Context digest (8192 bytes): result:{}. Use read_result.\nBuild failed",
+            "7".repeat(64)
+        );
+        s.add_message(Role::User, Message::user(&receipt).content);
+        require_portable_context(&s).unwrap();
+        s.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "diagnostics".to_owned(),
+                name: "bash".to_owned(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+        );
+        s.add_message(
+            Role::User,
+            Message::tool_result("diagnostics", &receipt, false).content,
+        );
+        let e = require_portable_context(&s).unwrap_err().to_string();
+        assert!(e.contains("local context artifacts"));
+        assert!(!e.contains("result:"));
+        s.truncate_messages(1);
+        require_portable_context(&s).unwrap();
+    }
 
     #[test]
     fn cloud_resume_handoff_does_not_continue_or_grant_local_resources() {
