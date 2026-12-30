@@ -280,14 +280,13 @@ impl SearchIndex {
             return stats;
         }
         let indexed = index_sources(pending);
-        let mut written = 0usize;
         for (source_id, fingerprint, payload) in indexed {
             match self.write_session(&source_id, &fingerprint, &payload) {
-                Ok(()) => written += 1,
+                Ok(true) => stats.indexed += 1,
+                Ok(false) => stats.unchanged += 1,
                 Err(error) => report_error("cannot update session rows", error),
             }
         }
-        stats.indexed = written;
         stats
     }
 
@@ -476,24 +475,18 @@ impl SearchIndex {
         session_id: &str,
         fingerprint: &Fingerprint,
         payload: &IndexedSession,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<bool> {
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "DELETE FROM search_messages WHERE session_id = ?1",
-            params![session_id],
-        )?;
-        transaction.execute(
-            "DELETE FROM search_titles WHERE session_id = ?1",
-            params![session_id],
-        )?;
-        transaction.execute(
+        // Another bridge may have indexed the same snapshot while we parsed it.
+        let changed = transaction.execute(
             "INSERT INTO search_sessions (session_id, title, activity_ms, fingerprint, indexed_messages)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(session_id) DO UPDATE SET
                  title = excluded.title,
                  activity_ms = excluded.activity_ms,
                  fingerprint = excluded.fingerprint,
-                 indexed_messages = excluded.indexed_messages",
+                 indexed_messages = excluded.indexed_messages
+             WHERE search_sessions.fingerprint <> excluded.fingerprint",
             params![
                 session_id,
                 payload.title,
@@ -501,6 +494,18 @@ impl SearchIndex {
                 fingerprint.encode(),
                 payload.messages.len() as i64
             ],
+        )?;
+        if changed == 0 {
+            transaction.commit()?;
+            return Ok(false);
+        }
+        transaction.execute(
+            "DELETE FROM search_messages WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM search_titles WHERE session_id = ?1",
+            params![session_id],
         )?;
         if !payload.title.trim().is_empty() {
             transaction.execute(
@@ -524,7 +529,8 @@ impl SearchIndex {
                 ])?;
             }
         }
-        transaction.commit()
+        transaction.commit()?;
+        Ok(true)
     }
 
     fn session_sources(&self) -> std::io::Result<Vec<SessionSource>> {

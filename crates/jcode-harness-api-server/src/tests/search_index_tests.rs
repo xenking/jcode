@@ -115,6 +115,41 @@ fn concurrent_first_searches_see_the_same_sessions() {
 }
 
 #[test]
+fn concurrent_indexer_skips_an_already_committed_snapshot() {
+    let dir = test_dir("same-snapshot");
+    let id = "session_shared";
+    write_session(
+        &dir,
+        id,
+        "Original",
+        vec![user_message("m", "sharedmarker", "2026-01-02T03:04:05Z")],
+    );
+    let mut late = SearchIndex::open_at(&dir.join("search.db"), &dir.join("sessions")).unwrap();
+    let source = late.session_source(id).unwrap();
+    let fingerprint = source.fingerprint().unwrap();
+    let payload = read_session(&source).unwrap();
+
+    let mut first = index_for(&dir);
+    first.note_title(id, "Live title");
+    let before = late.connection.total_changes();
+    assert!(!late.write_session(id, &fingerprint, &payload).unwrap());
+    assert_eq!(late.connection.total_changes(), before);
+    assert_eq!(late.search("Live", None).unwrap().titles.len(), 1);
+    assert_eq!(
+        session_ids(&late.search("sharedmarker", None).unwrap()),
+        [id]
+    );
+
+    // A missing fingerprint must still force a resync of unchanged files.
+    first
+        .connection
+        .execute("UPDATE search_sessions SET fingerprint = ''", [])
+        .unwrap();
+    assert_eq!(late.sync().indexed, 1);
+    assert_eq!(late.search("Original", None).unwrap().titles.len(), 1);
+}
+
+#[test]
 fn failed_fingerprint_census_does_not_reindex_sessions() {
     let dir = test_dir("fingerprint-census-failure");
     write_session(&dir, "session_census", "originaltitle", vec![]);
