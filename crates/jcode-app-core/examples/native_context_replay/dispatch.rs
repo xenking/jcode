@@ -337,11 +337,15 @@ mod tests {
             }],
         );
         let raw = "synthetic output\n".repeat(1600);
+        let digest = format!("{:x}", Sha256::digest(raw.as_bytes()));
+        let source_artifacts = home.join("session-tool-results").join(session.id());
+        std::fs::create_dir_all(&source_artifacts).unwrap();
+        std::fs::write(source_artifacts.join(&digest), &raw).unwrap();
         session.add_message(
             Role::User,
             vec![ContentBlock::ToolResult {
                 tool_use_id: "call-1".into(),
-                content: raw.clone(),
+                content: format!("Result stored ({} bytes): result:{digest}", raw.len()),
                 is_error: Some(true),
             }],
         );
