@@ -173,7 +173,7 @@ async fn run() -> Result<(), &'static str> {
         return Err("disposable replay home contains a todo directory");
     }
     let mut fingerprints = open_evidence("NATIVE_CONTEXT_REPLAY_FINGERPRINTS")?;
-    let schema = match std::env::var_os("NATIVE_CONTEXT_REPLAY_VERSION").as_deref() {
+    let schema = match jcode_env::var_os("NATIVE_CONTEXT_REPLAY_VERSION").as_deref() {
         None => 8,
         Some(value) if value == "8" => 8,
         Some(value) if value == "9" => 9,
@@ -261,7 +261,7 @@ impl Sample {
 }
 
 fn private_home() -> Option<PathBuf> {
-    let configured = PathBuf::from(std::env::var_os("JCODE_HOME")?);
+    let configured = PathBuf::from(jcode_env::var_os("JCODE_HOME")?);
     let Ok(home) = configured.canonicalize() else {
         return None;
     };
@@ -286,7 +286,7 @@ fn private_directory(_path: &Path) -> bool {
 }
 
 fn open_evidence(key: &str) -> Result<Option<BufWriter<File>>, &'static str> {
-    let Some(path) = std::env::var_os(key).map(PathBuf::from) else {
+    let Some(path) = jcode_env::var_os(key).map(PathBuf::from) else {
         return Ok(None);
     };
     if !path.is_absolute() || !path.parent().is_some_and(private_directory) {

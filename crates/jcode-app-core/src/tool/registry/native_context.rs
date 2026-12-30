@@ -299,8 +299,7 @@ impl Digest {
 
 fn safe_text(text: &str) -> bool {
     !text.match_indices("result:").any(|(offset, handle)| {
-        text[offset + handle.len()..]
-            .as_bytes()
+        text.as_bytes()[offset + handle.len()..]
             .get(..64)
             .is_some_and(|digest| digest.iter().all(u8::is_ascii_hexdigit))
     }) && !text
@@ -725,7 +724,7 @@ fn background_list(metadata: &Value, text: &str) -> Option<String> {
     }
     let mut lines = text.lines();
     let header = lines.next()?;
-    if !header.starts_with("Background Tasks (") || lines.next()? != "" {
+    if !header.starts_with("Background Tasks (") || !lines.next()?.is_empty() {
         return None;
     }
     let columns = lines.next()?;

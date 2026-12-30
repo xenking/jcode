@@ -196,7 +196,7 @@ pub(super) fn result_handle(text: &str) -> Option<&str> {
         return None;
     }
     if let Some(handle) = suffix.strip_prefix(": ") {
-        return Some(handle.split('.').next()?);
+        return handle.split('.').next();
     }
     let descriptor = text.split_once(". Use read_result.\n")?.1;
     #[derive(Deserialize)]
