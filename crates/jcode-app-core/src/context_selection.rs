@@ -22,6 +22,14 @@ pub(crate) struct ScoringSettings {
 }
 
 impl ScoringSettings {
+    fn deadline_ms(explicit: Option<&str>) -> u64 {
+        // Leave one second of the default 3 s foreground budget for the tool
+        // and publication. A cold scorer may finish loading after fallback,
+        // but its late answer cannot be published. Long benchmarks opt in to
+        // both a longer scorer deadline and a longer foreground budget.
+        explicit.map_or(2_000, |ms| ms.parse::<u64>().unwrap_or(0).min(120_000))
+    }
+
     pub(crate) fn from_environment() -> Self {
         let device = match jcode_env::var_os("JCODE_CONTEXT_SCORER_DEVICE").as_deref() {
             Some(v) if v == "cpu" => "cpu",
@@ -30,10 +38,11 @@ impl ScoringSettings {
             None if cfg!(all(feature = "context-metal", target_os = "macos")) => "metal",
             None => "cpu",
         };
-        let timeout = match jcode_env::var("JCODE_CONTEXT_SCORER_TIMEOUT_MS") {
-            Ok(ms) => ms.parse::<u64>().unwrap_or(0).min(120_000),
-            Err(_) => 30_000,
-        };
+        let timeout = Self::deadline_ms(
+            jcode_env::var("JCODE_CONTEXT_SCORER_TIMEOUT_MS")
+                .ok()
+                .as_deref(),
+        );
         Self {
             directory: jcode_env::var_os("JCODE_CONTEXT_SCORER_DIR")
                 .map(PathBuf::from)
@@ -145,6 +154,15 @@ mod runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_deadline_leaves_the_tool_time_to_report_fallback() {
+        let deadline = ScoringSettings::deadline_ms;
+        assert_eq!(deadline(None), 2_000);
+        assert_eq!(deadline(Some("bad")), 0);
+        assert_eq!(deadline(Some("60000")), 60_000);
+        assert_eq!(deadline(Some("999999")), 120_000);
+    }
 
     #[test]
     fn relative_attention_is_not_a_probability_and_must_be_usable() {

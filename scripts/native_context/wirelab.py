@@ -146,7 +146,8 @@ def configure(root, arm, scorer):
     if scorer:
         env.update(JCODE_CONTEXT_SCORER_DIR=str(scorer), JCODE_CONTEXT_SCORER_DEVICE="metal",
                    JCODE_CONTEXT_SCORER_TIMEOUT_MS=str(matrix.SCORER_TIMEOUT_MS))
-    (root / "data/config.toml").write_text(arm.config({}) + trials.SETTINGS.partition("[tools]")[0])
+    (root / "data/config.toml").write_text(arm.config({}) + trials.SETTINGS.partition("[tools]")[0]
+                                          + "[tools]\n" + trials.SCORER_FOREGROUND)
     (work / "lease.rs").write_text("\n".join(witness_grep.fixture_lines()) + "\n")
     return work, env
 
@@ -286,7 +287,8 @@ def main():
         format="wirelab-v1", builds=build, scorer=matrix.scorer_assets(scorer) if scorer else None,
         fixture_sha256=checksum(witness_grep.fixture_lines()),
         implementation={name: matrix.sha(Path(__file__).with_name(name))
-                        for name in ("wirelab.py", "wirelab_provider.py", "wirelab_worker.py")},
+                        for name in ("wirelab.py", "wirelab_provider.py", "wirelab_worker.py",
+                                     "witness_grep.py", "trials.py", "matrix.py")},
         arm_config={name: checksum(arm.config({})) for name, arm in matrix.ARMS.items()},
     )
     rows, failures = {}, []

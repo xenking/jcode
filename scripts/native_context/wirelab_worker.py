@@ -50,7 +50,7 @@ def daemon(binary, root, env):
 
 def turn(path, work, tools, prompt):
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(45)
+        conn.settimeout(90)
         conn.connect(path)
         with conn.makefile("rb") as stream:
             def send(value):
@@ -97,7 +97,9 @@ def run(binary, arm, scorer):
         work, env = configure(root, arm, scorer)
         with (root / "data/config.toml").open("w") as config:
             route = f"openai-compatible:{trials.MODEL}"
-            config.write(arm.config({}) + trials.SETTINGS.split("[tools]")[0] + f'\n[agents]\nswarm_model = "{route}"\nswarm_model_allowlist = ["{route}"]\n')
+            config.write(arm.config({}) + trials.SETTINGS.split("[tools]")[0]
+                         + "[tools]\n" + trials.SCORER_FOREGROUND
+                         + f'\n[agents]\nswarm_model = "{route}"\nswarm_model_allowlist = ["{route}"]\n')
 
         def answer(request):
             if any(m["role"] == "user" and MARKER in m["content"] for m in request["messages"]):

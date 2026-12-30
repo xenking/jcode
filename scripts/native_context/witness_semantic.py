@@ -51,7 +51,8 @@ def run(binary, output, scorer):
         work, env = trials.isolation(root, 'C')
         env.update(JCODE_CONTEXT_SELECTION_TRACE='1', JCODE_CONTEXT_SCORER_DIR=str(scorer),
                    JCODE_CONTEXT_SCORER_DEVICE='metal', JCODE_CONTEXT_SCORER_TIMEOUT_MS='60000')
-        (root / 'data/config.toml').write_text(settings({'native_ranking':'off', 'native_semantic_search':True}, 'digest') + trials.SETTINGS)
+        (root / 'data/config.toml').write_text(settings({'native_ranking':'off', 'native_semantic_search':True}, 'digest')
+                                               + trials.SETTINGS + trials.SCORER_FOREGROUND)
         for i, text in enumerate(SOURCES):
             (work / f'fact{i}.txt').write_text(text)
         tools = ['bash', 'read_result', 'conversation_search', 'context']

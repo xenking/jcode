@@ -32,7 +32,8 @@ def run(binary, ranking, goal, output, scorer=None, misleading_intent=False, req
         if scorer:
             env.update(JCODE_CONTEXT_SCORER_DIR=str(scorer), JCODE_CONTEXT_SCORER_DEVICE='metal',
                        JCODE_CONTEXT_SCORER_TIMEOUT_MS='60000')
-        (root / 'data/config.toml').write_text(settings({'native_ranking': ranking}, 'digest') + trials.SETTINGS)
+        (root / 'data/config.toml').write_text(settings({'native_ranking': ranking}, 'digest')
+                                               + trials.SETTINGS + trials.SCORER_FOREGROUND)
         lines = fixture_lines()
         original = '\n'.join(lines) + '\n'
         (work / 'lease.rs').write_text(original)
