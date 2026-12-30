@@ -89,4 +89,4 @@ pub(super) fn bm25_rank(
 }
 
 mod lexical;
-pub use lexical::lexical_scores;
+pub use lexical::{lexical_evidence, lexical_scores};

@@ -1,12 +1,21 @@
 use std::collections::BTreeMap;
 
 pub fn lexical_scores(goal: &str, items: &[&str]) -> Vec<f32> {
+    lexical_evidence(goal, items)
+        .into_iter()
+        .map(|(score, _)| score)
+        .collect()
+}
+
+/// The low 64 bits identify query terms present in each candidate. Terms beyond
+/// this coverage limit still contribute to BM25.
+pub fn lexical_evidence(goal: &str, items: &[&str]) -> Vec<(f32, u64)> {
     const K1: f32 = 1.2;
     const B: f32 = 0.75;
 
     let query = terms(goal);
     if query.is_empty() {
-        return vec![0.0; items.len()];
+        return vec![(0.0, 0); items.len()];
     }
     let docs: Vec<_> = items.iter().map(|item| terms(item)).collect();
     let n = docs.len().max(1) as f32;
@@ -22,13 +31,18 @@ pub fn lexical_scores(goal: &str, items: &[&str]) -> Vec<f32> {
     docs.iter()
         .map(|doc| {
             let norm = K1 * (1.0 - B + B * doc.len() as f32 / avgdl);
-            idf.iter()
-                .filter_map(|(term, idf)| {
+            let mut coverage = 0;
+            let score = idf
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (term, idf))| {
                     let (_, frequency) = doc.get(term)?;
+                    coverage |= 1_u64.checked_shl(index as u32).unwrap_or(0);
                     let f = *frequency as f32;
                     Some(idf * f * (K1 + 1.0) / (f + norm))
                 })
-                .sum()
+                .sum();
+            (score, coverage)
         })
         .collect()
 }
@@ -48,11 +62,11 @@ fn terms(text: &str) -> BTreeMap<String, (f32, usize)> {
         if raw.is_empty() {
             continue;
         }
-        if raw.contains(['_', '-', '.', ':', '/', '\\'])
+        let identifier = raw.contains(['_', '-', '.', ':', '/', '\\'])
             || raw.chars().any(char::is_uppercase)
-            || raw.chars().any(char::is_numeric)
-        {
-            add(format!("={raw}"), 5.0);
+            || raw.chars().any(char::is_numeric);
+        if identifier || raw.chars().count() >= 2 {
+            add(format!("={raw}"), if identifier { 5.0 } else { 2.0 });
         }
         for word in raw.split(['_', '-', '.', ':', '/', '\\']) {
             let mut start = 0;

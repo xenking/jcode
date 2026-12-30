@@ -1,8 +1,11 @@
-use super::{TokenFamily, ToolOutput, Value, decimal, estimate_text};
+use super::{TokenFamily, ToolOutput, Value, estimate_text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+mod extract;
+
 const MAX_CANDIDATES: usize = 1024;
+const MAX_SHOWN_ROW_BYTES: usize = 512;
 const MAX_SPANS: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -28,10 +31,29 @@ pub(in crate::tool::registry) struct Rendered {
     pub candidates: usize,
 }
 
+#[derive(Clone, Copy)]
+struct DisplayRow {
+    reason: &'static str,
+    rank: Option<usize>,
+    file_line: Option<usize>,
+}
+
+impl DisplayRow {
+    fn structural(reason: &'static str) -> Self {
+        Self {
+            reason,
+            rank: None,
+            file_line: None,
+        }
+    }
+}
+
 struct Candidate {
     row: usize,
+    end: usize,
     file_line: Option<usize>,
     file: Option<usize>,
+    diversity_group: Option<usize>,
     headers: Vec<usize>,
     item: String,
 }
@@ -41,6 +63,7 @@ pub(in crate::tool::registry) struct Pool<'a> {
     lines: Vec<Range<usize>>,
     candidates: Vec<Candidate>,
     mandatory: Vec<usize>,
+    status: Option<String>,
     source_incomplete: bool,
     total_candidates: usize,
     shown_limit: usize,
@@ -53,7 +76,7 @@ impl<'a> Pool<'a> {
         name: &str,
         input: &Value,
         output: &'a ToolOutput,
-        _stock_body: &str,
+        stock_body: &str,
     ) -> Option<Self> {
         let text = if output
             .output
@@ -80,6 +103,7 @@ impl<'a> Pool<'a> {
             lines,
             candidates: Vec::new(),
             mandatory: Vec::new(),
+            status: None,
             source_incomplete: false,
             total_candidates: 0,
             shown_limit: 6,
@@ -87,6 +111,10 @@ impl<'a> Pool<'a> {
         };
         match name {
             "agentgrep" => pool.agentgrep(input)?,
+            "bash" => pool.bash(input, stock_body)?,
+            "bg" => pool.background(input, output, stock_body)?,
+            "batch" => pool.batch(input)?,
+            "codemode" => pool.codemode(output)?,
             _ => return None,
         }
         if pool.candidates.is_empty() {
@@ -110,19 +138,25 @@ impl<'a> Pool<'a> {
                     Some(row)
                 })
                 .collect();
-            pool.source_incomplete = true;
         }
         for candidate in &mut pool.candidates {
             if let Some(file) = candidate.file {
                 let path = &pool.text[pool.lines[file].clone()];
-                if path.len() <= 512 {
+                if path.len() <= MAX_SHOWN_ROW_BYTES {
                     candidate.item.push_str(path);
                     candidate.item.push('\n');
                 }
             }
-            candidate
-                .item
-                .push_str(&pool.text[pool.lines[candidate.row].clone()]);
+            for &header in &candidate.headers {
+                let line = &pool.text[pool.lines[header].clone()];
+                if line.starts_with("    - ") && line.len() <= MAX_SHOWN_ROW_BYTES {
+                    candidate.item.push_str(line);
+                    candidate.item.push('\n');
+                }
+            }
+            let start = pool.lines[candidate.row].start;
+            let end = pool.lines[candidate.end - 1].end;
+            candidate.item.push_str(&pool.text[start..end]);
         }
         Some(pool)
     }
@@ -140,78 +174,13 @@ impl<'a> Pool<'a> {
     ) {
         self.candidates.push(Candidate {
             row,
+            end: row + 1,
             file_line,
             file,
+            diversity_group: file,
             headers,
             item: String::new(),
         });
-    }
-
-    fn agentgrep(&mut self, input: &Value) -> Option<()> {
-        if input.get("paths_only").and_then(Value::as_bool) == Some(true) {
-            self.shown_limit = 8;
-            self.label = "paths";
-            for row in 0..self.lines.len() {
-                let text = self.line(row);
-                if text.is_empty() || text.starts_with(char::is_whitespace) {
-                    return None;
-                }
-                self.push(row, None, None, Vec::new());
-            }
-            return Some(());
-        }
-        if input.get("mode").and_then(Value::as_str).unwrap_or("grep") != "grep"
-            || self.lines.len() < 2
-            || !self.line(0).starts_with("query: ")
-        {
-            return None;
-        }
-        let (matches, _) = self.line(1).strip_prefix("matches: ")?.split_once(" in ")?;
-        let total_matches = matches.parse::<usize>().ok()?;
-        self.mandatory.extend([0, 1]);
-        let mut file = None;
-        let mut symbols = None;
-        let mut group = None;
-        for row in 2..self.lines.len() {
-            let line = self.line(row);
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("      - @ ") {
-                let (number, _) = rest.split_once(' ')?;
-                if !decimal(number) {
-                    return None;
-                }
-                let number = number.parse::<usize>().ok().filter(|number| *number > 0)?;
-                let file = file?;
-                let mut headers = vec![file];
-                headers.extend(symbols);
-                headers.extend(group);
-                self.source_incomplete |= line.contains(" [truncated: ");
-                self.push(row, Some(number), Some(file), headers);
-            } else if line.starts_with("    - ... ") || line.starts_with("... ") {
-                let local = line.starts_with("    ");
-                self.source_incomplete = true;
-                self.mandatory.push(row);
-                if local {
-                    self.mandatory.push(file?);
-                }
-            } else if line.starts_with("    - other: ") {
-                // Inventory of symbols outside the match groups.
-            } else if line.starts_with("    - ") && file.is_some() {
-                group = Some(row);
-            } else if line.starts_with("  symbols: ") && file.is_some() && group.is_none() {
-                symbols = Some(row);
-            } else if !line.starts_with(char::is_whitespace) {
-                file = Some(row);
-                symbols = None;
-                group = None;
-            } else {
-                return None;
-            }
-        }
-        self.source_incomplete |= self.candidates.len() != total_matches;
-        Some(())
     }
 
     pub(in crate::tool::registry) fn items(&self) -> Vec<&str> {
@@ -230,10 +199,11 @@ impl<'a> Pool<'a> {
         budget: usize,
     ) -> Option<Rendered> {
         let lexical = if matches!(mode, Method::Lexical | Method::Hybrid) {
-            jcode_base::memory::lexical_scores(goal, &self.items())
+            jcode_base::memory::lexical_evidence(goal, &self.items())
         } else {
             Vec::new()
         };
+        let lexical_scores: Vec<_> = lexical.iter().map(|&(score, _)| score).collect();
         let order = |scores: &[f32]| {
             let mut order: Vec<_> = (0..scores.len()).collect();
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
@@ -247,13 +217,19 @@ impl<'a> Pool<'a> {
             })?,
         };
         let (order, scores) = match mode {
-            Method::Lexical => (order(&lexical), lexical),
+            Method::Lexical => (order(&lexical_scores), lexical_scores),
             Method::Neural => (order(neural), neural.to_vec()),
             Method::Hybrid => {
                 let mut scores = vec![0.0_f32; self.candidates.len()];
-                for ranks in [order(&lexical), order(neural)] {
-                    for (position, index) in ranks.into_iter().enumerate() {
-                        scores[index] += 1.0 / (61 + position) as f32;
+                for signal in [&lexical_scores[..], neural] {
+                    let mut rank = 1;
+                    let mut previous = None;
+                    for (position, index) in order(signal).into_iter().enumerate() {
+                        if previous != Some(signal[index]) {
+                            rank = position + 1;
+                            previous = Some(signal[index]);
+                        }
+                        scores[index] += 1.0 / (60 + rank) as f32;
                     }
                 }
                 (order(&scores), scores)
@@ -262,27 +238,101 @@ impl<'a> Pool<'a> {
         let mut selected = self
             .mandatory
             .iter()
-            .map(|&row| (row, ("mandatory", None, None)))
+            .map(|&row| (row, DisplayRow::structural("mandatory")))
             .collect::<BTreeMap<_, _>>();
-        let mut omitted_ranks = BTreeMap::new();
-        let mut unique = BTreeSet::new();
-        let mut kept = 0;
+        if estimate_text(family, &self.body(&selected, 0)) > budget {
+            return None;
+        }
+        let omitted_ranks: BTreeMap<_, _> = order
+            .iter()
+            .take(self.shown_limit)
+            .enumerate()
+            .filter(|(_, index)| scores[**index] > 0.0)
+            .map(|(position, &index)| {
+                let candidate = &self.candidates[index];
+                (candidate.row, (position + 1, candidate.file_line))
+            })
+            .collect();
         let label = if matches!(mode, Method::Lexical) {
             "lexical"
         } else {
             "neural"
         };
-        for (position, &index) in order.iter().enumerate() {
+        let costs: Vec<_> = (0..self.lines.len())
+            .map(|row| estimate_text(family, self.line(row)))
+            .collect();
+        let candidate_costs: Vec<usize> = self
+            .candidates
+            .iter()
+            .map(|candidate| costs[candidate.row..candidate.end].iter().sum())
+            .collect();
+        let mut kept = 0;
+        let mut coverage = 0;
+        let mut groups = BTreeSet::new();
+        let mut unique = BTreeSet::<(Option<usize>, Option<usize>, &str)>::new();
+        let mut remaining: Vec<_> = order
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, index)| {
+                let candidate = &self.candidates[index];
+                candidate_costs[index] <= budget
+                    && self.lines[candidate.row..candidate.end]
+                        .iter()
+                        .all(|line| line.len() <= MAX_SHOWN_ROW_BYTES)
+            })
+            .collect();
+        while kept < self.shown_limit && !remaining.is_empty() {
+            let utility = |(position, index): (usize, usize)| {
+                if kept == 0 {
+                    return -(position as f32);
+                }
+                let candidate = &self.candidates[index];
+                let header_cost: usize = candidate
+                    .headers
+                    .iter()
+                    .filter(|row| !selected.contains_key(row))
+                    .map(|&row| costs[row])
+                    .sum();
+                let marginal_cost = candidate_costs[index] + header_cost;
+                let uncovered = lexical
+                    .get(index)
+                    .map_or(0, |&(_, terms)| (terms & !coverage).count_ones());
+                let new_group = candidate
+                    .diversity_group
+                    .is_some_and(|group| !groups.contains(&group));
+                let same_file_neighbor = candidate
+                    .diversity_group
+                    .zip(candidate.file_line)
+                    .is_some_and(|(group, line)| {
+                        groups.contains(&group)
+                            && unique.iter().any(
+                                |&(other_group, other_line, _): &(
+                                    Option<usize>,
+                                    Option<usize>,
+                                    &str,
+                                )| {
+                                    other_group == Some(group)
+                                        && other_line.is_some_and(|other| line.abs_diff(other) <= 2)
+                                },
+                            )
+                    });
+                let base = 1.0 / (1.0 + position as f32 / 12.0);
+                base * (1.0
+                    + 0.05 * uncovered.min(4) as f32
+                    + if new_group { 0.06 } else { 0.0 }
+                    + if same_file_neighbor { 0.03 } else { 0.0 })
+                    / (1.0 + marginal_cost.min(600) as f32 / 1500.0)
+            };
+            let (next, _) = remaining
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(next, entry)| (next, utility(entry)))
+                .max_by(|(a, a_score), (b, b_score)| a_score.total_cmp(b_score).then(b.cmp(a)))?;
+            let (position, index) = remaining.remove(next);
             let candidate = &self.candidates[index];
-            let rank = position + 1;
-            if rank <= self.shown_limit && scores[index] > 0.0 {
-                omitted_ranks.insert(candidate.row, (rank, candidate.file_line));
-            }
-            if kept >= self.shown_limit {
-                break;
-            }
             let identity = (
-                candidate.file,
+                candidate.diversity_group,
                 candidate.file_line,
                 self.line(candidate.row),
             );
@@ -291,20 +341,34 @@ impl<'a> Pool<'a> {
             }
             let mut trial = selected.clone();
             for &header in &candidate.headers {
-                trial.entry(header).or_insert(("header", None, None));
+                trial
+                    .entry(header)
+                    .or_insert(DisplayRow::structural("header"));
             }
             let reason = if matches!(mode, Method::Lexical)
                 && !goal.is_empty()
-                && self.line(candidate.row).contains(goal)
+                && candidate.item.contains(goal)
             {
                 "exact"
             } else {
                 label
             };
-            trial.insert(candidate.row, (reason, Some(rank), candidate.file_line));
+            trial.insert(
+                candidate.row,
+                DisplayRow {
+                    reason,
+                    rank: Some(position + 1),
+                    file_line: candidate.file_line,
+                },
+            );
+            for row in candidate.row + 1..candidate.end {
+                trial.insert(row, DisplayRow::structural("neighbor"));
+            }
             if estimate_text(family, &self.body(&trial, kept + 1)) <= budget {
                 selected = trial;
                 unique.insert(identity);
+                groups.extend(candidate.diversity_group);
+                coverage |= lexical.get(index).map_or(0, |&(_, terms)| terms);
                 kept += 1;
             }
         }
@@ -313,25 +377,36 @@ impl<'a> Pool<'a> {
         }
         let body = self.body(&selected, kept);
         let mut spans = Vec::<Span>::new();
-        let mut shown = 1;
+        let mut shown = 1 + self
+            .status
+            .as_deref()
+            .map_or(0, |status| status.lines().count());
         for (row, _) in self.lines.iter().enumerate() {
-            let (reason, rank, file_line, display) =
-                if let Some(&(reason, rank, file_line)) = selected.get(&row) {
-                    shown += 1;
-                    (reason, rank, file_line, Some((shown, shown)))
-                } else if let Some(&(rank, file_line)) = omitted_ranks.get(&row) {
-                    ("high_rank_omitted", Some(rank), file_line, None)
-                } else {
-                    ("omitted", None, None, None)
-                };
+            let (reason, rank, file_line, display) = if let Some(display) = selected.get(&row) {
+                shown += 1;
+                (
+                    display.reason,
+                    display.rank,
+                    display.file_line,
+                    Some((shown, shown)),
+                )
+            } else if let Some(&(rank, file_line)) = omitted_ranks.get(&row) {
+                ("high_rank_omitted", Some(rank), file_line, None)
+            } else {
+                ("omitted", None, None, None)
+            };
             if let Some(last) = spans.last_mut()
-                && display.is_none()
-                && last.shown.is_none()
                 && rank.is_none()
                 && last.rank.is_none()
+                && file_line.is_none()
+                && last.file_line.is_none()
                 && last.reason == reason
+                && matches!((last.shown, display), (None, None) | (Some(_), Some(_)))
             {
                 last.last = row + 1;
+                if let (Some((first, _)), Some((_, end))) = (last.shown, display) {
+                    last.shown = Some((first, end));
+                }
             } else {
                 spans.push(Span {
                     first: row + 1,
@@ -343,7 +418,9 @@ impl<'a> Pool<'a> {
                 });
             }
         }
-        let incomplete = self.source_incomplete || spans.len() > MAX_SPANS;
+        let incomplete = self.source_incomplete
+            || self.total_candidates > self.candidates.len()
+            || spans.len() > MAX_SPANS;
         if spans.len() > MAX_SPANS {
             spans.retain(|span| span.shown.is_some() || span.rank.is_some());
             spans.truncate(MAX_SPANS);
@@ -356,22 +433,27 @@ impl<'a> Pool<'a> {
         })
     }
 
-    fn body(
-        &self,
-        selected: &BTreeMap<usize, (&'static str, Option<usize>, Option<usize>)>,
-        kept: usize,
-    ) -> String {
+    fn body(&self, selected: &BTreeMap<usize, DisplayRow>, kept: usize) -> String {
         let mut result = format!(
-            "[Context selection: showing {kept} of {} {}. {} original output lines omitted{}.]",
+            "[Context selection: showing {kept} of {} {}. {} original output lines omitted{}{}.]",
             self.total_candidates,
             self.label,
             self.lines.len() - selected.len(),
+            if self.total_candidates > self.candidates.len() {
+                "; candidate pool capped"
+            } else {
+                ""
+            },
             if self.source_incomplete {
                 "; source coverage may be incomplete"
             } else {
                 ""
             },
         );
+        if let Some(status) = &self.status {
+            result.push('\n');
+            result.push_str(status);
+        }
         for &row in selected.keys() {
             result.push('\n');
             result.push_str(self.line(row));
