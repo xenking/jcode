@@ -63,16 +63,43 @@ impl CompactionManager {
                 .any(|fold| fold.id == block.id && fold.range == block.range)
     }
 
-    fn effective_native_folds<'a>(&'a self, session: &Session) -> Vec<&'a ProjectedFold> {
+    /// Report the last authorized replay while the current tool group is still open.
+    pub fn native_context_block_in_last_request(
+        &self,
+        session: &Session,
+        block: &FoldBlock,
+    ) -> bool {
+        block.applied()
+            && block.range.start >= self.compacted_count
+            && self
+                .native_context
+                .projection
+                .iter()
+                .any(|fold| fold.id == block.id && fold.range == block.range)
+            && self
+                .authorized_native_history(session)
+                .is_some_and(|hist| self.block_canon_valid(session, &hist, block))
+    }
+
+    fn authorized_native_history(
+        &self,
+        session: &Session,
+    ) -> Option<std::sync::MutexGuard<'_, History>> {
         if !session.can_publish_native_context() || !self.has_native_context_projection() {
-            return Vec::new();
+            return None;
         }
-        let Some(owner) = self
+        let owner = self
             .native_context
             .owner
             .as_ref()
-            .filter(|owner| owner.matches_scope(session, &self.active_route))
-        else {
+            .filter(|owner| owner.matches_scope(session, &self.active_route))?;
+        let mut hist = self.native_history();
+        hist.update(session);
+        owner.matches_verified_prefix(&hist).then_some(hist)
+    }
+
+    fn effective_native_folds<'a>(&'a self, session: &Session) -> Vec<&'a ProjectedFold> {
+        let Some(hist) = self.authorized_native_history(session) else {
             return Vec::new();
         };
         let Some(ledger) = session
@@ -81,9 +108,7 @@ impl CompactionManager {
         else {
             return Vec::new();
         };
-        let mut hist = self.native_history();
-        hist.update(session);
-        if !hist.boundary(session.message_count()) || !owner.matches_verified_prefix(&hist) {
+        if !hist.boundary(session.message_count()) {
             return Vec::new();
         }
         self.native_context

@@ -694,3 +694,39 @@ fn warm_replay_survives_suffix_metadata_edits_until_its_verified_prefix_changes(
     );
     assert!(!manager.has_native_context_projection());
 }
+
+#[test]
+fn status_reports_last_request_during_an_open_tool_group() {
+    let _home = TestHome::new();
+    let mut session = fixture("status_open_tool");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+
+    session.add_message(
+        Role::Assistant,
+        vec![use_tool("status", "context", json!({"action":"status"}))],
+    );
+    let block = manager.native_context_blocks(&session)[0].clone();
+    assert!(manager.native_context_block_in_last_request(&session, &block));
+    assert!(!manager.native_context_block_effective(&session, &block));
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+
+    let mut edited = session.clone();
+    let mut rows: Vec<_> = session.iter_messages_from(0).cloned().collect();
+    rows[0].content = Message::user("Changed earlier history.").content;
+    edited.replace_messages(rows);
+    assert!(!manager.native_context_block_in_last_request(&edited, &block));
+    manager.set_active_model(Some("different-provider"), Some("different-model"));
+    assert!(!manager.native_context_block_in_last_request(&session, &block));
+}
