@@ -145,7 +145,7 @@ mod native {
             return Value::Null;
         }
         samples.sort_unstable();
-        let percentile = |pct| millis(samples[(samples.len() * pct).div_ceil(100) - 1]);
+        let percentile = |pct: usize| millis(samples[(samples.len() * pct).div_ceil(100) - 1]);
         json!({"n": samples.len(), "p50": percentile(50), "p95": percentile(95),
             "p99": percentile(99), "max": millis(*samples.last().unwrap())})
     }
