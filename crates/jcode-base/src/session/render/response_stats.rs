@@ -1,6 +1,7 @@
 //! Aggregate persisted provider calls, not rendered rows (tool-only calls may
 //! render no assistant row). Work over the full record even for a compacted view.
 use super::{ContentBlock, RenderedMessage, Role};
+use jcode_session_types::assistant_text::{USER_RESPONSE_TOOL, shown_user_response};
 use jcode_session_types::{ResponseStats, StoredMessage};
 
 pub(super) fn is_user_prompt(message: &StoredMessage) -> bool {
@@ -32,7 +33,15 @@ pub(super) fn attach_with_coverage(
     let row_by_stored_index: std::collections::HashMap<_, _> = rendered
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.role == "assistant")
+        .filter(|(_, row)| {
+            row.role == "assistant"
+                || (row.role == "tool"
+                    && !row.is_error
+                    && row
+                        .tool_data
+                        .as_ref()
+                        .is_some_and(|call| call.name == USER_RESPONSE_TOOL))
+        })
         .filter_map(|(i, row)| row.stored_index.map(|stored| (stored, i)))
         .collect();
     let mut start = 0;
@@ -65,17 +74,32 @@ fn attach_turn(
     let Some(&last) = assistants.last() else {
         return;
     };
-    if messages[last]
+    // A single confirmed user_response is the answer. Its visible row is
+    // the following tool receipt, even when the Markdown is not repeated.
+    let reply = if shown_user_response(&messages[start..end]).is_some() {
+        last + 1
+    } else if messages[last]
         .content
         .iter()
         .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
     {
         return;
-    }
-    let Some(&row_index) = row_by_stored_index.get(&last) else {
+    } else {
+        last
+    };
+    let Some(&row_index) = row_by_stored_index.get(&reply) else {
         return;
     };
     let row = &mut rendered[row_index];
+    if reply != last
+        && !row.tool_data.as_ref().is_some_and(|call| {
+            messages[last].content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolUse { id, .. } if !id.is_empty() && id == &call.id)
+        })
+        })
+    {
+        return;
+    }
     if assistants.iter().any(|&i| {
         messages[i]
             .token_usage
@@ -202,6 +226,56 @@ mod tests {
             thought_signature: None,
         }]
         .into();
+    }
+
+    #[test]
+    fn response_stats_for_a_shown_desktop_reply_require_its_own_receipt() {
+        use jcode_session_types::assistant_text::USER_RESPONSE_SHOWN;
+        let mut call = text(Role::Assistant, "", usage(18));
+        call.content = vec![ContentBlock::ToolUse {
+            id: "reply".into(),
+            name: USER_RESPONSE_TOOL.into(),
+            input: serde_json::json!({"content":"Answer"}),
+            thought_signature: None,
+        }]
+        .into();
+        let mut receipt = text(Role::User, "", None);
+        receipt.content = vec![ContentBlock::ToolResult {
+            tool_use_id: "reply".into(),
+            content: USER_RESPONSE_SHOWN.into(),
+            is_error: Some(false),
+        }]
+        .into();
+        let mut messages = vec![text(Role::User, "Question", None), call, receipt];
+        let mut result = row(2);
+        result.role = "tool".into();
+        result.tool_data = Some(jcode_message_types::ToolCall {
+            name: USER_RESPONSE_TOOL.into(),
+            id: "reply".into(),
+            ..Default::default()
+        });
+        let mut rows = [row(1), result.clone()];
+        attach(&messages, &mut rows);
+        assert!(rows[0].response_stats.is_none());
+        assert_eq!(
+            rows[1].response_stats.as_ref().unwrap().input_tokens,
+            Some(18)
+        );
+        for (id, error) in [("other", false), ("reply", true)] {
+            let mut wrong = result.clone();
+            wrong.tool_data.as_mut().unwrap().id = id.into();
+            wrong.is_error = error;
+            attach(&messages, std::slice::from_mut(&mut wrong));
+            assert!(wrong.response_stats.is_none());
+        }
+        messages.push(text(Role::Assistant, "Continued", usage(22)));
+        let mut rows = [result, row(3)];
+        attach(&messages, &mut rows);
+        assert!(rows[0].response_stats.is_none());
+        assert_eq!(
+            rows[1].response_stats.as_ref().unwrap().input_tokens,
+            Some(40)
+        );
     }
 
     #[test]
