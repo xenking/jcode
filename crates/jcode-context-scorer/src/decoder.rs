@@ -1,0 +1,385 @@
+use std::{fs::File, io::Read, path::Path};
+
+use candle_core::{DType, Device, Tensor, safetensors::SliceSafetensors};
+use candle_nn::{ops, rotary_emb};
+use sha2::{Digest, Sha256};
+use tokenizers::Tokenizer;
+
+use crate::Error;
+
+pub(crate) const HEADS: [(usize, usize); 4] = [(19, 4), (20, 6), (18, 11), (19, 5)];
+const LAYERS: usize = 21;
+const HIDDEN: usize = 2048;
+const MLP: usize = 6144;
+const QUERY_HEADS: usize = 16;
+const KV_HEADS: usize = 8;
+const GROUPS: usize = QUERY_HEADS / KV_HEADS;
+const HEAD_DIM: usize = 128;
+const VOCAB: usize = 151_936;
+const RMS_EPS: f32 = 1e-6;
+const ROPE_THETA: f32 = 1_000_000.0;
+const MAX_POSITIONS: usize = 32768;
+const CPU_QUERY_CHUNK: usize = 128;
+
+pub(crate) type HeadRows = [Vec<f32>; HEADS.len()];
+
+pub(crate) struct VerifiedCheckpoint<'a>(&'a Path);
+
+impl<'a> VerifiedCheckpoint<'a> {
+    pub fn new(path: &'a Path) -> Result<Self, Error> {
+        let checkpoint = Self(path);
+        checkpoint.read(
+            "config.json",
+            727,
+            "1bb33a92c3548fbc68b889b490e810440435253598835bd71dff0396060c12db",
+        )?;
+        Ok(checkpoint)
+    }
+
+    pub fn tokenizer(&self) -> Result<Tokenizer, Error> {
+        let data = self.read(
+            "tokenizer.json",
+            7_031_645,
+            "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+        )?;
+        let mut tokenizer =
+            Tokenizer::from_bytes(&data).map_err(|_| Error::Checkpoint("tokenizer.json"))?;
+        let mut model = tokenizer.get_model().clone();
+        model.resize_cache(0);
+        tokenizer.with_model(model);
+        Ok(tokenizer)
+    }
+
+    fn weights(&self) -> Result<Vec<u8>, Error> {
+        self.read(
+            "model.safetensors",
+            3_441_185_608,
+            "6df85b39330e5a425ee36253d0f894e4387e4f0a15b9c53cb467d668e6b3a841",
+        )
+    }
+
+    fn read(&self, name: &'static str, size: usize, digest: &str) -> Result<Vec<u8>, Error> {
+        let path = self.0.join(name);
+        let invalid = |_| Error::Checkpoint(name);
+        let meta = path.metadata().map_err(invalid)?;
+        if !meta.is_file() || meta.len() != size as u64 {
+            return Err(Error::Checkpoint(name));
+        }
+
+        let mut data = Vec::new();
+        data.try_reserve_exact(size)
+            .map_err(|_| Error::Checkpoint(name))?;
+        File::open(path)
+            .map_err(invalid)?
+            .take(size as u64)
+            .read_to_end(&mut data)
+            .map_err(invalid)?;
+        if data.len() != size || hex::encode(Sha256::digest(&data)) != digest {
+            return Err(Error::Checkpoint(name));
+        }
+        Ok(data)
+    }
+}
+
+pub(crate) struct Decoder {
+    device: Device,
+    embeddings: Tensor,
+    layers: Vec<Layer>,
+    sin: Tensor,
+    cos: Tensor,
+}
+
+struct Layer {
+    input_norm: Tensor,
+    q_proj: Tensor,
+    k_proj: Tensor,
+    v_proj: Tensor,
+    q_norm: Tensor,
+    k_norm: Tensor,
+    out_proj: Tensor,
+    mlp_norm: Tensor,
+    gate: Tensor,
+    up: Tensor,
+    down: Tensor,
+}
+
+struct Kv {
+    key: Tensor,
+    value: Tensor,
+}
+
+pub(crate) struct PrefixCache {
+    positions: usize,
+    layers: Vec<Kv>,
+}
+
+enum Forward<'a> {
+    Prefill(&'a mut PrefixCache),
+    Question {
+        prefix: Option<&'a PrefixCache>,
+        rows: &'a mut HeadRows,
+    },
+}
+
+impl Decoder {
+    pub fn load(checkpoint: &VerifiedCheckpoint<'_>, device: Device) -> Result<Self, Error> {
+        let weights = checkpoint.weights()?;
+        let source = SliceSafetensors::new(&weights)?;
+        let load = |name, dims| load_weight(&source, &device, name, dims);
+        let embeddings = load("model.embed_tokens.weight", &[VOCAB, HIDDEN])?;
+        let mut layers = Vec::with_capacity(LAYERS);
+        for index in 0..LAYERS {
+            let w = |suffix, dims: &[usize]| {
+                load_weight(
+                    &source,
+                    &device,
+                    &format!("model.layers.{index}.{suffix}.weight"),
+                    dims,
+                )
+            };
+            layers.push(Layer {
+                input_norm: w("input_layernorm", &[HIDDEN])?,
+                q_proj: w("self_attn.q_proj", &[QUERY_HEADS * HEAD_DIM, HIDDEN])?,
+                k_proj: w("self_attn.k_proj", &[KV_HEADS * HEAD_DIM, HIDDEN])?,
+                v_proj: w("self_attn.v_proj", &[KV_HEADS * HEAD_DIM, HIDDEN])?,
+                q_norm: w("self_attn.q_norm", &[HEAD_DIM])?,
+                k_norm: w("self_attn.k_norm", &[HEAD_DIM])?,
+                out_proj: w("self_attn.o_proj", &[HIDDEN, QUERY_HEADS * HEAD_DIM])?,
+                mlp_norm: w("post_attention_layernorm", &[HIDDEN])?,
+                gate: w("mlp.gate_proj", &[MLP, HIDDEN])?,
+                up: w("mlp.up_proj", &[MLP, HIDDEN])?,
+                down: w("mlp.down_proj", &[HIDDEN, MLP])?,
+            });
+        }
+        drop(weights);
+
+        let frequencies: Vec<_> = (0..HEAD_DIM)
+            .step_by(2)
+            .map(|i| ROPE_THETA.powf(-(i as f32) / HEAD_DIM as f32))
+            .collect();
+        let frequencies = Tensor::from_vec(frequencies, (1, HEAD_DIM / 2), &device)?;
+        let positions = Tensor::arange(0u32, MAX_POSITIONS as u32, &device)?
+            .to_dtype(DType::F32)?
+            .reshape((MAX_POSITIONS, 1))?;
+        let angles = positions.matmul(&frequencies)?;
+        let (sin, cos) = (angles.sin()?, angles.cos()?);
+        device.synchronize()?;
+        Ok(Self {
+            device,
+            embeddings,
+            layers,
+            sin,
+            cos,
+        })
+    }
+
+    pub fn prefill(
+        &self,
+        ids: &[u32],
+        check: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<PrefixCache, Error> {
+        let mut cache = PrefixCache {
+            positions: ids.len(),
+            layers: Vec::with_capacity(LAYERS),
+        };
+        self.forward(ids, Forward::Prefill(&mut cache), check)?;
+        Ok(cache)
+    }
+
+    pub fn question(
+        &self,
+        ids: &[u32],
+        prefix: Option<&PrefixCache>,
+        check: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<HeadRows, Error> {
+        let mut rows = Default::default();
+        self.forward(
+            ids,
+            Forward::Question {
+                prefix,
+                rows: &mut rows,
+            },
+            check,
+        )?;
+        Ok(rows)
+    }
+
+    fn forward(
+        &self,
+        ids: &[u32],
+        mut forward: Forward<'_>,
+        check: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        check()?;
+        let prefix = match forward {
+            Forward::Prefill(_) => None,
+            Forward::Question { prefix, .. } => prefix,
+        };
+        let offset = prefix.map_or(0, |cache| cache.positions);
+        let count = ids.len();
+        if offset + count > MAX_POSITIONS {
+            return Err(Error::Limit("model position count"));
+        }
+        let token_ids = Tensor::from_slice(ids, count, &self.device)?;
+        let mut x = self.embeddings.index_select(&token_ids, 0)?;
+        let cos = self.cos.narrow(0, offset, count)?;
+        let sin = self.sin.narrow(0, offset, count)?;
+
+        for (index, layer) in self.layers.iter().enumerate() {
+            check()?;
+            let normalized = ops::rms_norm(&x, &layer.input_norm, RMS_EPS)?;
+            let query = project(&normalized, &layer.q_proj, QUERY_HEADS)?;
+            let key = project(&normalized, &layer.k_proj, KV_HEADS)?;
+            let value = project(&normalized, &layer.v_proj, KV_HEADS)?;
+            let query = rotate(query, &layer.q_norm, &cos, &sin)?;
+            let key = rotate(key, &layer.k_norm, &cos, &sin)?;
+            let (key, value) = if let Some(prefix) = prefix {
+                let cached = &prefix.layers[index];
+                (
+                    Tensor::cat(&[&cached.key, &key], 2)?,
+                    Tensor::cat(&[&cached.value, &value], 2)?,
+                )
+            } else {
+                (key, value)
+            };
+
+            match &mut forward {
+                Forward::Prefill(cache) => cache.layers.push(Kv {
+                    key: key.clone(),
+                    value: value.clone(),
+                }),
+                Forward::Question { rows, .. } => {
+                    for (row, &(head_layer, head)) in rows.iter_mut().zip(&HEADS) {
+                        if head_layer == index {
+                            *row = last_row(&query, &key, head)?;
+                        }
+                    }
+                }
+            }
+            if index + 1 < LAYERS {
+                let attention = attention(&query, &key, &value, offset, check)?;
+                let attention = attention
+                    .transpose(1, 2)?
+                    .reshape((count, QUERY_HEADS * HEAD_DIM))?;
+                x = (x + linear(&attention, &layer.out_proj)?)?;
+                let normalized = ops::rms_norm(&x, &layer.mlp_norm, RMS_EPS)?;
+                let gate = ops::silu(&linear(&normalized, &layer.gate)?)?;
+                let up = linear(&normalized, &layer.up)?;
+                x = (x + linear(&(gate * up)?, &layer.down)?)?;
+            }
+            self.device.synchronize()?;
+        }
+        check()
+    }
+}
+
+fn load_weight(
+    source: &SliceSafetensors<'_>,
+    device: &Device,
+    name: &str,
+    shape: &[usize],
+) -> Result<Tensor, Error> {
+    let tensor = source.get(name)?;
+    if tensor.shape() != shape {
+        return Err(Error::Checkpoint("model.safetensors tensor shape"));
+    }
+    Ok(source.load(name, device)?.to_dtype(DType::F32)?)
+}
+
+fn linear(x: &Tensor, weight: &Tensor) -> candle_core::Result<Tensor> {
+    x.matmul(&weight.t()?)
+}
+
+fn project(x: &Tensor, weight: &Tensor, heads: usize) -> candle_core::Result<Tensor> {
+    let tokens = x.dim(0)?;
+    linear(x, weight)?
+        .reshape((1, tokens, heads, HEAD_DIM))?
+        .transpose(1, 2)?
+        .contiguous()
+}
+
+fn rotate(x: Tensor, norm: &Tensor, cos: &Tensor, sin: &Tensor) -> candle_core::Result<Tensor> {
+    rotary_emb::rope(&ops::rms_norm(&x, norm, RMS_EPS)?, cos, sin)
+}
+
+fn scale() -> f64 {
+    (HEAD_DIM as f64).sqrt().recip()
+}
+
+fn last_row(query: &Tensor, key: &Tensor, head: usize) -> Result<Vec<f32>, Error> {
+    let length = query.dim(2)?;
+    let q = query
+        .narrow(1, head, 1)?
+        .narrow(2, length - 1, 1)?
+        .reshape((1, HEAD_DIM))?;
+    let k = key
+        .narrow(1, head / GROUPS, 1)?
+        .reshape((key.dim(2)?, HEAD_DIM))?;
+    let logits = (q.matmul(&k.t()?)? * scale())?;
+    let row = ops::softmax_last_dim(&logits)?
+        .squeeze(0)?
+        .to_vec1::<f32>()?;
+    if row.iter().any(|p| !p.is_finite() || *p < 0.0) {
+        return Err(Error::InvalidOutput);
+    }
+    Ok(row)
+}
+
+fn attention(
+    query: &Tensor,
+    key: &Tensor,
+    value: &Tensor,
+    offset: usize,
+    check: &dyn Fn() -> Result<(), Error>,
+) -> Result<Tensor, Error> {
+    let count = query.dim(2)?;
+    if query.device().is_metal() && (count == 1 || count > 8) {
+        return Ok(ops::sdpa(
+            query,
+            key,
+            value,
+            None,
+            count > 1,
+            scale() as f32,
+            1.0,
+        )?);
+    }
+
+    // Where fused SDPA is unavailable, keep only a slab of logits. The KV
+    // tensors stay grouped, so the matmuls use the same key for each Q group.
+    let query = query.reshape((KV_HEADS, GROUPS, count, HEAD_DIM))?;
+    let key = key.squeeze(0)?;
+    let value = value.squeeze(0)?;
+    let chunk = CPU_QUERY_CHUNK.min(count.div_ceil(2));
+    let mut blocks = Vec::with_capacity(count.div_ceil(chunk));
+    for start in (0..count).step_by(chunk) {
+        check()?;
+        let len = chunk.min(count - start);
+        let keys = offset + start + len;
+        let block = query
+            .narrow(2, start, len)?
+            .reshape((KV_HEADS, GROUPS * len, HEAD_DIM))?;
+        let k = key.narrow(1, 0, keys)?.transpose(1, 2)?;
+        let v = value.narrow(1, 0, keys)?;
+        let logits = (block.matmul(&k)? * scale())?;
+        let mask: Vec<_> = (0..GROUPS * len)
+            .flat_map(|row| {
+                let position = offset + start + row % len;
+                (0..keys).map(move |pos| {
+                    if pos <= position {
+                        0.0f32
+                    } else {
+                        f32::NEG_INFINITY
+                    }
+                })
+            })
+            .collect();
+        let mask = Tensor::from_vec(mask, (GROUPS * len, keys), query.device())?;
+        let weights = ops::softmax_last_dim(&logits.broadcast_add(&mask)?)?;
+        let output = weights
+            .matmul(&v)?
+            .reshape((1, QUERY_HEADS, len, HEAD_DIM))?;
+        blocks.push(output);
+    }
+    Ok(Tensor::cat(&blocks, 2)?)
+}
