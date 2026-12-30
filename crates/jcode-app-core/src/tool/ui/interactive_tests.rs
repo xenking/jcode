@@ -1119,14 +1119,74 @@ async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_
     ));
     assert!(list_client(session).is_empty());
 
-    let withdrawn = open_client(session, opener, vec![question("Again?")], None)
+    let withdrawn = open_client(session, opener.clone(), vec![question("Again?")], None)
         .await
         .unwrap();
+    assert_ne!(withdrawn.request_id, opened.request_id);
+    assert!(withdraw_client(session, &opened.request_id, "Late".into()).is_err());
     withdraw_client(session, &withdrawn.request_id, "Batch changed".into()).unwrap();
     assert!(matches!(
         withdrawn.answer.unwrap().await,
         Ok(Err(AskFailure::WithdrawnWithReason(reason))) if reason == "Batch changed"
     ));
+    let fresh = open_client(session, opener, vec![question("Again?")], None)
+        .await
+        .unwrap();
+    assert_ne!(fresh.request_id, withdrawn.request_id);
+    assert_eq!(
+        first.answer(
+            &withdrawn.request_id,
+            serde_json::from_str(&pick("B")).unwrap()
+        ),
+        Err(AskAnswerRejection::NotPending)
+    );
+    withdraw_client(session, &fresh.request_id, "Done".into()).unwrap();
+}
+
+#[tokio::test]
+async fn client_ask_reconnect_reuses_only_the_open_instance_in_this_session() {
+    let session = "client-ask-reconnect";
+    let other = "client-ask-parallel";
+    let open = |session: &'static str| {
+        open_client(
+            session,
+            AskOpener {
+                client: "Desktop".into(),
+                key: "review".into(),
+            },
+            vec![question("Merge?")],
+            None,
+        )
+    };
+    let (first, _rx) = client(session, false);
+    let (_second, _other_rx) = client(other, false);
+    let (left, right, separate) = tokio::join!(open(session), open(session), open(other));
+    let (left, right, separate) = (left.unwrap(), right.unwrap(), separate.unwrap());
+    assert_eq!(left.request_id, right.request_id);
+    assert_ne!(left.answer.is_some(), right.answer.is_some());
+    assert_ne!(left.request_id, separate.request_id);
+    let id = left.request_id;
+    let answer = left.answer.or(right.answer).unwrap();
+    update_client(session, &id, Some(vec![question("Updated?")]), None).unwrap();
+    drop(first);
+    let (legacy_tx, _legacy) = mpsc::unbounded_channel();
+    let (tx, mut cards) = mpsc::unbounded_channel();
+    let _restored = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(tx));
+    let retry = open(session).await.unwrap();
+    assert_eq!(retry.request_id, id);
+    assert_eq!(retry.revision, 1);
+    assert!(retry.answer.is_none());
+    assert!(matches!(cards.try_recv(), Ok(ServerEvent::AskUserRequest {
+        request_id, revision: Some(1), questions, ..
+    }) if request_id == id && questions[0].question == "Updated?"));
+    assert!(cards.try_recv().is_err());
+    withdraw_client(session, &id, "Done".into()).unwrap();
+    assert!(matches!(
+        answer.await,
+        Ok(Err(AskFailure::WithdrawnWithReason(_)))
+    ));
+    assert_eq!(list_client(other).len(), 1);
+    withdraw_client(other, &separate.request_id, "Done".into()).unwrap();
 }
 
 #[tokio::test]
@@ -1379,9 +1439,14 @@ async fn reply_attachments_survive_deferred_and_client_opened_forms_without_inli
         client: "Desktop".into(),
         key: "report".into(),
     };
-    let opened = open_client(session, opener.clone(), vec![], Some(Box::new(form)))
-        .await
-        .unwrap();
+    let opened = open_client(
+        session,
+        opener.clone(),
+        vec![],
+        Some(Box::new(form.clone())),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         desktop.try_recv(),
         Ok(ServerEvent::AskUserRequest { .. })
@@ -1402,13 +1467,28 @@ async fn reply_attachments_survive_deferred_and_client_opened_forms_without_inli
             .is_err()
     );
     owner
-        .answer_with_attachments(&opened.request_id, reply, file("note"))
+        .answer_with_attachments(&opened.request_id, reply.clone(), file("note"))
         .await
         .unwrap();
     let answer = opened.answer.unwrap().await.unwrap().unwrap();
-    let record = AskRecord::opened_by_client(answer.questions, answer.response, opener, answer.by);
+    let record =
+        AskRecord::opened_by_client(answer.questions, answer.response, opener.clone(), answer.by);
     assert!(record.model_text().contains("Review session-file://"));
     assert!(!record.model_text().contains("YWJj"));
+
+    let next = open_client(session, opener, vec![], Some(Box::new(form)))
+        .await
+        .unwrap();
+    assert_ne!(next.request_id, opened.request_id);
+    assert_eq!(next.revision, opened.revision);
+    assert_eq!(
+        owner
+            .answer_with_attachments(&opened.request_id, reply, file("note"))
+            .await,
+        Err(AskAnswerRejection::NotPending)
+    );
+    assert_eq!(list_client(session)[0].request_id, next.request_id);
+    withdraw_client(session, &next.request_id, "Done".into()).unwrap();
 
     let id = open(request(session, "deferred-files"), None)
         .await
