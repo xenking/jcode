@@ -23,6 +23,8 @@ const MAX_OFFERS: usize = 4;
 const MAX_BLOCKS: usize = 32;
 const MIN_SAVINGS: usize = 128;
 const RESTORE_RESERVE: usize = 96;
+const STAGE_MIN_TOKENS: usize = 4096;
+const STAGE_HINT: &str = "<system-reminder>Earlier completed tool groups may be folded. If this stage is settled, use context status and fold one useful range. Keep current decisions and cite evidence. Skip if uncertain.</system-reminder>";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct FoldLedger {
@@ -309,7 +311,7 @@ fn range_pair(
     {
         return Err("unfinished background operation");
     }
-    if name == Some("codemode")
+    if matches!(name, Some("codemode" | "exec"))
         && !result.codemode.as_ref().is_some_and(|receipt| {
             use jcode_session_types::CodemodeCallStatus::{Error, Success};
             receipt.calls_omitted == 0
@@ -425,6 +427,60 @@ impl CompactionManager {
                 .native_context_ledger()
                 .filter(|ledger| ledger.owns(session))
                 .is_none_or(|ledger| ledger.blocks.len() < MAX_BLOCKS)
+    }
+
+    /// A one-time, append-only invitation on a new user turn or a closed
+    /// milestone. The transcript itself suppresses repeats on resume.
+    pub fn native_stage_hint(&self, session: &Session) -> Option<&'static str> {
+        if session.message_count() < 8
+            || !self.can_offer_native_fold(session)
+            || session.has_native_context_blocks()
+            || self.effective_token_count().saturating_add(512) >= self.token_budget()
+        {
+            return None;
+        }
+        let tail = session.last_message()?;
+        if !plain_row(tail, Role::User) {
+            return None;
+        }
+        let boundary = match tail.content.as_slice() {
+            [ContentBlock::Text { text, .. }] => {
+                !text.trim_start().starts_with("<system-reminder>")
+            }
+            [
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    is_error,
+                    content,
+                },
+            ] if !is_error.unwrap_or(false) => {
+                let call = session.message_at(session.message_count() - 2)?;
+                standalone_call(call, "todo").is_some_and(|(id, _)| id == tool_use_id)
+                    || (standalone_call(call, "bash").is_some_and(|(id, _)| id == tool_use_id)
+                        && content
+                            .lines()
+                            .rev()
+                            .take(8)
+                            .any(|line| line.starts_with("test result: ")))
+            }
+            _ => false,
+        };
+        if !boundary {
+            return None;
+        }
+        {
+            let mut hist = self.native_history();
+            hist.update(session);
+            if hist.considered || !hist.boundary(session.message_count()) {
+                return None;
+            }
+        }
+        let tokens = self
+            .native_context_offers(session)
+            .iter()
+            .map(|o| o.before_tokens)
+            .sum::<usize>();
+        (tokens >= STAGE_MIN_TOKENS).then_some(STAGE_HINT)
     }
 
     pub fn native_context_offers(&self, session: &Session) -> Vec<FoldOffer> {

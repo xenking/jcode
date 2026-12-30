@@ -830,3 +830,67 @@ fn cold_target_checks_surviving_blocks_in_all_compaction_modes() {
             .is_none()
     );
 }
+
+#[test]
+fn invite_at_a_large_completed_stage_once_even_after_restart() {
+    let _home = TestHome::new();
+    let mut session = fixture("opportunity");
+    let manager = CompactionManager::new();
+    assert!(manager.native_stage_hint(&session).is_none());
+    pair(
+        &mut session,
+        "more",
+        "read",
+        &"documentation word ".repeat(6000),
+        false,
+    );
+    pair(&mut session, "tail1", "read", "tail1", false);
+    pair(&mut session, "tail2", "read", "tail2", false);
+    assert!(manager.native_stage_hint(&session).is_none());
+    session.add_message(Role::User, Message::user("Start the next stage").content);
+    let hint = manager.native_stage_hint(&session).unwrap();
+    session.add_message(Role::User, Message::user(hint).content);
+    session.add_message(Role::User, Message::user("Continue").content);
+    assert!(manager.native_stage_hint(&session).is_none());
+    session.save().unwrap();
+    let resumed = Session::load(session.id()).unwrap();
+    assert!(
+        CompactionManager::new()
+            .native_stage_hint(&resumed)
+            .is_none()
+    );
+}
+
+#[test]
+fn manual_status_suppresses_nudges_and_exec_requires_confirmed_ledger() {
+    let _home = TestHome::new();
+    let mut session = fixture("exec_grant");
+    let manager = CompactionManager::new();
+    let start = session.message_count();
+    pair(
+        &mut session,
+        "pending",
+        "exec",
+        &"output ".repeat(4000),
+        false,
+    );
+    pair(&mut session, "read1", "read", &"docs ".repeat(9000), false);
+    pair(&mut session, "tail1", "read", "tail1", false);
+    pair(&mut session, "tail2", "read", "tail2", false);
+    assert!(
+        !manager
+            .native_context_offers(&session)
+            .iter()
+            .any(|offer| offer
+                .sources
+                .iter()
+                .any(|source| resolve_event(&session, source) == Some(start)))
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![use_tool("manual", "context", json!({"action":"status"}))],
+    );
+    result(&mut session, "manual", "{}", false);
+    session.add_message(Role::User, Message::user("Next").content);
+    assert!(manager.native_stage_hint(&session).is_none());
+}

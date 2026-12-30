@@ -209,6 +209,34 @@ impl Agent {
         registry
     }
 
+    pub(super) fn stage_reminder(
+        &mut self,
+        tools: &[ToolDefinition],
+    ) -> Option<crate::message::Message> {
+        if self.context_runtime.locked != Some(Surface::Stages)
+            || !tools
+                .iter()
+                .any(|tool| tool.name == NAME && !tool.defer_loading)
+            || !tools
+                .iter()
+                .any(|tool| tool.name == READER && !tool.defer_loading)
+            || self.context_surface() != Some(Surface::Stages)
+            || self.session.migration_lease_block().is_some()
+            || crate::tool::interactive::has_pending(self.session.id())
+        {
+            return None;
+        }
+        let hint = self
+            .registry
+            .compaction()
+            .try_read()
+            .ok()?
+            .native_stage_hint(&self.session)?;
+        let message = self.append_model_reminder(hint);
+        self.persist_session_best_effort("context stage reminder");
+        Some(message)
+    }
+
     fn native_context_cold(&self, manager: &CompactionManager) -> bool {
         manager.prefix_rewritten_since_response()
             || self.request_cache_domain_switch().is_some()

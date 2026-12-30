@@ -318,6 +318,12 @@ class H(BaseHTTPRequestHandler):
             text += " " + " ".join(f"pad{i}" for i in range(6000))
         last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
         prompt = text_of(msgs[last_user]) if last_user >= 0 else ""
+        if (CONTROL and "Earlier completed tool groups may be folded." in prompt
+                and "[e2e:native-context:" in flat and "[e2e:native-context:" not in prompt):
+            # Ignore the invitation. The journey counts reminders even after restart.
+            prompt = next((text_of(m) for m in reversed(msgs[:last_user])
+                           if m.get("role") == "user" and "[e2e:native-context:" in text_of(m)), prompt)
+
         if (CONTROL and "[e2e:advisor-concern]" in prompt and msgs
                 and "You are the advisor" in text_of(msgs[0])):
             text = "CONCERN: [e2e] advisor probe concern"

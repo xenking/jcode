@@ -247,6 +247,13 @@ impl Agent {
             if messages_with_memory.len() > before_reminders {
                 self.persist_session_best_effort("turn reminders");
             }
+            if finish_mode.is_none()
+                && guardrail_retry_prompt.is_none()
+                && budget_notice.is_none()
+                && let Some(reminder) = self.stage_reminder(&tools)
+            {
+                messages_with_memory.push(reminder);
+            }
             self.record_client_cache_request(&messages_with_memory);
 
             // Request-only messages follow every durable block. A reload nudge

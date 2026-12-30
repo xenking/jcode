@@ -205,6 +205,13 @@ impl Agent {
                 self.persist_session_best_effort("plan-limit reminder");
                 messages_with_memory.push(reminder);
             }
+            if finish_mode.is_none()
+                && guardrail_retry_prompt.is_none()
+                && budget_notice.is_none()
+                && let Some(reminder) = self.stage_reminder(&tools)
+            {
+                messages_with_memory.push(reminder);
+            }
             self.record_client_cache_request(&messages_with_memory);
 
             let durable_message_count = messages_with_memory.len();

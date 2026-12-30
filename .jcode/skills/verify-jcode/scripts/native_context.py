@@ -314,6 +314,9 @@ class Journey:
             self.require(original and f"{SPOT}_{number}" in original and 5000 < len(original) < 16384,
                          f"Completed read group {number} lacks the full source fixture")
             seeds[number] = original
+        self.require(any("Earlier completed tool groups may be folded." in str(m.get("content", ""))
+                         for r in records for m in r["messages"]),
+                     "No stage invitation reached the coordinator before manual status")
         _, status_wire = self.stage("status")
         status = self.json_result(status_wire, "native_status_status")
         self.require(status.get("candidates"), "Context status did not show eligible completed groups")
@@ -439,6 +442,14 @@ class Journey:
         lookup = {"status", "search", "restore"} if self.variant in MODES and self.variant != "A0" else set()
         check_schema(root_wire, lookup | ({"fold"} if self.variant == "D" else set()))
         check_schema(worker_wire, lookup)
+        def hint_count(saved):
+            return sum("Earlier completed tool groups may be folded." in block.get("text", "")
+                       for row in saved["messages"] for block in row["content"] if block.get("type") == "text")
+        root_hints, worker_hints = hint_count(root_saved), hint_count(worker_saved)
+        self.require(root_hints == int(self.variant == "D") and not worker_hints,
+                     f"Unexpected stage invitations (root {root_hints}, worker {worker_hints})")
+        self.proof["hints"] = {"root": root_hints, "worker": worker_hints}
+
         for role in ("root", "worker"):
             marker = self.h.root / "workspace" / f"native-{role}.count"
             self.require(marker.read_text() == "executed\n", f"{role}: action reran during recovery")

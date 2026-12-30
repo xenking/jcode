@@ -52,6 +52,7 @@ pub(super) struct History {
     group_ordinary: bool,
     closed_groups: [Option<usize>; 2],
     clean_boundaries: Vec<bool>,
+    pub(super) considered: bool,
     pub(super) last_dependency: Option<usize>,
     pub(super) last_malformed: Option<usize>,
 }
@@ -104,7 +105,14 @@ impl History {
                     self.last_dependency = Some(index);
                 }
                 match block {
-                    ContentBlock::ToolUse { id, name, .. } => {
+                    ContentBlock::Text { text, .. } if text == super::STAGE_HINT => {
+                        self.considered = true;
+                    }
+                    ContentBlock::ToolUse {
+                        id, name, input, ..
+                    } => {
+                        self.considered |= name == "context"
+                            && matches!(input["action"].as_str(), Some("status" | "fold"));
                         if self.open.is_empty() {
                             self.group_start = index;
                             self.group_ordinary = false;
