@@ -50,9 +50,8 @@ impl Sources {
             let stamp = || {
                 crate::session::open_result_artifact(sid, handle)
                     .and_then(|file| Ok(Stamp::from(file.metadata()?)))
-                    .ok()
             };
-            let Some(before) = stamp() else {
+            let Ok(before) = stamp() else {
                 self.stamps.remove(handle);
                 return false;
             };
@@ -64,7 +63,7 @@ impl Sources {
             {
                 return true;
             }
-            if !self.check(sid, handle) || stamp() != Some(before) {
+            if !self.check(sid, handle) || !stamp().is_ok_and(|current| current == before) {
                 self.stamps.remove(handle);
                 return false;
             }

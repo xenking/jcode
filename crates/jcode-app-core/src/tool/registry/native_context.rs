@@ -3,7 +3,7 @@ use super::{codemode_ledger, creation_allows, remote_exec, result_artifact, sdk}
 use crate::message::TokenFamily;
 use jcode_message_types::token_estimate::estimate_text;
 use serde_json::Value;
-use std::{borrow::Cow, fmt::Write as _, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 const MAX_DIGEST_TOKENS: usize = 1000;
 const MIN_ORIGINAL_TOKENS: usize = 750;
@@ -32,10 +32,10 @@ impl Registry {
     }
 
     pub(crate) fn try_native_readers(&self) -> Option<bool> {
-        self.tools
-            .try_read()
-            .ok()
-            .map(|tools| self.native_readers_match(&tools))
+        let Ok(tools) = self.tools.try_read() else {
+            return None; // Concurrent mutation, so a binding cannot be issued.
+        };
+        Some(self.native_readers_match(&tools))
     }
 
     pub(crate) async fn bind_context_call(&mut self, tool: Arc<dyn Tool>) {
@@ -182,7 +182,7 @@ impl Digest {
 
         let duplicate = output.structured.as_ref().is_some_and(|structured| {
             structured.as_str() == Some(original)
-                || serde_json::from_str::<Value>(original).ok().as_ref() == Some(structured)
+                || serde_json::from_str::<Value>(original).is_ok_and(|parsed| &parsed == structured)
         });
         if output.structured.is_some() && !duplicate {
             return None;
@@ -200,10 +200,7 @@ impl Digest {
                     }
                     None => None,
                 };
-                let command = input
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let command = input.get("command").and_then(Value::as_str).unwrap_or("");
                 let trusted_build = simple_command(command, &["cargo", "justrust"]);
                 if let Some(search) = ShellSearch::from_command(command) {
                     search.digest(&text, exit)?
@@ -356,10 +353,10 @@ fn diagnostics(text: &str, trusted_build: bool) -> Option<String> {
     }
     let mut digest = String::new();
     if builds > 0 {
-        writeln!(digest, "{builds} routine build progress lines omitted.").ok()?;
+        digest.push_str(&format!("{builds} routine build progress lines omitted.\n"));
     }
     if passed > 0 {
-        writeln!(digest, "{passed} passing test lines omitted.").ok()?;
+        digest.push_str(&format!("{passed} passing test lines omitted.\n"));
     }
     digest.push_str(kept.trim_matches('\n'));
     Some(digest)
@@ -433,7 +430,9 @@ impl ShellSearch {
             .and_then(|text| text.strip_suffix("\n\n"))
             .map_or((text, false), |text| (text, true));
         let (text, exit) = if let Some((rows, trailer)) = text.rsplit_once("\n\nExit code: ") {
-            let code: i64 = trailer.parse().ok()?;
+            let Ok(code) = trailer.parse::<i64>() else {
+                return None;
+            };
             if code == 0 || trailer != code.to_string() || exit.is_some_and(|known| known != code) {
                 return None;
             }
@@ -483,31 +482,28 @@ impl ShellSearch {
 
         let mut digest = String::new();
         if let Some(exit) = exit {
-            writeln!(digest, "Shell exit code: {exit}").ok()?;
+            digest.push_str(&format!("Shell exit code: {exit}\n"));
         }
         let label = match self {
             Self::Matches => "matching lines",
             Self::Paths => "paths",
         };
-        writeln!(
-            digest,
-            "{count} {label} in this output. Showing {} exact lines.",
+        digest.push_str(&format!(
+            "{count} {label} in this output. Showing {} exact lines.\n",
             examples.len()
-        )
-        .ok()?;
+        ));
         if matches!(self, Self::Matches) {
-            writeln!(digest, "Search coverage may be incomplete.").ok()?;
+            digest.push_str("Search coverage may be incomplete.\n");
         }
         if numbered {
-            writeln!(
-                digest,
-                "The output omitted filenames. See the search command for the input paths."
-            )
-            .ok()?;
+            digest.push_str(
+                "The output omitted filenames. See the search command for the input paths.\n",
+            );
         }
         digest.push_str(&examples.join("\n"));
         if hint {
-            write!(digest, "\n{HINT}").ok()?;
+            digest.push('\n');
+            digest.push_str(HINT);
         }
         Some(digest)
     }
@@ -596,7 +592,10 @@ fn agentgrep(input: &Value, output: &ToolOutput, text: &str) -> Option<String> {
                 && line.len() <= 512
                 && let Some(path) = file.take()
             {
-                writeln!(examples, "{path}\n{line}").ok()?;
+                examples.push_str(path);
+                examples.push('\n');
+                examples.push_str(line);
+                examples.push('\n');
                 shown += 1;
             }
         }
@@ -609,15 +608,12 @@ fn agentgrep(input: &Value, output: &ToolOutput, text: &str) -> Option<String> {
         ));
     }
     let split = 12.min(lines.len() - 2);
-    let mut digest = lines[..split].join("\n");
-    write!(
-        digest,
-        "\n{} other output lines omitted. Search coverage may be incomplete.\n{}",
+    Some(format!(
+        "{}\n{} other output lines omitted. Search coverage may be incomplete.\n{}",
+        lines[..split].join("\n"),
         lines.len() - split - 2,
         lines[lines.len() - 2..].join("\n")
-    )
-    .ok()?;
-    Some(digest)
+    ))
 }
 
 fn background(input: &Value, output: &ToolOutput, text: &str) -> Option<String> {
@@ -747,7 +743,8 @@ fn batch(input: &Value, output: &ToolOutput, text: &str) -> Option<String> {
         digest.push_str("\n\n");
         rest = rest.get(split + 2..).unwrap_or("");
     }
-    write!(digest, "Completed: {footer}").ok()?;
+    digest.push_str("Completed: ");
+    digest.push_str(footer);
     summarized.then_some(digest)
 }
 

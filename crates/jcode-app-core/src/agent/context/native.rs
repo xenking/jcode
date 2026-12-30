@@ -234,12 +234,13 @@ impl Agent {
         {
             return None;
         }
-        let hint = self
-            .registry
-            .compaction()
-            .try_read()
-            .ok()?
-            .native_stage_hint(&self.session)?;
+        let compaction = self.registry.compaction();
+        let hint = {
+            let Ok(manager) = compaction.try_read() else {
+                return None; // Ordinary compaction takes precedence.
+            };
+            manager.native_stage_hint(&self.session)?
+        };
         let message = self.append_model_reminder(hint);
         self.persist_session_best_effort("context stage reminder");
         Some(message)

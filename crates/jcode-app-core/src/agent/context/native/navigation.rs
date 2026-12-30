@@ -191,7 +191,9 @@ fn result_handle(text: &str) -> Option<&str> {
         .strip_prefix("Result stored (")
         .or_else(|| line.strip_prefix("Context digest ("))?;
     let (size, suffix) = receipt.split_once(" bytes)")?;
-    size.parse::<usize>().ok()?;
+    if size.parse::<usize>().is_err() {
+        return None;
+    }
     if let Some(handle) = suffix.strip_prefix(": ") {
         return Some(handle.split('.').next()?);
     }
@@ -200,9 +202,10 @@ fn result_handle(text: &str) -> Option<&str> {
     struct Receipt<'a> {
         handle: &'a str,
     }
-    serde_json::from_str::<Receipt<'_>>(descriptor)
-        .ok()
-        .map(|r| r.handle)
+    let Ok(receipt) = serde_json::from_str::<Receipt<'_>>(descriptor) else {
+        return None;
+    };
+    Some(receipt.handle)
 }
 
 struct Source<'a> {
@@ -369,7 +372,13 @@ fn excerpt(
     let at = safe.find(query)?;
     let offset = safe.ceil_char_boundary(at.saturating_sub(64));
     let mut end = safe.floor_char_boundary((at + query.len() + 96).min(safe.len()));
-    while serde_json::to_string(&safe[offset..end]).ok()?.len() > 768 {
+    loop {
+        let Ok(encoded) = serde_json::to_string(&safe[offset..end]) else {
+            return None;
+        };
+        if encoded.len() <= 768 {
+            break;
+        }
         end = safe.floor_char_boundary(end - 1);
     }
     Some(json!({"source":id()?, "kind":kind, "offset":offset, "excerpt":&safe[offset..end]}))
@@ -415,11 +424,7 @@ fn search(
                 return Ok(json!({"historical":HISTORY, "matches":matches,
                     "next":format!("fold/{}", block.id), "unavailable":0, "incomplete": true}));
             }
-            let text = format!(
-                "{}\n{}",
-                block.topic,
-                block.summary(session).unwrap_or_default()
-            );
+            let text = format!("{}\n{}", block.topic, block.summary(session).unwrap_or(""));
             if let Some(item) = excerpt(&text, query, || Some(block.id.clone()), "fold") {
                 matches.push(item);
             }

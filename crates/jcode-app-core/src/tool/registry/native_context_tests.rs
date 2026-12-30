@@ -5,6 +5,7 @@ use crate::tool::{Tool, ToolEffect, bash, install_creation_ceiling, register_ses
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
+use std::fmt::Write as _;
 
 const ERROR: &str = "error[E0001]: fixture failed to compile";
 const LOCATION: &str = "  --> src/item_abcd.rs:50:23";

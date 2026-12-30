@@ -105,12 +105,16 @@ fn context_digest_receipt(content: &str) -> Option<ArtifactReceipt<'_>> {
         .lines()
         .next()?;
     let (size, handle) = line.split_once(" bytes): ")?;
-    let bytes = size.parse::<u64>().ok()?;
+    let Ok(bytes) = size.parse::<u64>() else {
+        return None;
+    };
     if !(1..=MAX_SNAPSHOT_BYTES).contains(&bytes) {
         return None;
     }
     let handle = handle.strip_suffix(". Use read_result.")?;
-    let digest = checked_digest(handle).ok()?;
+    let Ok(digest) = checked_digest(handle) else {
+        return None;
+    };
     if digest.bytes().any(|b| b.is_ascii_uppercase()) {
         return None;
     }
