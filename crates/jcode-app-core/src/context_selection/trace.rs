@@ -9,6 +9,9 @@ const TRACE_BYTES: usize = 16 * 1024;
 const TRACE_RECORDS: usize = 96;
 const FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectionState {
@@ -125,6 +128,17 @@ impl Decision {
     pub fn exact_map(&self) -> Option<&[Range]> {
         if self.schema != "context_selection_v1"
             || self.identity.projection_version != 1
+            || self.phase != "result"
+            || [
+                &self.identity.connection_scope,
+                &self.identity.session,
+                &self.identity.row,
+                &self.identity.tool_call,
+                &self.identity.source_revision,
+                &self.identity.representation,
+            ]
+            .into_iter()
+            .any(|id| id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
             || self.map_truncated
             || self.incomplete_source
             || !self.available
@@ -138,16 +152,23 @@ impl Decision {
         {
             return None;
         }
-        let mut end = 0;
+        let mut end = 0usize;
+        let mut omitted = 0usize;
+        let mut byte_end = 0;
         let mut shown = 0;
         for r in &self.ranges {
             let [a, b] = r.original_lines;
-            if a <= end
-                || a > b
-                || r.file_line == Some(0)
-                || r.source_bytes.is_some_and(|[start, end]| start >= end)
-            {
+            if a != end.checked_add(1)? || a > b || r.rank == Some(0) || r.file_line == Some(0) {
                 return None;
+            }
+            if let Some([start, stop]) = r.source_bytes {
+                if start < byte_end
+                    || start >= stop
+                    || self.volumes.original.is_some_and(|n| stop > n)
+                {
+                    return None;
+                }
+                byte_end = stop;
             }
             end = b;
             if let Some([c, d]) = r.shown_lines {
@@ -155,9 +176,11 @@ impl Decision {
                     return None;
                 }
                 shown = d;
+            } else {
+                omitted = omitted.checked_add(b - a + 1)?;
             }
         }
-        Some(&self.ranges)
+        (self.omitted == Some(omitted)).then_some(self.ranges.as_slice())
     }
 
     pub(crate) fn enabled() -> bool {

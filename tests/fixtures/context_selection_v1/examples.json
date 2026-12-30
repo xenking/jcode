@@ -1,0 +1,905 @@
+{
+  "version": 1,
+  "vectors": [
+    {
+      "name": "lexical",
+      "expected_exact_map": true,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "97a1709d61b04d6ae4920956b24225089ce370e0d8acbb2da05c6fe6e2423852",
+          "projection_version": 1
+        },
+        "state": "applied",
+        "phase": "result",
+        "requested": "lexical",
+        "effective": "lexical",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 450,
+          "saved_vs_stock": 2750,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": 93,
+        "incomplete_source": false,
+        "map_truncated": false,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": [
+          {
+            "original_lines": [
+              1,
+              2
+            ],
+            "source_bytes": [
+              0,
+              49
+            ],
+            "shown_lines": [
+              3,
+              4
+            ],
+            "reason": "mandatory"
+          },
+          {
+            "original_lines": [
+              3,
+              3
+            ],
+            "source_bytes": [
+              50,
+              72
+            ],
+            "shown_lines": [
+              5,
+              5
+            ],
+            "reason": "header"
+          },
+          {
+            "original_lines": [
+              4,
+              33
+            ],
+            "source_bytes": [
+              73,
+              1009
+            ],
+            "reason": "omitted"
+          },
+          {
+            "original_lines": [
+              34,
+              34
+            ],
+            "source_bytes": [
+              1010,
+              1042
+            ],
+            "reason": "high_rank_omitted",
+            "rank": 3,
+            "file_line": 41
+          },
+          {
+            "original_lines": [
+              35,
+              95
+            ],
+            "source_bytes": [
+              1043,
+              3008
+            ],
+            "reason": "omitted"
+          },
+          {
+            "original_lines": [
+              96,
+              96
+            ],
+            "source_bytes": [
+              3009,
+              3036
+            ],
+            "shown_lines": [
+              6,
+              6
+            ],
+            "reason": "neighbor",
+            "file_line": 103
+          },
+          {
+            "original_lines": [
+              97,
+              97
+            ],
+            "source_bytes": [
+              3037,
+              3101
+            ],
+            "shown_lines": [
+              7,
+              7
+            ],
+            "reason": "exact",
+            "rank": 1,
+            "file_line": 104
+          },
+          {
+            "original_lines": [
+              98,
+              98
+            ],
+            "source_bytes": [
+              3102,
+              3123
+            ],
+            "shown_lines": [
+              8,
+              8
+            ],
+            "reason": "lexical",
+            "rank": 2,
+            "file_line": 105
+          },
+          {
+            "original_lines": [
+              99,
+              99
+            ],
+            "source_bytes": [
+              3124,
+              3151
+            ],
+            "shown_lines": [
+              9,
+              9
+            ],
+            "reason": "neighbor",
+            "file_line": 106
+          },
+          {
+            "original_lines": [
+              100,
+              100
+            ],
+            "source_bytes": [
+              3152,
+              3200
+            ],
+            "reason": "omitted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fallback_lexical",
+      "expected_exact_map": true,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "e4d33925be27dcbbe450be32c98295bb469d6a4b724e8cc10e77f12c8aa5f0b6",
+          "projection_version": 1
+        },
+        "state": "fallback",
+        "phase": "result",
+        "requested": "neural",
+        "effective": "lexical",
+        "fallback_reason": "timeout",
+        "fallback_applied": true,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 450,
+          "saved_vs_stock": 2750,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": 93,
+        "incomplete_source": false,
+        "map_truncated": false,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": [
+          {
+            "original_lines": [
+              1,
+              2
+            ],
+            "source_bytes": [
+              0,
+              49
+            ],
+            "shown_lines": [
+              3,
+              4
+            ],
+            "reason": "mandatory"
+          },
+          {
+            "original_lines": [
+              3,
+              3
+            ],
+            "source_bytes": [
+              50,
+              72
+            ],
+            "shown_lines": [
+              5,
+              5
+            ],
+            "reason": "header"
+          },
+          {
+            "original_lines": [
+              4,
+              33
+            ],
+            "source_bytes": [
+              73,
+              1009
+            ],
+            "reason": "omitted"
+          },
+          {
+            "original_lines": [
+              34,
+              34
+            ],
+            "source_bytes": [
+              1010,
+              1042
+            ],
+            "reason": "high_rank_omitted",
+            "rank": 3,
+            "file_line": 41
+          },
+          {
+            "original_lines": [
+              35,
+              95
+            ],
+            "source_bytes": [
+              1043,
+              3008
+            ],
+            "reason": "omitted"
+          },
+          {
+            "original_lines": [
+              96,
+              96
+            ],
+            "source_bytes": [
+              3009,
+              3036
+            ],
+            "shown_lines": [
+              6,
+              6
+            ],
+            "reason": "neighbor",
+            "file_line": 103
+          },
+          {
+            "original_lines": [
+              97,
+              97
+            ],
+            "source_bytes": [
+              3037,
+              3101
+            ],
+            "shown_lines": [
+              7,
+              7
+            ],
+            "reason": "exact",
+            "rank": 1,
+            "file_line": 104
+          },
+          {
+            "original_lines": [
+              98,
+              98
+            ],
+            "source_bytes": [
+              3102,
+              3123
+            ],
+            "shown_lines": [
+              8,
+              8
+            ],
+            "reason": "lexical",
+            "rank": 2,
+            "file_line": 105
+          },
+          {
+            "original_lines": [
+              99,
+              99
+            ],
+            "source_bytes": [
+              3124,
+              3151
+            ],
+            "shown_lines": [
+              9,
+              9
+            ],
+            "reason": "neighbor",
+            "file_line": 106
+          },
+          {
+            "original_lines": [
+              100,
+              100
+            ],
+            "source_bytes": [
+              3152,
+              3200
+            ],
+            "reason": "omitted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "incomplete",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "f1bd78ff0e246f2d81b8cac7cd2e749d514cc73fba56892e0252a2585954058d",
+          "projection_version": 1
+        },
+        "state": "applied",
+        "phase": "result",
+        "requested": "lexical",
+        "effective": "lexical",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 450,
+          "saved_vs_stock": 2750,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": null,
+        "incomplete_source": true,
+        "map_truncated": true,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": [
+          {
+            "original_lines": [
+              1,
+              2
+            ],
+            "source_bytes": [
+              0,
+              49
+            ],
+            "shown_lines": [
+              3,
+              4
+            ],
+            "reason": "mandatory"
+          },
+          {
+            "original_lines": [
+              3,
+              3
+            ],
+            "source_bytes": [
+              50,
+              72
+            ],
+            "shown_lines": [
+              5,
+              5
+            ],
+            "reason": "header"
+          },
+          {
+            "original_lines": [
+              4,
+              33
+            ],
+            "source_bytes": [
+              73,
+              1009
+            ],
+            "reason": "omitted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "legacy",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "legacy",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "4fabb708b9f0b382b365c67f4e3bb62cf90bdfb2be95e435b9e06dc3a928b4d0",
+          "projection_version": 1
+        },
+        "state": "applied",
+        "phase": "result",
+        "requested": "lexical",
+        "effective": "lexical",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 450,
+          "saved_vs_stock": 2750,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": null,
+        "incomplete_source": false,
+        "map_truncated": true,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    },
+    {
+      "name": "unavailable",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "53828f2a646aeb0607882d9949fd9347e8bbc7ad6d35945f4536d508cd9ad2bb",
+          "projection_version": 1
+        },
+        "state": "unavailable",
+        "phase": "result",
+        "requested": "lexical",
+        "effective": "none",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": null,
+          "stock": null,
+          "shown": 0,
+          "saved_vs_stock": null,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": null,
+        "incomplete_source": true,
+        "map_truncated": false,
+        "available": false,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    },
+    {
+      "name": "passthrough",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "160ac661e11f54b26107801c849fd8931b6858fa2dd2462a6c46e50674a0e3ea",
+          "projection_version": 1
+        },
+        "state": "passthrough",
+        "phase": "result",
+        "requested": "lexical",
+        "effective": "plain",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 3200,
+          "saved_vs_stock": 0,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": 0,
+        "incomplete_source": false,
+        "map_truncated": false,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    },
+    {
+      "name": "counterfactual",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "e4f276ba9ebc87601f64b9fa12ad2519557d7b9a9e83aceb76e01981bfc322e4",
+          "projection_version": 1
+        },
+        "state": "holdout",
+        "phase": "result",
+        "requested": "lexical",
+        "effective": "plain",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 3200,
+          "saved_vs_stock": 0,
+          "hypothetical_savings": 2750
+        },
+        "candidates": 98,
+        "omitted": 0,
+        "incomplete_source": false,
+        "map_truncated": false,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    },
+    {
+      "name": "expanded",
+      "expected_exact_map": true,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "8b293dc402e6df967dd3d83fef68d8922cbf2263874a5290aedc05a223c2daac",
+          "projection_version": 1
+        },
+        "state": "applied",
+        "phase": "result",
+        "requested": "neural",
+        "effective": "neural",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 430,
+          "shown": 450,
+          "saved_vs_stock": -20,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": 93,
+        "incomplete_source": false,
+        "map_truncated": false,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": [
+          {
+            "original_lines": [
+              1,
+              2
+            ],
+            "source_bytes": [
+              0,
+              49
+            ],
+            "shown_lines": [
+              3,
+              4
+            ],
+            "reason": "mandatory"
+          },
+          {
+            "original_lines": [
+              3,
+              3
+            ],
+            "source_bytes": [
+              50,
+              72
+            ],
+            "shown_lines": [
+              5,
+              5
+            ],
+            "reason": "header"
+          },
+          {
+            "original_lines": [
+              4,
+              33
+            ],
+            "source_bytes": [
+              73,
+              1009
+            ],
+            "reason": "omitted"
+          },
+          {
+            "original_lines": [
+              34,
+              34
+            ],
+            "source_bytes": [
+              1010,
+              1042
+            ],
+            "reason": "high_rank_omitted",
+            "rank": 3,
+            "file_line": 41
+          },
+          {
+            "original_lines": [
+              35,
+              95
+            ],
+            "source_bytes": [
+              1043,
+              3008
+            ],
+            "reason": "omitted"
+          },
+          {
+            "original_lines": [
+              96,
+              96
+            ],
+            "source_bytes": [
+              3009,
+              3036
+            ],
+            "shown_lines": [
+              6,
+              6
+            ],
+            "reason": "neighbor",
+            "file_line": 103
+          },
+          {
+            "original_lines": [
+              97,
+              97
+            ],
+            "source_bytes": [
+              3037,
+              3101
+            ],
+            "shown_lines": [
+              7,
+              7
+            ],
+            "reason": "exact",
+            "rank": 1,
+            "file_line": 104
+          },
+          {
+            "original_lines": [
+              98,
+              98
+            ],
+            "source_bytes": [
+              3102,
+              3123
+            ],
+            "shown_lines": [
+              8,
+              8
+            ],
+            "reason": "neural",
+            "rank": 2,
+            "file_line": 105
+          },
+          {
+            "original_lines": [
+              99,
+              99
+            ],
+            "source_bytes": [
+              3124,
+              3151
+            ],
+            "shown_lines": [
+              9,
+              9
+            ],
+            "reason": "neighbor",
+            "file_line": 106
+          },
+          {
+            "original_lines": [
+              100,
+              100
+            ],
+            "source_bytes": [
+              3152,
+              3200
+            ],
+            "reason": "omitted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fold_offer",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "95465748a548d80a7d78fb578c5bf27be8b731a060876bec2e39f778a8a870c5",
+          "projection_version": 1
+        },
+        "state": "passthrough",
+        "phase": "fold_offer",
+        "requested": "fold",
+        "effective": "plain",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 3200,
+          "saved_vs_stock": 0,
+          "hypothetical_savings": 2750
+        },
+        "candidates": 98,
+        "omitted": null,
+        "incomplete_source": false,
+        "map_truncated": true,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    },
+    {
+      "name": "fold_deferred",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "40b6b58af020f971925c7c5cdbd916dc73193628e9556bb36be1bb4262730760",
+          "projection_version": 1
+        },
+        "state": "passthrough",
+        "phase": "fold_deferred",
+        "requested": "fold",
+        "effective": "plain",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 3200,
+          "saved_vs_stock": 0,
+          "hypothetical_savings": 2750
+        },
+        "candidates": 98,
+        "omitted": null,
+        "incomplete_source": false,
+        "map_truncated": true,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    },
+    {
+      "name": "fold_sent",
+      "expected_exact_map": false,
+      "decision": {
+        "schema": "context_selection_v1",
+        "identity": {
+          "connection_scope": "0148c83f2af72b61d9298cba953c958a6e0dc9559d7c7402365c0a2c02b6d856",
+          "session": "204b562a3f5fec22fe2945a1943865665fbca759403049825aac95a722612ed1",
+          "row": "9ee5f464f44892bb1cafe006aa1a9731b70de16391b7a43b8fbc46a5b37f35be",
+          "tool_call": "f27152f83ea53813fdc1c97163cb925f2da227f211c94f905c395eb8a6955982",
+          "source_revision": "6ac126b0dac6166c2b98caea8609c98aa2dc1610ea7daaf33b8133e882e51ce7",
+          "representation": "e19ba5909161b42f8ac478cc9f610bb16c59f2f2678fecb719c872ac8001e93e",
+          "projection_version": 1
+        },
+        "state": "applied",
+        "phase": "fold_sent",
+        "requested": "fold",
+        "effective": "fold",
+        "fallback_reason": null,
+        "fallback_applied": false,
+        "volumes": {
+          "units": "bytes",
+          "method": "utf8",
+          "original": 3200,
+          "stock": 3200,
+          "shown": 450,
+          "saved_vs_stock": 2750,
+          "hypothetical_savings": null
+        },
+        "candidates": 98,
+        "omitted": null,
+        "incomplete_source": false,
+        "map_truncated": true,
+        "available": true,
+        "queue_ms": 0,
+        "elapsed_ms": 3,
+        "ranges": []
+      }
+    }
+  ]
+}
