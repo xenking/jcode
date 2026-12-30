@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 from pathlib import Path
@@ -48,24 +49,29 @@ with prefix_file.open("x") as prefixes, selections.open("x") as evidence:
         assert Path(sample.pop("file")).is_file()
         row = dict(ZERO, **sample)
         indexed = int(sample["alias"][0], 16)
-        ranked = indexed == 1 and settings.get("native_ranking") not in (None, "off")
+        selected_rank = settings.get("native_ranking", "off")
+        ranked = indexed == 1 and selected_rank != "off"
         base = 100 + 10 * indexed
         size = base - 20 * ranked
         digest = lambda text: hashlib.sha256(str(text).encode()).hexdigest()
         row.update(schema=9, mode=mode, requests=1, active_messages=1,
                    read_excluded=int(ranked), rank_applied=int(ranked),
-                   rank_eligible=int(ranked), rank_lexical=int(ranked), rank_items=int(ranked),
+                   rank_eligible=int(ranked), rank_items=int(ranked),
                    history_bytes=size, history_tokens=size, runtime_provider="claude", route="plain_text",
-                   fold_gate="plaintext_probe" if mode == "fold" else "off", profile_reader=True,
+                   fold_gate=("plaintext_probe" if indexed == 1 else "provider_native") if mode == "fold" else "off",
+                   semantic_calls=int(indexed == 2 and mode == "fold" and settings.get("native_semantic_search", False)),
+                   cold_calls=int(indexed == 1 and settings.get("native_cold_resume", False)), profile_reader=True,
                    profile_navigation=True, issues=[], input_sha256=digest("dispatch"),
                    dispatch_samples_ns=[], digest_samples_ns=[], partial=False, unconfirmed_tail=False,
                    cold_prefix_bytes=size, warm_delta_bytes=size, peak_tokens=size, peak_bytes=size,
                    peak_active_messages=1, elapsed_ns=20,
                    **{k: {} for k in COUNTERS})
+        if ranked:
+            row["rank_" + selected_rank] = 1
         print(json.dumps(row))
         print(json.dumps(dict(alias=sample["alias"], request=1, source_prefix_messages=1,
                               history_bytes=size, history_tokens=size, common_prefix_bytes=0,
-                              history_uncertain=False, inferred_envelope=False, projected=False,
+                              history_uncertain=False, inferred_envelope=ranked, projected=False,
                               forced_calls=0, model_family="Claude", active_messages=1, tool_results=0,
                               tool_bytes=0, prepare_ns=0, sha256=digest(size),
                               intent_sha256=digest("wrong" if BAD_INTENT and arm == "A0" else "intent"))),
@@ -176,6 +182,58 @@ class MatrixCLI(unittest.TestCase):
         self.cli("--run", "--arms", "A")
         self.assertIn("inputs fingerprint mismatch", self.cli("--run", "--arms", "A0", ok=False).stderr)
         self.assertFalse((self.out / "A0-all-1" / "summary.json").exists())
+
+    def csv_rows(self, name):
+        with (self.out / name).open(newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    def test_reports_partial_then_final_with_activated_tree_delta(self):
+        self.plan("--split", "all")
+        self.cli("--run", "--arms", "C", "C-L", "C-S")
+        rejected = self.cli("--report", "--final", ok=False)
+        self.assertIn("final report has incomplete coverage", rejected.stderr)
+        result = json.loads((self.out / "matrix.json").read_text())
+        self.assertEqual((result["status"], result["completed_slots"], result["next_slot"]), ("PARTIAL", 3, 1))
+        self.assertEqual(result["comparisons"]["all"]["A0/A"]["status"], "missing")
+        self.assertEqual(result["comparisons"]["all"]["C-S/C"]["activated_trees"], {"activated_S": 0})
+
+        self.cli("--run")
+        self.cli("--report", "--final")
+        result = json.loads((self.out / "matrix.json").read_text())
+        self.assertEqual(result["status"], "COMPLETE")
+        self.assertEqual(result["comparisons"]["all"]["C-L/C"]["activated_trees"], {"activated_R": 1})
+        self.assertEqual(result["bootstrap"], dict(unit="execution_tree", seed=30122026, resamples=2000))
+        pair = {row["subset"]: row for row in self.csv_rows("paired_results.csv")
+                if row["pair"] == "C-L/C" and row["cohort"] == "all" and row["metric"] == "history_tokens"}
+        self.assertEqual(tuple(pair["assigned"][k] for k in ("trees", "observed", "reference", "delta")),
+                         ("2", "210", "230", "-20"))
+        self.assertEqual(tuple(pair["activated_R"][k] for k in ("trees", "observed", "reference", "delta")),
+                         ("1", "90", "110", "-20"))
+        self.assertEqual(pair["activated_R"]["delta_ci95_lo"], "-20")
+        self.assertEqual(pair["compatible_no_inferred_envelope"]["trees"], "1")
+        combo = result["comparisons"]["all"]["D-S-K/D"]
+        self.assertEqual(combo["activated_trees"],
+                         {"activated_S": 1, "activated_K": 1, "activated_any": 2, "activated_all": 0})
+        self.assertEqual(combo["unsupported_cold_sessions"], 1)
+        self.assertEqual(result["comparisons"]["all"]["interaction:D-S-K/D"]["status"], "paired")
+        self.assertEqual(len(self.csv_rows("coverage.csv")), 28)
+        self.assertTrue(any(row["reason"] == "no_activation" and row["item"] == "C-S/C"
+                            for row in self.csv_rows("exclusions.csv")))
+        self.assertTrue(any(row["pair"] == "C-L/C" and row["tree"] == "1" * 20 and row["delta"] == "-20"
+                            for row in self.csv_rows("tree_results.csv")))
+
+    def test_timing_uses_nearest_rank_and_excludes_warmup(self):
+        self.plan("--split", "timing", "--warmup", "--repeat", "5")
+        self.cli("--run", "--split", "timing", "--arms", "A", "A0")
+        self.cli("--report")
+        timing = json.loads((self.out / "matrix.json").read_text())["timing"]
+        self.assertEqual(timing["warmup"], ["A", "A0"])
+        self.assertEqual(timing["arms"]["A"]["cycles"], [1, 2, 3, 4, 5])
+        elapsed = timing["arms"]["A"]["process"]["elapsed_ns"]
+        self.assertEqual(len(elapsed["points"]), 5)
+        self.assertEqual(elapsed["p95"], max(elapsed["points"]))
+        self.assertEqual(timing["pairs"]["A0/A"]["metrics"]["elapsed_ns"]["delta"]["n"], 5)
+
 
     def test_replaced_binary_cannot_run_frozen_plan(self):
         self.plan("--split", "dev")

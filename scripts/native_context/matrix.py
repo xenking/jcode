@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze and execute a private v9 offline native-context matrix."""
+"""Freeze, execute, and report a private v9 offline native-context matrix."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -373,6 +373,12 @@ def complete_run(out, plan, slot, samples=None):
     verify_selection(plan, slot, result, samples)
     require(all(summary[k] == value for k, value in evidence_counts(result).items()), "invalid summary totals")
     result.timing = {field: compare.number(summary[field]) for field in compare.TIMING_FIELDS}
+    for name in ("load_before", "load_after"):
+        values = summary[name]
+        require(type(values) is list and len(values) == 3, "invalid load average")
+        result.timing[name] = [compare.number(value) for value in values]
+    if "host" in summary:
+        result.timing["host"] = compare.obj(summary["host"])
     verify_pairing(out, plan, slot, result)
     return result
 
@@ -403,9 +409,12 @@ def launch(binary, scratch, run, env, inputs, lock_fd):
             stderr_sha256=hashlib.file_digest(errors, "sha256").hexdigest(),
         ))
     require(process.returncode == 0, "probe failed, see process.json")
+    host = os.uname()
     return dict(elapsed_ns=elapsed, cpu_sec=usage.ru_utime + usage.ru_stime,
                 rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
-                load_before=start_load, load_after=os.getloadavg())
+                load_before=start_load, load_after=os.getloadavg(),
+                host=dict(system=host.sysname, release=host.release, machine=host.machine,
+                          logical_cpus=os.cpu_count()))
 
 
 def discard_replica(run):
@@ -489,6 +498,7 @@ def main():
     commands = parser.add_mutually_exclusive_group(required=True)
     commands.add_argument("--plan", action="store_true", help="freeze inputs and slot order without running probes")
     commands.add_argument("--run", action="store_true", help="run or verify selected slots in a frozen plan")
+    commands.add_argument("--report", action="store_true", help="summarize complete slots in a frozen plan")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--base-probe", type=Path)
@@ -501,7 +511,10 @@ def main():
     parser.add_argument("--arms", nargs="+", choices=ARMS)
     parser.add_argument("--start", type=int, default=1, help="first absolute slot number, starting at 1")
     parser.add_argument("--indices", nargs="+", type=int, help="run only specified cycle indices, 0 for warmup")
+    parser.add_argument("--final", action="store_true", help="require every planned run and pair")
     args = parser.parse_args()
+    if args.final and not args.report:
+        parser.error("--final requires --report")
     if args.plan:
         if not (args.manifest and args.base_probe and args.probe):
             parser.error("--plan requires --manifest, --base-probe and --probe")
@@ -514,6 +527,8 @@ def main():
     elif any((args.manifest, args.base_probe, args.probe, args.scorer_dir, args.scorer_device,
               args.repeat is not None, args.warmup)):
         parser.error("pass frozen input options only to --plan")
+    if args.report and (args.split or args.arms or args.start != 1 or args.indices):
+        parser.error("reports always cover the frozen plan")
     if args.start < 1 or (args.indices and min(args.indices) < 0):
         parser.error("slot and cycle indices are out of range")
     try:
@@ -528,8 +543,11 @@ def main():
                                  args.warmup or args.split is None, args.scorer_dir, args.scorer_device or "cpu")
                 freeze_plan(out, plan)
                 print(json.dumps({"planned": len(plan["slots"]), "sha256": sha(out / PLAN_NAME)}))
-            else:
+            elif args.run:
                 run_batch(out, load_plan(out), args, lock_fd)
+            else:
+                from matrix_report import report
+                report(out, load_plan(out), final=args.final)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.exit(1, f"matrix: {exc}\n")
 
