@@ -95,6 +95,62 @@ fn state_with_session() -> BridgeState {
     }
 }
 
+#[test]
+fn reply_attachments_require_the_daemon_capability_and_attached_session() {
+    let mut state = state_with_session();
+    let mut request = json!({
+        "req":"reply_with_attachments", "id":18, "session_id":"s1",
+        "reply":{"kind":"ask", "request_id":"choice", "response":{"answers":[{"other":"[#file 1]"}]}},
+        "attachments":[{"target":{"kind":"other","question":1},"file":{"type":"file","name":"note","size":3,"mime":"text/plain","data":"YWJj"}}],
+    });
+    assert!(matches!(
+        only_reply_event(state.api_request_to_legacy(&request)),
+        ApiEvent::Error {
+            code: ErrorCode::UnknownRequest,
+            ..
+        }
+    ));
+    state.reply_attachments_supported = true;
+    request["session_id"] = json!("another");
+    assert!(matches!(
+        only_reply_event(state.api_request_to_legacy(&request)),
+        ApiEvent::Error {
+            code: ErrorCode::UnknownSession,
+            ..
+        }
+    ));
+    request["session_id"] = json!("s1");
+    state.observed_turn_active = true;
+    for accepted in [false, true] {
+        let out = state.api_request_to_legacy(&request);
+        let wire = legacy_out(&out);
+        assert_eq!(wire["type"], "reply_with_attachments");
+        assert_eq!(wire["attachments"], request["attachments"]);
+        assert_eq!(wire["reply"], request["reply"]);
+        let event = if accepted {
+            json!({"type":"done","id":wire["id"]})
+        } else {
+            json!({"type":"ask_answer_rejected","id":wire["id"],"reason":"revision_changed"})
+        };
+        let response = state.legacy_event_to_api(&event);
+        assert_eq!(response.len(), 1);
+        assert_eq!(response[0].reply_to, Some(18));
+        if accepted {
+            assert!(matches!(response[0].event, ApiEvent::Ok));
+        } else {
+            assert!(matches!(
+                response[0].event,
+                ApiEvent::Error {
+                    code: ErrorCode::AskRevisionChanged,
+                    ..
+                }
+            ));
+        }
+        assert!(state.observed_turn_active);
+        assert!(state.pending_simple.is_empty());
+    }
+}
+
 fn ids_state() -> BridgeState {
     BridgeState {
         session_id: Some("s1".into()),

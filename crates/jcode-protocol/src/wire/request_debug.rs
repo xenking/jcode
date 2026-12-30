@@ -2,6 +2,12 @@ use super::Request;
 
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::ReplyWithAttachments { id, .. } = self {
+            return f
+                .debug_struct("ReplyWithAttachments")
+                .field("id", id)
+                .finish();
+        }
         if let Self::SetSessionEnv { id, .. } = self {
             return f
                 .debug_struct("SetSessionEnv")

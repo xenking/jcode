@@ -396,6 +396,11 @@ async fn message_during_ask_answers_over_socket() {
     socket_reload_ask_workflow("message").await;
 }
 
+#[tokio::test]
+async fn reply_attachments_answer_the_restored_ask_over_socket() {
+    socket_reload_ask_workflow("files").await;
+}
+
 async fn socket_reload_ask_workflow(mode: &str) {
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
@@ -523,7 +528,8 @@ async fn socket_reload_ask_workflow(mode: &str) {
     })
     .await;
     assert!(
-        matches!(pong, ServerEvent::Pong { capabilities, .. } if capabilities.iter().any(|cap| cap == "ask_response_images"))
+        matches!(pong, ServerEvent::Pong { capabilities, .. } if capabilities.iter().any(|cap| cap == "ask_response_images")
+            && capabilities.iter().any(|cap| cap == crate::protocol::REPLY_ATTACHMENTS_CAPABILITY))
     );
     writer.write_all(format!("{}\n", json!({"type":"message","id":2,"content":"","system_reminder":"Continue interrupted work."})).as_bytes()).await.unwrap();
     let event = until(&mut reader, |event| {
@@ -543,24 +549,57 @@ async fn socket_reload_ask_workflow(mode: &str) {
         unreachable!()
     };
     assert_eq!(request_id, "ask-reload-call");
-    if mode == "message" {
+    if matches!(mode, "message" | "files") {
+        let mut answer = json!({"type":"message","id":43,"content":"my free answer"});
+        if mode == "files" {
+            answer = json!({
+                "type":"reply_with_attachments","id":44,"session_id":"foreign-session",
+                "reply":{"kind":"ask","request_id":request_id,"response":{"answers":[{"selected":["B"],"comments":{"B":"my free answer [#file 1]"}}]}},
+                "attachments":[{"target":{"kind":"comment","question":1,"option":"B"},"file":{
+                    "type":"file","name":"reason.txt","mime":"text/plain","size":3,"data":"YWJj"
+                }}]
+            });
+            writer
+                .write_all(format!("{answer}\n").as_bytes())
+                .await
+                .unwrap();
+            until(&mut reader, |e| {
+                matches!(e, ServerEvent::Error { id: 44, .. })
+            })
+            .await;
+            assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+            answer["session_id"] = json!(session_id);
+            answer["id"] = json!(43);
+        }
         writer
-            .write_all(
-                format!(
-                    "{}\n",
-                    json!({"type":"message","id":43,"content":"my free answer"})
-                )
-                .as_bytes(),
-            )
+            .write_all(format!("{answer}\n").as_bytes())
             .await
             .unwrap();
         let answered = std::cell::Cell::new(false);
         let reply = std::cell::Cell::new(false);
-        tokio::time::timeout(Duration::from_secs(2), until(&mut reader, |event| {
-            if matches!(event, ServerEvent::ToolDone { name, output, .. } if name == "ask" && output.contains("my free answer")) { answered.set(true); }
-            if matches!(event, ServerEvent::Done { id: 43 }) { reply.set(true); }
-            answered.get() && reply.get()
-        })).await.expect("message must resolve ask");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            until(&mut reader, |event| {
+                if let ServerEvent::ToolDone { name, output, .. } = event
+                    && name == "ask"
+                {
+                    assert!(output.contains("my free answer"));
+                    if mode == "files" {
+                        assert!(
+                            output.contains("session-file://") && output.contains("reason.txt")
+                        );
+                        assert!(!output.contains("YWJj"));
+                    }
+                    answered.set(true);
+                }
+                if matches!(event, ServerEvent::Done { id: 43 }) {
+                    reply.set(true);
+                }
+                answered.get() && reply.get()
+            }),
+        )
+        .await
+        .expect("message must resolve ask");
         drop(writer);
         drop(reader);
         sessions.clear_for_test().await;

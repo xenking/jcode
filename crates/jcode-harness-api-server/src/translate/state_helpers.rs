@@ -28,6 +28,7 @@ impl BridgeState {
             queued_prompts_supported: daemon.queued_prompts(),
             queued_prompt_fifo_supported: daemon.queued_prompt_fifo(),
             file_attachments_supported: daemon.file_attachments(),
+            reply_attachments_supported: daemon.reply_attachments(),
             queued_prompt_batch_interrupt_supported: daemon.queued_prompt_batch_interrupt(),
             queued_prompt_mutations_supported: daemon.queued_prompt_mutations(),
             queued_prompt_editing_supported: daemon.queued_prompt_editing(),

@@ -23,6 +23,7 @@ export const MAX_HISTORY_ATTEMPTS = 512;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 export const TRANSCRIBE_STREAM_CAPABILITY = "transcribe_stream_v1";
+export const REPLY_ATTACHMENTS_CAPABILITY = "reply_attachments_v1";
 export const MAX_TRANSCRIBE_STREAM_SAMPLES = 16_000;
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
 export const MAX_TRANSCRIBE_WAV_BYTES = 10 * 1024 * 1024;
@@ -788,6 +789,21 @@ export type Attachment =
   | { type: "file"; name: string; mime: string; size: number; path: string; data?: never }
   | { type: "pasted_text"; text: string };
 
+export type ReplyTarget =
+  | { kind: "other"; question: number }
+  | { kind: "comment"; question: number; option: string }
+  | { kind: "field"; bind: string };
+
+/** Questions and [#file N] count from 1. Each target has its own file numbering. */
+export interface ReplyAttachment {
+  target: ReplyTarget;
+  file: Extract<Attachment, { type: "file"; data: string }>;
+}
+
+export type AttachedReply =
+  | { kind: "ask"; request_id: string; response: AskResponse }
+  | { kind: "applet"; instance: string; revision: number; action: AppletAction; state: Record<string, unknown>; source_key?: string };
+
 export type StoredAttachment =
   | { type: "file"; name: string; mime: string; size: number; path?: string }
   | { type: "pasted_text"; text: string };
@@ -995,6 +1011,12 @@ export type ApiRequest =
       request_id: string;
       /** Omit answers to decline. */
       response: AskResponse;
+    }
+  | {
+      req: "reply_with_attachments";
+      session_id: string;
+      reply: AttachedReply;
+      attachments: ReplyAttachment[];
     }
   | {
       /** Put an ask in front of a person in the session for this client, with no model turn. Requires `client_asks`. */
@@ -1817,6 +1839,7 @@ export const KNOWN_REQUEST_KINDS = [
   "rewind",
   "rewind_transcript",
   "ask_response",
+  "reply_with_attachments",
   "open_client_ask",
   "update_client_ask",
   "withdraw_client_ask",

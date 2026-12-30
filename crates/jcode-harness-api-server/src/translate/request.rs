@@ -56,6 +56,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "compact",
     "rename_session",
     "open_client_ask",
+    "reply_with_attachments",
     "update_client_ask",
     "withdraw_client_ask",
     "list_client_asks",
@@ -1244,6 +1245,30 @@ impl BridgeState {
                     "type": "routing_intent",
                     "id": id,
                     "action": action,
+                }))]
+            }
+            "reply_with_attachments" => {
+                if !self.reply_attachments_supported {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::UnknownRequest,
+                        "This runtime cannot receive reply attachments.",
+                    );
+                }
+                if !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
+                    (Some(owner), Some(id)) if !owner.is_empty() && owner == id)
+                {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::UnknownSession,
+                        "A reply must match the attached session.",
+                    );
+                }
+                let id = self.legacy_id();
+                self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
+                vec![Outbound::Legacy(json!({
+                    "type": "reply_with_attachments", "id": id, "session_id": self.session_id,
+                    "reply": request["reply"], "attachments": request["attachments"]
                 }))]
             }
             "ask_response" => {

@@ -39,6 +39,7 @@ pub struct DaemonCapabilities {
     queued_prompts: bool,
     queued_prompt_fifo: bool,
     file_attachments: bool,
+    reply_attachments: bool,
     queued_prompt_batch_interrupt: bool,
     queued_prompt_mutations: bool,
     queued_prompt_editing: bool,
@@ -88,6 +89,7 @@ impl DaemonCapabilities {
             queued_prompts: has("queued_prompts"),
             queued_prompt_fifo: has("queued_prompt_fifo_v1"),
             file_attachments: has(FILE_ATTACHMENTS_CAPABILITY),
+            reply_attachments: has(jcode_harness_api::REPLY_ATTACHMENTS_CAPABILITY),
             queued_prompt_batch_interrupt: has("queued_prompt_batch_interrupt_v1"),
             queued_prompt_mutations: has("queued_prompt_mutations_v1"),
             queued_prompt_editing: has("queued_prompt_editing"),
@@ -195,6 +197,10 @@ impl DaemonCapabilities {
         self.file_attachments
     }
 
+    pub fn reply_attachments(&self) -> bool {
+        self.reply_attachments
+    }
+
     pub fn queued_prompt_batch_interrupt(&self) -> bool {
         self.queued_prompt_batch_interrupt
     }
@@ -278,6 +284,10 @@ impl DaemonCapabilities {
             (self.queued_prompts, "queued_prompts"),
             (self.queued_prompt_fifo, "queued_prompt_fifo_v1"),
             (self.file_attachments, FILE_ATTACHMENTS_CAPABILITY),
+            (
+                self.reply_attachments,
+                jcode_harness_api::REPLY_ATTACHMENTS_CAPABILITY,
+            ),
             (
                 self.queued_prompt_batch_interrupt,
                 "queued_prompt_batch_interrupt_v1",

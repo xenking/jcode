@@ -35,6 +35,8 @@ import {
   type ApiRequest,
   type AskResponse,
   type Attachment,
+  type ReplyAttachment,
+  REPLY_ATTACHMENTS_CAPABILITY,
   type FileReferencePreview,
   type FileReferenceResolution,
   type HistoryMessage,
@@ -545,6 +547,19 @@ export class JcodeClient extends EventEmitter {
     timeoutMs: number = this.requestTimeoutMs,
   ): Promise<ServerFrame> {
     if (this.closed) return Promise.reject(this.closeError ?? new Error("client closed"));
+    if (request.req === "reply_with_attachments") {
+      if (!this.supports(REPLY_ATTACHMENTS_CAPABILITY)) {
+        return Promise.reject(new HarnessError("unsupported", "This server cannot receive reply attachments."));
+      }
+      const files = request.attachments;
+      if (!files.length || files.length > 8 || files.some(({ file }) =>
+        file.type !== "file" || file.path != null || typeof file.data !== "string"
+        || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 10 * 1024 * 1024
+        || file.data.length !== Math.ceil(file.size / 3) * 4)
+        || files.reduce((sum, { file }) => sum + file.size, 0) > 20 * 1024 * 1024) {
+        return Promise.reject(new HarnessError("invalid_request", "Invalid reply files."));
+      }
+    }
     if (request.req === "ask_response" && !this.supports("ask_response_images")
       && request.response.answers?.some((answer) =>
         (answer.other_images?.length ?? 0) > 0
@@ -1213,6 +1228,16 @@ export class JcodeClient extends EventEmitter {
     });
   }
 
+  async respondToAskWithAttachments(
+    sessionId: string, requestId: string, response: AskResponse, attachments: ReplyAttachment[],
+  ): Promise<void> {
+    if (!attachments.length) return this.respondToAsk(sessionId, requestId, response);
+    await this.requestOk({
+      req: "reply_with_attachments", session_id: sessionId, attachments,
+      reply: { kind: "ask", request_id: requestId, response },
+    });
+  }
+
   async respondToPermission(
     sessionId: string,
     requestId: string,
@@ -1731,6 +1756,17 @@ export class JcodeClient extends EventEmitter {
       action,
       state,
       source_key: sourceKey,
+    });
+  }
+
+  async appletActionWithAttachments(
+    sessionId: string, instance: string, revision: number, action: AppletAction,
+    state: Record<string, unknown>, sourceKey: string | undefined, attachments: ReplyAttachment[],
+  ): Promise<void> {
+    if (!attachments.length) return this.appletAction(sessionId, instance, action, state, sourceKey);
+    await this.requestOk({
+      req: "reply_with_attachments", session_id: sessionId, attachments,
+      reply: { kind: "applet", instance, revision, action, state, source_key: sourceKey },
     });
   }
 

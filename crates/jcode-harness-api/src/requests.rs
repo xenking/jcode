@@ -668,6 +668,12 @@ pub enum ApiRequest {
         request_id: String,
         response: crate::AskResponse,
     },
+    /// One submission. Requires `reply_attachments_v1` on both the bridge and daemon.
+    ReplyWithAttachments {
+        session_id: String,
+        reply: Box<crate::AttachedReply>,
+        attachments: Vec<crate::ReplyAttachment>,
+    },
 
     /// Put an ask in front of a person in the attached session on this
     /// client's behalf, with no model turn and no message in the user's name.
@@ -1126,6 +1132,12 @@ pub enum PermissionDecision {
 
 impl std::fmt::Debug for ApiRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::ReplyWithAttachments { attachments, .. } = self {
+            return f
+                .debug_struct("ReplyWithAttachments")
+                .field("count", &attachments.len())
+                .finish();
+        }
         if let Self::SessionGit { action, .. } = self {
             return f.debug_tuple("SessionGit").field(action).finish();
         }

@@ -433,14 +433,36 @@ pub fn record_action(
     value: serde_json::Value,
     message: impl FnOnce(&Instance, &str) -> String,
 ) -> Result<(AgentApplets, ActionRoute)> {
+    record_checked_action(session_id, id, value, None, |inst, local| {
+        Ok(message(inst, local))
+    })
+}
+
+pub fn record_checked_action(
+    session_id: &str,
+    id: &str,
+    value: serde_json::Value,
+    revision: Option<u64>,
+    message: impl FnOnce(&Instance, &str) -> Result<String>,
+) -> Result<(AgentApplets, ActionRoute)> {
     update_shown(session_id, id, |snapshot, waits, home| {
         let local = home.local_id(id);
+        if let Some(expected) = revision {
+            anyhow::ensure!(
+                home.requester == session_id && find(snapshot, id)?.document.revision == expected,
+                "This applet changed. Review the current card."
+            );
+        }
         if let Some(wait) = waits.get_mut(id) {
             if wait.pending_at(chrono::Utc::now().timestamp_millis()) {
                 let inst = replace_state(snapshot, id, value)?;
-                wait.outcome = OwnerWaitOutcome::Answered(message(&inst, local));
+                wait.outcome = OwnerWaitOutcome::Answered(message(&inst, local)?);
                 return Ok(ActionRoute::OwnerWait);
             }
+            anyhow::ensure!(
+                revision.is_none(),
+                "This applet already received a response or expired."
+            );
             if matches!(wait.outcome, OwnerWaitOutcome::Pending) {
                 wait.outcome = OwnerWaitOutcome::Expired;
             }
@@ -450,7 +472,7 @@ pub fn record_action(
         }
         Ok(ActionRoute::Notify {
             session_id: home.requester.to_owned(),
-            message: message(&replace_state(snapshot, id, value)?, local),
+            message: message(&replace_state(snapshot, id, value)?, local)?,
         })
     })
 }
@@ -591,6 +613,39 @@ mod tests {
     }
 
     #[test]
+    fn reply_attachments_only_commit_at_the_current_revision_and_once_per_wait() {
+        let _guard = crate::storage::lock_test_env();
+        let _home = Restore::new();
+        let sid = "sess_action_guard";
+        let wait = OwnerWait::new(
+            "call".into(),
+            chrono::Utc::now().timestamp_millis() + 60_000,
+        );
+        let mounted = mount_waiting(&Home::own(sid), inst("a", "test"), Some(wait)).unwrap();
+        let valid = |rev| {
+            record_checked_action(sid, "a", json!({"note":"sent"}), Some(rev), |_, _| {
+                Ok("note".into())
+            })
+        };
+        assert!(valid(2).is_err());
+        assert!(
+            record_checked_action(
+                sid,
+                "a",
+                json!({"note":"wrong"}),
+                Some(1),
+                |_, _| anyhow::bail!("inactive action")
+            )
+            .is_err()
+        );
+        assert_eq!(snapshot_for_session(sid).unwrap(), mounted);
+        assert!(matches!(valid(1), Ok((_, ActionRoute::OwnerWait))));
+        assert!(valid(1).is_err());
+        let (_, wait) = owner_wait_for_call(sid, "call").unwrap().unwrap();
+        assert!(matches!(wait.outcome,OwnerWaitOutcome::Answered(message) if message=="note"));
+    }
+
+    #[test]
     fn a_wait_can_replace_an_expired_wait_but_not_a_live_one() {
         let _guard = crate::storage::lock_test_env();
         let _home = Restore::new();
@@ -662,6 +717,12 @@ mod tests {
         assert!(patch(&Home::own(root), &shown_a, None, &ops, None).is_err());
         assert!(patch(&home_b, &shown_a, None, &ops, None).is_err());
 
+        assert!(
+            record_checked_action(root, &shown_a, json!({}), Some(1), |_, _| Ok(
+                "foreign".into()
+            ))
+            .is_err()
+        );
         let (_, route) =
             record_action(root, &shown_a, json!({"n":1}), |_, local| local.to_owned()).unwrap();
         assert!(matches!(route, ActionRoute::OwnerWait));

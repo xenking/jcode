@@ -865,6 +865,14 @@ pub enum Request {
         response: AskResponse,
     },
 
+    #[serde(rename = "reply_with_attachments")]
+    ReplyWithAttachments {
+        id: u64,
+        session_id: String,
+        reply: Box<AttachedReply>,
+        attachments: Vec<ReplyAttachment>,
+    },
+
     /// Put an ask in front of a person in the attached session on this
     /// client's behalf, with no model turn. It goes through the same pending
     /// ask registry as the agent's `ask` tool, so every attached client shows

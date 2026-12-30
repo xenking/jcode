@@ -1192,6 +1192,250 @@ fn stop_marker(session: &str) {
     drop(crate::turn_activity::global().stop(session).unwrap());
 }
 
+fn reply_png() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(1, 1)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn reply_part(
+    target: crate::protocol::ReplyTarget,
+    name: &str,
+    bytes: &[u8],
+) -> crate::protocol::ReplyAttachment {
+    use base64::Engine as _;
+    crate::protocol::ReplyAttachment {
+        target,
+        file: jcode_session_types::Attachment::File {
+            name: name.into(),
+            mime: if name.ends_with(".png") {
+                "image/png"
+            } else {
+                "text/plain"
+            }
+            .into(),
+            size: bytes.len() as u64,
+            data: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+            path: None,
+        },
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn reply_attachments_follow_the_selected_comment_and_other_once() {
+    use crate::protocol::ReplyTarget::*;
+    use crate::tool::{Tool, ToolContext, ToolExecutionMode, read::ReadTool};
+    use serde_json::json;
+    let _guard = crate::storage::lock_test_env();
+    let home = StopHome::new();
+    let session = "reply-scope";
+    let (owner, mut cards) = client(session, true);
+    let (stranger, _rx) = client("other-scope", true);
+    let mut req = request(session, "media");
+    req.questions[0].multi_select = true;
+    req.questions[0].allow_other = true;
+    let questions = req.questions.clone();
+    let waiter = spawn_ask(req);
+    let card = next(&mut cards).await;
+    let id = &card.request_id;
+    let reply: AskResponse = serde_json::from_value(json!({"answers":[{"selected":["B"],"comments":{"B":"look [#file 1] here"},"other":"[#file 2] then [#file 1]"}]})).unwrap();
+    let target = Other { question: 1 };
+    let parts = vec![
+        reply_part(target.clone(), "one.txt", b"First note"),
+        reply_part(
+            Comment {
+                question: 1,
+                option: "B".into(),
+            },
+            "pic.png",
+            &reply_png(),
+        ),
+        reply_part(target.clone(), "two.txt", b"Second note"),
+    ];
+    let send = |a: AskResponse, files| owner.answer_with_attachments(id, a, files);
+    assert_eq!(
+        stranger
+            .answer_with_attachments(id, reply.clone(), parts.clone())
+            .await,
+        Err(AskAnswerRejection::NotPending)
+    );
+    assert_eq!(
+        send(
+            AskResponse {
+                revision: Some(3),
+                ..reply.clone()
+            },
+            parts.clone()
+        )
+        .await,
+        Err(AskAnswerRejection::RevisionChanged)
+    );
+    let mut mismatched = reply_part(target.clone(), "short.txt", b"abc");
+    if let jcode_session_types::Attachment::File { size, .. } = &mut mismatched.file {
+        *size = 2;
+    }
+    for bad in [
+        mismatched,
+        reply_part(
+            Comment {
+                question: 1,
+                option: "A (Recommended)".into(),
+            },
+            "hidden.txt",
+            b"",
+        ),
+        reply_part(Other { question: 2 }, "other.txt", b""),
+        reply_part(target.clone(), "../escape", b""),
+        reply_part(target.clone(), "spoof.png", b"bad"),
+    ] {
+        assert!(
+            send(reply.clone(), vec![parts[0].clone(), bad])
+                .await
+                .is_err()
+        );
+    }
+    let dir = crate::session::tool_result_dir(session).unwrap();
+    assert!(dir.read_dir().unwrap().next().is_none());
+    assert!(!waiter.is_finished());
+    send(reply.clone(), parts.clone()).await.unwrap();
+    assert_eq!(
+        send(reply, parts).await,
+        Err(AskAnswerRejection::NotPending)
+    );
+    let response = waiter.await.unwrap().unwrap();
+    let answer = &response.answers.as_ref().unwrap()[0];
+    assert_eq!(answer.comment_images["B"].len(), 1);
+    assert!(answer.other_images.is_empty());
+    assert!(
+        answer.comments["B"].starts_with("look session-file://")
+            && answer.comments["B"].ends_with("here")
+    );
+    let other = answer.other.as_ref().unwrap();
+    assert!(other.find("two.txt").unwrap() < other.find("one.txt").unwrap());
+    let record = crate::protocol::AskRecord::new(questions, response.clone());
+    assert!(
+        !serde_json::to_string(&record)
+            .unwrap()
+            .contains(&answer.comment_images["B"][0].1)
+    );
+    let uri = other.split_whitespace().next().unwrap();
+    let reader = ReadTool::new();
+    let read = |scope: &str, uri: &str| {
+        reader.execute(
+            json!({"file_path":uri}),
+            ToolContext {
+                session_id: scope.into(),
+                message_id: "user".into(),
+                tool_call_id: "read".into(),
+                working_dir: Some(home._temp.path().into()),
+                stdin_request_tx: None,
+                graceful_shutdown_signal: None,
+                execution_mode: ToolExecutionMode::Direct,
+            },
+        )
+    };
+    assert!(read("other-scope", uri).await.is_err());
+    assert!(
+        read(session, uri)
+            .await
+            .unwrap()
+            .output
+            .contains("Second note")
+    );
+    let image = answer.comments["B"].split_whitespace().nth(1).unwrap();
+    assert_eq!(
+        read(session, image).await.unwrap().images[0].data,
+        answer.comment_images["B"][0].1
+    );
+    assert!(crate::attachment::reply::resolve(session, "../escape").is_err());
+    #[cfg(unix)]
+    {
+        let token = uri.strip_prefix("session-file://").unwrap();
+        let path = crate::attachment::reply::resolve(session, token).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(home._temp.path(), &path).unwrap();
+        assert!(read(session, uri).await.is_err());
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn reply_attachments_survive_deferred_and_client_opened_forms_without_inline_data() {
+    use crate::protocol::{AskRecord, ReplyTarget};
+    let _guard = crate::storage::lock_test_env();
+    let _home = StopHome::new();
+    let session = "reply-forms";
+    let (tx, _legacy) = mpsc::unbounded_channel();
+    let (event_tx, mut desktop) = mpsc::unbounded_channel();
+    let owner = attach_connection(session, tx, false, "Desktop".into(), Some(event_tx));
+    let form = jcode_applet_types::compile_express(
+        r#"root = Form([{"type":"input","bind":"note","field":{"label":"Notes"}}])"#,
+    )
+    .unwrap();
+    let opener = AskOpener {
+        client: "Desktop".into(),
+        key: "report".into(),
+    };
+    let opened = open_client(session, opener.clone(), vec![], Some(Box::new(form)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        desktop.try_recv(),
+        Ok(ServerEvent::AskUserRequest { .. })
+    ));
+    let reply: AskResponse =
+        serde_json::from_value(serde_json::json!({"fields":{"note":"Review [#file 1]"}})).unwrap();
+    let file = |bind: &str| {
+        vec![reply_part(
+            ReplyTarget::Field { bind: bind.into() },
+            "issue.txt",
+            b"abc",
+        )]
+    };
+    assert!(
+        owner
+            .answer_with_attachments(&opened.request_id, reply.clone(), file("hidden"))
+            .await
+            .is_err()
+    );
+    owner
+        .answer_with_attachments(&opened.request_id, reply, file("note"))
+        .await
+        .unwrap();
+    let answer = opened.answer.unwrap().await.unwrap().unwrap();
+    let record = AskRecord::opened_by_client(answer.questions, answer.response, opener, answer.by);
+    assert!(record.model_text().contains("Review session-file://"));
+    assert!(!record.model_text().contains("YWJj"));
+
+    let id = open(request(session, "deferred-files"), None)
+        .await
+        .unwrap();
+    let part = reply_part(
+        ReplyTarget::Comment {
+            question: 1,
+            option: "B".into(),
+        },
+        "note.png",
+        &reply_png(),
+    );
+    owner
+        .answer_with_attachments(&id, serde_json::from_str(&pick("B")).unwrap(), vec![part])
+        .await
+        .unwrap();
+    let answer = wait(session, "wait-reply", id).await.unwrap();
+    let selected = &answer.response.answers.as_ref().unwrap()[0];
+    assert!(selected.comment_images.is_empty());
+    assert!(selected.comments["B"].starts_with("session-file://"));
+    assert!(
+        AskRecord::new(answer.questions, answer.response)
+            .model_text()
+            .contains("note.png")
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]

@@ -309,7 +309,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read text, images, PDFs, video (up to 16 MiB), or session-image://<image_id>."
+        "Read text, images, PDFs, video (up to 16 MiB), session-image://<image_id> or session-file://<id>."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -320,7 +320,7 @@ impl Tool for ReadTool {
                 "intent": super::intent_schema_property(),
                 "file_path": {
                     "type": "string",
-                    "description": "Path to a file, session-image://<image_id> from any session, or session-image://N from this session."
+                    "description": "Path to a file, session-image://<image_id> from any session, session-image://N or session-file://<id> from this session."
                 },
                 "start_line": {
                     "type": "integer",
@@ -373,7 +373,13 @@ Image #{ordinal}"
         }
         let range = normalize_read_range(&params)?;
 
-        let path = ctx.resolve_path(Path::new(&params.file_path));
+        let reply = params
+            .file_path
+            .strip_prefix(crate::attachment::reply::PREFIX);
+        let path = match reply {
+            Some(token) => crate::attachment::reply::resolve(&ctx.session_id, token)?,
+            None => ctx.resolve_path(Path::new(&params.file_path)),
+        };
 
         if !path.exists() {
             let suggestions = find_similar_files(&path);
@@ -429,7 +435,11 @@ Image #{ordinal}"
 
         Bus::global().publish(BusEvent::FileTouch(FileTouch {
             session_id: ctx.session_id.clone(),
-            path: path.to_path_buf(),
+            path: if reply.is_some() {
+                params.file_path.clone().into()
+            } else {
+                path.to_path_buf()
+            },
             op: FileOp::Read,
             intent: None,
             added: 0,

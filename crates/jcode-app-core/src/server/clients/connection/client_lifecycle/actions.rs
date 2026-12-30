@@ -1151,6 +1151,69 @@ impl<'a> ActionCx<'a> {
                 )
                 .await;
             }
+            Request::ReplyWithAttachments {
+                id,
+                session_id,
+                reply,
+                attachments,
+            } => {
+                if session_id != self.client_session_id {
+                    let _ = self.client_event_tx.send(ServerEvent::Error {
+                        id,
+                        message: "This reply belongs to another session.".into(),
+                        retry_after_secs: None,
+                    });
+                    return Ok(Outcome::SkipEpilogue);
+                }
+                match *reply {
+                    crate::protocol::AttachedReply::Ask {
+                        request_id,
+                        response,
+                    } => {
+                        let result =
+                            match self.stdin_attachment.filter(|a| a.session_is(&session_id)) {
+                                Some(attachment) => {
+                                    attachment
+                                        .answer_with_attachments(&request_id, response, attachments)
+                                        .await
+                                }
+                                None => Err(crate::protocol::AskAnswerRejection::NotPending),
+                            };
+                        let _ = self.client_event_tx.send(match result {
+                            Ok(()) => ServerEvent::Done { id },
+                            Err(reason) => ServerEvent::AskAnswerRejected { id, reason },
+                        });
+                    }
+                    crate::protocol::AttachedReply::Applet {
+                        instance,
+                        revision,
+                        action,
+                        state,
+                        source_key,
+                    } => {
+                        handle_applet_action(
+                            id,
+                            session_id,
+                            instance,
+                            action,
+                            state,
+                            source_key,
+                            Some((revision, attachments)),
+                            NotifySessionContext {
+                                sessions: &self.env.sessions,
+                                soft_interrupt_queues: &self.env.soft_interrupt_queues,
+                                swarm_members: &self.env.swarm_members,
+                                swarms_by_id: &self.env.swarms_by_id,
+                                event_history: &self.env.event_history,
+                                event_counter: &self.env.event_counter,
+                                swarm_event_tx: &self.env.swarm_event_tx,
+                                client_event_tx: self.client_event_tx,
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
             Request::AskUserResponse {
                 id,
                 request_id,
@@ -1247,6 +1310,7 @@ impl<'a> ActionCx<'a> {
                     action,
                     state,
                     source_key,
+                    None,
                     NotifySessionContext {
                         sessions: &self.env.sessions,
                         soft_interrupt_queues: &self.env.soft_interrupt_queues,

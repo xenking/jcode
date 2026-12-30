@@ -140,6 +140,7 @@ pub struct BridgeState {
     pub(crate) queued_prompts_supported: bool,
     pub(crate) queued_prompt_fifo_supported: bool,
     pub(crate) file_attachments_supported: bool,
+    pub(crate) reply_attachments_supported: bool,
     pub(crate) queued_prompt_batch_interrupt_supported: bool,
     pub(crate) queued_prompt_mutations_supported: bool,
     pub(crate) queued_prompt_editing_supported: bool,

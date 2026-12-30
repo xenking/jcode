@@ -7,7 +7,7 @@ test("ask images are never sent to a server without the capability", async () =>
   for (const supported of [false, true]) {
     const requests: any[] = [];
     const server = await startMockHarness({
-      capabilities: supported ? ["ask_response_images"] : [],
+      capabilities: supported ? ["ask_response_images", "reply_attachments_v1"] : [],
       onRequest: (request, send) => {
         requests.push(request);
         send({ v: 1, reply_to: request.id, ev: "ok" });
@@ -27,6 +27,23 @@ test("ask images are never sent to a server without the capability", async () =>
         await client.respondToAsk("s", "r", { answers: [{ selected: ["B"], other: "text only" }] });
         assert.equal(requests.length, 1);
         assert.equal(requests[0].response.answers[0].other, "text only");
+      }
+      const file = { type: "file", name: "note.txt", mime: "text/plain", size: 3, data: "YWJj" } as const;
+      const parts = [{ target: { kind: "other", question: 1 } as const, file }];
+      const ask = () => client.respondToAskWithAttachments("s", "r", { answers: [{ selected: [], other: "[#file 1]" }] }, parts);
+      const form = () => client.appletActionWithAttachments("s", "card", 2, { action: "save" }, { note: "[#file 1]" }, "ok",
+        [{ target: { kind: "field", bind: "note" }, file }]);
+      if (supported) {
+        await assert.rejects(client.respondToAskWithAttachments("s", "r", {}, Array(9).fill(parts[0])), { code: "invalid_request" });
+        await ask();
+        await form();
+        assert.deepEqual(requests[1].attachments, parts);
+        assert.equal(requests[2].reply.revision, 2);
+        assert.equal(requests[2].attachments[0].target.bind, "note");
+      } else {
+        await assert.rejects(ask(), { code: "unsupported" });
+        await assert.rejects(form(), { code: "unsupported" });
+        assert.equal(requests.length, 1);
       }
     } finally {
       client.close();

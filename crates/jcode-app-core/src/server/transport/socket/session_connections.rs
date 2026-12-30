@@ -281,6 +281,7 @@ pub(super) fn connection_presence_pong(
             "clean_history_v1".into(),
             "prompt_previews_v1".into(),
             "ask_response_images".into(),
+            crate::protocol::REPLY_ATTACHMENTS_CAPABILITY.into(),
             "ask_live_cards".into(),
             "client_asks".into(),
             "runtime_commands".into(),

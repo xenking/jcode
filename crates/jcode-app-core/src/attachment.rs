@@ -6,6 +6,8 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod reply;
+
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 20 * 1024 * 1024;
 /// Text above this size reaches the model as a saved-file reference, which it

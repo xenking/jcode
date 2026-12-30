@@ -104,6 +104,7 @@ fn route_of(request: &Request) -> Route {
         | Request::AgentTask { .. }
         | Request::AppletAction { .. }
         | Request::AskUserResponse { .. }
+        | Request::ReplyWithAttachments { .. }
         | Request::ClientAskOpen { .. }
         | Request::ClientAskUpdate { .. }
         | Request::ClientAskWithdraw { .. }

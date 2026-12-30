@@ -677,6 +677,16 @@ impl JcodeClient {
         request: ApiRequest,
         timeout: Option<Duration>,
     ) -> Result<(ServerFrame, u64)> {
+        if let ApiRequest::ReplyWithAttachments { attachments, .. } = &request {
+            if !self.supports(jcode_harness_api::REPLY_ATTACHMENTS_CAPABILITY) {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedCapability,
+                    "This server cannot receive reply attachments. Your reply has not been sent.",
+                ));
+            }
+            jcode_harness_api::ReplyAttachment::validate_batch(attachments)
+                .map_err(|message| Error::new(ErrorKind::InvalidOption, message))?;
+        }
         if let ApiRequest::AskResponse { response, .. } = &request
             && response.answers.as_ref().is_some_and(|answers| {
                 answers.iter().any(|answer| {
@@ -1919,6 +1929,7 @@ mod drafts;
 #[path = "client/global_session_workers.rs"]
 mod global_session_workers;
 mod queued_prompts;
+mod reply_attachments;
 mod routing;
 mod session_policy;
 mod side_questions;

@@ -476,6 +476,7 @@ pub(super) async fn handle_lightweight_control_request(
                 action,
                 state,
                 source_key,
+                None,
                 NotifySessionContext {
                     sessions,
                     soft_interrupt_queues,
