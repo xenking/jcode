@@ -268,6 +268,8 @@ pub(super) fn connection_presence_pong(
             "queued_prompt_batch_interrupt_v1".into(),
             "queued_prompt_mutations_v1".into(),
             "worker_budget_v1".into(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            "stored_result_v1".into(),
             "queued_prompt_editing".into(),
             "queued_model_switch_v1".into(),
             "queued_prompt_active_skill".into(),

@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeCommand {
     BackgroundOutput,
+    /// Read one verified UTF-8 result (at most 1 MiB) on the attached owner's
+    /// socket. Arguments are the original call ID and its result handle.
+    StoredResult,
     Mode,
     Skills,
     Context,

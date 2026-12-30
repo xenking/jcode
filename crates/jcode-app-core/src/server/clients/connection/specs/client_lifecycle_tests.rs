@@ -41,6 +41,10 @@ struct IsolatedReloadRecoveryEnv {
 #[path = "client_lifecycle_tests/control_requests.rs"]
 mod control_requests;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "client_lifecycle_tests/stored_result.rs"]
+mod stored_result;
+
 impl IsolatedRuntimeDir {
     fn new() -> Self {
         let temp = tempfile::TempDir::new().expect("runtime dir");

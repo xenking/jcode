@@ -8,6 +8,41 @@ pub(super) struct SkillTurn {
 }
 
 impl ClientConnection {
+    fn stored_receipt(&self, call_id: &str, handle: &str) -> Option<crate::session::StoredResult> {
+        let session = &self.client_session_id;
+        if !self.client_subscribed
+            || !self.peer.has_same_user_credentials()
+            || !crate::tool::creation_allows(session, "read_result")
+            || !crate::tool::session_allows_tool(session, "read_result")
+            || crate::tool::sdk::custom(session, "read_result")
+        {
+            return None;
+        }
+        let agent = self.agent.try_lock().ok()?;
+        if agent.session_id() != session || !agent.registry().turn_allows("read_result") {
+            return None;
+        }
+        Agent::read_session(&agent, |session| session.stored_result(call_id, handle))
+    }
+
+    async fn stored_result(&self, args: &[String]) -> Option<serde_json::Value> {
+        let [call_id, handle] = args else {
+            return None;
+        };
+        let receipt = self.stored_receipt(call_id, handle)?;
+        let (receipt, text) =
+            tokio::task::spawn_blocking(move || receipt.read().ok().map(|text| (receipt, text)))
+                .await
+                .ok()??;
+        if self.stored_receipt(call_id, handle)? != receipt {
+            return None;
+        }
+        Some(serde_json::json!({
+            "session_id": self.client_session_id, "call_id": call_id, "handle": handle,
+            "bytes": text.len(), "text": text
+        }))
+    }
+
     async fn prepare_skill_turn(&self, name: &str, arguments: &str) -> Result<SkillTurn> {
         let working_dir =
             queued_skill_working_dir(&self.client_session_id, &self.initial_working_dir)?;
@@ -107,6 +142,23 @@ impl ClientConnection {
     pub(super) async fn runtime_command_requests(&mut self, request: Request) -> Result<Outcome> {
         match request {
             Request::RuntimeCommand { id, command, args } => {
+                if command == "stored_result" {
+                    let reply = match self.stored_result(&args).await {
+                        Some(data) => ServerEvent::RuntimeCommandResult {
+                            id,
+                            command,
+                            data,
+                            message: String::new(),
+                        },
+                        None => ServerEvent::Error {
+                            id,
+                            message: "Stored result unavailable for this session".into(),
+                            retry_after_secs: None,
+                        },
+                    };
+                    write_direct_event(&self.writer, &reply).await?;
+                    return Ok(Outcome::Next);
+                }
                 let mut queued_skill_run = false;
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     if command == "acknowledge_turn" {

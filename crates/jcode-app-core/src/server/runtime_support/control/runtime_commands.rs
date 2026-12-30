@@ -452,6 +452,7 @@ pub(super) async fn execute(
             return super::runtime_ssh_loops::followup_policy_command(agent.session_id(), args);
         }
         RuntimeCommand::WorkerBudget => bail!("worker_budget requires an attached client"),
+        RuntimeCommand::StoredResult => bail!("stored_result requires an attached owner"),
         RuntimeCommand::SkillSuggestion => return skill_suggestion(agent.session_id(), args),
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity

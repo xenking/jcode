@@ -228,9 +228,47 @@ impl BridgeState {
                     "Daemon does not support session_followup_policy",
                 );
             }
+            let kind = if command == jcode_harness_api::RuntimeCommand::StoredResult {
+                if !self.stored_result_attached(&session_id) {
+                    return Self::error_reply(
+                        api_id,
+                        if self.stored_result_supported {
+                            ErrorCode::UnknownSession
+                        } else {
+                            ErrorCode::UnknownRequest
+                        },
+                        "Stored results require a confirmed local session",
+                    );
+                }
+                let [call, handle] = args.as_slice() else {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "Expected a call ID and result handle",
+                    );
+                };
+                if call.is_empty()
+                    || call.len() > 512
+                    || !handle
+                        .strip_prefix("result:")
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "Invalid result reference",
+                    );
+                }
+                SimpleKind::StoredResult {
+                    session: session_id,
+                    call: call.clone(),
+                    handle: handle.clone(),
+                }
+            } else {
+                SimpleKind::RuntimeCommand
+            };
             let id = self.legacy_id();
-            self.pending_simple
-                .push((id, api_id, SimpleKind::RuntimeCommand));
+            self.pending_simple.push((id, api_id, kind));
             return vec![Outbound::Legacy(
                 json!({"type": "runtime_command", "id": id, "command": command, "args": args}),
             )];

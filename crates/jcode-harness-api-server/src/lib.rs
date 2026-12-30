@@ -610,6 +610,7 @@ where
     let control = Arc::new(tokio::sync::Mutex::new(control));
     let mut openrig_host_cap = None;
     let mut desktop_owner = None;
+    let mut stored_result_supported = false;
     if daemon_caps
         .iter()
         .any(|cap| cap == "openrig_host_identity_v1")
@@ -625,6 +626,11 @@ where
             read_frame(&mut reader, &mut line).await?;
             let reply: Value = serde_json::from_str(&line)?;
             let (host, owner) = desktop_owner::claims(mode, reader.get_ref(), &reply)?;
+            stored_result_supported = owner.is_some()
+                && reply["capabilities"].as_array().is_some_and(|caps| {
+                    caps.iter().any(|cap| cap == "stored_result_v1")
+                        && caps.iter().any(|cap| cap == "runtime_commands")
+                });
             Ok::<_, anyhow::Error>((reader.into_inner(), host, owner))
         };
         let (stream, host, owner) =
@@ -643,6 +649,10 @@ where
     let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
+    stored_result_supported &= daemon.runtime_commands();
+    if stored_result_supported {
+        capabilities.push("stored_result_v1".into());
+    }
     capabilities.extend(desktop_owner);
     #[cfg(unix)]
     translate::BridgeState::workspace_capabilities(&mut capabilities);
@@ -674,9 +684,11 @@ where
     let (legacy_read, mut legacy_write) = legacy.into_split();
     let mut legacy_reader = BufReader::new(legacy_read);
 
-    let mut state = translate::BridgeState::open(&daemon, &hello, client_name);
-    state.client_name = daemon_client_name(&hello);
-    state.require_live = mode == BridgeMode::LiveHandoff;
+    let mut state = translate::BridgeState::open(&daemon, &hello, client_name).with_transport(
+        mode,
+        daemon_client_name(&hello),
+        stored_result_supported,
+    );
 
     let mut api_frame = Vec::new();
     let mut legacy_frame = Vec::new();
@@ -753,7 +765,7 @@ where
                         }
                     }
                 }
-                if state.require_live && !live_attach_supported && request["req"] == "attach_session" {
+                if mode == BridgeMode::LiveHandoff && !live_attach_supported && request["req"] == "attach_session" {
                     let target = request["session_id"].as_str().unwrap_or("");
                     let presence = DaemonControl::default().user_connections(&legacy_socket).await;
                     if !presence.session_ids.contains(target) {

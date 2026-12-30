@@ -23,10 +23,12 @@ impl BridgeState {
         let content = m["content"].as_str().unwrap_or("");
         HistoryMessage {
             id: m["id"].as_str().map(str::to_string),
-            attachments: serde_json::from_value(m["attachments"].clone()).unwrap_or_else(|error| {
-                diag!("harness optional attachment metadata invalid: {error}");
-                Vec::new()
-            }),
+            attachments: serde_json::from_value::<Option<_>>(m["attachments"].clone())
+                .unwrap_or_else(|_| {
+                    diag!("harness optional attachment metadata invalid");
+                    None
+                })
+                .unwrap_or_default(),
             // Statistics were optional in older daemon history. Malformed
             // optional display metadata must not discard the transcript.
             response_stats: usage::response_stats(&m["response_stats"]),

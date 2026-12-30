@@ -67,6 +67,8 @@ mod reload_handoff;
 mod render;
 mod snapshot_reader;
 mod storage_paths;
+mod stored_result;
+pub use stored_result::StoredResult;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod usage;

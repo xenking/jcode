@@ -125,21 +125,7 @@ impl<'a> SkillReceipt<'a> {
     }
 
     fn load(&self, session: &str) -> Result<String> {
-        let directory = tool_result_dir(session)?;
-        let file = open_skill_artifact(&directory, self.digest)?;
-        let metadata = file.metadata()?;
-        ensure!(
-            metadata.is_file() && metadata.len() == self.bytes,
-            "invalid skill snapshot size or file type"
-        );
-        let mut bytes = Vec::with_capacity(self.bytes as usize);
-        file.take(self.bytes + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 == self.bytes
-                && format!("{:x}", Sha256::digest(&bytes)) == self.digest,
-            "invalid skill snapshot content"
-        );
-        let text = String::from_utf8(bytes)?;
+        let text = verified_result(session, self.digest, self.bytes)?;
         ensure!(
             text.strip_prefix("## Skill: ")
                 .and_then(|text| text.split_once("\n\n**Base directory**: "))
@@ -150,8 +136,32 @@ impl<'a> SkillReceipt<'a> {
     }
 }
 
+pub(in crate::session) fn verified_result(
+    session: &str,
+    digest: &str,
+    size: u64,
+) -> Result<String> {
+    ensure!(
+        valid_digest(digest) && (1..=MAX_SNAPSHOT_BYTES).contains(&size),
+        "invalid result receipt"
+    );
+    let file = open_result_artifact(&tool_result_dir(session)?, digest)?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file() && metadata.len() == size,
+        "invalid result file"
+    );
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(size + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == size && format!("{:x}", Sha256::digest(&bytes)) == digest,
+        "invalid result content"
+    );
+    Ok(String::from_utf8(bytes)?)
+}
+
 #[cfg(unix)]
-fn open_skill_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
+fn open_result_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
     use std::ffi::CString;
     use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 
@@ -181,7 +191,7 @@ fn open_skill_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_skill_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
+fn open_result_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
     let root = directory
         .parent()
         .context("missing tool result directory parent")?;

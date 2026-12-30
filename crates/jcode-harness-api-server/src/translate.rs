@@ -125,6 +125,7 @@ pub struct BridgeState {
     pub(crate) user_connected_sessions: std::collections::HashSet<String>,
     pub(crate) user_connected_session_dirs: std::collections::BTreeMap<String, String>,
     pub(crate) runtime_commands_supported: bool,
+    stored_result_supported: bool,
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
@@ -151,13 +152,13 @@ pub struct BridgeState {
     /// Whether an unannounced transport loss should crash the attached session.
     pub(crate) crash_on_disconnect: bool,
     /// Embedded handoffs must not restore a disconnected target from disk.
-    pub(super) require_live: bool,
+    require_live: bool,
     /// Client-side inline response renderer, negotiated in Hello.
     pub(crate) supports_user_response: bool,
     pub(crate) supports_applets: Option<bool>,
     pub(crate) supports_tool_output_delta: bool,
     /// Client name from Hello, forwarded on subscribe (e.g. `jcode-ios/0.3.0`).
-    pub(crate) client_name: Option<String>,
+    client_name: Option<String>,
     /// Session id assigned by the daemon for this connection.
     pub(crate) session_id: Option<String>,
     /// Legacy id of the in-flight `message` request, so `done` maps to
@@ -311,8 +312,31 @@ impl BridgeState {
         }
     }
 
+    pub(super) fn with_transport(
+        mut self,
+        mode: super::BridgeMode,
+        client_name: Option<String>,
+        stored_result_supported: bool,
+    ) -> Self {
+        self.client_name = client_name;
+        self.require_live = mode == super::BridgeMode::LiveHandoff;
+        self.stored_result_supported =
+            mode == super::BridgeMode::LocalSocket && stored_result_supported;
+        self
+    }
+
     pub fn runtime_commands_available(&self) -> bool {
         self.runtime_commands_supported
+    }
+
+    fn stored_result_attached(&self, session_id: &str) -> bool {
+        self.stored_result_supported
+            && self.pending_attach_id.is_none()
+            && self.session_id.as_deref() == Some(session_id)
+            && !self
+                .pending_simple
+                .iter()
+                .any(|(_, _, kind)| matches!(kind, SimpleKind::Detach))
     }
 
     /// Record a fresh daemon capability probe for runtime commands.
