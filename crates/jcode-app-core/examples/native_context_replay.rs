@@ -30,6 +30,12 @@ struct Sample {
 #[derive(Default, Serialize)]
 struct Metrics {
     requests: usize,
+    inherited_responses: usize,
+    cold_prefix_bytes: usize,
+    peak_bytes: usize,
+    warm_delta_bytes: usize,
+    config_sha256: String,
+    token_budget: usize,
     history_bytes: usize,
     history_tokens: usize,
     tool_results: usize,
@@ -269,8 +275,16 @@ fn replay(
     fingerprints: &mut Option<impl Write>,
 ) -> io::Result<()> {
     let mut prefix = Session::create_with_id(source.id().into(), None, None);
+    if source.is_swarm_worker() {
+        prefix.mark_swarm_worker();
+    }
     let mut manager = CompactionManager::new();
     manager.set_active_model(source.provider_key(), source.model());
+    metrics.token_budget = manager.token_budget();
+    metrics.config_sha256 = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(manager.effective_config())?)
+    );
     let format = CompactionReplayFormat::for_route(
         source.provider_key().unwrap_or_default(),
         source.model().unwrap_or_default(),
@@ -305,7 +319,11 @@ fn replay(
             (Some(_), None) => true,
             (None, _) => historical_checkpoint,
         };
-        if matches!(row.role, Role::Assistant) {
+        let inherited = row.timestamp.is_some_and(|at| at < source.created_at());
+        if matches!(row.role, Role::Assistant) && inherited {
+            metrics.inherited_responses += 1;
+        }
+        if matches!(row.role, Role::Assistant) && !inherited {
             emit_boundary(
                 &mut prefix,
                 &mut manager,
@@ -323,7 +341,7 @@ fn replay(
         prefix.append_stored_message(row.clone());
         metrics.source_messages += 1;
 
-        if source.has_omitted_response_after(&row.id) {
+        if !inherited && source.has_omitted_response_after(&row.id) {
             metrics.omitted_responses += 1;
             emit_boundary(
                 &mut prefix,
@@ -433,6 +451,11 @@ fn emit_boundary(
     }
     metrics.requests += 1;
     metrics.history_bytes += current.len();
+    metrics.peak_bytes = metrics.peak_bytes.max(current.len());
+    if metrics.requests == 1 {
+        metrics.cold_prefix_bytes = current.len();
+    }
+    metrics.warm_delta_bytes += current.len() - common;
     metrics.history_tokens += tokens;
     metrics.peak_tokens = metrics.peak_tokens.max(tokens);
     metrics.common_prefix_bytes += common;
@@ -464,8 +487,6 @@ fn emit_boundary(
     Ok(())
 }
 
-// This boundary owns the production request-history projection. Future variants
-// can apply context changes here with the same downstream accounting.
 fn project_request(
     prefix: &mut Session,
     manager: &mut CompactionManager,
@@ -550,6 +571,28 @@ mod tests {
         assert_eq!(rows[0]["source_prefix_messages"], 1);
         assert_eq!(rows[1]["source_prefix_messages"], 3);
         assert_eq!(rows[1]["common_prefix_bytes"], first.len() - 1);
+    }
+
+    #[test]
+    fn inherited_responses_supply_context_without_charging_another_call() {
+        let home = tempfile::tempdir().unwrap();
+        let mut parent = Session::create(None, None);
+        parent.add_message(Role::User, text("before fork"));
+        parent.add_message(Role::Assistant, text("inherited"));
+        let mut fork = Session::create(Some(parent.id().to_owned()), None);
+        for msg in parent.iter_messages() {
+            let mut msg = msg.clone();
+            msg.timestamp = Some(fork.created_at() - chrono::Duration::seconds(1));
+            fork.append_stored_message(msg);
+        }
+        fork.add_message(Role::User, text("after fork"));
+        fork.add_message(Role::Assistant, text("child reply"));
+        let mut metrics = Metrics::default();
+        let mut fingerprints = Some(Vec::new());
+        replay(&fork, home.path(), "alias", &mut metrics, &mut fingerprints).unwrap();
+        assert_eq!(metrics.requests, 1);
+        assert_eq!(metrics.inherited_responses, 1);
+        assert_eq!(metrics.active_messages, 3);
     }
 
     #[test]
