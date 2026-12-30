@@ -14,6 +14,7 @@ import random
 import re
 from statistics import median
 
+import campaign
 import exposure
 from cases import TYPES
 from corpus import PROFILES, dump
@@ -546,10 +547,55 @@ def live_report(root):
         else:
             result = Counter(attempts=1, failed=1, interrupted=1)
         by_arm[arm][task, attempt] = result
-    return dict(arms={
+    return dict(scope="short_diagnostics", p1="not_measured", arms={
         arm: live_totals({key[0] for key in rows}, sum_counts(rows.values()))
         for arm, rows in by_arm.items()
     }, pairs=paired_live(by_arm))
+
+
+CAMPAIGN_COHORT = ("dataset_id", "task_type", "split", "role", "provider", "requested_model",
+                   "actual_model", "effort", "host_class", "protocol_version", "route", "lane")
+
+
+def campaign_report(run, *, final=False):
+    report = run.report(final=final)
+    rows = report["assignments"]
+    groups = defaultdict(list)
+    for pair in report["pairs"]:
+        identity = rows[pair["assignment"]]["assignment"]
+        labels = tuple(identity[key] for key in CAMPAIGN_COHORT)
+        groups[(pair["arm"], pair["reference"], *labels)].append(pair)
+    bootstrap, cache = Bootstrap(), {}
+    cohorts = []
+    for (arm, reference, *labels), pairs in sorted(groups.items()):
+        measured = [pair for pair in pairs if pair["paired"]]
+        by_tree = defaultdict(list)
+        for pair in measured:
+            by_tree[pair["tree_alias"]].append(pair)
+        fields = {
+            ("accepted",): lambda row: int(row["task_accepted"]),
+            **{("usage", field): lambda row, field=field: row["metrics"]["usage"][field]
+               for field in campaign.USAGE_FIELDS},
+        }
+        scalar_metrics = {key for pair in measured for side in ("assignment", "reference_assignment")
+                          for key, value in rows[pair[side]]["metrics"].items()
+                          if key != "accepted" and type(value) in (int, float)}
+        fields.update({(key,): lambda row, key=key: row["metrics"].get(key) for key in scalar_metrics})
+        metrics = {}
+        for field, value_of in sorted(fields.items()):
+            totals = []
+            for tree_pairs in by_tree.values():
+                readings = [(value_of(rows[p["assignment"]]), value_of(rows[p["reference_assignment"]]))
+                            for p in tree_pairs]
+                if all(type(left) in (int, float) and type(right) in (int, float)
+                       for left, right in readings):
+                    totals.append(tuple(map(sum, zip(*readings))))
+            metrics[".".join(field)] = (estimate(*map(tuple, zip(*totals)), bootstrap, cache)
+                                        if totals else None)
+        cohorts.append(dict(arm=arm, reference=reference, cohort=dict(zip(CAMPAIGN_COHORT, labels)),
+                            planned=len(pairs), paired=len(measured), trees=len(by_tree), metrics=metrics))
+    report["paired_cohorts"] = cohorts
+    return report
 
 
 ADVERSE_FIELDS = {
@@ -583,37 +629,56 @@ def write_pairs(path, bins):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, required=True)
+    parser.add_argument("--runs", type=Path)
     parser.add_argument("--timing", type=Path)
     parser.add_argument("--wire", type=Path, help="one complete cleaned A/A0/B/C/D daemon evidence directory")
-    parser.add_argument("--live", type=Path)
+    parser.add_argument("--live", type=Path, help="legacy short diagnostics")
+    parser.add_argument("--campaign", type=Path, help="private campaign directory")
+    parser.add_argument("--run-id", help="independently recorded campaign run ID")
+    parser.add_argument("--final", action="store_true", help="require all planned campaign evidence")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if not (args.runs or args.campaign):
+        parser.error("--runs or --campaign is required")
+    if (args.timing or args.wire) and not args.runs:
+        parser.error("--timing and --wire require --runs")
+    if bool(args.campaign) != bool(args.run_id) or args.final and not args.campaign:
+        parser.error("--campaign and --run-id are required together and for --final")
     try:
         out = safe_output(args.out)
         require(not any(out.iterdir()), "output directory must be empty")
-        runs = load_group(args.runs, "all", 1)
-        calibration = None
-        if args.wire:
-            import wire
-            calibration = exposure.calibrate(wire.aggregate(args.wire))
-        cohorts, bins = replay_report(runs, calibration)
-        report = dict(schema=2, replay_schema=SCHEMA,
-                      compatibility=dict(identity_parity=True, paired_request_keys=True, ordered_tool_inputs=True,
-                                         source_work_parity=True,
-                                         a_a0_prefix_hash_parity=True),
+        report = dict(schema=2, replay_schema=SCHEMA if args.runs else None,
                       bootstrap=dict(unit="tree", seed=SEED, resamples=RESAMPLES, confidence=0.95),
-                      replay=dict(cohorts=cohorts, tree_peak_metrics=sorted(PEAK_FIELDS),
-                                  tools={a: r.by_tool for a, r in runs.items()},
-                                  calibration_schema_bytes=calibration,
-                                  operations={a: {k: exposure.distribution(v) for k, v in r.operations.items()}
-                                              for a, r in runs.items()},
-                                  history_uncertain_selection="union_of_arms",
-                                  route_and_profile="fixed_snapshot_scenario_without_historical_timeline"),
-                      timing=timing_report(args.timing, runs) if args.timing else None,
-                      live=live_report(args.live) if args.live else None)
-        write_pairs(out / "paired_results.csv", bins)
+                      replay=None, timing=None, live=live_report(args.live) if args.live else None)
+        if args.runs:
+            runs = load_group(args.runs, "all", 1)
+            calibration = None
+            if args.wire:
+                import wire
+                calibration = exposure.calibrate(wire.aggregate(args.wire))
+            cohorts, bins = replay_report(runs, calibration)
+            report["compatibility"] = dict(identity_parity=True, paired_request_keys=True,
+                                           ordered_tool_inputs=True, source_work_parity=True,
+                                           a_a0_prefix_hash_parity=True)
+            report["replay"] = dict(
+                cohorts=cohorts, tree_peak_metrics=sorted(PEAK_FIELDS),
+                tools={a: r.by_tool for a, r in runs.items()},
+                calibration_schema_bytes=calibration,
+                operations={a: {k: exposure.distribution(v) for k, v in r.operations.items()}
+                            for a, r in runs.items()},
+                history_uncertain_selection="union_of_arms",
+                route_and_profile="fixed_snapshot_scenario_without_historical_timeline")
+            if args.timing:
+                report["timing"] = timing_report(args.timing, runs)
+
+        if args.campaign:
+            run = campaign.open_campaign(args.campaign, args.run_id, verify_attempts=False)
+            report["campaign"] = campaign_report(run, final=args.final)
+        if args.runs:
+            write_pairs(out / "paired_results.csv", bins)
         dump(out / "comparison.json", report)
+        if args.final and report["campaign"]["status"] != "pass":
+            parser.exit(1, "compare: final campaign is incomplete or invalid\n")
     except OSError:
         parser.exit(1, "compare: could not read inputs or write private output\n")
     except (KeyError, TypeError, OverflowError, UnicodeError, AttributeError):

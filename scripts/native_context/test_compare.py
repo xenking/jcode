@@ -7,7 +7,10 @@ import sys
 import tempfile
 import unittest
 
+from campaign import issue
 from live import order
+from test_campaign import assignment, finish
+from test_p1_proof import positive_proof
 
 CLI = Path(__file__).with_name("compare.py")
 ARMS = ("A", "A0", "B", "C", "D")
@@ -204,6 +207,8 @@ class CompareTest(unittest.TestCase):
         report = json.loads((self.out / "comparison.json").read_bytes())
         timing_pair = report["timing"]["pairs"]["B/A"]["elapsed_ns"]["delta"]
         self.assertEqual(timing_pair, dict(min=2, max=10, p50=6, p95=9.6))
+        self.assertEqual(report["live"]["scope"], "short_diagnostics")
+        self.assertEqual(report["live"]["p1"], "not_measured")
         self.assertEqual(report["live"]["arms"]["A"]["observed_model_calls_per_accepted"], 4)
         self.assertEqual(report["live"]["arms"]["A"]["usage"]["cache_read_input_tokens"],
                          dict(observed=6, attempts_observed=2))
@@ -212,6 +217,51 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(report["live"]["pairs"]["B/A"]["accepted"]["trees"], 1)
         self.assertEqual(report["live"]["pairs"]["B/A"]["accepted"]["delta"], 0)
         self.assertNotIn("calls", report["live"]["pairs"]["B/A"])
+
+
+class CampaignCompareTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.run = issue(self.root / "campaign", [assignment("C"), assignment("D")])
+        self.control, self.candidate = self.run.assignments
+
+    def compare(self, *extra):
+        out = Path(tempfile.mkdtemp(dir=self.root))
+        result = subprocess.run([sys.executable, str(CLI), "--campaign", str(self.run.root),
+                                 "--run-id", self.run.run_id, "--out", str(out), *extra],
+                                check=False, capture_output=True, text=True)
+        report = json.loads((out / "comparison.json").read_bytes())
+        return result, report
+
+    def test_partial_report_is_usable_and_same_input_cannot_pass_final(self):
+        self.run.start(self.control)
+        finish(self.run, self.control)
+        result, report = self.compare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(report["campaign"]["status"], "partial")
+        result, report = self.compare("--final")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(report["campaign"]["status"], "blocked")
+        self.assertEqual(report["campaign"]["exclusions"][self.candidate], ["unstarted"])
+        pair, = report["campaign"]["paired_cohorts"]
+        self.assertEqual((pair["planned"], pair["paired"]), (1, 0))
+        self.assertIsNone(pair["metrics"]["accepted"])
+
+    def test_complete_final_reports_paired_outcomes_and_uncertainty(self):
+        self.run.start(self.control)
+        self.run.start(self.candidate)
+        finish(self.run, self.control, status="failed", metrics=dict(calls=3, usage={"input_tokens": 4}))
+        finish(self.run, self.candidate, proof=positive_proof(self.candidate), metrics=dict(calls=2))
+        result, report = self.compare("--final")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(report["campaign"]["status"], "pass")
+        pair, = report["campaign"]["paired_cohorts"]
+        self.assertEqual((pair["planned"], pair["paired"]), (1, 1))
+        self.assertEqual(pair["metrics"]["accepted"]["delta_ci95"], [1, 1])
+        self.assertEqual(pair["metrics"]["calls"]["delta_ci95"], [-1, -1])
+        self.assertIsNone(pair["metrics"]["usage.input_tokens"])
 
 
 if __name__ == "__main__":
