@@ -12,6 +12,7 @@ Run the guards from the root of the candidate checkout. Rows group tests and fil
 
 | ID | Change | Kind | Paths | Guard | Commits |
 | --- | --- | --- | --- | --- | --- |
+| native-context | Keep opt-in result digests, session-scoped retrieval, reversible completed groups and the off-mode replay contract. | own | `jcode-config-types`, `jcode-base`, `jcode-app-core`, `src/cli`, `scripts/native_context` | `justrust test -p jcode-base -p jcode-app-core -p jcode --lib native_context` | `95c52f937`, `014aef131`, `af26faf3b`, `3ad0ab18d`, `479749a34` |
 | native-claude-56 | Native Opus and Sonnet 5.6 use adaptive thinking and default to medium effort. The prompt change is limited to stock native 5.6 routes. | own | `jcode-base`, `jcode-provider-anthropic-runtime`, `jcode-provider-core` | `justrust test -p jcode-base --lib progress_guidance_only_changes_the_native_claude_56_stock_prompt` | `7b1de0a9e`, `25eec698e` |
 | proxy-quality-order | Shared fallback and onboarding preserve proxy model ordering independently of the native Claude catalog. | own | `jcode-base`, `jcode-provider-core` | `justrust test -p jcode-base --lib shared_rankings_preserve_proxy_quality_order` | `cff487f49` |
 | iroh-transport | Default builds include iroh. Explicit pairing admits only the selected role. The authenticated loopback proxy carries the Harness API and honors custom relay URLs. | own | `src/cli/iroh`, `jcode-sdk`, `jcode-harness-api-server` | `justrust test -p jcode --lib cli::iroh::` | `b2ae6632e`, `29c3eede7`, `d2e84ca03`, `0f133e5d7`, `2d0d6827a` |

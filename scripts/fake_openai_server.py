@@ -240,6 +240,16 @@ def native_context_response(prompt, messages, tools, ack):
     if action.startswith("dm-") and f"native_{action}" not in replies:
         return call(action, "swarm", action="message", to_session=argument, delivery="wake",
                     message=f"[e2e:native-context:worker-{action[3:]}]")
+    if action == "worker-lookup":
+        if "native_worker_search" not in replies:
+            return call("worker_search", "context", action="search", query="verification id build_abcdef_worker")
+        search = json.loads(replies["native_worker_search"])
+        if "native_worker_restore" not in replies and search.get("matches"):
+            hit = search["matches"][0]
+            return call("worker_restore", "context", action="restore",
+                        source=hit["source"], offset=hit["offset"], limit=4096)
+        if "native_worker_parent" not in replies:
+            return call("worker_parent", "context", action="search", query="verification id build_abcdef_root")
     if re.fullmatch(r"(root|worker)-(original|again|last)", action):
         role = action.split("-")[0]
         original = replies.get(f"native_{role}-build", "")

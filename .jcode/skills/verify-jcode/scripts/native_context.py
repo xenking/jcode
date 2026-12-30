@@ -370,6 +370,24 @@ class Journey:
         self.require(len(blocks) == 1 and blocks[0]["content"] == self.folded_original,
                      "Canonical source changed after restoring an excerpt")
 
+    def worker_lookup(self, original):
+        start = len(self.h.records())
+        self.stage("dm-lookup", self.worker)
+        _, records = self.worker_stage("lookup", start)
+        self.require(len(records) == 4, "Expected one worker search, restore and isolation check")
+        own = self.json_result(records, "native_worker_search")
+        self.require(len(own["matches"]) == 1, "Worker lost its diagnostic or indexed a retrieved copy")
+        hit = own["matches"][0]
+        self.require("verification id build_abcdef_worker" in hit["excerpt"], "Wrong worker excerpt")
+        page = self.json_result(records, "native_worker_restore")
+        self.require(page["source"] == hit["source"] and page["offset"] == hit["offset"]
+                     and page["text"].encode() == original[hit["offset"]:] and page["next"] is None,
+                     "Worker could not restore exact diagnostic bytes at the search offset")
+        parent = self.json_result(records, "native_worker_parent")
+        self.require(parent["matches"] == [] and not parent.get("next"),
+                     "Worker search crossed the parent session boundary")
+        self.proof["worker_lookup"] = {"own": 1, "parent": 0, "restored_bytes": len(page["text"].encode())}
+
     def run(self):
         self.h.frame("native-context-before")
         root_saved, root_wire = self.stage("root-build")
@@ -425,9 +443,12 @@ class Journey:
                          "Unexpected extra worker inference during artifact recovery")
             if self.variant == "D":
                 self.check_fold_restore(step)
+        navigation = self.variant in {"B", "C", "D"}
+        if navigation:
+            self.worker_lookup(worker_original)
         budget_after = self.budget()
         self.dump(self.h.evidence / "native-context-worker-budget-after.json", budget_after)
-        self.require(budget_after["usage"]["tool_calls"] == 1 + 3 * calls_per_read,
+        self.require(budget_after["usage"]["tool_calls"] == 1 + 3 * calls_per_read + 3 * int(navigation),
                      "Worker budget changed unexpectedly across restart and artifact reads")
         self.require(budget_after["limits"] == budget_before["limits"], "Worker budget limits changed on restart")
         self.card("native-context-root-card-resumed", root_original)

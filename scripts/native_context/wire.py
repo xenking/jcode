@@ -32,12 +32,16 @@ def wire_summary(root, arm):
     cleanup = json.loads((root / "cleanup.json").read_bytes())
     require(proof["status"] == "passed" and proof["variant"] == arm and len(proof["restarts"]) == 2
             and cleanup["status"] == "cleaned" and cleanup["runtime_removed"], "incomplete daemon proof")
+    if arm in ("B", "C", "D"):
+        lookup = proof["worker_lookup"]
+        require(lookup["own"] == 1 and lookup["parent"] == 0 and lookup["restored_bytes"] > 0,
+                "missing isolated worker navigation")
     records = [json.loads(line) for line in (root / "provider.jsonl").read_bytes().splitlines()]
     m = dict(binary=run["binary_sha256"], provider=run["provider_sha256"], variant=arm,
              fixture_launch_ms=proof["fixture_launch_to_ready_ms"], cleanup=True,
              requests=len(records), measured_agent_bodies=sum(bool(r["agent"] and r.get("wire_bytes")) for r in records),
              all_measured_bytes=sum(r.get("wire_bytes", 0) for r in records),
-             a0_equal=proof.get("a0_wire_equal"), measurements={})
+             a0_equal=proof.get("a0_wire_equal"), worker_lookup=proof.get("worker_lookup"), measurements={})
     for key in ("daemon_spawn_to_debug_ready_ms", "tmux_resume_to_ready_ms", "worker_dm_to_ready_ms"):
         m[key] = distribution([r[key] for r in proof["restarts"]])
     receipts = {}
@@ -57,7 +61,8 @@ def wire_summary(root, arm):
             receipts[key] = True
             if match:
                 op = "read_result" if re.search(r"_(?:root|worker)-(?:original|again|last)_", call) else (
-                    "restore" if call.startswith("native_restore") else "search" if call == "native_search"
+                    "restore" if call.startswith("native_restore") or call == "native_worker_restore"
+                    else "search" if call in {"native_search", "native_worker_search", "native_worker_parent"}
                     else "status" if call.endswith("_status") else "fold" if call == "native_fold" else "other")
                 times[op].append(int(match[1]))
             if call != f"native_{role}-build":
