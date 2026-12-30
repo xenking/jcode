@@ -202,7 +202,16 @@ def summarize(turns, expected):
         if len(values) == len(turns) and values and all(type(v) is int for v in values):
             return sum(values)
     ops = [c["args"].get("action") for c in calls if c["name"] == "context"]
-    answer = as_object(replies[2]["text"]) if len(replies) >= 3 else {}
+    text = replies[2]["text"] if len(replies) >= 3 else ""
+    answer = as_object(text)
+    # Debug only. A correct object inside extra prose never passes the rubric.
+    embedded = 0
+    for match in re.finditer(r"\{", text):
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(text, match.start())
+        except ValueError:
+            continue
+        embedded += obj == expected
     if not isinstance(answer, dict):
         answer = {}
     return dict(calls=len(traffic) or None, message_ends=sum(e["type"]=="message_end" for e in all_rows),
@@ -214,4 +223,6 @@ def summarize(turns, expected):
         ttft_ns=turns[0]["health"].get("ttft_ns") if turns else None,
         received_turns=len(replies), wire_bytes=sum(q["wire_bytes"] for q in traffic),
         correct_tag=answer.get("tag")==expected["tag"], latest_decision=answer.get("decision")==expected["decision"],
-        renamed_path=answer.get("path")==expected["path"], answer_exact=answer==expected)
+        renamed_path=answer.get("path")==expected["path"], answer_exact=answer==expected,
+        embedded_match_count=embedded, answer_bytes=len(text.encode()),
+        label_mentioned=expected["tag"] in text, answer_fields=len(answer))

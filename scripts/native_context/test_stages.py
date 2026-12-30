@@ -73,6 +73,16 @@ class StagesTest(unittest.TestCase):
             _, markers = artifacts(row["seed"])
             self.assertNotIn(markers[-1], " ".join(prompts(row["case"])))
 
+    def test_additional_prose_around_the_answer_is_still_a_failure(self):
+        expected = dict(tag="public-label", decision="defer", path="src/new.rs")
+        for prefix, valid in (("", True), ("Example: ", False)):
+            turns = [dict(rows=[dict(type="done", text=prefix + json.dumps(expected))],
+                          health=dict(elapsed_ns=1), wire=[]) for _ in range(4)]
+            result = stage_grade.summarize(turns, expected)
+            self.assertEqual(result["answer_exact"], valid)
+            self.assertEqual(result["embedded_match_count"], 1)
+        self.assertEqual(sum(sum(r["budget"]["calls"]) for r in plan(Path(__file__), MODEL, False)), 80)
+
     def test_join_requires_live_result_not_just_a_correct_answer(self):
         self.assertTrue(all(grade(fixture()).values()))
         for defect in ("late_offer", "warm", "hypothetical", "visible", "foreign", "duplicate",

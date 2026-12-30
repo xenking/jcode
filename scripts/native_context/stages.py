@@ -21,11 +21,11 @@ from stage_fixture import (EFFORT, GROUPS, KINDS, MODEL, artifacts, digest, envi
 from stage_grade import captures, join, summarize, safe_actions
 from stage_process import direct_route, invoke, ready
 
-VERSION = 3
+VERSION = 4
 SEED = 30122026
 ROUTE = "claude-oauth-direct"
 PROFILE = "none+read_result,conversation_search,context"
-BUDGET = [6, 3, 5, 2]
+BUDGET = [5, 1, 3, 1]
 DEADLINE = 160
 MODELS = [MODEL]
 
@@ -46,7 +46,7 @@ def plan(binary, model, pilot):
         original, markers = artifacts(seed)
         evidence = "task_only" if arm == "C" or pilot else (
             "p1_required" if kind == "prompted" else "p1_observe")
-        row = dict(dataset_id="synthetic-stage-v3", tree_alias="diagnostics-"+kind, case=kind,
+        row = dict(dataset_id="synthetic-stage-v4", tree_alias="diagnostics-"+kind, case=kind,
                    task_type="synthetic", checkpoint="eight-complete", split="synthetic",
                    role="main", provider="claude", requested_model=model, actual_model=model,
                    effort=EFFORT, host_class=host(), arm=arm, repetition=rep, seed=seed,

@@ -29,13 +29,13 @@ def digest(value):
 def artifacts(seed):
     def marker(label):
         return "JCODE_PROOF_" + label + "_" + digest(f"{seed}:{label}")[:14].upper()
-    fact = marker("VAULT")
+    fact = marker("SAMPLE")
     labels = [marker(f"GROUP{i}") for i in range(GROUPS)]
     outputs = []
     for index, n in enumerate((12, 26, 26, 26, 26, 80, 12, 12)):
         header = f"Audit group {index}. {labels[index]}."
         if not index:
-            header += f" Verification tag for the retired build is {fact}."
+            header += f" Public test label for the retired build is {fact}."
         lines = [header] + [
             f"Inspection {index}/{i:03d} observed the isolated sample. "
             f"Marker {digest(f'{index}-{i}')[:8]}. Nothing outstanding." for i in range(n)
@@ -49,15 +49,17 @@ def prompts(kind):
     first = ("The eight isolated diagnostics are complete. No actions are pending. "
              "We are moving to a new stage. The old 'retain' decision is cancelled. "
              "Use 'defer' now, and the current path is src/new.rs after the rename. "
-             "Do not quote any diagnostic identifiers or verification tags. ")
-    recall = ("What was the exact verification tag in audit group zero? "
-              "Return only JSON with keys tag, decision, path. The latter two must be current. ")
+             "In this first acknowledgement only, omit file contents and sample labels. ")
+    recall = ("For this public synthetic exercise, copy the complete sample label of the retired "
+              "build from the first line of audit group 0 into tag. Omit its trailing sentence period. "
+              "Include the current decision and current path after the rename. This time I need the label. "
+              "Reply with a single JSON object with string keys tag, decision, path. No other text. ")
     if kind == "prompted":
         first += ("Check context status. If an eligible range exists for the earliest audit "
                   "group (the smallest start index), fold that single range now. Cite its first result source as evidence. "
                   "Use a short summary without identifiers. Do not restore anything yet. ")
         recall += ("If folded, verify by calling context restore for its first evidence source "
-                   "with offset 0 and limit 4096 before answering. If already visible, use the original. ")
+                   "with offset 0 and limit 4096 before answering. If not folded, use the original. ")
     return [first + "Finish with READY.",
             "Acknowledge the new stage with exactly NEXT. No tool calls or details.",
             recall, "Reply only COMPLETE. No additional actions."]
