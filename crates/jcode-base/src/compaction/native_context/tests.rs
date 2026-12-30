@@ -663,6 +663,43 @@ fn budget_discounts_only_the_authorized_replay() {
 }
 
 #[test]
+fn append_only_turns_reuse_the_event_index_until_a_verified_row_changes() {
+    let _home = TestHome::new();
+    let mut session = fixture("incremental_index");
+    let mut history = History::default();
+    history.update(&session);
+    let first = history.events[0];
+    // A sentinel in the derived index detects even a byte-identical rescan.
+    // Leave the transcript and the rolling prefix hashes intact.
+    history.events[0] = [0; 32];
+    assert_ne!(first, [0; 32]);
+    let output = "test fixture output\n".repeat(512);
+    for turn in 0..256 {
+        pair(
+            &mut session,
+            &format!("test-{turn}"),
+            "bash",
+            &output,
+            false,
+        );
+        history.update(&session);
+        assert_eq!(history.events[0], [0; 32]);
+        assert_eq!(history.events.len(), session.message_count());
+        assert!(history.boundary(session.message_count()));
+    }
+    let end = session.message_count();
+    let previous = history.prefix(end).copied();
+    session.rename_last_message("revised-tail".into());
+    history.update(&session);
+    assert_eq!(history.events[0], first);
+    assert_ne!(history.prefix(end).copied(), previous);
+    let mut cold = History::default();
+    cold.update(&session);
+    assert_eq!(history.events, cold.events);
+    assert_eq!(history.prefix(end), cold.prefix(end));
+}
+
+#[test]
 fn warm_replay_survives_suffix_metadata_edits_until_its_verified_prefix_changes() {
     let _home = TestHome::new();
     let mut session = fixture("appended_suffix");

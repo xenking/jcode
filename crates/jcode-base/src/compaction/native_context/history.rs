@@ -148,7 +148,7 @@ impl History {
         self.clean_boundaries
             .get(index)
             .copied()
-            .unwrap_or_else(|| index == self.events.len() && self.open.is_empty())
+            .unwrap_or(index == self.events.len() && self.open.is_empty())
     }
 
     pub(super) fn unique_pair(&self, id: &str) -> bool {
