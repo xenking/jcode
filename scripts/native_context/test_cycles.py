@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import cycles
+from wire import fold_summary
 from corpus import dump, sha
 
 
@@ -14,6 +15,83 @@ def record(call, payload, schemas, *, others=(), count=10):
     row = dict(role="tool", tool_call_id=call, content=f"[tool timing: test duration=5ms]\n{payload}")
     return dict(agent=True, messages=[row, *others], tools=schemas,
                 wire_bytes=count, wire_sha256="a" * 64)
+
+
+def fold_fixture(schemas):
+    folds = [dict(block=f"fold:{suffix or 'first'}", source=f"event:{i}", seed=i,
+                  suffix=suffix, summary=f"fold summary {i}")
+             for i, suffix in enumerate(("", "-second"))]
+    seeds = [f"{str(i) * 5000} fixture_{i}_unit_101()" for i in range(9)]
+    history = [dict(role="tool", tool_call_id=f"native_seed_{i}", content=text)
+               for i, text in enumerate(seeds)]
+
+    def exchange(call, args, response):
+        tool = dict(id=call, function=dict(name="context", arguments=json.dumps(args)))
+        return [dict(role="assistant", tool_calls=[tool]), record(call, response, schemas)["messages"][0]]
+
+    def fold_args(fold):
+        return dict(action="fold", candidate=f"range:{fold['seed']}", evidence=[fold["source"]],
+                    summary=fold["summary"])
+
+    def restore_rows(fold, phase=""):
+        text = seeds[fold["seed"]]
+        source = fold["source"]
+        return exchange(f"native_restore{phase}{fold['suffix']}", dict(action="restore", source=fold["block"]),
+                        json.dumps(dict(source=source, sources=[source], offset=0, next=4096,
+                                        bytes=len(text), text=text[:4096])))
+
+    def wire_row(rows, count):
+        return dict(agent=True, messages=rows.copy(), tools=schemas, wire_bytes=count, wire_sha256="a" * 64)
+
+    records = []
+    blocks = []
+    for fold in folds:
+        suffix, source = fold["suffix"], fold["source"]
+        offer = dict(candidate=f"range:{fold['seed']}", sources=[source])
+        history += exchange(f"native_fold{suffix}_status", dict(action="status"), json.dumps(dict(candidates=[offer])))
+        history += exchange(f"native_fold{suffix}", fold_args(fold), f"Context fold {fold['block']} deferred.")
+        records.append(wire_row(history, 100))
+        history = [row for row in history if row.get("tool_call_id") != f"native_seed_{fold['seed']}"]
+        history.append(dict(role="user", content=f"[e2e:native-context:applied{suffix}]"))
+        records.append(wire_row(history, 50))
+        blocks.append(dict(id=fold["block"], applied=True))
+        history += exchange(f"native_applied{suffix}_status", dict(action="status"), json.dumps(dict(blocks=blocks)))
+        records.append(wire_row(history, 50))
+        history += restore_rows(fold)
+        records.append(wire_row(history, 50))
+        if not suffix:
+            history += exchange("native_fold-overlap", fold_args(fold), "fold range already acknowledged")
+            records.append(wire_row(history, 50))
+    for phase in ("-again", "-last"):
+        for fold in folds:
+            history += restore_rows(fold, phase)
+            records.append(wire_row(history, 50))
+    records.append(wire_row(exchange("native_worker_restore", dict(action="restore", source="event:worker"),
+                                     json.dumps(dict(source="event:worker"))), 10))
+    history += exchange("native_foreign-source", dict(action="restore", source="event:worker"),
+                        "stale or inaccessible source")
+    records.append(wire_row(history, 50))
+    return folds, records
+
+
+class FoldWireTest(unittest.TestCase):
+    def test_requires_independent_blocks_and_observed_restore_results(self):
+        for defect in ("one block", "foreign source accepted", "wrong restore bytes", "duplicated source"):
+            with self.subTest(defect=defect):
+                folds, records = fold_fixture([])
+                self.assertEqual(fold_summary(records, {"folds": folds})["groups_removed"], 2)
+                if defect == "one block":
+                    folds.pop()
+                elif defect == "foreign source accepted":
+                    records[-1]["messages"][-1]["content"] = "source text"
+                elif defect == "wrong restore bytes":
+                    for row in records[-1]["messages"]:
+                        if row.get("tool_call_id") == "native_restore-last-second":
+                            row["content"] = row["content"].replace('"text": "1', '"text": "2')
+                else:
+                    records[-1]["messages"].append(dict(role="user", content="fixture_0_unit_101()"))
+                with self.assertRaises(ValueError):
+                    fold_summary(records, {"folds": folds})
 
 
 class CyclesTest(unittest.TestCase):
@@ -61,12 +139,9 @@ class CyclesTest(unittest.TestCase):
             proof["worker_lookup"] = dict(own=1, parent=0, restored_bytes=4)
             records.append(record("native_search", "found", schemas))
         if arm == "D":
-            proof["fold"] = dict(wire_bytes_before=10, wire_bytes_after=5)
-            seeds = [dict(role="tool", tool_call_id=f"native_seed_{i}", content="seed") for i in range(9)]
-            records.extend([record("native_fold", "deferred", schemas, others=seeds, count=100),
-                            record("native_fold", "applied", schemas, count=50)])
-            records.extend(record(key, "restored", schemas)
-                           for key in ("native_restore", "native_restore_2", "native_worker_restore"))
+            folds, fold_records = fold_fixture(schemas)
+            proof["folds"] = folds
+            records.extend(fold_records)
         dump(evidence / "native-context.json", proof)
         (evidence / "provider.jsonl").write_text("".join(json.dumps(row) + "\n" for row in records))
         return 0
@@ -90,7 +165,8 @@ class CyclesTest(unittest.TestCase):
                          dict(n=5, minimum=5, maximum=5, p95=5, median=5))
         self.assertEqual(report["paired_deltas"]["B->C"]["search_ms"]["n"], 5)
         self.assertNotIn("search_ms", report["paired_deltas"]["A->B"])
-        self.assertEqual(report["paired_deltas"]["A->D"]["all_measured_bytes"]["median"], 190)
+        self.assertEqual(report["paired_deltas"]["A->D"]["all_measured_bytes"]["median"],
+                         10 + sum(record["wire_bytes"] for record in fold_fixture([])[1]))
         self.assertEqual(self.run_cycles(), 0)
         self.assertEqual(len(self.launches), 30)
 

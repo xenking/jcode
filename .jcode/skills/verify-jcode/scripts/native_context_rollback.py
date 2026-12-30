@@ -19,7 +19,6 @@ from native_context import HANDLE, SPOT, build_log, prepare, stored_results, wir
 
 SCRIPT = Path(__file__).resolve()
 PAGE_SIZE = 4096
-SUMMARY = "Reviewed the isolated Rust fixture sources."
 PROMPT = re.compile(r"\[verify-rollback:([0-9a-f]{32}):(result:[0-9a-f]{64})\]")
 
 
@@ -90,7 +89,8 @@ def read_source(source, api):
         for line in journal.read_text().splitlines():
             meta = json.loads(line)["meta"]
             ledger = meta.get("native_context") or ledger
-    require(any(block["id"] == proof["fold"]["block"] for block in ledger.get("blocks", [])),
+    require({block["id"] for block in ledger.get("blocks", [])} ==
+            {block["block"] for block in proof["folds"]} and len(proof["folds"]) == 2,
             "D snapshot and journal do not contain the verified fold")
 
     original = file("native-context-root-original.bin").read_bytes()
@@ -113,10 +113,12 @@ def read_source(source, api):
         reads[call_id] = results[0]["content"]
     d_requests = [json.loads(line) for line in file("provider.jsonl").read_text().splitlines()]
     d_final = next((record for record in reversed(d_requests) if record["agent"]
-                    and "[e2e:native-context:restore-last]" in json.dumps(record["messages"])), None)
+                    and wire_result([record], "native_restore-last-second") is not None), None)
     require(d_final, "D final restore turn did not reach the provider")
     hidden = [call_id for call_id in reads if wire_result([d_final], call_id) is None]
-    require(hidden and SUMMARY in json.dumps(d_final["messages"]),
+    projected = json.dumps(d_final["messages"])
+    require(set(hidden) == {f"native_seed_{block['seed']}" for block in proof["folds"]}
+            and all(block["summary"] in projected and block["block"] in projected for block in proof["folds"]),
             "D final request shows no applied fold")
     return saved, snapshot, journal, sha, original, count, reads, hidden
 

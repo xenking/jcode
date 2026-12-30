@@ -305,69 +305,105 @@ class Journey:
                      "A0 old session exposed the experimental tool")
         self.proof["a0_old_session"] = sid
 
+    def check_fold_projection(self, records, hidden):
+        for record in records:
+            flat = json.dumps(record["messages"])
+            for number, original in self.seeds.items():
+                call = f"native_seed_{number}"
+                result = wire_result([record], call)
+                expected = None if number in hidden else original
+                self.require(result == expected, f"Fold projection changed source {number}")
+                copies = flat.count(f"fixture_{number}_unit_101()")
+                self.require(copies == int(expected is not None),
+                             f"Fold projection leaked or duplicated full source {number}")
+
     def fold(self):
-        seeds = {}
+        self.seeds = {}
+        self.folds = []
         for number in range(9):
-            saved, records = self.stage("seed", number)
-            key = f"native_seed_{number}"
-            original = wire_result(records, key)
+            _, records = self.stage("seed", number)
+            original = wire_result(records, f"native_seed_{number}")
             self.require(original and f"{SPOT}_{number}" in original and 5000 < len(original) < 16384,
                          f"Completed read group {number} lacks the full source fixture")
-            seeds[number] = original
+            self.seeds[number] = original
         self.require(any("Earlier completed tool groups may be folded." in str(m.get("content", ""))
                          for r in records for m in r["messages"]),
                      "No stage invitation reached the coordinator before manual status")
         _, status_wire = self.stage("status")
-        status = self.json_result(status_wire, "native_status_status")
-        self.require(status.get("candidates"), "Context status did not show eligible completed groups")
-        _, fold_wire = self.stage("fold")
-        receipt = wire_result(fold_wire, "native_fold")
+        self.require(self.json_result(status_wire, "native_status_status").get("candidates"),
+                     "Context status did not show eligible completed groups")
+
+        first = self.apply_fold("", "Reviewed the isolated Rust fixture sources.")
+        self.proof["fold"] = first
+        self.check_fold_restore(first)
+        _, overlap = self.stage("fold-overlap")
+        rejection = wire_result(overlap, "native_fold-overlap")
+        self.require(rejection and ("fold range already acknowledged" in rejection
+                                    or "unknown or stale fold candidate" in rejection),
+                     f"Already-applied candidate did not receive a safe refusal: {rejection}")
+        self.check_fold_projection(overlap, self.folds)
+        second = self.apply_fold("-second", "Reviewed the second isolated Rust source.")
+        self.proof["folds"] = [first, second]
+        self.proof["fold_overlap_rejected"] = True
+        self.check_fold_restore(second)
+
+    def apply_fold(self, suffix, summary):
+        _, fold_wire = self.stage(f"fold{suffix}")
+        receipt = wire_result(fold_wire, f"native_fold{suffix}")
         match = re.fullmatch(r"Context fold (\S+) deferred\. Estimated tokens before (\d+) after (\d+)\."
                              r" Applies at a safe rebuild after this tool group closes\.", receipt or "")
         self.require(match and int(match[3]) < int(match[2]), f"Fold did not return a useful deferred receipt: {receipt}")
         block_id = match[1]
-        uncompressed = fold_wire[0]
-        self.require(all(wire_result([uncompressed], f"native_seed_{n}") == text
-                         for n, text in seeds.items()), "Warm prefix changed before accepting fold")
-        time.sleep(1.25)  # Start a new user turn after the configured one-second cache TTL.
-        applied_saved, applied_wire = self.stage("applied")
-        after = self.json_result(applied_wire, "native_applied_status")
-        self.require(any(block.get("id") == block_id and block.get("applied") is True
-                         for block in after["blocks"]), "Context status did not report the fold applied")
+        self.check_fold_projection(fold_wire, self.folds)
+        # Start the next user turn after the configured one-second cache TTL.
+        time.sleep(1.25)
+        action = f"applied{suffix}"
+        applied_saved, applied_wire = self.stage(action)
+        after = self.json_result(applied_wire, f"native_{action}_status")
+        applied = [block for block in after["blocks"] if block.get("applied") is True]
+        self.require(len(applied) == len(after["blocks"]) == len(self.folds) + 1
+                     and any(block["id"] == block_id for block in applied),
+                     "Context status did not report exactly the expected applied blocks")
         compressed = applied_wire[0]
-        missing = [n for n in seeds if wire_result([compressed], f"native_seed_{n}") is None]
-        self.require(missing, "The actual provider request kept all original tool bodies")
+        missing = [n for n in self.seeds if n not in self.folds
+                   and wire_result([compressed], f"native_seed_{n}") is None]
+        self.require(len(missing) == 1 and missing[0] < 7,
+                     "Fold must hide one independent group and keep the two protected tail groups")
+        self.folds.append(missing[0])
+        self.check_fold_projection(applied_wire, self.folds)
+        uncompressed = fold_wire[-1]
         before_size = len(json.dumps(uncompressed["messages"]).encode())
         after_size = len(json.dumps(compressed["messages"]).encode())
-        self.require(after_size < before_size, "Applied fold did not shorten the actual provider request")
-        self.require("Reviewed the isolated Rust fixture sources." in json.dumps(compressed["messages"]),
-                     "Applied summary did not reach provider")
+        self.require(after_size < before_size and compressed["wire_bytes"] < uncompressed["wire_bytes"],
+                     "Applied fold did not shorten logical messages and serialized request")
+        flat = json.dumps(compressed["messages"])
+        self.require(summary in flat and block_id in flat, "Applied summary and block ID did not reach provider")
         number = missing[0]
-        original = seeds[number]
-        blocks = stored_results(applied_saved, f"native_seed_{number}")
+        original = self.seeds[number]
+        call = f"native_seed_{number}"
+        blocks = stored_results(applied_saved, call)
         self.require(len(blocks) == 1 and blocks[0]["content"] == original,
                      "Fold changed the canonical source in snapshot and journal")
-        _, search = self.stage("search", number)
-        match = self.json_result(search, "native_search")["matches"][0]
-        self.require(f"{SPOT}_{number}" in match["excerpt"] and isinstance(match["offset"], int),
-                     "Search did not find the original source after fold")
-        self.folded_original = original
-        self.folded_call = f"native_seed_{number}"
-        self.proof["fold"] = {"block": block_id, "source": match["source"],
-                              "wire_bytes_before": before_size, "wire_bytes_after": after_size}
-        self.check_fold_restore()
+        _, search = self.stage(f"search{suffix}", number)
+        hits = self.json_result(search, f"native_search{suffix}")["matches"]
+        self.require(len(hits) == 1 and f"{SPOT}_{number}" in hits[0]["excerpt"]
+                     and isinstance(hits[0]["offset"], int),
+                     "Search did not identify the original source after fold")
+        return {"block": block_id, "source": hits[0]["source"].removesuffix("#0"), "seed": number, "suffix": suffix,
+                "summary": summary, "wire_bytes_before": before_size, "wire_bytes_after": after_size}
 
-    def check_fold_restore(self, step=None):
-        action = f"restore-{step}" if step else "restore"
-        saved, records = self.stage(action)
+    def check_fold_restore(self, fold, step=None):
+        action = f"restore{'-' + step if step else ''}{fold['suffix']}"
+        saved, records = self.stage(action, fold["block"])
         page = self.json_result(records, f"native_{action}")
-        self.require(page["text"] == self.folded_original[:4096],
-                     "Context restore did not return the exact original excerpt")
-        self.require(page["next"] == 4096, "Context restore did not report the next offset")
-        self.require(wire_result(records, self.folded_call) is None,
-                     "Restoring an excerpt unfolded old provider history")
-        blocks = stored_results(saved, self.folded_call)
-        self.require(len(blocks) == 1 and blocks[0]["content"] == self.folded_original,
+        original = self.seeds[fold["seed"]]
+        self.require(page["source"] == fold["source"] and page["sources"] == [fold["source"]]
+                     and page["offset"] == 0 and page["next"] == 4096
+                     and page["bytes"] == len(original.encode()) and page["text"] == original[:4096],
+                     "Selected block did not return the authorized source and exact original excerpt")
+        self.check_fold_projection(records, self.folds)
+        blocks = stored_results(saved, f"native_seed_{fold['seed']}")
+        self.require(len(blocks) == 1 and blocks[0]["content"] == original,
                      "Canonical source changed after restoring an excerpt")
 
     def worker_lookup(self, original):
@@ -387,6 +423,13 @@ class Journey:
         self.require(parent["matches"] == [] and not parent.get("next"),
                      "Worker search crossed the parent session boundary")
         self.proof["worker_lookup"] = {"own": 1, "parent": 0, "restored_bytes": len(page["text"].encode())}
+        if self.variant == "D":
+            _, foreign_wire = self.stage("foreign-source", hit["source"])
+            refusal = wire_result(foreign_wire, "native_foreign-source")
+            self.require(refusal and "stale or inaccessible source" in refusal,
+                         "Foreign worker source was accessible to the coordinator")
+            self.check_fold_projection(foreign_wire, self.folds)
+            self.proof["foreign_source_rejected"] = True
 
     def run(self):
         self.h.frame("native-context-before")
@@ -442,7 +485,8 @@ class Journey:
             self.require(len(worker_wire) == 1 + calls_per_read,
                          "Unexpected extra worker inference during artifact recovery")
             if self.variant == "D":
-                self.check_fold_restore(step)
+                for fold in self.proof["folds"]:
+                    self.check_fold_restore(fold, step)
         navigation = self.variant in {"B", "C", "D"}
         if navigation:
             self.worker_lookup(worker_original)

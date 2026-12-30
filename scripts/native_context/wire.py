@@ -26,6 +26,143 @@ def distribution(values):
                 p50=seq[math.ceil(len(seq) * 0.5) - 1], p95=seq[math.ceil(len(seq) * 0.95) - 1])
 
 
+def result(record, call):
+    rows = [row["content"] for row in record["messages"]
+            if row["role"] == "tool" and row.get("tool_call_id") == call]
+    require(len(rows) <= 1, f"duplicate tool result: {call}")
+    return re.sub(r"^\[tool timing: [^\]]*\][ \n]", "", rows[0]) if rows else None
+
+
+def tool_input(record, call):
+    calls = [tool["function"] for row in record["messages"] for tool in row.get("tool_calls", [])
+             if tool["id"] == call]
+    require(len(calls) == 1 and calls[0]["name"] == "context", f"missing context call: {call}")
+    return json.loads(calls[0]["arguments"])
+
+
+def fold_summary(records, proof):
+    records = [record for record in records if record["agent"]]
+    folds = proof.get("folds", [])
+    require(len(folds) == 2 and [fold["suffix"] for fold in folds] == ["", "-second"]
+            and len({fold["block"] for fold in folds}) == len({fold["source"] for fold in folds}) == 2
+            and len({fold["seed"] for fold in folds}) == 2
+            and all(fold["seed"] in range(7) for fold in folds), "two independent blocks required")
+
+    def first(predicate):
+        found = next((i for i, record in enumerate(records) if predicate(record)), None)
+        require(found is not None, "missing expected fold wire record")
+        return found
+
+    def received(call):
+        return first(lambda record: result(record, call) is not None)
+
+    def stage(action):
+        marker = f"[e2e:native-context:{action}]"
+        return first(lambda record: any(row["role"] == "user" and marker in str(row["content"])
+                                        for row in record["messages"]))
+
+    warm = received("native_fold")
+    seeds = {n: result(records[warm], f"native_seed_{n}") for n in range(9)}
+    require(all(text and f"fixture_{n}_unit_101()" in text and len(text) > 4096
+                for n, text in seeds.items()), "warm prefix missing canonical source bytes")
+
+    hidden = set()
+    applied = set()
+    transitions = []
+    first_restore = []
+    previous_cold = -1
+    for fold in folds:
+        suffix = fold["suffix"]
+        call = f"native_fold{suffix}"
+        block = fold["block"]
+        warm = received(call)
+        cold = stage(f"applied{suffix}")
+        finalized = received(f"native_applied{suffix}_status")
+        before, after = records[warm], records[cold]
+        receipt = result(before, call)
+        args = tool_input(before, call)
+        status_call = f"native_fold{suffix}_status"
+        offers = json.loads(result(before, status_call) or "{}").get("candidates", [])
+        require(previous_cold < warm < cold < finalized
+                and receipt.startswith(f"Context fold {block} deferred.")
+                and args["action"] == "fold" and args["summary"] == fold["summary"]
+                and args["evidence"] == [fold["source"]]
+                and any(offer["candidate"] == args["candidate"] and fold["source"] in offer["sources"]
+                        for offer in offers), "fold did not connect candidate, evidence and deferred receipt")
+        applied.add(block)
+        blocks = json.loads(result(records[finalized], f"native_applied{suffix}_status"))["blocks"]
+        require({item["id"] for item in blocks if item["applied"] is True} == applied
+                and len(blocks) == len(applied)
+                and result(after, call) == receipt and tool_input(after, call)["summary"] == fold["summary"],
+                "applied block missing from the cold wire")
+        for index in (warm, cold):
+            record = records[index]
+            require(record.get("wire_bytes", 0) > 0
+                    and re.fullmatch("[0-9a-f]{64}", record.get("wire_sha256", "")),
+                    "missing serialized fold request data")
+        before_logical, after_logical = (len(packed(record["messages"])) for record in (before, after))
+        require(before["wire_bytes"] > after["wire_bytes"] and before_logical > after_logical,
+                "fold did not shorten logical messages and the serialized request")
+        require(result(before, f"native_seed_{fold['seed']}") == seeds[fold["seed"]],
+                "deferred fold changed the warm prefix")
+        hidden.add(fold["seed"])
+        transitions.append(dict(before_body_bytes=before["wire_bytes"], after_body_bytes=after["wire_bytes"],
+                                before_message_bytes=before_logical, after_message_bytes=after_logical))
+        previous_cold = cold
+
+        previous_restore = finalized
+        for phase in ("", "-again", "-last"):
+            restore = f"native_restore{phase}{suffix}"
+            index = received(restore)
+            record = records[index]
+            source = seeds[fold["seed"]]
+            page = json.loads(result(record, restore))
+            args = tool_input(record, restore)
+            require(index > previous_restore and args["action"] == "restore" and args["source"] == block
+                    and page["source"] == fold["source"] and page["sources"] == [fold["source"]]
+                    and page["offset"] == 0 and page["next"] == 4096
+                    and page["bytes"] == len(source.encode()) and page["text"] == source[:4096],
+                    "restore did not return exact bytes from its selected block")
+            previous_restore = index
+            if not phase:
+                first_restore.append(index)
+
+    overlap = received("native_fold-overlap")
+    overlap_record = records[overlap]
+    refusal = result(overlap_record, "native_fold-overlap")
+    require(first_restore[0] < overlap < received("native_fold-second")
+            and tool_input(overlap_record, "native_fold-overlap")["candidate"] ==
+            tool_input(overlap_record, "native_fold")["candidate"]
+            and ("fold range already acknowledged" in refusal or "unknown or stale fold candidate" in refusal),
+            "stale or overlapping candidate was not rejected")
+    worker = records[received("native_worker_restore")]
+    foreign = records[received("native_foreign-source")]
+    worker_source = json.loads(result(worker, "native_worker_restore"))["source"]
+    require(tool_input(foreign, "native_foreign-source")["source"] == worker_source
+            and "stale or inaccessible source" in result(foreign, "native_foreign-source"),
+            "foreign source was not rejected")
+
+    thresholds = {fold["seed"]: stage(f"applied{fold['suffix']}") for fold in folds}
+    effective = 0
+    warm_start = received("native_fold")
+    for index, record in enumerate(records):
+        if index < warm_start:
+            continue
+        message_bytes = packed(record["messages"])
+        if result(record, "native_fold") is None and b"[e2e:native-context:seed:0]" not in message_bytes:
+            continue
+        require(result(record, "native_fold") is not None, "coordinator request lost the first fold receipt")
+        effective += int(index >= min(thresholds.values()))
+        for n, original in seeds.items():
+            visible = index < thresholds.get(n, len(records))
+            copies = message_bytes.count(f"fixture_{n}_unit_101()".encode())
+            require(result(record, f"native_seed_{n}") == (original if visible else None)
+                    and copies == int(visible), "wire source is absent, re-expanded or duplicated")
+
+    return dict(**transitions[0], groups_removed=len(hidden), effective_requests=effective,
+                independent_blocks=transitions, overlap_rejected=True, foreign_source_rejected=True)
+
+
 def wire_summary(root, arm):
     run = json.loads((root / "run.json").read_bytes())
     proof = json.loads((root / "native-context.json").read_bytes())
@@ -63,7 +200,8 @@ def wire_summary(root, arm):
                 op = "read_result" if re.search(r"_(?:root|worker)-(?:original|again|last)_", call) else (
                     "restore" if call.startswith("native_restore") or call == "native_worker_restore"
                     else "search" if call in {"native_search", "native_worker_search", "native_worker_parent"}
-                    else "status" if call.endswith("_status") else "fold" if call == "native_fold" else "other")
+                    else "status" if call.endswith("_status") else "fold" if call in {"native_fold", "native_fold-second"}
+                    else "other")
                 times[op].append(int(match[1]))
             if call != f"native_{role}-build":
                 continue
@@ -88,31 +226,7 @@ def wire_summary(root, arm):
     require(set(m["measurements"]) == {"root", "worker"}, "both tool profiles required")
     m["durations_ms"] = {key: distribution(samples) for key, samples in times.items()}
     if arm == "D":
-        fold = proof["fold"]
-        folded = None
-        previous = None
-        for r in records:
-            if not r["agent"]:
-                continue
-            seen = {msg.get("tool_call_id") for msg in r["messages"] if msg["role"] == "tool"}
-            if "native_fold" not in seen:
-                continue
-            seeds = {key for key in seen if key and re.fullmatch(r"native_seed_\d+", key)}
-            if folded is None and len(seeds) == 9:
-                previous = (r, seeds)
-                continue
-            if folded is None:
-                require(previous and seeds < previous[1], "no deferred/applied transition on the wire")
-                before = previous[0]
-                folded = previous[1] - seeds
-                m["fold"] = dict(groups_removed=len(folded), before_body_bytes=before["wire_bytes"],
-                                 after_body_bytes=r["wire_bytes"], effective_requests=0,
-                                 before_message_bytes=fold["wire_bytes_before"],
-                                 after_message_bytes=fold["wire_bytes_after"])
-                require(before["wire_bytes"] > r["wire_bytes"], "fold did not shorten the full request")
-            require(not (folded & seeds), "a restored or reloaded request expanded an applied block")
-            m["fold"]["effective_requests"] += 1
-        require(folded and m["durations_ms"]["restore"]["n"] >= 3, "missing restore/restart proof")
+        m["fold"] = fold_summary(records, proof)
     return m
 
 

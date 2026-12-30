@@ -214,7 +214,7 @@ def budget_response(messages, hold):
 
 
 def native_context_response(prompt, messages, tools, ack):
-    marker = re.search(r"\[e2e:native-context:([a-z0-9_-]+)(?::([a-zA-Z0-9_-]+))?\]", prompt)
+    marker = re.search(r"\[e2e:native-context:([a-z0-9_-]+)(?::([a-zA-Z0-9_:#-]+))?\]", prompt)
     if not marker:
         return None
     action, argument = marker.groups()
@@ -262,32 +262,37 @@ def native_context_response(prompt, messages, tools, ack):
                                 select={"kind": "bytes", "offset": offset, "limit": 4096})
     if action == "seed" and f"native_seed_{argument}" not in replies:
         return call(f"seed_{argument}", "read", file_path=f"native-source-{argument}.rs")
-    if action in {"status", "fold", "applied", "search", "restore", "restore-again", "restore-last", "off-guard"}:
-        if action == "off-guard":
-            if "native_off_guard" not in replies:
-                return call("off_guard", "bash", command="cat native-off-guard.log")
-            handle = re.search(r"result:[a-f0-9]{64}", replies["native_off_guard"])
-            if handle and "native_off_guard_read" not in replies:
-                return call("off_guard_read", "read_result", handle=handle[0],
-                            select={"kind": "search", "query": "legacy_guard_middle_marker", "limit": 1})
-        if action in {"status", "fold", "applied"}:
-            step = f"{action}_status"
-            if f"native_{step}" not in replies:
-                return call(step, "context", action="status")
-        if action == "fold" and "native_fold" not in replies:
-            status = json.loads(replies["native_fold_status"])
-            if candidates := status.get("candidates"):
-                candidate = candidates[0]
-                return call("fold", "context", action="fold", candidate=candidate["candidate"],
-                            topic="Fixture sources reviewed", summary="Reviewed the isolated Rust fixture sources.",
-                            evidence=candidate["sources"][:1])
-        if action == "search" and "native_search" not in replies:
-            return call("search", "context", action="search", query=f"fixture_source_marker_{argument}")
-        if action.startswith("restore") and f"native_{action}" not in replies:
-            search = json.loads(replies.get("native_search", "{}"))
-            if matches := search.get("matches"):
-                return call(action, "context", action="restore", source=matches[0]["source"],
-                            offset=0, limit=4096)
+    if action == "off-guard":
+        if "native_off_guard" not in replies:
+            return call("off_guard", "bash", command="cat native-off-guard.log")
+        handle = re.search(r"result:[a-f0-9]{64}", replies["native_off_guard"])
+        if handle and "native_off_guard_read" not in replies:
+            return call("off_guard_read", "read_result", handle=handle[0],
+                        select={"kind": "search", "query": "legacy_guard_middle_marker", "limit": 1})
+    if action in {"status", "fold", "fold-second", "applied", "applied-second"}:
+        step = f"{action}_status"
+        if f"native_{step}" not in replies:
+            return call(step, "context", action="status")
+    if action in {"fold", "fold-second", "fold-overlap"} and f"native_{action}" not in replies:
+        step = "fold" if action == "fold-overlap" else action
+        status = json.loads(replies[f"native_{step}_status"])
+        if candidates := status.get("candidates"):
+            candidate = candidates[0]
+            if action == "fold-second":
+                previous = json.loads(replies["native_fold_status"])["candidates"]
+                available = {offer["candidate"]: offer for offer in candidates}
+                candidate = next((available[offer["candidate"]] for offer in previous[1:]
+                                  if offer["candidate"] in available), None)
+                if candidate is None:
+                    return ack, None
+            summary = ("Reviewed the second isolated Rust source." if action == "fold-second"
+                       else "Reviewed the isolated Rust fixture sources.")
+            return call(action, "context", action="fold", candidate=candidate["candidate"],
+                        topic="Fixture sources reviewed", summary=summary, evidence=candidate["sources"][-1:])
+    if action in {"search", "search-second"} and f"native_{action}" not in replies:
+        return call(action, "context", action="search", query=f"fixture_source_marker_{argument}")
+    if (action.startswith("restore") or action == "foreign-source") and f"native_{action}" not in replies:
+        return call(action, "context", action="restore", source=argument, offset=0, limit=4096)
     return ack, None
 
 
