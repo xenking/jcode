@@ -217,7 +217,8 @@ def native_context_response(prompt, messages, tools, ack):
     if not marker:
         return None
     action, argument = marker.groups()
-    replies = {m["tool_call_id"]: text_of(m) for m in messages if m.get("role") == "tool"}
+    replies = {m["tool_call_id"]: re.sub(r"^\[tool timing: [^\]]+\] ", "", text_of(m), count=1)
+               for m in messages if m.get("role") == "tool"}
     names = {tool["function"]["name"] for tool in tools if "function" in tool}
 
     def call(step, name, **args):
