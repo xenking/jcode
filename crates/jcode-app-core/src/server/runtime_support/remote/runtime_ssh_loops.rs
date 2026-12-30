@@ -137,6 +137,14 @@ fn read_state(path: &Path) -> Result<LoopState> {
 }
 
 impl LoopState {
+    fn initial(enabled: bool) -> Self {
+        Self {
+            poke_enabled: enabled,
+            policy: todo::followup::FollowUpPolicy::new(enabled),
+            ..Default::default()
+        }
+    }
+
     fn validated_version(self) -> Result<Self> {
         if self.version != 1 {
             bail!("Unsupported remote loop state version {}", self.version);
@@ -245,35 +253,16 @@ pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Resu
     if path.exists() {
         return Ok(());
     }
-    let state = LoopState {
-        poke_enabled: enabled,
-        policy: todo::followup::FollowUpPolicy::new(enabled),
-        ..Default::default()
-    };
-    crate::storage::write_json(&path, &state)?;
-    Ok(())
+    crate::storage::write_json(&path, &LoopState::initial(enabled))
 }
 
-/// A user cancel pauses daemon continuation; new user input resumes it. Never
-/// creates a disabled state file for a session that has none yet. A todo
-/// reminder queued before the cancel is continuation too, so it is dropped.
+/// Cancel pauses daemon continuation until the next user prompt.
 pub(in crate::server) fn set_user_stopped(session_id: &str, stopped: bool) {
     if stopped {
         cancel_todo_reminders(session_id);
     }
-    let result = initialize_remote_session(session_id, crate::config::config().features.auto_poke)
-        .and_then(|()| {
-            update_state(session_id, |state| {
-                state.user_stopped = stopped;
-                Ok(())
-            })
-        });
-    let result = result.and_then(|()| {
-        if !stopped {
-            rearm_on_user_turn(session_id)?;
-        }
-        Ok(())
-    });
+    // Keep stop and resume ordered without blocking unrelated client streams.
+    let result = super::run_blocking_io(|| persist_user_stopped(session_id, stopped));
     if let Err(error) = result {
         crate::logging::warn(&format!(
             "Cannot record user stop for {session_id}: {error:#}"
@@ -281,29 +270,35 @@ pub(in crate::server) fn set_user_stopped(session_id: &str, stopped: bool) {
     }
 }
 
-/// Record that the user sent a prompt after an Escape interrupt paused
-/// auto-poke, and re-arm if the pause timeout has also elapsed (or todos
-/// changed). Never overrides an explicit `/poke off`.
-pub(super) fn rearm_on_user_turn(session_id: &str) -> Result<bool> {
+fn persist_user_stopped(session_id: &str, stopped: bool) -> Result<bool> {
     let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     let path = state_path(session_id)?;
-    if !path.exists() {
-        return Ok(false);
+    let exists = path.exists();
+    let mut state = if exists {
+        read_state(&path)?
+    } else {
+        LoopState::initial(crate::config::config().features.auto_poke)
+    };
+    let changed = state.user_stopped != stopped;
+    state.user_stopped = stopped;
+    let prompt = !stopped && state.rearm_on_user_turn;
+    let first_prompt = prompt && !state.user_prompt_since_pause;
+    let rearmed = if prompt {
+        state.user_prompt_since_pause = true;
+        let fingerprint = todo_fingerprint(session_id);
+        maybe_rearm_paused_state(
+            session_id,
+            &mut state,
+            now_unix_secs(),
+            fingerprint.as_deref(),
+        )
+        .is_some()
+    } else {
+        false
+    };
+    if !exists || changed || first_prompt || rearmed {
+        crate::storage::write_json(&path, &state)?;
     }
-    let mut state = read_state(&path)?;
-    if !state.rearm_on_user_turn {
-        return Ok(false);
-    }
-    state.user_prompt_since_pause = true;
-    let current_todo_fp = todo_fingerprint(session_id);
-    let rearmed = maybe_rearm_paused_state(
-        session_id,
-        &mut state,
-        now_unix_secs(),
-        current_todo_fp.as_deref(),
-    )
-    .is_some();
-    crate::storage::write_json(&path, &state)?;
     Ok(rearmed)
 }
 

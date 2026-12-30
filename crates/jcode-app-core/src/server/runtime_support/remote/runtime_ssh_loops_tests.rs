@@ -1215,14 +1215,8 @@ fn user_cancel_suppresses_auto_poke_until_the_user_sends_something() {
     };
 
     set_user_stopped("cancelled-session", true);
-    assert!(
-        !poked("cancelled-session"),
-        "a cancelled turn must not be re-poked"
-    );
-    assert!(
-        !poked("cancelled-session"),
-        "the pause lasts until new user input"
-    );
+    assert!(!poked("cancelled-session"), "cancel stops re-poking");
+    assert!(!poked("cancelled-session"), "pause lasts until new input");
     set_user_stopped("cancelled-session", false);
     assert!(
         poked("cancelled-session"),
@@ -1230,14 +1224,19 @@ fn user_cancel_suppresses_auto_poke_until_the_user_sends_something() {
     );
 
     // A cancel on a session that never armed poke keeps the host default.
-    set_user_stopped("fresh-session", true);
-    set_user_stopped("fresh-session", false);
+    let id = "fresh-session";
+    set_user_stopped(id, true);
+    set_user_stopped(id, false);
+    let path = state_path(id).unwrap();
+    let state = read_state(&path).unwrap();
     assert_eq!(
-        read_state(&state_path("fresh-session").unwrap())
-            .unwrap()
-            .poke_enabled,
+        state.poke_enabled,
         crate::config::config().features.auto_poke
     );
+    let original = serde_json::to_string_pretty(&state).unwrap() + "\n\n";
+    std::fs::write(&path, &original).unwrap();
+    set_user_stopped(id, false);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
 }
 
 #[test]
@@ -1281,7 +1280,7 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
 
     // A user prompt alone before the 5-minute timeout does NOT re-arm yet,
     // but marks user_prompt_since_pause = true.
-    assert!(!rearm_on_user_turn(session_id).unwrap());
+    assert!(!persist_user_stopped(session_id, false).unwrap());
     let mut state = read_state(&state_path(session_id).unwrap()).unwrap();
     assert!(!state.poke_enabled);
     assert!(state.user_prompt_since_pause);
@@ -1316,7 +1315,7 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
         .unwrap()
         .unwrap();
     assert_eq!(stopped["poke_enabled"], false);
-    assert!(!rearm_on_user_turn(session_id).unwrap());
+    assert!(!persist_user_stopped(session_id, false).unwrap());
     let state = read_state(&state_path(session_id).unwrap()).unwrap();
     assert!(!state.poke_enabled);
     assert!(!state.rearm_on_user_turn);
@@ -1324,7 +1323,7 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     control(session_id, "poke", &["pause".into()])
         .unwrap()
         .unwrap();
-    assert!(!rearm_on_user_turn(session_id).unwrap());
+    assert!(!persist_user_stopped(session_id, false).unwrap());
     assert!(
         !read_state(&state_path(session_id).unwrap())
             .unwrap()
