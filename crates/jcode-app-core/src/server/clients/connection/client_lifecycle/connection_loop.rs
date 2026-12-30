@@ -462,19 +462,11 @@ impl ClientConnection {
             // request. During heavy streaming, history replay, or client-side backpressure,
             // that writer can be busy long enough that an already-decoded cancel would sit
             // behind outbound bytes instead of signalling the agent's lock-free cancel
-            // handle. Queue the Ack through the event channel and signal cancellation first.
+            // handle. An Ack must follow cancellation dispatch.
             if let Request::Cancel { id } = request {
                 let stopping_own_turn = self.processing_task.is_some()
                     && self.processing_session_id.as_deref()
                         == Some(self.client_session_id.as_str());
-                let ack_queued = self.client_event_tx.send(ServerEvent::Ack { id }).is_ok();
-                crate::logging::info(&format!(
-                    "SERVER_INTERRUPT_CANCEL_PRE_ACK_DISPATCH id={} session={} ack_queued={} decoded_to_dispatch_ms={}",
-                    id,
-                    self.client_session_id,
-                    ack_queued,
-                    request_decoded_at.elapsed().as_millis()
-                ));
                 let cancel_dispatch_start = Instant::now();
                 cancel_processing_message(
                     &mut ProcessingState {
@@ -497,6 +489,7 @@ impl ClientConnection {
                     Some(&self.env.sessions),
                 )
                 .await;
+                let ack_queued = self.client_event_tx.send(ServerEvent::Ack { id }).is_ok();
                 if stopping_own_turn && !self.client_is_processing {
                     self.stopped_submission = super::super::run_blocking_io(|| {
                         crate::serverless_client::continuity::StoppedSubmission::capture(
@@ -505,9 +498,10 @@ impl ClientConnection {
                     });
                 }
                 crate::logging::info(&format!(
-                    "SERVER_INTERRUPT_CANCEL_PRE_ACK_DONE id={} session={} dispatch_ms={} total_since_decode_ms={}",
+                    "SERVER_INTERRUPT_CANCEL_DISPATCHED id={} session={} ack_queued={} dispatch_ms={} total_since_decode_ms={}",
                     id,
                     self.client_session_id,
+                    ack_queued,
                     cancel_dispatch_start.elapsed().as_millis(),
                     request_decoded_at.elapsed().as_millis()
                 ));

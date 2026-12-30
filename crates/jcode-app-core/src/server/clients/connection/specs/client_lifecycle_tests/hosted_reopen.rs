@@ -249,9 +249,17 @@ async fn submit(
 
 async fn cancel(reader: &mut Reader, writer: &mut crate::transport::WriteHalf, id: u64) {
     send(writer, json!({"type":"cancel", "id":id})).await;
+    let mut interrupted = false;
     loop {
         match turn_payload(receive(reader).await) {
-            ServerEvent::Interrupted => return,
+            ServerEvent::Interrupted => interrupted = true,
+            ServerEvent::Ack { id: reply } if reply == id => {
+                assert!(
+                    interrupted,
+                    "cancel acknowledged while the turn was still active"
+                );
+                return;
+            }
             event @ (ServerEvent::Error { .. } | ServerEvent::TurnStarted { .. }) => {
                 panic!("unexpected {event:?}")
             }
