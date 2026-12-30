@@ -154,6 +154,40 @@ async fn parallel_reads_have_call_local_goals_and_true_line_coordinates() {
 }
 
 #[tokio::test]
+async fn empty_goal_reports_the_applied_digest_fallback_not_stock() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let manager = configured(home.path(), "lexical");
+    let ctx = context("rank-no-goal");
+    let mut registry = bound(&ctx, "fixture", &manager).await;
+    let intent = CallIntent::capture("agentgrep", &json!({}), None, None);
+    registry.bind_native_context_selection(&manager, &ctx, intent, Arc::new(|| true), true);
+    let result = registry
+        .execute("agentgrep", json!({"mode":"grep"}), ctx.clone())
+        .await
+        .unwrap();
+    let d = registry.take_last_selection().unwrap().decision;
+    assert_eq!(d.state, SelectionState::Fallback);
+    assert_eq!(d.effective, "digest");
+    assert_eq!(d.fallback_reason.as_deref(), Some("empty_intent"));
+    assert!(d.fallback_applied && d.available);
+    assert_eq!(d.volumes.shown, result.output.len());
+    assert!(result.output.len() < source().output.len());
+    assert_eq!(
+        crate::session::verified_context_original(
+            &ctx.session_id,
+            receipt_handle(&result.output),
+            2 * 1024 * 1024
+        )
+        .unwrap(),
+        source().output
+    );
+    drop(state);
+    crate::config::invalidate_config_cache();
+}
+
+#[tokio::test]
 async fn absent_checkpoint_records_fallback_and_keeps_reader_access() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

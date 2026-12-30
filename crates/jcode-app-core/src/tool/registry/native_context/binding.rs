@@ -259,6 +259,8 @@ impl Binding {
             requested: label(self.requested).into(),
             effective: label(pending.effective).into(),
             fallback_reason: pending.reason.map(String::from),
+            // Publication requires a verified, installed reduction. Off here
+            // means a P0 digest. The unmodified guard records stock separately.
             fallback_applied: fallback,
             volumes: Volumes {
                 units: "bytes".into(),

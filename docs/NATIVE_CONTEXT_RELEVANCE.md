@@ -233,7 +233,10 @@ before interpreting omissions. Line ranges start at one and include both
 ends. Byte spans use half-open UTF-8 offsets starting at zero. Generated
 headers and gap markers have no original line. Ranks are ordinal. Savings
 use the recorded units and may be negative. Distinguish a fallback that
-shortened a result from returning stock output. An offer, deferred fold and
+shortened a result from returning stock output. On result records,
+`effective = "digest"` with `fallback_applied = true` identifies the installed
+P0 reduction. The ordinary overflow guard uses `effective = "stock"` and
+`fallback_applied = false`. An offer, deferred fold and
 actual projected send are different stages. The fixture describes all
 three. A real P1 send requires the separate request evidence described in
 the [measurement guide](../scripts/native_context/README.md).
