@@ -1,0 +1,232 @@
+"""Run serialized subscription continuations. No raw prompts, completions, or credentials in results."""
+
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+from threading import Timer
+import time
+
+from cases import TYPES
+from corpus import dump, sha
+from runner import checksum, require, safe_output
+from trials import ARMS, EFFORT, LIMIT, MODEL, argv, isolation, seed, local_provider
+
+
+def order(tasks):
+    for trial in range(2):
+        for i, task in enumerate(tasks):
+            offset = (trial * 2 + i) % len(ARMS)
+            for arm in ARMS[offset:] + ARMS[:offset]:
+                yield f'{i + 1}-{trial + 1}-{arm}', task, arm
+
+
+def policy(root, binary, engine_login):
+    # Enforce the read-only subscription boundary in the process as well as the tool list.
+    quote = lambda p: json.dumps(str(p))
+    return f"""(version 1)
+(allow default)
+(deny file-write* (require-not (subpath {quote(root)})) (with no-log))
+(allow file-write* (literal "/dev/null"))
+(deny file-read-data (require-all (subpath {quote(Path.home().resolve())})
+    (require-not (literal {quote(binary)})) (require-not (literal {quote(engine_login)}))) (with no-log))
+(deny process-exec (require-not (literal {quote(binary)})) (with no-log))
+(deny file-write* (literal {quote(engine_login)}) (with no-log))
+"""
+
+
+@contextmanager
+def subscription(root, live):
+    auth = root / "data/openai-auth.json"
+    require(not auth.exists() and not auth.is_symlink(), "fixture contained credentials")
+    if not live:
+        yield root / "absent-login"
+        return
+    owner = Path.home() / ".jcode/openai-auth.json"
+    require(owner.is_file() and not owner.is_symlink(), "missing subscription")
+    state = json.loads(owner.read_bytes())
+    selected = state.get("active_openai_account", "primary")
+    require(any(a.get("label") == selected and (a.get("expires_at") or 0) > (time.time() + 3600) * 1000
+                for a in state.get("openai_accounts", [])), "no fresh selected subscription")
+    del state
+    before = owner.stat()
+    auth.symlink_to(owner)
+    try:
+        yield owner.resolve()
+    finally:
+        auth.unlink(missing_ok=True)
+        after = owner.stat()
+        require((before.st_mtime_ns, before.st_ino, before.st_mode) ==
+                (after.st_mtime_ns, after.st_ino, after.st_mode), "subscription file changed")
+
+
+def call(binary, root, env, tools, sid, prompt, live):
+    rows, state = [], {}
+    start = time.perf_counter_ns()
+    with subscription(root, live) as login:
+        command = ["/usr/bin/sandbox-exec", "-p", policy(root, binary, login),
+                   *argv(binary, env, tools, sid, live)]
+        with tempfile.TemporaryFile() as stderr, subprocess.Popen(
+                command, cwd=root / "work", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=stderr, start_new_session=True) as child:
+            def stop(reason):
+                state.setdefault("stop", reason)
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            timer = Timer(110, lambda: stop("timeout"))
+            timer.start()
+            try:
+                child.stdin.write(prompt.encode())
+                child.stdin.close()
+                for line in child.stdout:
+                    if len(line) > 1_000_000:
+                        stop("excess_output")
+                        break
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        stop("bad_ndjson")
+                        break
+                    rows.append(event)
+                    kind = event.get("type")
+                    if kind == "start":
+                        if event.get("session_id") != sid or event.get("model") != MODEL:
+                            stop("wrong_session_or_model")
+                    if kind == "tool_start" and event.get("name") not in tools:
+                        stop("unapproved_tool")
+                    if kind == "text_delta":
+                        state.setdefault("ttft_ns", time.perf_counter_ns() - start)
+                    if kind == "message_end" and sum(e.get("type") == kind for e in rows) >= LIMIT:
+                        if event.get("stop_reason") in ("tool_use", "tool_calls"):
+                            stop("budget")
+                state["exit_code"] = child.wait()
+            finally:
+                timer.cancel()
+                timer.join()
+                if child.poll() is None:
+                    stop("interrupted")
+            stderr.seek(0)
+            errors = stderr.read().lower()
+            if state["exit_code"] and "stop" not in state:
+                for reason, pattern in (
+                        ("authentication", rb"(unauth|401|login|credential|authenticat|log in)"),
+                        ("rate_limit", rb"(usage limit|429|rate.?limit|quota)"),
+                        ("model_unavailable", rb"(unknown model|not supported|invalid model)"),
+                        ("overflow", rb"(too many tokens|context (window|length))"),
+                        ("transport", rb"(network|connect|timeout|socket|error sending)"),
+                        ("sandbox", rb"(sandbox|not permitted|permission denied)")):
+                    if re.search(pattern, errors):
+                        state["stop"] = reason
+                        break
+                state.setdefault("stop", "cli_error")
+            if not live and state["exit_code"]:
+                raise RuntimeError(f'dry command failed: {state["stop"]}')
+    state["elapsed_ns"] = time.perf_counter_ns() - start
+    return rows, state
+
+
+def grade(rows, state, expected, requested):
+    done = next((r for r in reversed(rows) if r.get("type") == "done"), {})
+    text = done.get("text", "")
+    try:
+        obj = json.loads(text.strip().removeprefix("```json").removesuffix("```").strip())
+    except ValueError:
+        obj = {}
+    facts = {k: isinstance(obj, dict) and obj.get(k) == v for k, v in expected.items()}
+    invoked = [r for r in rows if r.get("type") == "tool_start"]
+    ends = [r for r in rows if r.get("type") == "tool_done"]
+    actions = Counter(r.get("name") if r.get("name") in ("context", "read_result") else "other"
+                      for r in invoked)
+    retrieved = [r for r in ends if r.get("name") in ("context", "read_result") and not r.get("error")]
+    verified = any(expected["id"] in str(r.get("output", "")) for r in retrieved)
+    limits_ok = not actions["other"] and len(invoked) == len(ends) and not any(r.get("error") for r in ends)
+    accepted = (done and not state.get("stop") and obj == expected and limits_ok
+                and (verified or not requested))
+    usage = done.get("run_usage") or {}
+    calls = sum(r.get("type") == "message_end" for r in rows)
+    return dict(state, accepted=bool(accepted), facts=facts, requested=requested, actions=dict(actions),
+                tool_errors=sum(bool(r.get("error")) for r in ends), retrieved_id=verified,
+                calls=calls, completed=bool(done), response_sha=hashlib.sha256(text.encode()).hexdigest(),
+                usage={k: usage.get(k) for k in ("prompt_tokens", "input_tokens", "cache_read_tokens",
+                      "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")})
+
+
+def trial(binary, case, arm, live):
+    with tempfile.TemporaryDirectory(prefix="jc-memory-", dir="/tmp") as temp:
+        root = Path(temp).resolve()
+        work, env = isolation(root, arm)
+        sid, tools, prompt, expected, observed = seed(binary, root, env, arm, case)
+        if live:
+            rows, state = call(binary, root, env, tools, sid, prompt, True)
+        else:
+            with local_provider(env) as (fiction, seen):
+                seen.append({})
+                rows, state = call(binary, root, fiction, tools, sid, prompt, False)
+                require(len(seen) == 2 and sorted(tools) == sorted(t["function"]["name"]
+                        for t in seen[-1]["tools"]), "process isolation failed")
+        if list(work.iterdir()):
+            state["stop"] = "unexpected_changes"
+        result = grade(rows, state, expected, case["kind"] == "requested_restore")
+        return dict(result, preparation=observed, kind=case["kind"], arm=arm)
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--base-binary", type=Path, required=True)
+    p.add_argument("--binary", type=Path)
+    p.add_argument("--cases", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--only", choices=ARMS)
+    p.add_argument("--pilot", action="store_true")
+    p.add_argument("--baseline", action="store_true")
+    p.add_argument("--subscription", action="store_true")
+    a = p.parse_args()
+    tasks = json.loads(a.cases.read_bytes())["tasks"]
+    require(tuple(v["kind"] for v in tasks) == TYPES, "invalid cases")
+    out = safe_output(a.out) / ("live" if a.subscription else "preflight")
+    safe_output(out)
+    for i, (key, task, arm) in enumerate(order(tasks)):
+        if a.baseline and (arm != "A" or i >= len(ARMS) * len(tasks)):
+            continue
+        if a.only and a.only != arm or a.pilot and i != 0:
+            continue
+        binary = a.base_binary if arm == "A" else a.binary
+        require(binary, "need final binary")
+        binary = binary.resolve(strict=True)
+        identity = dict(protocol=1, index=i, cases=sha(a.cases), build=sha(binary), arm=arm,
+                        task=task["kind"], effort=EFFORT, model=MODEL, limit=LIMIT,
+                        subscription=a.subscription)
+        flag, receipt = out / (key + ".started"), out / (key + ".json")
+        if flag.exists():
+            require(json.loads(flag.read_bytes()) == identity, "different attempt identity")
+            if receipt.exists():
+                require(json.loads(receipt.read_bytes())["identity"] == identity, "changed receipt")
+            else:
+                print(json.dumps(dict(key=key, status="interrupted_do_not_repeat")))
+            continue
+        dump(flag, identity)
+        try:
+            metrics = trial(binary, task, arm, a.subscription)
+        except Exception as exc:
+            metrics = dict(stop="infrastructure_" + type(exc).__name__, accepted=False)
+            if not a.subscription:
+                raise
+        dump(receipt, dict(identity=identity, metrics=metrics))
+        print(json.dumps(dict(key=key, status=metrics.get("stop", "completed"),
+                              accepted=metrics["accepted"], calls=metrics.get("calls"))), flush=True)
+        if metrics.get("stop") in ("rate_limit", "authentication", "unapproved_tool", "unexpected_changes"):
+            break
+
+
+if __name__ == "__main__":
+    main()
