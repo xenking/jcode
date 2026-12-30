@@ -578,11 +578,24 @@ async fn live_prefix_is_scoped_to_the_attached_reader_and_precedes_the_next_delt
     ] {
         assert!(rx.try_recv().is_err());
     }
+    // Queue both while the single-threaded task is still running. A ready
+    // provider must not starve a reader until the entire answer completes.
+    observer.request_text_snapshot("viewer").await;
     events
         .send(ServerEvent::TextDelta {
             text: " next".into(),
         })
         .unwrap();
+    let ServerEvent::TurnEvent {
+        text_frames: Some(ready),
+        ..
+    } = receive(&mut viewer_rx).await
+    else {
+        panic!("missed concurrent snapshot");
+    };
+    assert!(
+        matches!(ready.as_slice(), [Replace { message_id: id, text }] if id == message_id && text == prefix)
+    );
     for rx in [&mut viewer_rx, &mut owner_rx] {
         let ServerEvent::TurnEvent {
             text_frames: Some(next),
