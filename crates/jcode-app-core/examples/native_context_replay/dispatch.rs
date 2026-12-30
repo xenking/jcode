@@ -27,6 +27,12 @@ const ELIGIBLE_BYTES: usize = 1024;
 
 #[derive(Default, Serialize)]
 pub(super) struct Counters {
+    #[serde(skip)]
+    inputs: Sha256,
+    pub input_sha256: String,
+    pub dispatch_samples_ns: Vec<u128>,
+    pub digest_samples_ns: Vec<u128>,
+    pub inferred_by_name: BTreeMap<&'static str, usize>,
     pub tool_eligible: usize,
     pub tool_eligible_by_name: BTreeMap<&'static str, usize>,
     pub tool_offers: usize,
@@ -51,6 +57,21 @@ pub(super) struct Counters {
     pub eligible_projected_bytes: BTreeMap<&'static str, usize>,
     pub error_results_bypassed: usize,
     pub metadata_unavailable: usize,
+}
+
+impl Counters {
+    // Hash what reaches dispatch, including identity and order. The ephemeral
+    // destination session differs between processes and is deliberately omitted.
+    fn observe(&mut self, ctx: &ToolContext, name: &str, hints: &Value, output: &ToolOutput) {
+        let offered = (&ctx.message_id, &ctx.tool_call_id, name, hints, output);
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &offered).expect("serializable offer");
+        self.inputs.update(hash.finalize());
+    }
+
+    pub fn finish(&mut self) {
+        self.input_sha256 = format!("{:x}", self.inputs.finalize_reset());
+    }
 }
 
 struct Offer {
@@ -365,9 +386,18 @@ impl Dispatch {
             && let Some(ledger) = &row.codemode
         {
             output = output.with_metadata(json!({"codemode":ledger}));
-        } else if matches!(name, "batch" | "codemode" | "exec" | "bg") {
-            counters.metadata_unavailable += 1;
         }
+        // A persisted result does not attest to the original envelope. The
+        // title and ledger above are partial reconstructions, never evidence
+        // that interruption flags, extra structure or images were absent.
+        if matches!(
+            name,
+            "bash" | "agentgrep" | "batch" | "codemode" | "exec" | "bg"
+        ) {
+            counters.metadata_unavailable += 1;
+            *counters.inferred_by_name.entry(name).or_default() += 1;
+        }
+        counters.observe(&context, name, &call.hints, &output);
         *self.offer.lock().expect("replay offer lock") = Some(Offer {
             name: if name == "exec" { "codemode" } else { name },
             message_id: context.message_id.clone(),
@@ -383,6 +413,7 @@ impl Dispatch {
         let result = registry.execute(name, call.hints, context).await;
         let write_ns = started.elapsed().as_nanos();
         counters.write_ns += write_ns;
+        counters.dispatch_samples_ns.push(write_ns);
         let ran = self
             .offer
             .lock()
@@ -413,6 +444,7 @@ impl Dispatch {
             counters.digest_input_bytes += raw_bytes;
             counters.digest_output_bytes += output.output.len();
             counters.digest_write_ns += write_ns;
+            counters.digest_samples_ns.push(write_ns);
             *counters.digests_by_name.entry(name).or_default() += 1;
         }
         let advertised_original = output.output.contains(&handle)
@@ -440,6 +472,36 @@ impl Dispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_offers_bind_raw_bytes_and_hints_but_not_disposable_homes() {
+        let fingerprint = |sid: &str, lines: [&str; 2], hint: &str| {
+            let mut counters = Counters::default();
+            for (i, line) in lines.iter().enumerate() {
+                let context = ToolContext {
+                    session_id: sid.into(),
+                    message_id: format!("m{i}"),
+                    tool_call_id: format!("c{i}"),
+                    working_dir: None,
+                    stdin_request_tx: None,
+                    graceful_shutdown_signal: None,
+                    execution_mode: ToolExecutionMode::AgentTurn,
+                };
+                counters.observe(
+                    &context,
+                    "bash",
+                    &json!({"command":hint}),
+                    &ToolOutput::new(*line),
+                );
+            }
+            counters.finish();
+            counters.input_sha256
+        };
+        let a = fingerprint("one", ["x", "y"], "rg");
+        assert_eq!(a, fingerprint("two", ["x", "y"], "rg"));
+        assert_ne!(a, fingerprint("two", ["y", "x"], "rg"));
+        assert_ne!(a, fingerprint("two", ["x", "y"], "git ls-files"));
+    }
 
     #[tokio::test]
     async fn one_shot_stub_reaches_the_registry_guard_and_spills_verified_bytes() {
@@ -525,6 +587,9 @@ mod tests {
         assert_eq!(metrics.dispatch.tool_offers, 2);
         assert_eq!(metrics.dispatch.tool_runs, 2);
         assert_eq!(metrics.dispatch.tool_gate_errors, 0);
+        assert_eq!(metrics.dispatch.metadata_unavailable, 2);
+        assert_eq!(metrics.dispatch.inferred_by_name["bash"], 1);
+        assert_eq!(metrics.dispatch.dispatch_samples_ns.len(), 2);
         assert_eq!(metrics.dispatch.verified_generated_files, 1);
         dispatch
             .replay_row(

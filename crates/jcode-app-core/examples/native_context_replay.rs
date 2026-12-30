@@ -54,6 +54,8 @@ struct Metrics {
     fold_rejections: usize,
     folds: usize,
     forced_calls: usize,
+    forced_request_bytes: usize,
+    forced_request_tokens: usize,
     projected_requests: usize,
     forced_before_tokens: usize,
     forced_after_tokens: usize,
@@ -133,6 +135,7 @@ struct Fingerprint<'a> {
     history_tokens: usize,
     common_prefix_bytes: usize,
     history_uncertain: bool,
+    inferred_envelope: bool,
     projected: bool,
     forced_calls: usize,
     model_family: &'a str,
@@ -191,11 +194,12 @@ async fn run() -> Result<(), &'static str> {
             }
             None => metrics.fail("snapshot_unavailable"),
         }
+        metrics.dispatch.finish();
         metrics.elapsed_ns = started.elapsed().as_nanos();
         write_row(
             &mut output,
             &Report {
-                schema: 7,
+                schema: 8,
                 scope: "logical_history_at_saved_response_boundaries",
                 sample: &sample,
                 metrics,
@@ -470,6 +474,7 @@ async fn replay(
             || metrics.missing_originals > 0
             || metrics.dispatch.tool_matches_missing > 0
             || metrics.dispatch.tool_gate_errors > 0
+            || metrics.dispatch.tool_handles != metrics.dispatch.verified_generated_files
         {
             uncertain_prefix = true;
         }
@@ -533,7 +538,7 @@ fn emit_boundary(
     uncertain: bool,
 ) -> io::Result<()> {
     let started = Instant::now();
-    let projected = arm::boundary(prefix, manager, metrics)?;
+    let projected = arm::boundary(prefix, manager, format, metrics)?;
     let messages = project_request(prefix, manager, format);
     if projected {
         metrics.projected_requests += 1;
@@ -586,6 +591,7 @@ fn emit_boundary(
                 history_tokens: tokens,
                 common_prefix_bytes: common,
                 history_uncertain: uncertain,
+                inferred_envelope: metrics.dispatch.metadata_unavailable > 0,
                 projected,
                 forced_calls: metrics.forced_calls,
                 model_family: &metrics.model_family,

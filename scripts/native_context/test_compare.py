@@ -36,7 +36,8 @@ def save_lines(path, values):
     return digest(path.read_bytes())
 
 
-def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_worker=False):
+def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_worker=False,
+              change_input=False, uncertainty=1):
     root = directory / f"{arm}-{split}-{repeat}"
     root.mkdir(parents=True, exist_ok=True)
     mapping = [(ROOTS[0], ROOTS[0], "main", "dev", 2), (WORKER, ROOTS[0], "worker", "dev", 3),
@@ -50,12 +51,13 @@ def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_
         size = sizes[arm][index]
         row = dict.fromkeys(METRICS, 0)
         row.update(alias=alias, tree=tree, role=role, split=cohort, profile="default", family="openai",
-                   schema=7, partial=False, requests=requests, source_messages=requests + 1,
+                   schema=8, input_sha256="0" * 64 if change_input else "1" * 64,
+                   partial=False, requests=requests, source_messages=requests + 1,
                    history_bytes=size * requests, history_tokens=requests * 2,
                    cold_prefix_bytes=size, warm_delta_bytes=size,
                    common_prefix_bytes=size * (requests - 1),
                    peak_bytes=size, peak_tokens=2, active_messages=requests, peak_active_messages=1,
-                   uncertain_history_requests=1, ignored=PRIVATE_TEXT)
+                   uncertain_history_requests=uncertainty, ignored=PRIVATE_TEXT)
         if arm in {"C", "D"}:
             row["digests"] = requests
         rows.append(row)
@@ -64,13 +66,14 @@ def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_
             if change_hash and req == 1:
                 prefix_hash = "f" * 64
             prefixes.append(dict(alias=alias, request=req, source_prefix_messages=req,
-                                 sha256=prefix_hash, history_uncertain=req == 1,
+                                 sha256=prefix_hash, history_uncertain=req <= uncertainty,
+                                 inferred_envelope=req > 2,
                                  history_bytes=size, history_tokens=2, active_messages=1,
                                  tool_results=0, tool_bytes=0, prepare_ns=0,
                                  common_prefix_bytes=size if req > 1 else 0))
     hashes = {"rows.jsonl": save_lines(root / "rows.jsonl", rows),
               "prefix.jsonl": save_lines(root / "prefix.jsonl", prefixes)}
-    identity = dict(method=7, manifest="0" * 64, build=("1" if arm == "A" else "2") * 64,
+    identity = dict(method=8, manifest="0" * 64, build=("1" if arm == "A" else "2") * 64,
                     arm=arm, split=split, repeat=repeat, seed=23,
                     settings={"A": "a", "A0": "a", "B": "b", "C": "c", "D": "d"}[arm] * 64,
                     selection=digest(json.dumps([r["alias"] for r in rows]).encode()))
@@ -133,6 +136,24 @@ class CompareTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("checksum mismatch", result.stderr)
         self.assertFalse(list(self.out.iterdir()))
+
+    def test_refuses_changed_dispatch_input_even_with_equal_counts(self):
+        write_run(self.runs, "C", change_input=True)
+        result = self.compare()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ordered tool input mismatch for C", result.stderr)
+
+    def test_masks_candidate_only_uncertainty_on_both_sides(self):
+        write_run(self.runs, "D", uncertainty=2)
+        result = self.compare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = json.loads((self.out / "comparison.json").read_text())["replay"]["cohorts"]
+        for arm in ARMS:
+            def count(name):
+                return groups[name]["arms"][arm]["metrics"]["requests"]["observed"]
+            self.assertEqual(count("history_uncertain"), 6)
+            self.assertEqual(count("history_compatible"), count("all") - 6)
+            self.assertEqual(groups["compatible_no_inferred_envelope"]["arms"][arm]["trees"], 0)
 
     def test_refuses_a0_prefix_mismatch_after_checksum_reconciliation(self):
         write_run(self.runs, "A0", change_hash=True)

@@ -22,7 +22,7 @@ ARMS = ("A", "A0", "B", "C", "D")
 PAIRS = (("A0", "A"), ("B", "A"), ("C", "B"), ("C", "A"), ("D", "C"), ("D", "A"))
 SEED = 30122026
 RESAMPLES = 2000
-SCHEMA = 7
+SCHEMA = 8
 DIGEST = re.compile(r"[a-f0-9]{64}")
 ALIAS = re.compile(r"[a-f0-9]{20}")
 LABEL_VALUES = {
@@ -47,7 +47,7 @@ OPTIONAL = tuple("""
     projected_requests write_ns search_ns restore_ns restores restored_bytes artifact_bytes
     artifact_files fold_probes fold_rejections fold_ns forced_before_tokens forced_after_tokens
     forced_suffix_tokens digest_write_ns error_results_bypassed metadata_unavailable
-    hints hint_bytes fold_denied no_candidate fold_rejected_control
+    hints hint_bytes fold_denied no_candidate fold_rejected_control forced_request_tokens forced_request_bytes
 """.split())
 BOOL_FIELDS = {"partial", "unconfirmed_tail"}
 PEAK_FIELDS = {"peak_bytes", "peak_tokens", "peak_active_messages"}
@@ -62,10 +62,10 @@ class Run:
     identity: dict
     labels: dict
     sessions: dict
-    uncertain: dict
+    traces: dict
     prefix_keys: bytes
     prefix_hashes: bytes
-    uncertainty: dict
+    offers: bytes
     timing: dict
 
 
@@ -115,17 +115,18 @@ def replay_row(row):
     return metrics
 
 
-def read_prefix(path, expected, sessions, baseline):
+def read_prefix(path, expected, sessions):
     previous, counts = {}, Counter()
     by_alias = defaultdict(Counter)
-    uncertain, observed = defaultdict(Counter), defaultdict(bytearray)
+    traces, observed = defaultdict(list), Counter()
     keys, fingerprints = hashlib.sha256(), hashlib.sha256()
     for row in json_lines(path, expected):
         alias = row["alias"]
         require(alias in sessions, "unpaired prefix alias")
         counts[alias] += 1
         require(integer(row["request"]) == counts[alias], "invalid prefix sequence")
-        require(type(row["history_uncertain"]) is bool and DIGEST.fullmatch(row["sha256"]),
+        require(type(row["history_uncertain"]) is type(row["inferred_envelope"]) is bool
+                and DIGEST.fullmatch(row["sha256"]),
                 "invalid prefix fingerprint")
         key = f'{alias}:{row["request"]}:{integer(row["source_prefix_messages"])}\n'.encode()
         keys.update(key)
@@ -137,24 +138,17 @@ def read_prefix(path, expected, sessions, baseline):
         metrics.update(requests=1, warm_delta_bytes=history - common,
                        cold_prefix_bytes=history if counts[alias] == 1 else 0)
         by_alias[alias].update(metrics)
-        observed[alias].append(row["history_uncertain"])
-        if baseline is None:
-            include = row["history_uncertain"]
-        else:
-            mask = baseline.get(alias, ())
-            index = counts[alias] - 1
-            include = index < len(mask) and mask[index]
-        if include:
-            uncertain[alias].update(metrics)
+        observed[alias] += row["history_uncertain"]
+        traces[alias].append((row["history_uncertain"], row["inferred_envelope"], metrics))
     for alias, session in sessions.items():
         for field in (*PREFIX_FIELDS, "requests", "warm_delta_bytes", "cold_prefix_bytes"):
             require(by_alias[alias][field] == session[field], f"prefix work mismatch for {field}")
-        require(sum(observed[alias]) == session["uncertain_history_requests"],
+        require(observed[alias] == session["uncertain_history_requests"],
                 "prefix uncertainty mismatch")
-    return uncertain, keys.digest(), fingerprints.digest(), observed
+    return traces, keys.digest(), fingerprints.digest()
 
 
-def load_run(root, arm, split, repeat, baseline=None):
+def load_run(root, arm, split, repeat):
     path = root / f"{arm}-{split}-{repeat}"
     summary = read_json(path / "summary.json")
     identity = obj(summary["identity"])
@@ -166,10 +160,13 @@ def load_run(root, arm, split, repeat, baseline=None):
     integer(identity["seed"])
     hashes = obj(summary["hashes"])
     labels, sessions = {}, {}
+    offers = hashlib.sha256()
     for row in json_lines(path / "rows.jsonl", hashes["rows.jsonl"]):
         metrics = replay_row(row)
         alias = row["alias"]
         require(alias not in sessions, "duplicate session alias")
+        require(DIGEST.fullmatch(row["input_sha256"]), "invalid tool input digest")
+        offers.update(alias.encode() + bytes.fromhex(row["input_sha256"]))
         sessions[alias] = metrics
         labels[alias] = tuple(row[k] for k in LABELS[1:])
     require(sessions and identity["selection"] == checksum(list(sessions)), "selection mismatch")
@@ -189,22 +186,22 @@ def load_run(root, arm, split, repeat, baseline=None):
                 f"summary total mismatch for {key}")
     require(integer(summary["peak_tokens"]) == max(row["peak_tokens"] for row in sessions.values()),
             "summary peak mismatch")
-    uncertain, keys, fingerprints, uncertainty = read_prefix(
-        path / "prefix.jsonl", hashes["prefix.jsonl"], sessions, baseline)
+    traces, keys, fingerprints = read_prefix(path / "prefix.jsonl", hashes["prefix.jsonl"], sessions)
     timing = {field: number(summary[field]) for field in TIMING_FIELDS}
-    return Run(identity, labels, sessions, uncertain, keys, fingerprints, uncertainty, timing)
+    return Run(identity, labels, sessions, traces, keys, fingerprints, offers.digest(), timing)
 
 
 def load_group(root, split, repeat):
     base = load_run(root, "A", split, repeat)
     runs = {"A": base}
-    runs.update({arm: load_run(root, arm, split, repeat, base.uncertainty) for arm in ARMS[1:]})
+    runs.update({arm: load_run(root, arm, split, repeat) for arm in ARMS[1:]})
     off = runs["A0"]
     for arm, run in runs.items():
         require(all(run.identity[k] == base.identity[k] for k in ("manifest", "seed", "method", "selection")),
                 f"run identity parity failed for {arm}")
         require(run.labels == base.labels and run.prefix_keys == base.prefix_keys,
                 f"request join parity failed for {arm}")
+        require(run.offers == base.offers, f"ordered tool input mismatch for {arm}")
         require(all(all(row[k] == base.sessions[alias][k] for k in WORK_FIELDS)
                     for alias, row in run.sessions.items()), f"source work parity failed for {arm}")
         if arm != "A":
@@ -331,12 +328,21 @@ def replay_report(runs):
         report[cohort] = summarize(bins)
         if cohort == "all":
             overall = bins
-    affected = {tree: aliases for tree, aliases in by_tree.items()
-                if any(base.uncertain[alias]["requests"] for alias in aliases)}
-    report["history_uncertain"] = summarize({
-        arm: {tree: sum_counts(run.uncertain[alias] for alias in aliases)
-              for tree, aliases in affected.items()} for arm, run in runs.items()
-    })
+    # Pair the very same prefixes in every group, even when only one
+    # candidate encounters a missing original or fails to dispatch.
+    subsets = {key: {arm: defaultdict(Counter) for arm in runs}
+               for key in ("history_uncertain", "history_compatible", "compatible_no_inferred_envelope")}
+    for tree, aliases in by_tree.items():
+        for alias in aliases:
+            for rows in zip(*(run.traces[alias] for run in runs.values()), strict=True):
+                uncertain = any(row[0] for row in rows)
+                category = "history_uncertain" if uncertain else "history_compatible"
+                inferred = any(row[1] for row in rows)
+                for arm, (_, _, metrics) in zip(runs, rows, strict=True):
+                    subsets[category][arm][tree].update(metrics)
+                    if not uncertain and not inferred:
+                        subsets["compatible_no_inferred_envelope"][arm][tree].update(metrics)
+    report.update({key: summarize(trees) for key, trees in subsets.items()})
     return report, overall
 
 
@@ -563,12 +569,14 @@ def main():
         runs = load_group(args.runs, "all", 1)
         cohorts, bins = replay_report(runs)
         report = dict(schema=1, replay_schema=SCHEMA,
-                      compatibility=dict(identity_parity=True, paired_request_keys=True,
+                      compatibility=dict(identity_parity=True, paired_request_keys=True, ordered_tool_inputs=True,
                                          source_work_parity=True,
                                          a_a0_prefix_hash_parity=True),
                       bootstrap=dict(unit="tree", seed=SEED, resamples=RESAMPLES, confidence=0.95),
                       replay=dict(cohorts=cohorts, tree_peak_metrics=sorted(PEAK_FIELDS),
-                                  history_uncertain_selection="A_baseline_requests"), timing=timing_report(args.timing, runs) if args.timing else None,
+                                  history_uncertain_selection="union_of_arms",
+                                  route_and_profile="fixed_snapshot_scenario_without_historical_timeline"),
+                      timing=timing_report(args.timing, runs) if args.timing else None,
                       live=live_report(args.live) if args.live else None)
         write_pairs(out / "paired_results.csv", bins)
         dump(out / "comparison.json", report)

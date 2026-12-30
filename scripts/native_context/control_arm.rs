@@ -17,6 +17,7 @@ pub(super) async fn setup(
 pub(super) fn boundary(
     _: &mut Session,
     _: &mut CompactionManager,
+    _: CompactionReplayFormat,
     _: &mut Metrics,
 ) -> io::Result<bool> {
     Ok(false)

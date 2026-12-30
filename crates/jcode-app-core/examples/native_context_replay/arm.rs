@@ -54,6 +54,7 @@ pub(super) async fn setup(
 pub(super) fn boundary(
     prefix: &mut Session,
     manager: &mut CompactionManager,
+    format: CompactionReplayFormat,
     metrics: &mut Metrics,
 ) -> io::Result<bool> {
     if metrics.fold_gate != "plaintext_probe" {
@@ -144,6 +145,16 @@ pub(super) fn boundary(
                 available,
             ) {
                 Ok(receipt) => {
+                    // Account separately for asking a model to generate the
+                    // extra tool call. The historical assistant never did so.
+                    let before = super::project_request(prefix, manager, format);
+                    let mut raw = Vec::new();
+                    super::serialize_history(&mut raw, &before)?;
+                    metrics.forced_request_bytes += raw.len();
+                    metrics.forced_request_tokens += before
+                        .iter()
+                        .map(|m| super::message_token_estimate(manager.token_family(), m))
+                        .sum::<usize>();
                     let call_id = format!("benchmark_fold_{}", metrics.requests);
                     let request = ContentBlock::ToolUse {
                         id: call_id.clone(),
