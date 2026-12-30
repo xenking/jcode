@@ -1,0 +1,105 @@
+use std::collections::BTreeMap;
+
+pub fn lexical_scores(goal: &str, items: &[&str]) -> Vec<f32> {
+    const K1: f32 = 1.2;
+    const B: f32 = 0.75;
+
+    let query = terms(goal);
+    if query.is_empty() {
+        return vec![0.0; items.len()];
+    }
+    let docs: Vec<_> = items.iter().map(|item| terms(item)).collect();
+    let n = docs.len().max(1) as f32;
+    let avgdl = (docs.iter().map(BTreeMap::len).sum::<usize>() as f32 / n).max(1.0);
+    let idf: Vec<_> = query
+        .into_iter()
+        .filter_map(|(term, (weight, _))| {
+            let df = docs.iter().filter(|doc| doc.contains_key(&term)).count() as f32;
+            (df > 0.0).then_some((term, weight * ((n - df + 0.5) / (df + 0.5)).ln_1p()))
+        })
+        .collect();
+
+    docs.iter()
+        .map(|doc| {
+            let norm = K1 * (1.0 - B + B * doc.len() as f32 / avgdl);
+            idf.iter()
+                .filter_map(|(term, idf)| {
+                    let (_, frequency) = doc.get(term)?;
+                    let f = *frequency as f32;
+                    Some(idf * f * (K1 + 1.0) / (f + norm))
+                })
+                .sum()
+        })
+        .collect()
+}
+
+fn terms(text: &str) -> BTreeMap<String, (f32, usize)> {
+    let mut terms = BTreeMap::<String, (f32, usize)>::new();
+    let mut add = |term: String, weight: f32| {
+        let entry = terms.entry(term).or_default();
+        entry.0 = entry.0.max(weight);
+        entry.1 += 1;
+    };
+
+    for raw in text
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | ':' | '/' | '\\'))
+    {
+        let raw = raw.trim_matches(['-', '.', ':', '/', '\\']);
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.contains(['_', '-', '.', ':', '/', '\\'])
+            || raw.chars().any(char::is_uppercase)
+            || raw.chars().any(char::is_numeric)
+        {
+            add(format!("={raw}"), 5.0);
+        }
+        for word in raw.split(['_', '-', '.', ':', '/', '\\']) {
+            let mut start = 0;
+            let mut previous: Option<char> = None;
+            let mut chars = word.char_indices().peekable();
+            while let Some((offset, ch)) = chars.next() {
+                if previous.is_some_and(|prev| {
+                    ch.is_uppercase()
+                        && (prev.is_lowercase()
+                            || prev.is_uppercase()
+                                && chars.peek().is_some_and(|(_, next)| next.is_lowercase()))
+                }) {
+                    add_word(&word[start..offset], &mut add);
+                    start = offset;
+                }
+                previous = Some(ch);
+            }
+            add_word(&word[start..], &mut add);
+        }
+    }
+    terms
+}
+
+fn add_word(word: &str, add: &mut impl FnMut(String, f32)) {
+    if word.chars().count() < 2 {
+        return;
+    }
+    let lower = word.to_lowercase();
+    for (stem, english) in [
+        ("потер", "loss"),
+        ("потер", "lost"),
+        ("утрат", "loss"),
+        ("аренд", "lease"),
+        ("обработ", "handler"),
+        ("обработ", "handle"),
+        ("ошиб", "error"),
+        ("отмен", "cancel"),
+        ("ожида", "wait"),
+        ("блокиров", "lock"),
+        ("таймаут", "timeout"),
+        ("повтор", "retry"),
+        ("восстанов", "recover"),
+        ("сбо", "fail"),
+    ] {
+        if lower.starts_with(stem) {
+            add(english.to_owned(), 1.0);
+        }
+    }
+    add(lower, 1.0);
+}

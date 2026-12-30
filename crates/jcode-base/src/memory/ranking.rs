@@ -87,3 +87,6 @@ pub(super) fn bm25_rank(
     scored.truncate(limit);
     scored
 }
+
+mod lexical;
+pub use lexical::lexical_scores;
