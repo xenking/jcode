@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -14,9 +15,10 @@ import tempfile
 from threading import Timer
 import time
 
+from campaign import checksum, publish, read_object
 from cases import TYPES
-from corpus import dump, sha
-from runner import checksum, require, safe_output
+from corpus import sha
+from runner import require, safe_output
 from trials import ARMS, EFFORT, LIMIT, MODEL, PROTOCOL, argv, isolation, seed, local_provider
 
 
@@ -26,6 +28,59 @@ def order(tasks):
             offset = (trial * 2 + i) % len(ARMS)
             for arm in ARMS[offset:] + ARMS[:offset]:
                 yield f'{i + 1}-{trial + 1}-{arm}', task, arm
+
+
+STOP_SERIES = {"rate_limit", "authentication", "unapproved_tool", "unexpected_changes", "changed_binary"}
+OBSERVED_PROVIDERS = {"openai", "openai-compatible", "openrouter"}
+OBSERVED_TRANSPORTS = {"https/sse", "https", "http", "sse", "websocket", "websocket/persistent-fresh",
+                       "websocket/persistent-replay", "websocket/persistent-reuse"}
+
+
+def identity(index, case_digest, build, arm, task, subscription):
+    return dict(protocol=PROTOCOL, index=index, cases=case_digest, build=build, arm=arm,
+                task=task["kind"], effort=EFFORT, model=MODEL, limit=LIMIT, subscription=subscription)
+
+
+@contextmanager
+def series_lock(out, subscribed):
+    if not subscribed:
+        yield
+        return
+    with (out / ".subscription.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def receipts(out, key, attempt_identity):
+    flag, receipt = out / (key + ".started"), out / (key + ".json")
+    if not flag.exists() and not flag.is_symlink():
+        require(not receipt.exists() and not receipt.is_symlink(), "receipt without a prior claim")
+        if publish(flag, attempt_identity):
+            return receipt, True, None
+    require(read_object(flag) == attempt_identity, "different attempt identity")
+    if not receipt.exists() and not receipt.is_symlink():
+        return receipt, False, None
+    record = read_object(receipt)
+    require(record["identity"] == attempt_identity, "changed receipt")
+    if "checksum" in record:
+        require(record["checksum"] == checksum(dict(identity=record["identity"], metrics=record["metrics"])),
+                "legacy receipt checksum changed")
+    return receipt, False, record["metrics"]
+
+
+def record_trial(receipt, attempt_identity, binary, task, arm, subscribed):
+    require(sha(binary) == attempt_identity["build"], "binary changed before invocation")
+    try:
+        metrics = trial(binary, task, arm, subscribed)
+    except Exception as exc:
+        if not subscribed:
+            raise
+        metrics = dict(stop="infrastructure_" + type(exc).__name__, accepted=False)
+    if sha(binary) != attempt_identity["build"]:
+        metrics.update(stop="changed_binary", accepted=False)
+    record = dict(identity=attempt_identity, metrics=metrics)
+    require(publish(receipt, dict(record, checksum=checksum(record))), "receipt already exists")
+    return metrics
 
 
 def policy(root, binary, engine_login):
@@ -96,11 +151,16 @@ def call(binary, root, env, tools, sid, prompt, live):
                     except ValueError:
                         stop("bad_ndjson")
                         break
+                    if not isinstance(event, dict):
+                        stop("bad_ndjson")
+                        break
                     rows.append(event)
                     kind = event.get("type")
                     if kind == "start":
                         if event.get("session_id") != sid or event.get("model") != MODEL:
                             stop("wrong_session_or_model")
+                    if kind == "done" and event.get("session_id") != sid:
+                        stop("wrong_session_or_model")
                     if kind == "tool_start" and event.get("name") not in tools:
                         stop("unapproved_tool")
                     if kind == "text_delta":
@@ -132,6 +192,29 @@ def call(binary, root, env, tools, sid, prompt, live):
                 raise RuntimeError(f'dry command failed: {state["stop"]}')
     state["elapsed_ns"] = time.perf_counter_ns() - start
     return rows, state
+
+
+def response_identity(rows):
+    """Read serving identity and transport from stream events, excluding CLI configuration."""
+    models, providers, connections = set(), set(), set()
+    for row in rows:
+        if row.get("type") == "upstream_provider":
+            provider = row.get("provider")
+            provider = provider.lower() if isinstance(provider, str) else None
+            providers.add(provider if provider in OBSERVED_PROVIDERS else "other")
+            model = row.get("model")
+            if model is not None:
+                models.add(model if isinstance(model, str) and re.fullmatch(r"gpt-[a-z0-9][a-z0-9._-]{0,63}", model)
+                           else "other")
+        elif row.get("type") == "connection_type":
+            connection = row.get("connection")
+            connections.add(connection if isinstance(connection, str) and connection in OBSERVED_TRANSPORTS
+                            else "other")
+
+    def unique(values):
+        return next(iter(values)) if len(values) == 1 else None
+
+    return dict(actual_model=unique(models), provider=unique(providers), transport=unique(connections))
 
 
 def grade(rows, state, expected, requested):
@@ -174,7 +257,7 @@ def grade(rows, state, expected, requested):
         value = done.get(key)
         return value if value in choices else "other" if value else None
     return dict(state, accepted=bool(accepted), facts=facts, requested=requested, actions=dict(actions),
-                operations=dict(operations),
+                operations=dict(operations), response_identity=response_identity(rows),
                 observed_provider=observed("upstream_provider", ("openai", "openai-compatible", "openrouter")),
                 connection=observed("connection_type", ("https", "http", "websocket", "sse")),
                 service_tier=observed("reported_service_tier", ("default", "priority", "standard", "auto")),
@@ -216,41 +299,32 @@ def main():
     p.add_argument("--baseline", action="store_true")
     p.add_argument("--subscription", action="store_true")
     a = p.parse_args()
-    tasks = json.loads(a.cases.read_bytes())["tasks"]
+    data = a.cases.read_bytes()
+    tasks = json.loads(data)["tasks"]
+    case_digest = hashlib.sha256(data).hexdigest()
     require(tuple(v["kind"] for v in tasks) == TYPES, "invalid cases")
     out = safe_output(a.out) / ("live" if a.subscription else "preflight")
     safe_output(out)
-    for i, (key, task, arm) in enumerate(order(tasks)):
-        if a.baseline and (arm != "A" or i >= len(ARMS) * len(tasks)):
-            continue
-        if a.only and a.only != arm or a.pilot and i != 0:
-            continue
-        binary = a.base_binary if arm == "A" else a.binary
-        require(binary, "need final binary")
-        binary = binary.resolve(strict=True)
-        identity = dict(protocol=PROTOCOL, index=i, cases=sha(a.cases), build=sha(binary), arm=arm,
-                        task=task["kind"], effort=EFFORT, model=MODEL, limit=LIMIT,
-                        subscription=a.subscription)
-        flag, receipt = out / (key + ".started"), out / (key + ".json")
-        if flag.exists():
-            require(json.loads(flag.read_bytes()) == identity, "different attempt identity")
-            if receipt.exists():
-                require(json.loads(receipt.read_bytes())["identity"] == identity, "changed receipt")
-            else:
-                print(json.dumps(dict(key=key, status="interrupted_do_not_repeat")))
-            continue
-        dump(flag, identity)
-        try:
-            metrics = trial(binary, task, arm, a.subscription)
-        except Exception as exc:
-            metrics = dict(stop="infrastructure_" + type(exc).__name__, accepted=False)
-            if not a.subscription:
-                raise
-        dump(receipt, dict(identity=identity, metrics=metrics))
-        print(json.dumps(dict(key=key, status=metrics.get("stop", "completed"),
-                              accepted=metrics["accepted"], calls=metrics.get("calls"))), flush=True)
-        if metrics.get("stop") in ("rate_limit", "authentication", "unapproved_tool", "unexpected_changes"):
-            break
+    with series_lock(out.parent, a.subscription):
+        for i, (key, task, arm) in enumerate(order(tasks)):
+            if a.baseline and (arm != "A" or i >= len(ARMS) * len(tasks)):
+                continue
+            if a.only and a.only != arm or a.pilot and i != 0:
+                continue
+            binary = a.base_binary if arm == "A" else a.binary
+            require(binary, "need final binary")
+            binary = binary.resolve(strict=True)
+            attempt_identity = identity(i, case_digest, sha(binary), arm, task, a.subscription)
+            receipt, fresh, previous = receipts(out, key, attempt_identity)
+            if not fresh:
+                if previous is None:
+                    print(json.dumps(dict(key=key, status="interrupted_do_not_repeat")), flush=True)
+                continue
+            metrics = record_trial(receipt, attempt_identity, binary, task, arm, a.subscription)
+            print(json.dumps(dict(key=key, status=metrics.get("stop", "completed"),
+                                  accepted=metrics["accepted"], calls=metrics.get("calls"))), flush=True)
+            if metrics.get("stop") in STOP_SERIES:
+                break
 
 
 if __name__ == "__main__":
