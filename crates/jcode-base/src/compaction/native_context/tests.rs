@@ -464,6 +464,30 @@ fn unavailable_originals_and_persistence_failure_do_not_publish() {
         tool_ids(&inspection(&manager, &session).messages)[0],
         "old-build"
     );
+
+    std::fs::remove_dir(path).unwrap();
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |key| key == handle)
+            .unwrap()
+    );
+    assert!(manager.native_context_blocks(&session)[0].applied());
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, false, |_| false)
+            .unwrap()
+    );
+    assert!(!manager.native_context_blocks(&session)[0].applied());
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
+    );
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert!(!manager.has_native_context_projection());
 }
 
 #[test]
@@ -542,5 +566,82 @@ fn independent_blocks_keep_their_own_carriers_and_overlap_is_rejected() {
             "fold2",
             "repeat1"
         ]
+    );
+}
+
+#[test]
+fn budget_discounts_only_the_authorized_replay() {
+    let _home = TestHome::new();
+    let mut session = fixture("budget");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+
+    let stock = manager.token_estimate_with(session.provider_messages());
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert_eq!(
+        manager.token_estimate_for_session(&mut session, FORMAT),
+        stock
+    );
+    let earlier = inspection(&manager, &session);
+    assert!(
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap()
+    );
+    let after = inspection(&manager, &session);
+    let removed = manager.native_context_projected_tokens(&earlier)
+        - manager.native_context_projected_tokens(&after);
+    assert!(removed > 0);
+    assert_eq!(
+        manager.token_estimate_for_session(&mut session, FORMAT),
+        stock - removed
+    );
+    assert_eq!(
+        manager.token_estimate_for_session(&mut session, CompactionReplayFormat::OpenAiResponses),
+        stock,
+    );
+
+    let mut hosted = session.clone();
+    hosted.use_external_store();
+    assert_eq!(
+        manager.token_estimate_for_session(&mut hosted, FORMAT),
+        stock
+    );
+    assert_eq!(
+        tool_ids(&inspection(&manager, &hosted).messages)[0],
+        "old-build"
+    );
+
+    session.add_message(Role::User, Message::user("A later request").content);
+    let appended = manager.token_estimate_with(session.provider_messages());
+    assert!(
+        !manager
+            .refresh_native_context(&mut session, true, false, |_| true)
+            .unwrap()
+    );
+    assert_eq!(
+        manager.token_estimate_for_session(&mut session, FORMAT),
+        appended - removed
+    );
+
+    assert!(
+        manager
+            .refresh_native_context(&mut session, false, false, |_| true)
+            .unwrap()
+    );
+    assert_eq!(
+        manager.token_estimate_for_session(&mut session, FORMAT),
+        appended
+    );
+    assert_eq!(
+        tool_ids(&inspection(&manager, &session).messages)[0],
+        "old-build"
     );
 }

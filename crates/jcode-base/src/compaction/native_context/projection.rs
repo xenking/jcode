@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use super::{
     CompactionManager, FoldBlock, FoldLedger, FoldRoute, FoldState, History, MAX_BLOCKS,
     RECEIPT_LOOKBACK, Range, Session, content_token_estimate, evidence_refs, input_at, overlaps,
-    receipt_at,
+    range_tokens, receipt_at,
 };
 
 use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
@@ -12,9 +12,16 @@ use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
 #[derive(Default)]
 pub(in crate::compaction) struct NativeContextRuntime {
     pub(super) history: Mutex<History>,
-    projection: Vec<Range<usize>>,
+    projection: Vec<ProjectedFold>,
     owner: Option<ProjectionOwner>,
     refreshed: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct ProjectedFold {
+    id: String,
+    range: Range<usize>,
+    source_tokens: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -41,26 +48,54 @@ impl CompactionManager {
                 .native_context
                 .projection
                 .iter()
-                .any(|range| range.start >= self.compacted_count)
+                .any(|fold| fold.range.start >= self.compacted_count)
     }
 
     /// Whether this block is actually authorized and effective in the current view.
     pub fn native_context_block_effective(&self, session: &Session, block: &FoldBlock) -> bool {
-        if block.range.start < self.compacted_count
-            || !self.native_context.projection.contains(&block.range)
+        block.applied()
+            && self
+                .effective_native_folds(session)
+                .iter()
+                .any(|fold| fold.id == block.id && fold.range == block.range)
+    }
+
+    fn effective_native_folds<'a>(&'a self, session: &Session) -> Vec<&'a ProjectedFold> {
+        if !session.can_publish_native_context()
+            || !self.has_native_context_projection()
             || !self
                 .native_context
                 .owner
                 .as_ref()
                 .is_some_and(|owner| owner.matches(session, &self.active_route))
         {
-            return false;
+            return Vec::new();
         }
+        let Some(ledger) = session
+            .native_context_ledger()
+            .filter(|ledger| ledger.owns(session))
+        else {
+            return Vec::new();
+        };
         let mut hist = self.native_history();
         hist.update(session);
-        hist.boundary(session.message_count())
-            && hist.safe_suffix(block.range.start)
-            && self.block_canon_valid(session, &hist, block)
+        if !hist.boundary(session.message_count()) {
+            return Vec::new();
+        }
+        self.native_context
+            .projection
+            .iter()
+            .filter(|fold| {
+                fold.range.start >= self.compacted_count
+                    && hist.safe_suffix(fold.range.start)
+                    && ledger.blocks.iter().any(|block| {
+                        block.applied()
+                            && block.id == fold.id
+                            && block.range == fold.range
+                            && self.block_canon_valid(session, &hist, block)
+                    })
+            })
+            .collect()
     }
 
     /// Revalidate canonical receipts and publish folds with the current owner's authorization.
@@ -118,8 +153,17 @@ impl CompactionManager {
             if hist.events.len() != end || !hist.boundary(end) {
                 return Ok(!old_projection.is_empty());
             }
-            next.blocks
-                .retain(|block| self.block_canon_valid(session, &hist, block));
+            next.blocks.sort_unstable_by_key(|block| block.range.start);
+            let mut covered_until = 0;
+            next.blocks.retain(|block| {
+                if block.range.start < covered_until
+                    || !self.block_canon_valid(session, &hist, block)
+                {
+                    return false;
+                }
+                covered_until = block.range.end;
+                true
+            });
             for (carrier, tool_id, input, recorded) in receipts {
                 if next.blocks.len() >= MAX_BLOCKS || self.is_compacting() {
                     break;
@@ -181,24 +225,38 @@ impl CompactionManager {
                         route: self.active_route.clone(),
                     };
                 }
+                let previous = old_owner
+                    .as_ref()
+                    .filter(|previous| *previous == &owner)
+                    .and_then(|_| {
+                        old_projection
+                            .iter()
+                            .find(|fold| fold.id == block.id && fold.range == block.range)
+                    });
                 if matches!(&block.state, FoldState::Applied { route } if route == &self.active_route)
-                    && (cold
-                        || resuming
-                        || (old_owner.as_ref() == Some(&owner)
-                            && old_projection.contains(&block.range)))
+                    && (cold || resuming || previous.is_some())
                 {
-                    projection.push(block.range.clone());
+                    let source_tokens = previous.map_or_else(
+                        || range_tokens(session, self.family, &block.range),
+                        |fold| fold.source_tokens,
+                    );
+                    projection.push(ProjectedFold {
+                        id: block.id.clone(),
+                        range: block.range.clone(),
+                        source_tokens,
+                    });
                 } else {
                     block.defer();
                 }
             }
         }
+        next.blocks.sort_unstable_by_key(|block| block.range.start);
         if previous.map_or(!next.blocks.is_empty(), |ledger| {
             ledger.blocks != next.blocks
         }) {
             session.publish_native_context(next)?;
         }
-        projection.sort_unstable_by_key(|range| range.start);
+        projection.sort_unstable_by_key(|fold| fold.range.start);
         let changed = old_projection != projection
             || (!projection.is_empty() && old_owner.as_ref() != Some(&owner));
         self.native_context.owner = Some(owner);
@@ -213,14 +271,11 @@ impl CompactionManager {
         format: CompactionReplayFormat,
         projection: &mut CompactionProjection,
     ) {
-        if format.accepts_native_summary()
-            || !self.has_native_context_projection()
-            || !self
-                .native_context
-                .owner
-                .as_ref()
-                .is_some_and(|owner| owner.matches(session, &self.active_route))
-        {
+        if format.accepts_native_summary() {
+            return;
+        }
+        let effective = self.effective_native_folds(session);
+        if effective.is_empty() {
             return;
         }
         if let Some(external) = external
@@ -238,17 +293,6 @@ impl CompactionManager {
         {
             return;
         }
-        let mut hist = self.native_history();
-        hist.update(session);
-        if !hist.boundary(session.message_count()) {
-            return;
-        }
-        let Some(ledger) = session
-            .native_context_ledger()
-            .filter(|ledger| ledger.owns(session))
-        else {
-            return;
-        };
         let Some(prefix_len) = projection
             .messages
             .len()
@@ -256,21 +300,30 @@ impl CompactionManager {
         else {
             return;
         };
-        for range in self.native_context.projection.iter().rev() {
-            if range.start < self.compacted_count
-                || !hist.safe_suffix(range.start)
-                || !ledger.blocks.iter().any(|block| {
-                    block.applied()
-                        && &block.range == range
-                        && self.block_canon_valid(session, &hist, block)
-                })
-            {
-                continue;
-            }
-            let start = prefix_len + range.start - self.compacted_count;
-            let end = start + range.len();
+        for fold in effective.into_iter().rev() {
+            let start = prefix_len + fold.range.start - self.compacted_count;
+            let end = start + fold.range.len();
             projection.messages.drain(start..end);
         }
+    }
+
+    /// Estimate the current session's replay using the canonical rolling estimate
+    /// and the authorized fold spans. Include normal system and tool overhead.
+    pub fn token_estimate_for_session(
+        &self,
+        session: &mut Session,
+        format: CompactionReplayFormat,
+    ) -> usize {
+        let omitted = if format.accepts_native_summary() {
+            0
+        } else {
+            self.effective_native_folds(session)
+                .into_iter()
+                .map(|fold| fold.source_tokens)
+                .sum()
+        };
+        self.token_estimate_with(session.provider_messages())
+            .saturating_sub(omitted)
     }
 
     /// Estimate the actual replay after tool folds, stock checkpoints and plan projection.
