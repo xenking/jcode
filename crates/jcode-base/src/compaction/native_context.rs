@@ -78,13 +78,15 @@ impl FoldReceipt {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 struct FoldInput<'a> {
     action: &'a str,
     candidate: &'a str,
     topic: &'a str,
     summary: &'a str,
     evidence: Vec<String>,
+    #[serde(skip)]
+    carrier_fingerprint: Option<[u8; 32]>,
 }
 
 fn event_fingerprint(session: &Session, index: usize) -> Option<[u8; 32]> {
@@ -176,11 +178,47 @@ fn standalone_result<'a>(row: &'a StoredMessage, id: &str) -> Option<(&'a str, b
 }
 
 fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> {
-    let (id, input) = standalone_call(session.message_at(carrier)?, "context")?;
-    let Ok(input) = FoldInput::deserialize(input) else {
+    let row = session.message_at(carrier)?;
+    if !plain_row(row, Role::Assistant) {
+        return None;
+    }
+    let mut content = row.content.iter().filter(|block| {
+        !matches!(
+            block,
+            ContentBlock::ReasoningTrace { .. }
+                | ContentBlock::Text {
+                    cache_control: None,
+                    ..
+                }
+        )
+    });
+    let (
+        ContentBlock::ToolUse {
+            id,
+            name,
+            input,
+            thought_signature: None,
+        },
+        None,
+    ) = (content.next()?, content.next())
+    else {
         return None;
     };
-    (input.action == "fold").then_some((id, input))
+    if name != "context" {
+        return None;
+    }
+    let mut input = FoldInput::deserialize(input).ok()?;
+    if input.action != "fold" {
+        return None;
+    }
+    if row
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Text { .. }))
+    {
+        input.carrier_fingerprint = Some(event_fingerprint(session, carrier)?);
+    }
+    Some((id, input))
 }
 
 fn receipt_at(session: &Session, carrier: usize, id: &str) -> Option<FoldReceipt> {
@@ -344,6 +382,9 @@ fn parse_candidate(hist: &History, token: &str) -> Option<Range<usize>> {
 fn block_id(input: &FoldInput<'_>) -> Option<String> {
     let hash =
         serialized_fingerprint(&(input.candidate, input.topic, input.summary, &input.evidence))?;
+    let hash = input
+        .carrier_fingerprint
+        .map_or(hash, |carrier| fingerprint(&[&hash, &carrier]));
     Some(format!("fold:{}", hex::encode(&hash[..16])))
 }
 
@@ -521,13 +562,26 @@ impl CompactionManager {
         if !self.can_offer_native_fold(session) {
             return Err("context fold unavailable for this session or checkpoint".into());
         }
-        let input = FoldInput {
+        let mut input = FoldInput {
             action: "fold",
             candidate,
             topic,
             summary,
             evidence: evidence.to_vec(),
+            carrier_fingerprint: None,
         };
+        // Live execution has already saved the assistant row. Bind any text
+        // it carries to the receipt through the fold ID.
+        if let Some((_, mut carried)) = session
+            .message_count()
+            .checked_sub(1)
+            .and_then(|carrier| input_at(session, carrier))
+        {
+            let binding = carried.carrier_fingerprint.take();
+            if carried == input {
+                input.carrier_fingerprint = binding;
+            }
+        }
         let mut hist = self.native_history();
         hist.update(session);
         let range = self.candidate_range(session, &hist, &input)?;

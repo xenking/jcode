@@ -107,18 +107,19 @@ fn proposal(manager: &CompactionManager, session: &Session, offer: &FoldOffer) -
         .unwrap()
 }
 
+fn fold_call(id: &str, offer: &FoldOffer) -> ContentBlock {
+    use_tool(
+        id,
+        "context",
+        json!({
+            "action":"fold", "candidate":offer.candidate, "topic":"Build", "summary": SUMMARY,
+            "evidence":[offer.sources[1]], "intent":"free context"
+        }),
+    )
+}
+
 fn carrier(session: &mut Session, id: &str, offer: &FoldOffer) {
-    session.add_message(
-        Role::Assistant,
-        vec![use_tool(
-            id,
-            "context",
-            json!({
-                "action":"fold", "candidate":offer.candidate, "topic":"Build", "summary": SUMMARY,
-                "evidence":[offer.sources[1]], "intent":"free context"
-            }),
-        )],
-    );
+    session.add_message(Role::Assistant, vec![fold_call(id, offer)]);
 }
 
 fn inspection(manager: &CompactionManager, session: &Session) -> CompactionProjection {
@@ -149,8 +150,13 @@ fn warm_receipt_survives_restart_and_cold_replay_preserves_the_canonical_history
     let offer = manager.native_context_offers(&session).remove(0);
     assert_eq!(offer.sources.len(), 2);
     assert_eq!(resolve_event(&session, &offer.sources[1]), Some(2));
+    let carrier_index = session.message_count();
+    let mut carrier_content = Message::assistant_text("I will fold the old build diagnostics.")
+        .content
+        .to_vec();
+    carrier_content.push(fold_call("fold", &offer));
+    session.add_message(Role::Assistant, carrier_content.clone());
     let receipt = proposal(&manager, &session, &offer);
-    carrier(&mut session, "fold", &offer);
     assert!(
         !manager
             .refresh_native_context(&mut session, true, true, |_| true)
@@ -191,6 +197,18 @@ fn warm_receipt_survives_restart_and_cold_replay_preserves_the_canonical_history
     assert_eq!(resolve_event(&session, &offer.sources[1]), Some(2));
 
     let inspected = inspection(&manager, &session);
+    assert_eq!(
+        session
+            .message_at(carrier_index)
+            .unwrap()
+            .content
+            .as_slice(),
+        carrier_content
+    );
+    assert_eq!(
+        inspected.messages[carrier_index - 2].content.as_slice(),
+        carrier_content
+    );
     assert_eq!(
         tool_ids(&inspected.messages),
         ["previous", "newest", "fold"]
@@ -309,6 +327,102 @@ fn duplicate_wrong_or_error_carriers_never_hide_sources() {
             tool_ids(&inspection(&manager, &session).messages),
             ["old-build", "previous", "newest", "fold"]
         );
+    }
+}
+
+#[test]
+fn mixed_signed_or_unbound_text_carriers_keep_sources_on_restart() {
+    let _home = TestHome::new();
+    for (id, signed, extra_call) in [
+        ("text-batch", false, true),
+        ("text-signed", true, false),
+        ("text-unbound", false, false),
+    ] {
+        let mut session = fixture(id);
+        let manager = CompactionManager::new();
+        let offer = manager.native_context_offers(&session).remove(0);
+        let receipt = proposal(&manager, &session, &offer);
+        let mut call = fold_call("fold", &offer);
+        if let ContentBlock::ToolUse {
+            thought_signature, ..
+        } = &mut call
+        {
+            *thought_signature = signed.then(|| "opaque".into());
+        }
+        let mut content = Message::assistant_text("I will fold the old build diagnostics.")
+            .content
+            .to_vec();
+        content.push(call);
+        if extra_call {
+            content.push(use_tool("extra", "read", json!({})));
+        }
+        session.add_message(Role::Assistant, content);
+        result(&mut session, "fold", &receipt.text(), false);
+        if extra_call {
+            result(&mut session, "extra", "read result", false);
+        }
+        session.save().unwrap();
+
+        let mut session = Session::load(session.id()).unwrap();
+        let mut manager = CompactionManager::new();
+        assert!(
+            !manager
+                .refresh_native_context(&mut session, true, true, |_| true)
+                .unwrap()
+        );
+        assert!(manager.native_context_blocks(&session).is_empty());
+        assert_eq!(
+            tool_ids(&inspection(&manager, &session).messages)[0],
+            "old-build"
+        );
+    }
+}
+
+#[test]
+fn edited_text_carrier_cannot_reuse_its_receipt() {
+    let _home = TestHome::new();
+    for (id, acknowledged) in [("edited-before-ack", false), ("edited-after-ack", true)] {
+        let mut session = fixture(id);
+        let mut manager = CompactionManager::new();
+        let offer = manager.native_context_offers(&session).remove(0);
+        let carrier_index = session.message_count();
+        let mut content = Message::assistant_text("I will fold the old build diagnostics.")
+            .content
+            .to_vec();
+        content.push(fold_call("fold", &offer));
+        session.add_message(Role::Assistant, content);
+        let receipt = proposal(&manager, &session, &offer);
+        result(&mut session, "fold", &receipt.text(), false);
+        if acknowledged {
+            assert!(
+                manager
+                    .refresh_native_context(&mut session, true, true, |_| true)
+                    .unwrap()
+            );
+        }
+        let mut rows: Vec<_> = session.iter_messages_from(0).cloned().collect();
+        let mut content = Message::assistant_text("Edited assistant text.")
+            .content
+            .to_vec();
+        content.push(fold_call("fold", &offer));
+        rows[carrier_index].content = content.into();
+        session.replace_messages(rows);
+        session.save().unwrap();
+
+        let mut session = Session::load(session.id()).unwrap();
+        let mut manager = CompactionManager::new();
+        for _ in 0..3 {
+            assert!(
+                !manager
+                    .refresh_native_context(&mut session, true, true, |_| true)
+                    .unwrap()
+            );
+            assert!(manager.native_context_blocks(&session).is_empty());
+            assert_eq!(
+                tool_ids(&inspection(&manager, &session).messages)[0],
+                "old-build"
+            );
+        }
     }
 }
 
