@@ -432,6 +432,10 @@ def report(out, plan, *, final=False):
                   timing=timing_summary(timing) if timing else None, comparisons=comparisons,
                   statistical_note="Intervals are pointwise. The report does not select a holdout winner.",
                   activation_note="Activated trees contain a recorded invocation or applied rank in a paired arm.",
+                  unobserved_interventions={
+                      "S": "Fixed history cannot request a new semantic search. Use resumelab and live continuations.",
+                      "K": "Fixed history does not synthesize new cold questions. Use cloned cold continuations.",
+                  },
                   fold_note="Forced folds follow the replay probe cadence. They are simulated actions.",
                   exclusions_file="exclusions.csv", coverage_file="coverage.csv", pairs_file="paired_results.csv",
                   small_cohort_file="tree_results.csv")

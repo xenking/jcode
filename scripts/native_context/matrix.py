@@ -41,6 +41,12 @@ SCORER_TIMEOUT_MS = 60000
 WORK_FIELDS = (*compare.WORK_FIELDS, "intent_seen", "intent_unavailable")
 
 
+def protocol_files():
+    names = ("matrix.py", "matrix_report.py", "compare.py", "exposure.py",
+             "runner.py", "corpus.py", "cases.py")
+    return {name: sha(Path(__file__).with_name(name)) for name in names}
+
+
 @dataclass(frozen=True)
 class Arm:
     base: str
@@ -182,7 +188,8 @@ def make_plan(manifest_path, base, candidate, splits, repeat, warmup, scorer_dir
     builds = {"base": executable(base), "candidate": executable(candidate)}
     require(builds["base"]["sha256"] != builds["candidate"]["sha256"], "base and candidate builds match")
     return dict(
-        schema=VERSION, manifest={"path": str(path), "sha256": sha(path), "seed": manifest["seed"]},
+        schema=VERSION, implementation=protocol_files(),
+        manifest={"path": str(path), "sha256": sha(path), "seed": manifest["seed"]},
         builds=builds, scorer={"assets": scorer_assets(scorer_dir) if scorer_dir else None,
                                "device": scorer_device, "timeout_ms": SCORER_TIMEOUT_MS},
         settings={name: checksum(arm.config(config)) for name, arm in ARMS.items()},
@@ -211,6 +218,7 @@ def load_plan(out):
     require(seal.read_text() == sha(path) + "\n", "plan digest mismatch")
     plan = compare.read_json(path)
     require(plan["schema"] == VERSION and set(plan["settings"]) == set(ARMS), "incompatible matrix plan")
+    require(plan.get("implementation") == protocol_files(), "matrix implementation changed since plan")
     require(plan["slots"] == slots_for(plan["splits"], plan["repeat"], plan["warmup"]), "invalid slot rotation")
     return plan
 

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from matrix import ARMS, identity, slots_for
+from matrix import ARMS, identity, protocol_files, slots_for
 
 
 def digest(raw):
@@ -65,7 +65,8 @@ class QualityTest(unittest.TestCase):
             dict(alias=self.alias, tree=self.alias, id=self.sid, files=self.files, partial=partial)
         ]})
         self.slots = slots_for(["all", "timing"], 1, False)
-        self.plan = dict(schema=9, manifest={"sha256": digest(self.manifest.read_bytes()), "seed": 1},
+        self.plan = dict(schema=9, implementation=protocol_files(),
+                         manifest={"sha256": digest(self.manifest.read_bytes()), "seed": 1},
                          splits=["all", "timing"], repeat=1, warmup=False, slots=self.slots,
                          settings={name: name for name in ARMS},
                          builds={"base": {"sha256": "base"}, "candidate": {"sha256": "candidate"}},

@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -151,6 +152,15 @@ class MatrixCLI(unittest.TestCase):
         self.assertEqual([s["index"] for s in slots[28::28]], list(range(6)))
         (self.out / "plan.json").write_text("{}")
         self.assertIn("plan digest mismatch", self.cli("--run", ok=False).stderr)
+
+    def test_new_runner_cannot_silently_resume_a_different_protocol(self):
+        self.plan("--split", "dev")
+        path = self.out / "plan.json"
+        saved = json.loads(path.read_text())
+        saved["implementation"]["runner.py"] = "0" * 64
+        path.write_text(json.dumps(saved))
+        (self.out / "plan.sha256").write_text(hashlib.sha256(path.read_bytes()).hexdigest() + "\n")
+        self.assertIn("implementation changed", self.cli("--run", ok=False).stderr)
 
     def test_interrupted_run_retries_and_stale_evidence_is_rejected(self):
         self.plan("--split", "all")
