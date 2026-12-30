@@ -26,6 +26,8 @@ import {
   ROUTING_CAPABILITY,
   SIDE_QUESTIONS_CAPABILITY,
   TRANSCRIBE_CAPABILITY,
+  TRANSCRIBE_STREAM_CAPABILITY,
+  MAX_TRANSCRIBE_STREAM_SAMPLES,
   MAX_TRANSCRIBE_WAV_BYTES,
   type AppletAction,
   type AnyApiEvent,
@@ -80,6 +82,14 @@ import {
   type UsageStats,
   type UsageStatsQuery,
 } from "./protocol.js";
+
+export interface TranscriptionStream {
+  /** Replace the entire preview when the result is defined. */
+  push(samples: Int16Array): Promise<string | undefined>;
+  poll(): Promise<string | undefined>;
+  finish(): Promise<string>;
+  cancel(): Promise<void>;
+}
 
 export interface RuntimeInfo {
   server: string;
@@ -477,7 +487,8 @@ export class JcodeClient extends EventEmitter {
         waiter.resolve(frame);
         continue;
       }
-      if (frame.ev === "session_git" || frame.ev === "session_git_head") continue;
+      if (frame.ev === "session_git" || frame.ev === "session_git_head"
+        || frame.ev === "transcript_stream" || frame.ev === "audio_transcript") continue;
       if (frame.ev === "tool_call" && typeof frame.session_id === "string"
         && typeof frame.call_id === "string" && typeof frame.name === "string") {
         this.toolCallbacks.dispatch(frame.session_id, frame.call_id, frame.name, frame.input);
@@ -1275,6 +1286,64 @@ export class JcodeClient extends EventEmitter {
       throw new HarnessError("unexpected_reply", `expected audio_transcript, got ${frame.ev}`);
     }
     return String(frame.text);
+  }
+
+  /** Push sequential mono 16 kHz PCM chunks. Always finish or cancel. */
+  async transcribeStreamStart(): Promise<TranscriptionStream> {
+    if (!this.supports(TRANSCRIBE_STREAM_CAPABILITY)) {
+      throw new HarnessError("unsupported", "This host does not support live transcription.");
+    }
+    const stream_id = this.nextId++;
+    let closed = false;
+    let pending = false;
+    const exchange = async (op: "start" | "push" | "poll" | "finish" | "cancel", pcm?: string) => {
+      if (closed || (pending && op !== "cancel")) {
+        throw new HarnessError("invalid_request", "Recording is busy or closed.");
+      }
+      pending = true;
+      if (op === "cancel") closed = true;
+      try {
+        const frame = await this.requestFrame(
+          op === "push" ? { req: "transcribe_stream", stream_id, op, pcm: pcm! }
+            : { req: "transcribe_stream", stream_id, op },
+          undefined, op === "finish" ? 30_000 : 2_000,
+        );
+        if (closed && op !== "cancel") throw new HarnessError("transcription_unavailable", "Recording cancelled.");
+        if (frame.ev === "error") throw new HarnessError(String(frame.code), String(frame.message));
+        if (frame.ev !== "transcript_stream" || frame.stream_id !== stream_id
+          || frame.finished !== (op === "finish") || (frame.text !== undefined && typeof frame.text !== "string")) {
+          throw new HarnessError("unexpected_reply", "Invalid live transcription reply.");
+        }
+        if (op === "finish") closed = true;
+        return frame.text as string | undefined;
+      } catch (error) {
+        if (!closed && !this.closed) {
+          closed = true;
+          this.notify({ req: "transcribe_stream", stream_id, op: "cancel" });
+        }
+        throw error;
+      } finally {
+        pending = false;
+      }
+    };
+    await exchange("start");
+    return {
+      async push(samples) {
+        if (samples.length === 0 || samples.length > MAX_TRANSCRIBE_STREAM_SAMPLES) {
+          throw new HarnessError("invalid_request", "Expected 1 to 16000 mono samples at 16 kHz.");
+        }
+        const bytes = Buffer.alloc(samples.length * 2);
+        samples.forEach((value, index) => bytes.writeInt16LE(value, index * 2));
+        return exchange("push", bytes.toString("base64"));
+      },
+      poll: () => exchange("poll"),
+      async finish() {
+        const text = await exchange("finish");
+        if (text === undefined) throw new HarnessError("unexpected_reply", "Missing final transcript.");
+        return text;
+      },
+      async cancel() { await exchange("cancel"); },
+    };
   }
 
   /** Runtime identity, route catalog, protocol metadata, and a live health check. */

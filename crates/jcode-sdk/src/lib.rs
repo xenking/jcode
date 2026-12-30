@@ -204,7 +204,8 @@ pub use bounded_history::{HistoryPage, TracedHistoryPage};
 pub use client::{
     AssistantTextMessage, ConnectOptions, CreateSessionOptions, EventStream, FileContent,
     FileStatus, GlobalEventStream, GlobalEventsOptions, HistorySnapshot, JcodeClient, RunOptions,
-    RuntimeInfo, SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
+    RuntimeInfo, SearchTextOptions, ToolCall, TranscriptionStream, Transport, TurnResult,
+    UnixTransport, Usage,
 };
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, PairedFailure, Result};

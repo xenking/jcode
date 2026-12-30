@@ -2,17 +2,39 @@
 //! dictation backend. The harness bridge cannot link the voice crate, so the
 //! executable installs this adapter at startup.
 use jcode_harness_api::ErrorCode;
-use jcode_harness_api_server::{AudioTranscriber, TranscribeError, install_audio_transcriber};
-use jcode_voice::VoiceError;
+use jcode_harness_api_server::{
+    AudioTranscriber, LiveTranscription, TranscribeError, install_audio_transcriber,
+};
+use jcode_voice::{SonioxEvent, SonioxSession, StreamingBackend, StreamingPlan, VoiceError};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
+use tokio::sync::{mpsc, watch};
 
 struct ConfiguredDictation;
+
+fn soniox_plan() -> Option<StreamingPlan> {
+    jcode_voice::live_soniox_plan(
+        &crate::config::config().dictation,
+        StreamingBackend::api_key,
+    )
+}
 
 impl AudioTranscriber for ConfiguredDictation {
     fn available(&self) -> bool {
         jcode_voice::upload_supported()
+    }
+
+    fn streaming_available(&self) -> bool {
+        soniox_plan().is_some()
+    }
+
+    fn stream(
+        &self,
+        pcm: mpsc::Receiver<Vec<i16>>,
+        preview: watch::Sender<Option<String>>,
+    ) -> Option<LiveTranscription> {
+        Some(Box::pin(stream_soniox(soniox_plan()?, pcm, preview)))
     }
 
     fn transcribe(
@@ -26,6 +48,30 @@ impl AudioTranscriber for ConfiguredDictation {
                 .map_err(refusal)
         })
     }
+}
+
+async fn stream_soniox(
+    plan: StreamingPlan,
+    pcm: mpsc::Receiver<Vec<i16>>,
+    preview: watch::Sender<Option<String>>,
+) -> Result<String, TranscribeError> {
+    let session = SonioxSession::connect_with_model(
+        plan.url.as_deref().unwrap_or(jcode_voice::SONIOX_URL),
+        &plan.key,
+        plan.model.as_deref(),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+    .map_err(refusal)?;
+    drop(plan);
+    session
+        .run(pcm, |event| {
+            if let SonioxEvent::Partial(text) = event {
+                preview.send_replace(Some(text));
+            }
+        })
+        .await
+        .map_err(refusal)
 }
 
 pub(crate) fn install() {
@@ -86,5 +132,72 @@ mod tests {
         ] {
             assert_eq!(refusal(error.clone()).code, code, "{error:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn soniox_revises_text_before_eof_then_returns_the_provider_final() {
+        use futures::{SinkExt, StreamExt};
+        use serde_json::json;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "ws://{}/transcribe-websocket",
+            listener.local_addr().unwrap()
+        );
+        let provider = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let config = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&config).unwrap();
+            assert_eq!(settings["model"], "fixture-model");
+            assert_eq!(settings["sample_rate"], 16000);
+            assert!(settings.get("api_key").is_none());
+            let frames = [
+                (
+                    vec![1, 0, 255, 255],
+                    json!({"tokens":[{"text":"inter","is_final":false}]}),
+                ),
+                (
+                    vec![2, 0],
+                    json!({"tokens":[{"text":"first","is_final":true},{"text":" next","is_final":false}]}),
+                ),
+            ];
+            for (bytes, response) in frames {
+                assert_eq!(ws.next().await.unwrap().unwrap(), Message::Binary(bytes));
+                ws.send(Message::Text(response.to_string())).await.unwrap();
+            }
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Text(String::new())
+            );
+            let final_text = json!({"tokens":[{"text":" finished","is_final":true},{"text":"<fin>","is_final":true}],"finished":true});
+            ws.send(Message::Text(final_text.to_string()))
+                .await
+                .unwrap();
+        });
+        let plan = StreamingPlan {
+            backend: StreamingBackend::Soniox,
+            key: "fake-key".into(),
+            auto: false,
+            url: Some(url),
+            model: Some("fixture-model".into()),
+        };
+        let (tx, rx) = mpsc::channel(2);
+        let (preview, mut updates) = watch::channel(None);
+        let work = tokio::spawn(stream_soniox(plan, rx, preview));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for (samples, text) in [(vec![1, -1], "inter"), (vec![2], "first next")] {
+                tx.send(samples).await.unwrap();
+                updates.changed().await.unwrap();
+                assert_eq!(updates.borrow_and_update().as_deref(), Some(text));
+                assert!(!work.is_finished());
+            }
+            drop(tx);
+            assert_eq!(work.await.unwrap().unwrap(), "first finished");
+            provider.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

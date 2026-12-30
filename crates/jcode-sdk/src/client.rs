@@ -712,7 +712,8 @@ impl JcodeClient {
         let (tx, rx) = channel();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
-        if let Err(error) = self.write(ClientFrame::new(id, request.clone())) {
+        let frame = ClientFrame::new(id, request);
+        if let Err(error) = self.write(&frame) {
             self.inner.pending.lock().map_err(poisoned)?.remove(&id);
             return Err(error);
         }
@@ -720,7 +721,10 @@ impl JcodeClient {
             Some(timeout) => rx.recv_timeout(timeout).map_err(|error| match error {
                 RecvTimeoutError::Timeout => Error::new(
                     ErrorKind::Timeout,
-                    format!("no reply to {} within {timeout:?}", request_name(&request)),
+                    format!(
+                        "no reply to {} within {timeout:?}",
+                        request_name(&frame.request)
+                    ),
                 ),
                 RecvTimeoutError::Disconnected => self.disconnect_error(),
             }),
@@ -735,15 +739,15 @@ impl JcodeClient {
     /// Write a request without expecting a request-level reply.
     pub fn notify(&self, request: ApiRequest) -> Result<()> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        self.write(ClientFrame::new(id, request))
+        self.write(&ClientFrame::new(id, request))
     }
 
-    fn write(&self, frame: ClientFrame) -> Result<()> {
+    fn write(&self, frame: &ClientFrame) -> Result<()> {
         if self.inner.closed.load(Ordering::Relaxed) {
             return Err(self.disconnect_error());
         }
         let mut writer = self.inner.writer.lock().map_err(poisoned)?;
-        write_frame(&mut *writer, &frame).map_err(|error| {
+        write_frame(&mut *writer, frame).map_err(|error| {
             if let Some(process) = &self.inner.ssh_process {
                 process.shutdown();
                 Error::new(
@@ -1907,7 +1911,9 @@ mod queued_prompts;
 mod routing;
 mod session_policy;
 mod side_questions;
+mod transcription;
 use global_session_workers::discover_global_sessions;
+pub use transcription::TranscriptionStream;
 
 #[path = "client_reader.rs"]
 mod reader;
@@ -1936,6 +1942,9 @@ fn unexpected(want: &str, got: &ApiEvent) -> Error {
 
 /// The wire name of a request, for error text.
 fn request_name(request: &ApiRequest) -> String {
+    if matches!(request, ApiRequest::TranscribeStream(_)) {
+        return "transcribe_stream".to_owned();
+    }
     serde_json::to_value(request)
         .ok()
         .and_then(|value| {

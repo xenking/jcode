@@ -41,7 +41,9 @@ pub use remote::{
 mod transcribe;
 pub mod translate;
 mod usage_stats;
-pub use transcribe::{AudioTranscriber, TranscribeError, install_audio_transcriber};
+pub use transcribe::{
+    AudioTranscriber, LiveTranscription, TranscribeError, install_audio_transcriber,
+};
 
 #[cfg(test)]
 #[path = "tests/search_api_tests.rs"]
@@ -564,6 +566,7 @@ where
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let (mut capabilities, stored_result_supported) =
         desktop_owner::capabilities(mode, &mut legacy, &daemon_caps, &daemon).await?;
+    let mut live = transcribe::Live::new(transcriber.clone(), &mut capabilities);
     timing::log(&format!(
         "hello client={client_name} first_frame={:.1}ms daemon_connect={:.1}ms daemon_caps={:.1}ms",
         timing::ms(pending.connection_age_at(hello_at)),
@@ -616,10 +619,11 @@ where
     tokio::pin!(task_tick);
     loop {
         tokio::select! {
-            // A busy daemon can keep the legacy socket continuously readable.
-            // Prefer client requests so locally answered operations such as
-            // list_sessions cannot sit behind an unbounded event broadcast.
+            // Keep private dictation and local requests responsive during daemon broadcasts.
             biased;
+            Some(frame) = live.next(), if live.active() => {
+                write_json_line(&mut write_half, &frame).await?;
+            }
             n = read_frame_bytes(&mut reader, &mut api_frame) => {
                 let n = match n {
                     Ok(n) => n,
@@ -794,14 +798,15 @@ where
                     write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
                     continue;
                 }
+                if request["req"] == "transcribe_stream" {
+                    for frame in live.request(request, transcription.is_some()) {
+                        write_json_line(&mut write_half, &frame).await?;
+                    }
+                    continue;
+                }
                 if request["req"] == "transcribe_audio" {
-                    let id = request["id"].as_u64().unwrap_or(0);
-                    match transcribe::start(transcriber.as_ref(), transcription.is_some(), request) {
-                        Ok((work, bytes)) => {
-                            timing::log(&format!("transcribe_audio id={id} wav_bytes={bytes}"));
-                            pending.begin(id, "transcribe_audio", received, received.elapsed());
-                            transcription = Some(work);
-                        }
+                    match transcribe::start(transcriber.as_ref(), transcription.is_some() || live.active(), request, received, &mut pending) {
+                        Ok(work) => transcription = Some(work),
                         Err(frame) => write_json_line(&mut write_half, &frame).await?,
                     }
                     continue;

@@ -37,6 +37,7 @@ export type {
   RuntimeInfo,
   SendMessageOptions,
   StructuredTurnResult,
+  TranscriptionStream,
   Transport,
   TurnResult,
 } from "./client.js";

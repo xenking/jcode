@@ -940,6 +940,7 @@ pub enum ApiRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
     },
+    TranscribeStream(crate::TranscribeStream),
 
     /// Override the session context budget. Null or zero restores the default.
     SetContextCap {
@@ -1151,6 +1152,9 @@ impl std::fmt::Debug for ApiRequest {
                     &changes.iter().map(|change| &change.key).collect::<Vec<_>>(),
                 )
                 .finish();
+        }
+        if let Self::TranscribeStream(stream) = self {
+            return stream.fmt(f);
         }
         if let Self::TranscribeAudio { wav, language } = self {
             return f

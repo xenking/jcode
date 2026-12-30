@@ -73,7 +73,7 @@ impl StreamingBackend {
 
 /// The provider a dictation start will use, resolved from `[dictation]`
 /// without touching the microphone or the network.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StreamingPlan {
     pub backend: StreamingBackend,
     pub key: String,
@@ -83,6 +83,15 @@ pub struct StreamingPlan {
     pub model: Option<String>,
     /// `backend = auto` picked this provider from the keys that exist.
     pub auto: bool,
+}
+
+impl std::fmt::Debug for StreamingPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamingPlan")
+            .field("backend", &self.backend)
+            .field("auto", &self.auto)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StreamingPlan {

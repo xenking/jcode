@@ -440,6 +440,8 @@ pub enum ApiEvent {
     AudioTranscript {
         text: String,
     },
+    /// Private reply. Only a successful finish carries a final transcript.
+    TranscriptStream(TranscriptStream),
 
     /// Reply to `DesktopStateGet` / `DesktopStateSubscribe`; also sent without
     /// a request when a subscriber missed pushes and must resync.
@@ -1156,6 +1158,12 @@ pub use error_code::ErrorCode;
 mod session_info;
 pub use session_info::SessionInfo;
 
+mod transcription;
+pub use transcription::{
+    MAX_TRANSCRIBE_STREAM_SAMPLES, TRANSCRIBE_STREAM_CAPABILITY, TranscribeOp, TranscribeStream,
+    TranscriptStream,
+};
+
 mod swarm;
 pub use swarm::*;
 
@@ -1183,66 +1191,8 @@ pub struct ModelRouteInfo {
     pub icon: Option<String>,
 }
 
-/// Provider-reported portions of the cache write total, not additional tokens.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CacheWriteTtls {
-    pub five_minutes: u64,
-    pub one_hour: u64,
-}
-
-/// Price coverage of one provider response, never a turn total or a bill.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum UsagePricingStatus {
-    /// API-equivalent estimate in billionths of a US dollar. Zero is explicit.
-    Metered {
-        /// Decimal string on the public wire to preserve all 64 bits in JavaScript.
-        #[serde(with = "decimal_nanos")]
-        nanos: u64,
-    },
-    /// Counters are complete but the daemon could not price the response.
-    Unpriced,
-    /// Incomplete or ambiguous coverage. A zero counter may be a placeholder.
-    #[serde(other)]
-    Partial,
-}
-
-mod decimal_nanos {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(nanos: &u64, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(nanos)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
-    }
-
-    pub mod optional {
-        use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-        #[derive(Serialize, Deserialize)]
-        struct Nanos(#[serde(with = "super")] u64);
-
-        pub fn serialize<S: Serializer>(
-            value: &Option<u64>,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            value.map(Nanos).serialize(serializer)
-        }
-
-        pub fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<Option<u64>, D::Error> {
-            Ok(Option::<Nanos>::deserialize(deserializer)?.map(|nanos| nanos.0))
-        }
-    }
-}
-
 mod history;
-pub use history::{HistoryMessage, HistoryTool, ResponseStats};
+pub use history::{CacheWriteTtls, HistoryMessage, HistoryTool, ResponseStats, UsagePricingStatus};
 mod rendered_image;
 pub use rendered_image::{RenderedImage, RenderedImageAnchor, RenderedImageSource};
 

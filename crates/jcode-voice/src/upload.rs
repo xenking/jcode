@@ -46,6 +46,27 @@ pub fn upload_supported() -> bool {
     upload_route(dictation, |_| Some(String::new())).is_ok()
 }
 
+/// Resolve the same backend as a finished upload, including Auto priority.
+/// Only Soniox supports streaming an unfinished recording over the bridge.
+pub fn live_soniox_plan(
+    dictation: &DictationConfig,
+    key_for: impl Fn(StreamingBackend) -> Option<String>,
+) -> Option<StreamingPlan> {
+    if !matches!(dictation.backend, B::Soniox | B::Auto) {
+        return None;
+    }
+    let Ok(UploadRoute::Streaming(plan)) = upload_route(dictation, key_for) else {
+        return None;
+    };
+    let url = plan.url.as_deref().unwrap_or(super::SONIOX_URL);
+    if plan.backend != StreamingBackend::Soniox
+        || super::soniox::validate_setup(url, &plan.key).is_err()
+    {
+        return None;
+    }
+    Some(plan)
+}
+
 /// How long one upload may run: `[dictation] timeout_secs`, `0` meaning the
 /// provider default, never more than [`MAX_UPLOAD_TIMEOUT`].
 fn upload_timeout(timeout_secs: u64) -> Duration {
@@ -148,6 +169,30 @@ mod tests {
         }
         let cfg = parsed("[dictation]\nbackend = \"subscription\"\n");
         assert_eq!(upload_route(&cfg, keys), Ok(UploadRoute::Subscription));
+    }
+
+    #[test]
+    fn live_requires_a_valid_soniox_route_including_auto_precedence() {
+        let soniox = parsed("[dictation]\nbackend = \"soniox\"\n");
+        let auto = parsed("[dictation]\nbackend = \"auto\"\n");
+        let soniox_only =
+            |b| (b == StreamingBackend::Soniox).then(|| "fake-private-key".to_string());
+        assert!(live_soniox_plan(&soniox, keys).is_some());
+        let plan = live_soniox_plan(&auto, soniox_only).unwrap();
+        assert!(plan.auto);
+        assert!(!format!("{plan:?}").contains("fake-private-key"));
+        assert!(live_soniox_plan(&auto, keys).is_none());
+        assert!(live_soniox_plan(&soniox, |_| None).is_none());
+        assert!(live_soniox_plan(&soniox, |_| Some("bad key".into())).is_none());
+        for config in [
+            "backend = \"auto\"\ncommand = \"rec\"",
+            "backend = \"soniox\"\nbase_url = \"ws://example.com\"",
+            "backend = \"nari\"",
+            "backend = \"elevenlabs\"",
+            "backend = \"subscription\"",
+        ] {
+            assert!(live_soniox_plan(&parsed(&format!("[dictation]\n{config}\n")), keys).is_none());
+        }
     }
 
     /// A missing key names the selected backend instead of trying another one.

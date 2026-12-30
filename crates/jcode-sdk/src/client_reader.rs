@@ -93,10 +93,13 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                     continue;
                 }
             }
-            // Session Git responses may carry private patches. They are never stream events.
+            // Late private replies must never reach session or global subscribers.
             if matches!(
                 frame.event,
-                ApiEvent::SessionGit { .. } | ApiEvent::SessionGitHead { .. }
+                ApiEvent::SessionGit { .. }
+                    | ApiEvent::SessionGitHead { .. }
+                    | ApiEvent::TranscriptStream(_)
+                    | ApiEvent::AudioTranscript { .. }
             ) {
                 continue;
             }

@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 34;
+export const API_VERSION_MINOR = 35;
 export const SESSION_GIT_HEAD = "session_git_head_v1";
 export const SESSION_GIT_VIEW = "session_git_view_v1";
 export const SESSION_GIT_INDEX = "session_git_index_v1";
@@ -22,6 +22,8 @@ export const HISTORY_TRACE_CAPABILITY = "history_trace_v1";
 export const MAX_HISTORY_ATTEMPTS = 512;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
+export const TRANSCRIBE_STREAM_CAPABILITY = "transcribe_stream_v1";
+export const MAX_TRANSCRIBE_STREAM_SAMPLES = 16_000;
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
 export const MAX_TRANSCRIBE_WAV_BYTES = 10 * 1024 * 1024;
 export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
@@ -1050,6 +1052,8 @@ export type ApiRequest =
   | { req: "get_usage_stats"; query: UsageStatsQuery }
   /** `wav` is base64 mono PCM16, at most 10 MiB decoded; needs `transcribe_v1`. */
   | { req: "transcribe_audio"; wav: string; language?: string }
+  | { req: "transcribe_stream"; stream_id: number; op: "start" | "poll" | "finish" | "cancel" }
+  | { req: "transcribe_stream"; stream_id: number; op: "push"; pcm: string }
   /** Needs a dedicated connection with no attached session. */
   | { req: "desktop_state_get"; space: string }
   | { req: "desktop_state_subscribe"; space: string }
@@ -1385,6 +1389,7 @@ export type ApiEvent =
   | { ev: "file_references"; session_id: string; resolutions: FileReferenceResolution[] }
   | { ev: "file_reference_opened"; session_id: string; preview: FileReferencePreview }
   | { ev: "audio_transcript"; text: string }
+  | { ev: "transcript_stream"; stream_id: number; finished: boolean; text?: string }
   | { ev: "desktop_state"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_applied"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_conflict"; space: string; rev: number; full: boolean; entries: DesktopStateEntry[] }
@@ -1693,6 +1698,7 @@ export const KNOWN_EVENT_KINDS = [
   "usage_stats",
   "directory_entries",
   "audio_transcript",
+  "transcript_stream",
   "desktop_state",
   "desktop_state_applied",
   "desktop_state_conflict",
@@ -1845,6 +1851,7 @@ export const KNOWN_REQUEST_KINDS = [
   "get_account_usage",
   "get_usage_stats",
   "transcribe_audio",
+  "transcribe_stream",
   "desktop_state_get",
   "desktop_state_subscribe",
   "desktop_state_put",

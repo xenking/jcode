@@ -472,6 +472,7 @@ discovery pass only.
 | `cancelSoftInterruptsById(id, clientIds)` / `cancelSoftInterrupt(id, clientId)` | Retract specific queued messages, with an exact "too late?" answer |
 | `backgroundTool(id)` / `backgroundToolResult(id)` | Move the running tool call to the background, optionally reporting what moved |
 | `transcribeAudio(wav, language?)` | Transcribe a recording with the daemon's configured dictation backend (needs `transcribe_v1`; at most 5 minutes and 10 MiB, 16 kHz mono PCM16 WAV) |
+| `transcribeStreamStart()` | Start private Soniox dictation on a host with `transcribe_stream_v1`. Await each `push(Int16Array)` with 1–16,000 mono samples at 16 kHz. Replace the entire preview when `push` or `poll()` returns a string. Call `finish()` for the final text or `cancel()` to discard. |
 | `ping()` | Liveness |
 
 ## Models

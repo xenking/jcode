@@ -45,7 +45,7 @@ const MAX_KEY_BYTES: usize = 1024;
 const CONTROL_TOKENS: &[&str] = &["<end>", "<fin>"];
 
 /// Full aggregate revisions, not deltas. Finished is emitted exactly once by run().
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SonioxEvent {
     Started,
     /// Final plus provisional text. Replaces the previous revision.
@@ -53,6 +53,17 @@ pub enum SonioxEvent {
     /// Text Soniox has marked final. Grows monotonically.
     Final(String),
     Finished(Result<String, VoiceError>),
+}
+
+impl std::fmt::Debug for SonioxEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Started => "Started",
+            Self::Partial(_) => "Partial(..)",
+            Self::Final(_) => "Final(..)",
+            Self::Finished(_) => "Finished(..)",
+        })
+    }
 }
 
 /// `SONIOX_API_KEY`, else `<jcode config dir>/soniox.env`.
@@ -109,14 +120,8 @@ impl SonioxSession {
         if cancel.load(Ordering::SeqCst) {
             return Err(VoiceError::Cancelled);
         }
-        validate_url(url)?;
+        validate_setup(url, key)?;
         let key = key.trim();
-        if key.is_empty()
-            || key.len() > MAX_KEY_BYTES
-            || !key.bytes().all(|b| (33..=126).contains(&b))
-        {
-            return Err(VoiceError::SonioxNotConfigured);
-        }
         let setup = async {
             if rustls::crypto::CryptoProvider::get_default().is_none()
                 && rustls::crypto::aws_lc_rs::default_provider()
@@ -336,6 +341,16 @@ where
         .await
         .map_err(|_| VoiceError::Timeout)?
         .map_err(|_| VoiceError::Network)
+}
+
+pub(super) fn validate_setup(url: &str, key: &str) -> Result<(), VoiceError> {
+    validate_url(url)?;
+    let key = key.trim();
+    if key.is_empty() || key.len() > MAX_KEY_BYTES || !key.bytes().all(|b| (33..=126).contains(&b))
+    {
+        return Err(VoiceError::SonioxNotConfigured);
+    }
+    Ok(())
 }
 
 fn validate_url(url: &str) -> Result<(), VoiceError> {
