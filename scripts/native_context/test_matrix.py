@@ -141,6 +141,19 @@ class MatrixCLI(unittest.TestCase):
         return self.cli("--plan", "--manifest", self.manifest, "--base-probe", self.base,
                         "--probe", self.candidate, *args)
 
+    def test_separate_plain_control_cannot_claim_matrix_coverage(self):
+        self.plan("--split", "all", "--off-control")
+        self.cli("--run", "--arms", "A")
+        self.cli("--report", "--final", ok=False)
+        self.cli("--run")
+        self.cli("--report", "--final")
+        result = json.loads((self.out / "matrix.json").read_text())
+        self.assertEqual(result["experiment"], "off_control")
+        self.assertEqual(set(result["arms"]), {"A", "A0"})
+        self.assertEqual(result["completed_slots"], 2)
+        self.assertEqual(set(result["comparisons"]["all"]), {"A0/A"})
+        self.cli("--run", "--arms", "C", ok=False)
+
     def test_plan_is_frozen_and_rotates_exact_names(self):
         first = self.plan()
         self.assertEqual(first.stdout, self.plan().stdout)

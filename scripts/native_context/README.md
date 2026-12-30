@@ -179,7 +179,7 @@ and S independently. Under D also vary K. Compare A and A0 once more without
 the optional scorer dependency.
 
 ```bash
-python3 "$S/matrix.py" --plan --split all --arms A A0 --manifest "$MANIFEST" \
+python3 "$S/matrix.py" --plan --split all --off-control --manifest "$MANIFEST" \
   --out "$OUT/plain-v9" --base-probe "$BASE_PROBE" --probe "$PROBE"
 python3 "$S/matrix.py" --run --out "$OUT/plain-v9"
 python3 "$S/matrix.py" --report --out "$OUT/plain-v9" --final

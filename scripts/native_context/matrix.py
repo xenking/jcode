@@ -160,19 +160,20 @@ def load_inputs(path):
     return manifest, config
 
 
-def slots_for(splits, repeat, warmup):
+def slots_for(splits, repeat, warmup, *, off_control=False):
     slots = []
     for split in splits:
         indices = (range(0 if warmup else 1, repeat + 1) if split == "timing" else (1,))
         for index in indices:
-            names = list(ARMS)
+            names = ["A", "A0"] if off_control else list(ARMS)
             offset = index % len(names)
             for arm in names[offset:] + names[:offset]:
                 slots.append(dict(slot=len(slots) + 1, split=split, index=index, arm=arm))
     return slots
 
 
-def make_plan(manifest_path, base, candidate, splits, repeat, warmup, scorer_dir, scorer_device):
+def make_plan(manifest_path, base, candidate, splits, repeat, warmup, scorer_dir, scorer_device,
+              *, off_control=False):
     path = manifest_path.resolve(strict=True)
     manifest, config = load_inputs(path)
     compare.integer(manifest["seed"])
@@ -189,13 +190,14 @@ def make_plan(manifest_path, base, candidate, splits, repeat, warmup, scorer_dir
     builds = {"base": executable(base), "candidate": executable(candidate)}
     require(builds["base"]["sha256"] != builds["candidate"]["sha256"], "base and candidate builds match")
     return dict(
-        schema=VERSION, implementation=protocol_files(),
+        schema=VERSION, implementation=protocol_files(), off_control=off_control,
         manifest={"path": str(path), "sha256": sha(path), "seed": manifest["seed"]},
         builds=builds, scorer={"assets": scorer_assets(scorer_dir) if scorer_dir else None,
                                "device": scorer_device, "timeout_ms": SCORER_TIMEOUT_MS},
-        settings={name: checksum(arm.config(config)) for name, arm in ARMS.items()},
+        settings={name: checksum(arm.config(config)) for name, arm in ARMS.items()
+                  if not off_control or name in ("A", "A0")},
         splits=list(splits), repeat=repeat, warmup=warmup, samples=samples,
-        slots=slots_for(splits, repeat, warmup),
+        slots=slots_for(splits, repeat, warmup, off_control=off_control),
     )
 
 
@@ -218,9 +220,15 @@ def load_plan(out):
     path, seal = private_file(out / PLAN_NAME), private_file(out / SEAL_NAME)
     require(seal.read_text() == sha(path) + "\n", "plan digest mismatch")
     plan = compare.read_json(path)
-    require(plan["schema"] == VERSION and set(plan["settings"]) == set(ARMS), "incompatible matrix plan")
+    control = plan["off_control"]
+    require(type(control) is bool and (not control or (
+        plan["splits"] == ["all"] and not plan["warmup"] and plan["scorer"]["assets"] is None
+    )), "invalid off-control scope")
+    require(plan["schema"] == VERSION and set(plan["settings"]) == ({"A", "A0"} if control else set(ARMS)),
+            "incompatible matrix plan")
     require(plan.get("implementation") == protocol_files(), "matrix implementation changed since plan")
-    require(plan["slots"] == slots_for(plan["splits"], plan["repeat"], plan["warmup"]), "invalid slot rotation")
+    require(plan["slots"] == slots_for(plan["splits"], plan["repeat"], plan["warmup"],
+                                      off_control=control), "invalid slot rotation")
     return plan
 
 
@@ -236,7 +244,7 @@ def verify_inputs(plan):
     path = Path(plan["manifest"]["path"])
     require(sha(private_file(path)) == plan["manifest"]["sha256"], "manifest changed since plan")
     manifest, config = load_inputs(path)
-    configs = {name: arm.config(config) for name, arm in ARMS.items()}
+    configs = {name: ARMS[name].config(config) for name in plan["settings"]}
     require({name: checksum(value) for name, value in configs.items()} == plan["settings"],
             "settings changed since plan")
     selections = {split: rows_for(manifest, split) for split in plan["splits"]}
@@ -517,6 +525,8 @@ def main():
     parser.add_argument("--scorer-dir", type=Path)
     parser.add_argument("--scorer-device", choices=("metal", "cpu"))
     parser.add_argument("--split", choices=SPLITS)
+    parser.add_argument("--off-control", action="store_true",
+                        help="freeze only A and A0 for a separate build without the optional dependency")
     parser.add_argument("--repeat", type=int, help="number of timed cycles to freeze")
     parser.add_argument("--warmup", action="store_true", help="include cycle 0 in an explicit timing plan")
     parser.add_argument("--arms", nargs="+", choices=ARMS)
@@ -526,6 +536,9 @@ def main():
     args = parser.parse_args()
     if args.final and not args.report:
         parser.error("--final requires --report")
+    if args.off_control and not (args.plan and args.split == "all" and not args.scorer_dir
+                                 and not args.scorer_device):
+        parser.error("--off-control requires --plan --split all without scorer options")
     if args.plan:
         if not (args.manifest and args.base_probe and args.probe):
             parser.error("--plan requires --manifest, --base-probe and --probe")
@@ -551,7 +564,8 @@ def main():
                 plan = make_plan(source, args.base_probe, args.probe,
                                  (args.split,) if args.split else ("all", "timing"),
                                  args.repeat if args.repeat is not None else 5,
-                                 args.warmup or args.split is None, args.scorer_dir, args.scorer_device or "cpu")
+                                 args.warmup or args.split is None, args.scorer_dir, args.scorer_device or "cpu",
+                                 off_control=args.off_control)
                 freeze_plan(out, plan)
                 print(json.dumps({"planned": len(plan["slots"]), "sha256": sha(out / PLAN_NAME)}))
             elif args.run:

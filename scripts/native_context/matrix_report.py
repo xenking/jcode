@@ -419,13 +419,15 @@ def report(out, plan, *, final=False):
                 groups = cohorts_for(first, runs["D"].scopes if "D" in runs else None) if first else {}
                 comparisons[split] = {
                     pair.name: analyze_pair((metrics, per_tree, exclusions), key, pair, runs, groups)
-                    for pair in PAIRS
+                    for pair in PAIRS if set(pair.arms) <= plan["settings"].keys()
                 }
         if "timing" in plan["splits"] and (not plan["warmup"] or plan["repeat"] < 5):
             valid = False
             exclusions.writerow(dict(scope="plan", item="timing", reason="requires_warmup_and_five_cycles", count=1))
     complete = valid and not pending
     report = dict(schema=VERSION, status="COMPLETE" if complete else "PARTIAL", scope=REPLAY_SCOPE,
+                  experiment="off_control" if plan["off_control"] else "matrix",
+                  arms=list(plan["settings"]),
                   planned_splits=plan["splits"], planned_slots=len(plan["slots"]),
                   completed_slots=len(plan["slots"]) - len(pending), pending_slots=pending,
                   next_slot=pending[0]["slot"] if pending else None,
