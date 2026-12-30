@@ -781,3 +781,52 @@ fn competing_reduction_is_skipped_only_while_the_verified_request_fits() {
         .unwrap();
     assert!(!manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
 }
+
+#[test]
+fn cold_target_checks_surviving_blocks_in_all_compaction_modes() {
+    use crate::config::CompactionMode;
+    let _home = TestHome::new();
+    let mut session = fixture("surviving_cold_fold");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    let now = std::time::SystemTime::now();
+    manager.last_response_at = Some(now - std::time::Duration::from_secs(45));
+    manager.compaction_config.snapcompact = true;
+    manager.compaction_config.snapcompact_cache_expiry = true;
+    for cutoff in [0, 1] {
+        manager.compacted_count = cutoff;
+        manager
+            .refresh_native_context(&mut session, true, true, |_| true)
+            .unwrap();
+        let occupied = manager
+            .native_context_occupancy(&mut session, FORMAT)
+            .unwrap();
+        manager.compaction_config.cache_expiry_threshold_tokens = occupied + 1;
+        assert_eq!(
+            manager.cache_expiry_request_target(session.provider_messages(), now, Some(30)),
+            Some(occupied + 1)
+        );
+        for mode in [
+            CompactionMode::Proactive,
+            CompactionMode::Semantic,
+            CompactionMode::Reactive,
+        ] {
+            manager.mode = mode;
+            assert!(manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
+        }
+        manager.compaction_config.cache_expiry_threshold_tokens = occupied;
+        assert!(!manager.native_context_fits(&mut session, FORMAT, now, Some(30)));
+    }
+    manager.compacted_count = 3;
+    manager
+        .refresh_native_context(&mut session, true, true, |_| true)
+        .unwrap();
+    assert!(
+        manager
+            .native_context_occupancy(&mut session, FORMAT)
+            .is_none()
+    );
+}

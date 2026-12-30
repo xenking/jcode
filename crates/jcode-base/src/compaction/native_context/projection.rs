@@ -366,9 +366,26 @@ impl CompactionManager {
         self.anchored_token_count(self.token_estimate().saturating_sub(omitted))
     }
 
-    /// Avoid a competing stock reduction only when the verified view is
-    /// below every applicable request target. A foreground hard limit or
-    /// an in-flight compaction must still be handled by the normal guard.
+    /// Conservative occupancy for an authorized replay. A stock reduction can
+    /// change eligibility, so callers must refresh the projection after a wait.
+    pub fn native_context_occupancy(
+        &self,
+        session: &mut Session,
+        format: CompactionReplayFormat,
+    ) -> Option<usize> {
+        if self.is_compacting()
+            || format.accepts_native_summary()
+            || !self.has_native_context_projection()
+        {
+            return None;
+        }
+        let estimate = self.token_estimate_for_session(session, format);
+        (estimate < self.token_estimate_with(session.provider_messages()))
+            .then(|| self.anchored_token_count(estimate).max(estimate))
+    }
+
+    /// Never compete with a verified reduction below the request targets.
+    /// Proactive and semantic triggers still run independently on warm turns.
     pub fn native_context_fits(
         &self,
         session: &mut Session,
@@ -376,22 +393,12 @@ impl CompactionManager {
         now: std::time::SystemTime,
         ttl: Option<u64>,
     ) -> bool {
-        if self.is_compacting()
-            || format.accepts_native_summary()
-            || !self.has_native_context_projection()
-        {
-            return false;
-        }
-        let Some(limit) = self.reactive_compaction_threshold_tokens() else {
+        let Some(occupied) = self.native_context_occupancy(session, format) else {
             return false;
         };
-        let estimate = self.token_estimate_for_session(session, format);
-        if estimate >= self.token_estimate_with(session.provider_messages()) {
-            return false;
-        }
-        let occupied = self.anchored_token_count(estimate).max(estimate);
         let hard = self.model_token_budget.max(self.token_budget).max(1);
-        occupied < limit
+        self.resolved_compaction_threshold_tokens()
+            .is_some_and(|limit| occupied < limit)
             && (occupied as f32 / hard as f32) < crate::compaction::CRITICAL_THRESHOLD
             && self
                 .cache_expiry_request_target(session.provider_messages(), now, ttl)

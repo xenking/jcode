@@ -1211,7 +1211,7 @@ impl Agent {
                     None
                 };
                 self.refresh_context_projection(&mut manager);
-                let folded_fits = manager.has_native_context_projection()
+                let mut folded_fits = manager.has_native_context_projection()
                     && manager.native_context_fits(&mut self.session, replay_format, now, ttl);
                 if starts_background
                     && !folded_fits
@@ -1273,8 +1273,18 @@ impl Agent {
                     });
                     if let Some(target) = target {
                         self.wait_for_request_compaction(&mut manager).await?;
-                        let after =
-                            manager.effective_token_count_with(self.session.provider_messages());
+                        self.refresh_context_projection(&mut manager);
+                        let after = manager
+                            .native_context_occupancy(&mut self.session, replay_format)
+                            .unwrap_or_else(|| {
+                                manager.effective_token_count_with(self.session.provider_messages())
+                            });
+                        folded_fits = manager.native_context_fits(
+                            &mut self.session,
+                            replay_format,
+                            std::time::SystemTime::now(),
+                            ttl,
+                        );
                         anyhow::ensure!(
                             after < target,
                             "Cold-cache context is still ~{}K tokens (target <{}K); refusing to resend the oversized prompt: {}",
@@ -1294,6 +1304,17 @@ impl Agent {
                             let _ = tx.send(ServerEvent::StatusDetail { detail });
                         }
                     }
+                }
+                if starts_background
+                    && folded_fits
+                    && manager.reactive_compaction_threshold_tokens().is_none()
+                    && !manager.prefix_rewritten_since_response()
+                    && manager.expired_cache_response(now, ttl).is_none()
+                {
+                    manager.maybe_start_compaction_with(
+                        self.session.provider_messages(),
+                        self.provider.clone(),
+                    );
                 }
                 if starts_background && !folded_fits {
                     let all_messages = self.session.provider_messages();
