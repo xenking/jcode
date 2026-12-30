@@ -409,3 +409,188 @@ fn status_counts_real_messages_and_only_offers_restorable_evidence() -> Result<(
     assert_eq!(status(&broken)?["candidates"], json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn independent_restore_rechecks_permissions_and_migration_epoch() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut session = session();
+    pair(&mut session, "bash", "prior", "synthetic restore fixture");
+    let input = json!({"action":"restore","source":event_ref(&session,1)});
+    let owner = crate::agent::turn_ownership::TurnOwnership::default();
+    let lease = owner.claim(session.id())?;
+    let registry = Registry::native_context_test_registry().await;
+    let ctx = ToolContext {
+        session_id: session.id().into(),
+        message_id: "restore_message".into(),
+        tool_call_id: "restore_call".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: ToolExecutionMode::AgentTurn,
+    };
+    let bind = |session: Session| ContextTool {
+        surface: Surface::Sources,
+        call: Some(Arc::new(BoundCall {
+            request: ToolCall {
+                name: NAME.into(),
+                id: ctx.tool_call_id.clone(),
+                input: input.clone(),
+                ..Default::default()
+            },
+            session,
+            message_id: ctx.message_id.clone(),
+            observer: owner.observer(),
+            identity: lease.identity().clone(),
+            registry: registry.for_tool_subcall(),
+            cold: false,
+        })),
+    };
+    let tool = bind(session.clone());
+    let restored = tool.execute(input.clone(), ctx.clone()).await?;
+    let restored: Value = serde_json::from_str(&restored.output)?;
+    assert_eq!(restored["text"], "synthetic restore fixture");
+    {
+        let _registration = crate::tool::register_session_tool_policy(
+            &ctx.session_id,
+            None,
+            [TRANSCRIPT.to_string()].into_iter().collect(),
+        );
+        assert!(tool.execute(input.clone(), ctx.clone()).await.is_err());
+    }
+    tool.execute(input.clone(), ctx.clone()).await?;
+
+    crate::storage::write_session_lease(&crate::storage::SessionLease {
+        session_id: ctx.session_id.clone(),
+        epoch: 1,
+        away_host: Some("synthetic-peer".into()),
+        repo_root: None,
+        last_sync_snapshot: None,
+        last_sync_head: None,
+        updated_at: "synthetic timestamp".into(),
+    })?;
+    assert!(tool.execute(input.clone(), ctx.clone()).await.is_err());
+    crate::storage::remove_session_lease(&ctx.session_id);
+    tool.execute(input.clone(), ctx.clone()).await?;
+
+    session.apply_lineage(crate::session::Lineage {
+        migration_epoch: 1,
+        ..session.lineage()
+    });
+    assert!(bind(session).execute(input, ctx.clone()).await.is_err());
+    Ok(())
+}
+
+#[test]
+fn independent_fork_navigation_only_returns_child_owned_rows() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut parent = session();
+    pair(&mut parent, "read", "prior", "scope test parent");
+    let parent_id = event_ref(&parent, 1).unwrap();
+    let mut child = Session::create_with_id(
+        "session_native_child".into(),
+        Some(parent.id().into()),
+        None,
+    );
+    child.inherit_history(&parent);
+    let inherited_id = event_ref(&child, 1).unwrap();
+    pair(&mut child, "read", "current", "scope test child");
+    let result = query(&child, json!({"action":"search","query":"scope test"}))?;
+    let matches = result["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["excerpt"], "scope test child");
+    let current = json!({"action":"restore","source":matches[0]["source"]});
+    assert_eq!(query(&child, current.clone())?["text"], "scope test child");
+    assert!(query(&parent, current).is_err());
+    for id in [parent_id, inherited_id] {
+        assert!(query(&child, json!({"action":"restore","source":id})).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn independent_search_pages_all_blocks_in_order() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    s.add_message(Role::User, Message::user("page token oldest").content);
+    s.add_message(
+        Role::Assistant,
+        ["page token first", "page token second", "page token third"]
+            .into_iter()
+            .flat_map(|text| Message::user(text).content)
+            .collect::<Vec<_>>(),
+    );
+    let mut cursor = Value::Null;
+    for excerpt in [
+        "page token first",
+        "page token second",
+        "page token third",
+        "page token oldest",
+    ] {
+        let page = query(
+            &s,
+            json!({"action":"search","query":"page token","limit":1,"cursor":cursor}),
+        )?;
+        let matches = page["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["excerpt"], excerpt);
+        let restore = json!({"action":"restore","source":matches[0]["source"]});
+        assert_eq!(query(&s, restore)?["text"], excerpt);
+        cursor = page["next"].clone();
+    }
+    assert!(cursor.is_null());
+    Ok(())
+}
+
+#[test]
+fn independent_search_excerpt_contains_literal_match_with_escaped_bytes() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    let needle = "\u{0002}".repeat(128);
+    pair(&mut s, "read", "escaped", &needle);
+    let page = query(&s, json!({"action":"search","query":needle}))?;
+    let matches = page["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0]["excerpt"].as_str().unwrap().contains(&needle));
+    Ok(())
+}
+
+#[test]
+fn independent_fold_revalidates_protected_evidence_and_suffix() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    pair(
+        &mut s,
+        "read",
+        "settled",
+        &"settled verification evidence ".repeat(1000),
+    );
+    pair(&mut s, "read", "previous", "last reviewed");
+    pair(&mut s, "read", "latest", "pending work");
+    let manager = CompactionManager::new();
+    let run = |session: &Session, input: &Value| {
+        navigation::run(session, &manager, Surface::Stages, true, input)
+    };
+    let status: Value = serde_json::from_str(&run(&s, &json!({"action":"status"}))?)?;
+    let candidate = &status["candidates"][0];
+    let mut fold = json!({
+        "action":"fold",
+        "candidate":candidate["candidate"],
+        "topic":"Settled checks",
+        "summary":"The old check completed. Keep the latest work active.",
+        "evidence":candidate["sources"],
+    });
+    let receipt = run(&s, &fold)?;
+    assert!(receipt.contains("fold:"));
+    let original_fold = fold.clone();
+    fold["evidence"] = json!([event_ref(&s, 5)]);
+    assert!(run(&s, &fold).is_err());
+    s.add_message(
+        Role::Assistant,
+        vec![ContentBlock::AnthropicThinking {
+            thinking: "provider-owned fixture".into(),
+            signature: "opaque".into(),
+        }],
+    );
+    assert!(run(&s, &original_fold).is_err());
+    Ok(())
+}
