@@ -137,6 +137,18 @@ class Snapshot(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_manifest(path)
 
+    def test_frozen_settings_are_checked_before_replay(self):
+        file = self.dir / "compaction.json"
+        file.write_text("{}")
+        path = self.dir / "manifest.json"
+        sample = dict(id=self.sid, alias="0"*20, tree="0"*20, split="dev", files=[])
+        dump(path, dict(version=3, extra={}, sessions=[sample], compaction_sha256=sha(file)))
+        path.chmod(0o600)
+        read_manifest(path)
+        file.write_text('{"cache_ttl_secs": 1}')
+        with self.assertRaisesRegex(ValueError, "changed compaction settings"):
+            read_manifest(path)
+
 
 if __name__ == "__main__":
     unittest.main()

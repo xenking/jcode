@@ -406,16 +406,20 @@ def freeze(home, workspace, directory, end, inventory, days, seed):
         ledger = restrict(db, tables, aliases, end - days * 86400, end, corpus)
     cfg = home / "config.toml"
     config_hash = None
+    saved_settings = directory / "compaction.json"
     if cfg.is_file():
-        settings = tomllib.loads(cfg.read_text())
-        config_hash = sha(cfg)
+        raw = cfg.read_bytes()
+        settings = tomllib.loads(raw.decode("utf-8"))
+        config_hash = hashlib.sha256(raw).hexdigest()
         dump(directory / "compaction.json", settings.get("compaction", {}))
+        saved_settings.chmod(0o400)
     for p in corpus.rglob("*"):
         if p.is_file():
             p.chmod(0o400)
     report = dict(version=3, end=datetime.fromtimestamp(end, timezone.utc).isoformat(), days=days,
                   seed=seed, groups={v: str(k) for k, v in roots.items()}, ledger=ledger,
                   config_hash=config_hash, sessions=sessions,
+                  compaction_sha256=sha(saved_settings) if saved_settings.is_file() else None,
                   extra={str(p.relative_to(corpus)): sha(p) for p in corpus.rglob("*")
                          if p.is_file() and (p.name == LEDGER or "state" in p.relative_to(corpus).parts)})
     dump(directory / "manifest.json", report)

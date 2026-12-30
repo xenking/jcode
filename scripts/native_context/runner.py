@@ -46,6 +46,11 @@ def read_manifest(path, verify=True):
     require(manifest["version"] == SNAPSHOT_VERSION and manifest["sessions"], "unsupported or empty manifest")
     root = path.parent / "snapshot"
     require(root.resolve() == root and root.is_dir(), "not a local snapshot")
+    config = path.parent / "compaction.json"
+    require(not config.is_symlink(), "unsafe settings path")
+    if "compaction_sha256" in manifest:
+        require((sha(config) if config.is_file() else None) == manifest["compaction_sha256"],
+                "changed compaction settings")
     labels, trees = set(), {}
     expected = dict(manifest["extra"])
     for row in manifest["sessions"]:
@@ -55,7 +60,8 @@ def read_manifest(path, verify=True):
         require(trees.setdefault(row["tree"], row["split"]) == row["split"], "split tree")
         for file in row["files"]:
             rel = file["path"]
-            require(rel not in expected, "duplicate file")
+            require(rel not in expected and not Path(rel).is_absolute() and ".." not in Path(rel).parts,
+                    "unsafe or duplicate file")
             expected[rel] = file["sha256"]
             if verify:
                 require(root.joinpath(rel).stat().st_mtime_ns == file["mtime_ns"], "changed mtime")
