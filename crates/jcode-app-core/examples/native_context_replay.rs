@@ -109,6 +109,12 @@ fn main() {
 
 fn run() -> Result<(), &'static str> {
     let home = private_home().ok_or("expected a private disposable JCODE_HOME")?;
+    if !matches!(
+        fs::symlink_metadata(home.join("todos")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    ) {
+        return Err("disposable replay home contains a todo directory");
+    }
     let mut fingerprints = open_fingerprints()?;
     let mut output = BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
@@ -262,7 +268,7 @@ fn replay(
     metrics: &mut Metrics,
     fingerprints: &mut Option<impl Write>,
 ) -> io::Result<()> {
-    let mut prefix = Session::create_with_id("native-context-replay".into(), None, None);
+    let mut prefix = Session::create_with_id(source.id().into(), None, None);
     let mut manager = CompactionManager::new();
     manager.set_active_model(source.provider_key(), source.model());
     let format = CompactionReplayFormat::for_route(
@@ -544,6 +550,35 @@ mod tests {
         assert_eq!(rows[0]["source_prefix_messages"], 1);
         assert_eq!(rows[1]["source_prefix_messages"], 3);
         assert_eq!(rows[1]["common_prefix_bytes"], first.len() - 1);
+    }
+
+    #[test]
+    fn image_markers_keep_their_session_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let mut source = Session::create_with_id("session-with-images".into(), None, None);
+        source.add_message(
+            Role::User,
+            vec![ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "YWJj".into(),
+            }],
+        );
+        let mut expected = Vec::new();
+        serialize_history(&mut expected, source.provider_messages()).unwrap();
+        source.add_message(Role::Assistant, text("synthetic answer"));
+
+        let mut metrics = Metrics::default();
+        let mut fingerprints = Some(Vec::new());
+        replay(
+            &source,
+            home.path(),
+            "alias",
+            &mut metrics,
+            &mut fingerprints,
+        )
+        .unwrap();
+        let row: serde_json::Value = serde_json::from_slice(&fingerprints.unwrap()).unwrap();
+        assert_eq!(row["sha256"], format!("{:x}", Sha256::digest(expected)));
     }
 
     #[test]
