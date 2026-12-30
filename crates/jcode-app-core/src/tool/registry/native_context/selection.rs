@@ -4,6 +4,8 @@ use std::ops::Range;
 
 #[path = "selection/extract.rs"]
 mod extract;
+#[path = "selection/goal.rs"]
+mod goal;
 
 const MAX_CANDIDATES: usize = 1024;
 const MAX_SHOWN_ROW_BYTES: usize = 512;
@@ -58,10 +60,12 @@ struct Candidate {
     content_offset: usize,
     headers: Vec<usize>,
     item: String,
+    exact_priority: f32,
 }
 
 pub(super) struct Pool<'a> {
     text: std::borrow::Cow<'a, str>,
+    goal: &'a str,
     lines: Vec<Range<usize>>,
     candidates: Vec<Candidate>,
     mandatory: Vec<usize>,
@@ -79,6 +83,7 @@ impl<'a> Pool<'a> {
         input: &Value,
         output: &'a ToolOutput,
         stock_body: &str,
+        goal: &'a str,
     ) -> Option<Self> {
         let text = if output
             .output
@@ -102,6 +107,7 @@ impl<'a> Pool<'a> {
             .collect();
         let mut pool = Self {
             text,
+            goal,
             lines,
             candidates: Vec::new(),
             mandatory: Vec::new(),
@@ -123,24 +129,8 @@ impl<'a> Pool<'a> {
             return None;
         }
         pool.total_candidates = pool.candidates.len();
-        if pool.candidates.len() > MAX_CANDIDATES {
-            let last = pool.candidates.len() - 1;
-            let mut next = 0;
-            let mut kept = 0;
-            pool.candidates = pool
-                .candidates
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, row)| {
-                    if index != next {
-                        return None;
-                    }
-                    kept += 1;
-                    next = kept * last / (MAX_CANDIDATES - 1);
-                    Some(row)
-                })
-                .collect();
-        }
+        pool.score_exact_matches();
+        pool.cap_candidates();
         for candidate in &mut pool.candidates {
             if let Some(file) = candidate.file {
                 let path = &pool.text[pool.lines[file].clone()];
@@ -183,6 +173,7 @@ impl<'a> Pool<'a> {
             content_offset: 0,
             headers,
             item: String::new(),
+            exact_priority: 0.0,
         });
     }
 
@@ -195,18 +186,21 @@ impl<'a> Pool<'a> {
 
     pub(super) fn render(
         &self,
-        goal: &str,
         mode: Method,
         neural: Option<&[f32]>,
         family: TokenFamily,
         budget: usize,
     ) -> Option<Rendered> {
         let lexical = if matches!(mode, Method::Lexical | Method::Hybrid) {
-            jcode_base::memory::lexical_evidence(goal, &self.items())
+            jcode_base::memory::lexical_evidence(self.goal, &self.items())
         } else {
             Vec::new()
         };
-        let lexical_scores: Vec<_> = lexical.iter().map(|&(score, _)| score).collect();
+        let lexical_scores: Vec<_> = lexical
+            .iter()
+            .zip(&self.candidates)
+            .map(|(&(score, _), candidate)| score + candidate.exact_priority)
+            .collect();
         let order = |scores: &[f32]| {
             let mut order: Vec<_> = (0..scores.len()).collect();
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then(a.cmp(&b)));
@@ -280,9 +274,10 @@ impl<'a> Pool<'a> {
             .filter(|&(_, index)| {
                 let candidate = &self.candidates[index];
                 candidate_costs[index] <= budget
-                    && self.lines[candidate.row..candidate.end]
-                        .iter()
-                        .all(|line| line.len() <= MAX_SHOWN_ROW_BYTES)
+                    && (candidate.exact_priority > 0.0
+                        || self.lines[candidate.row..candidate.end]
+                            .iter()
+                            .all(|line| line.len() <= MAX_SHOWN_ROW_BYTES))
             })
             .collect();
         while kept < self.shown_limit && !remaining.is_empty() {
@@ -347,10 +342,7 @@ impl<'a> Pool<'a> {
                     .entry(header)
                     .or_insert(DisplayRow::structural("header"));
             }
-            let reason = if matches!(mode, Method::Lexical)
-                && !goal.is_empty()
-                && candidate.item.contains(goal)
-            {
+            let reason = if matches!(mode, Method::Lexical) && candidate.exact_priority > 0.0 {
                 "exact"
             } else {
                 label

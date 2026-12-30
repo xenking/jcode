@@ -163,7 +163,7 @@ impl Binding {
             candidates: 0,
             incomplete: true,
         };
-        let Some(pool) = Pool::extract(name, input, output, &digest.body) else {
+        let Some(pool) = Pool::extract(name, input, output, &digest.body, self.goal.text()) else {
             return pending;
         };
         let items = pool.items();
@@ -208,7 +208,7 @@ impl Binding {
             spans,
             incomplete,
             candidates,
-        }) = pool.render(self.goal.text(), method, scores.as_deref(), family, budget)
+        }) = pool.render(method, scores.as_deref(), family, budget)
         {
             let selected = Digest { body };
             if selected.fits(source, estimate_text(family, source), family, max_bytes) {
