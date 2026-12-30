@@ -23,7 +23,7 @@
 //! Freshness: [`SearchIndex::sync`] walks the sessions directory and reindexes
 //! only what changed, keyed on a file fingerprint (mtime + length of both the
 //! snapshot and its append journal). A restart therefore costs one `stat` per
-//! session, not one parse. The bridge syncs in the background at startup.
+//! session, not one parse. The socket bridge warms the index at startup.
 //! [`search`] syncs first, so a query is
 //! always answered from the current transcript, and the bridge additionally
 //! calls [`SearchIndex::note_session`] on append/title events to keep the
@@ -36,9 +36,9 @@
 use jcode_harness_api::{
     SessionSearchHighlight, SessionSearchHit, SessionSearchResults, SessionSearchRole,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -172,13 +172,21 @@ impl SearchIndex {
                 .inspect_err(|error| report_error("cannot create database directory", error))
                 .map_err(|_| rusqlite::Error::InvalidPath(parent.to_path_buf()))?;
         }
-        let connection = Connection::open(db_path)?;
-        // WAL keeps a query from blocking the write that follows a turn, and
-        // the bridge may serve several clients from one process.
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        let mut connection = Connection::open(db_path)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        Self::prepare(&connection)?;
+        connection.set_transaction_behavior(TransactionBehavior::Immediate);
+        if let Err(error) = connection.pragma_update(None, "journal_mode", "WAL")
+            && !matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            )
+        {
+            return Err(error);
+        }
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        let tx = connection.transaction()?;
+        Self::prepare(&tx)?;
+        tx.commit()?;
         Ok(Self {
             connection,
             sessions_dir: sessions_dir.to_path_buf(),
@@ -306,8 +314,6 @@ impl SearchIndex {
     /// Record a title the runtime just set, without re-reading the snapshot.
     pub fn note_title(&mut self, session_id: &str, title: &str) {
         let result = (|| -> rusqlite::Result<()> {
-            // The index is externally serialized. All title representations must
-            // commit together, even when the insert or FTS write fails.
             let transaction = self.connection.transaction()?;
             transaction.execute(
             "INSERT INTO search_sessions (session_id, title, activity_ms, fingerprint, indexed_messages)
@@ -603,13 +609,13 @@ impl SearchIndex {
     /// answering queries forever.
     fn prune_missing(&mut self, known: &BTreeMap<String, String>) -> Option<usize> {
         let result = (|| -> anyhow::Result<usize> {
-            let present: Vec<String> = self.session_sources()?.into_iter().map(|s| s.id).collect();
+            let present: BTreeSet<_> = self.session_sources()?.into_iter().map(|s| s.id).collect();
+            let missing: Vec<_> = known.keys().filter(|id| !present.contains(*id)).collect();
+            if missing.is_empty() {
+                return Ok(0);
+            }
             let transaction = self.connection.transaction()?;
-            let mut pruned = 0;
-            for session_id in known.keys() {
-                if present.iter().any(|present| present == session_id) {
-                    continue;
-                }
+            for &session_id in &missing {
                 transaction.execute(
                     "DELETE FROM search_messages WHERE session_id = ?1",
                     params![session_id],
@@ -622,10 +628,9 @@ impl SearchIndex {
                     "DELETE FROM search_sessions WHERE session_id = ?1",
                     params![session_id],
                 )?;
-                pruned += 1;
             }
             transaction.commit()?;
-            Ok(pruned)
+            Ok(missing.len())
         })();
         match result {
             Ok(pruned) => Some(pruned),

@@ -91,6 +91,30 @@ fn session_ids(results: &SessionSearchResults) -> Vec<String> {
 }
 
 #[test]
+fn concurrent_first_searches_see_the_same_sessions() {
+    let dir = test_dir("concurrent-open");
+    let start = std::sync::Barrier::new(8);
+    for text in ["earlymarker", "updatedmarker"] {
+        write_session(
+            &dir,
+            "session_parallel",
+            "Parallel",
+            vec![user_message("m", text, "2026-01-02T03:04:05Z")],
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    let mut index = index_for(&dir);
+                    let results = index.search(text, None).unwrap();
+                    assert_eq!(session_ids(&results), ["session_parallel"]);
+                });
+            }
+        });
+    }
+}
+
+#[test]
 fn failed_fingerprint_census_does_not_reindex_sessions() {
     let dir = test_dir("fingerprint-census-failure");
     write_session(&dir, "session_census", "originaltitle", vec![]);
