@@ -21,7 +21,8 @@ from cases import materialize, TYPES
 MODEL = "gpt-6.2-sol"
 EFFORT = "medium"
 ARMS = ("A", "C", "D", "B", "A0")
-LIMIT = 6
+LIMIT = 5
+PROTOCOL = 2
 SETTINGS = """
 [provider]
 openai_transport = "https"
@@ -131,7 +132,7 @@ def seed(binary, root, env, arm, case):
     initial, body, prompt, expected = materialize(case)
     path = root / "work/diagnostics.txt"
     path.write_text(body)
-    tools = ["read_result"] + (["context"] if arm in ("B", "C", "D") else [])
+    tools = ["read_result", "conversation_search"] + (["context"] if arm in ("B", "C", "D") else [])
     with local_provider(env) as (isolated, seen):
         events = fake(binary, root, isolated, initial, None, tools + ["bash"])
         require(len(seen) == 2 and names(seen[0]) == sorted(tools + ["bash"]),

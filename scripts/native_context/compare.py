@@ -478,7 +478,7 @@ def sum_counts(rows):
 
 
 def live_report(root):
-    from live import order
+    from live import order, PROTOCOL
 
     expected = {key: (index, task["kind"], arm)
                 for index, (key, task, arm) in enumerate(order([{"kind": kind} for kind in TYPES]))}
@@ -493,7 +493,7 @@ def live_report(root):
         started = read_json(started_path) if started_path.exists() else None
         identity = obj(receipt["identity"]) if receipt is not None else started
         require(started is None or identity == started, "live attempt identity differs from receipt")
-        require(identity["protocol"] == 1 and integer(identity["index"]) == index and
+        require(identity["protocol"] == PROTOCOL and integer(identity["index"]) == index and
                 identity["arm"] == arm and identity["task"] == task and identity["subscription"] is True,
                 "invalid live attempt identity")
         require(all(DIGEST.fullmatch(identity[k]) for k in ("cases", "build")), "invalid live digest")

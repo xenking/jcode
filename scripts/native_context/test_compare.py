@@ -161,7 +161,7 @@ class CompareTest(unittest.TestCase):
         for index, (key, task, arm) in enumerate(order(cases)):
             if not key.startswith("1-") or arm not in ("A", "B"):
                 continue
-            identity = dict(protocol=1, index=index, cases="f" * 64, build=("1" if arm == "A" else "2") * 64,
+            identity = dict(protocol=2, index=index, cases="f" * 64, build=("1" if arm == "A" else "2") * 64,
                             arm=arm, task=task["kind"], effort="low", model="test", limit=3, subscription=True)
             if key == "1-2-B":
                 save_json(live / f"{key}.started", identity)

@@ -17,7 +17,7 @@ import time
 from cases import TYPES
 from corpus import dump, sha
 from runner import checksum, require, safe_output
-from trials import ARMS, EFFORT, LIMIT, MODEL, argv, isolation, seed, local_provider
+from trials import ARMS, EFFORT, LIMIT, MODEL, PROTOCOL, argv, isolation, seed, local_provider
 
 
 def order(tasks):
@@ -144,9 +144,10 @@ def grade(rows, state, expected, requested):
     facts = {k: isinstance(obj, dict) and obj.get(k) == v for k, v in expected.items()}
     invoked = [r for r in rows if r.get("type") == "tool_start"]
     ends = [r for r in rows if r.get("type") == "tool_done"]
-    actions = Counter(r.get("name") if r.get("name") in ("context", "read_result") else "other"
+    retrieval_tools = ("context", "read_result", "conversation_search")
+    actions = Counter(r.get("name") if r.get("name") in retrieval_tools else "other"
                       for r in invoked)
-    retrieved = [r for r in ends if r.get("name") in ("context", "read_result") and not r.get("error")]
+    retrieved = [r for r in ends if r.get("name") in retrieval_tools and not r.get("error")]
     verified = any(expected["id"] in str(r.get("output", "")) for r in retrieved)
     limits_ok = not actions["other"] and len(invoked) == len(ends) and not any(r.get("error") for r in ends)
     accepted = (done and not state.get("stop") and obj == expected and limits_ok
@@ -227,7 +228,7 @@ def main():
         binary = a.base_binary if arm == "A" else a.binary
         require(binary, "need final binary")
         binary = binary.resolve(strict=True)
-        identity = dict(protocol=1, index=i, cases=sha(a.cases), build=sha(binary), arm=arm,
+        identity = dict(protocol=PROTOCOL, index=i, cases=sha(a.cases), build=sha(binary), arm=arm,
                         task=task["kind"], effort=EFFORT, model=MODEL, limit=LIMIT,
                         subscription=a.subscription)
         flag, receipt = out / (key + ".started"), out / (key + ".json")
