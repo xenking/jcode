@@ -96,7 +96,7 @@ struct Call {
 }
 
 pub(super) struct Dispatch {
-    pub registry: Registry,
+    registry: Registry,
     session: String,
     offer: Arc<Mutex<Option<Offer>>>,
     calls: HashMap<String, Option<Call>>,

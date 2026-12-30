@@ -126,7 +126,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), &'static str> {
-    if jcode_env::var_os("JCODE_HOOKS_DISABLED").is_none() {
+    if jcode_env::var("JCODE_HOOKS_DISABLED").as_deref() != Ok("1") {
         return Err("tool replay requires JCODE_HOOKS_DISABLED=1");
     }
     let home = private_home().ok_or("expected a private disposable JCODE_HOME")?;
@@ -294,17 +294,17 @@ async fn replay(
     if source.is_swarm_worker() {
         prefix.mark_swarm_worker();
     }
+    // Agent tool dispatch clones the Registry and gets a fresh guard manager.
+    // History accumulation belongs to the request projection manager.
     let mut dispatch = dispatch::Dispatch::new(source.provider_key(), source.model()).await;
-    let compaction = dispatch.registry.compaction();
-    {
-        let manager = compaction.read().await;
-        metrics.token_budget = manager.token_budget();
-        metrics.model_family = format!("{:?}", manager.token_family());
-        metrics.config_sha256 = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(manager.effective_config())?)
-        );
-    }
+    let mut manager = CompactionManager::new();
+    manager.set_active_model(source.provider_key(), source.model());
+    metrics.token_budget = manager.token_budget();
+    metrics.model_family = format!("{:?}", manager.token_family());
+    metrics.config_sha256 = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(manager.effective_config())?)
+    );
     let format = CompactionReplayFormat::for_route(
         source.provider_key().unwrap_or_default(),
         source.model().unwrap_or_default(),
@@ -344,7 +344,6 @@ async fn replay(
             metrics.inherited_responses += 1;
         }
         if matches!(row.role, Role::Assistant) && !inherited {
-            let mut manager = compaction.write().await;
             emit_boundary(
                 &mut prefix,
                 &mut manager,
@@ -367,16 +366,12 @@ async fn replay(
                 &mut uncertain_prefix,
             )
             .await;
-        compaction
-            .write()
-            .await
-            .notify_message_added_blocks(&row.content);
+        manager.notify_message_added_blocks(&row.content);
         prefix.append_stored_message(row.clone());
         metrics.source_messages += 1;
 
         if !inherited && source.has_omitted_response_after(&row.id) {
             metrics.omitted_responses += 1;
-            let mut manager = compaction.write().await;
             emit_boundary(
                 &mut prefix,
                 &mut manager,
@@ -635,6 +630,43 @@ mod tests {
         .unwrap();
         let row: serde_json::Value = serde_json::from_slice(&fingerprints.unwrap()).unwrap();
         assert_eq!(row["sha256"], format!("{:x}", Sha256::digest(expected)));
+    }
+
+    #[tokio::test]
+    async fn long_history_does_not_reduce_the_top_level_tool_guard() {
+        let sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let home = sandbox.root().canonicalize().unwrap();
+        let mut source = Session::create_with_id("session-long-history".into(), None, None);
+        let preceding = "4 ".repeat(CompactionManager::new().token_budget() * 2);
+        source.add_message(Role::User, text(&preceding));
+        source.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "call-after-long-history".into(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+        );
+        let output = "x".repeat(16 * 1024);
+        source.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call-after-long-history".into(),
+                content: output.clone(),
+                is_error: None,
+            }],
+        );
+        source.add_message(Role::Assistant, text("received the result"));
+
+        let mut metrics = Metrics::default();
+        replay(&source, &home, "alias", &mut metrics, &mut None::<Vec<u8>>)
+            .await
+            .unwrap();
+        assert!(metrics.peak_tokens > metrics.token_budget);
+        assert_eq!(metrics.dispatch.tool_runs, 1);
+        assert_eq!(metrics.dispatch.tool_guarded_bytes, output.len());
+        assert_eq!(metrics.dispatch.tool_handles, 0);
     }
 
     #[tokio::test]
