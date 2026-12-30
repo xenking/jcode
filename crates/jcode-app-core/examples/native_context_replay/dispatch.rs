@@ -1,0 +1,415 @@
+use super::{Metrics, artifacts};
+use jcode_app_core::tool::{
+    Registry, Tool, ToolContext, ToolEffect, ToolExecutionMode, ToolOutput,
+};
+use jcode_base::session::StoredMessage;
+use jcode_message_types::{ContentBlock, Role};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const TOOLS: [&str; 8] = [
+    "bash",
+    "bg",
+    "read",
+    "agentgrep",
+    "exec",
+    "codemode",
+    "batch",
+    "read_result",
+];
+const ELIGIBLE_BYTES: usize = 1024;
+
+#[derive(Default, Serialize)]
+pub(super) struct Counters {
+    pub tool_eligible: usize,
+    pub tool_eligible_by_name: BTreeMap<&'static str, usize>,
+    pub tool_offers: usize,
+    pub tool_runs: usize,
+    pub tool_handles: usize,
+    pub verified_generated_files: usize,
+    pub tool_gate_errors: usize,
+    pub tool_matches_missing: usize,
+    pub tool_nested_skipped: usize,
+    pub tool_inherited_skipped: usize,
+    pub tool_output_mismatches: usize,
+    pub tool_raw_bytes: usize,
+    pub tool_guarded_bytes: usize,
+    pub write_ns: u128,
+}
+
+struct Offer {
+    name: &'static str,
+    message_id: String,
+    tool_call_id: String,
+    output: ToolOutput,
+}
+
+struct Stub {
+    name: &'static str,
+    offer: Arc<Mutex<Option<Offer>>>,
+}
+
+#[async_trait::async_trait]
+impl Tool for Stub {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "Return one recorded result held in memory"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+
+    fn effect(&self, _: &Value, _: &ToolContext) -> ToolEffect {
+        ToolEffect::Pure
+    }
+
+    async fn execute(&self, _input: Value, context: ToolContext) -> anyhow::Result<ToolOutput> {
+        let mut slot = self
+            .offer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("replay slot unavailable"))?;
+        anyhow::ensure!(
+            slot.as_ref().is_some_and(|offer| offer.name == self.name
+                && offer.message_id == context.message_id
+                && offer.tool_call_id == context.tool_call_id
+                && context.execution_mode == ToolExecutionMode::AgentTurn),
+            "replay offer identity mismatch"
+        );
+        Ok(slot.take().expect("matched offer").output)
+    }
+}
+
+struct Call {
+    name: Option<&'static str>,
+    message_id: String,
+    inherited: bool,
+}
+
+pub(super) struct Dispatch {
+    pub registry: Registry,
+    session: String,
+    offer: Arc<Mutex<Option<Offer>>>,
+    calls: HashMap<String, Option<Call>>,
+}
+
+impl Dispatch {
+    pub async fn new(provider: Option<&str>, model: Option<&str>) -> Self {
+        let registry = Registry::empty();
+        registry
+            .compaction()
+            .write()
+            .await
+            .set_active_model(provider, model);
+        let offer = Arc::new(Mutex::new(None));
+        for name in TOOLS {
+            registry
+                .register(
+                    name.into(),
+                    Arc::new(Stub {
+                        name,
+                        offer: offer.clone(),
+                    }),
+                )
+                .await;
+        }
+        Self {
+            registry,
+            session: format!("native-context-replay-{}", uuid::Uuid::new_v4()),
+            offer,
+            calls: HashMap::new(),
+        }
+    }
+
+    pub async fn replay_row(
+        &mut self,
+        row: &StoredMessage,
+        home: &Path,
+        source_session: &str,
+        inherited: bool,
+        metrics: &mut Metrics,
+        uncertain: &mut bool,
+    ) -> StoredMessage {
+        let mut updated = row.clone();
+        for (index, block) in row.content.iter().enumerate() {
+            match block {
+                ContentBlock::ToolUse { id, name, .. } if matches!(row.role, Role::Assistant) => {
+                    self.calls
+                        .entry(id.clone())
+                        .and_modify(|call| *call = None)
+                        .or_insert_with(|| {
+                            Some(Call {
+                                name: TOOLS.into_iter().find(|known| *known == name.as_str()),
+                                message_id: row.id.clone(),
+                                inherited,
+                            })
+                        });
+                }
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => {
+                    metrics.source_tool_results += 1;
+                    if content.starts_with("[elided tool_result ")
+                        || content.contains("[Original: use read_result result:")
+                    {
+                        *uncertain = true;
+                        metrics.loss("post_shake_transcript");
+                    }
+                    let Some(projected) = self
+                        .project_result(
+                            home,
+                            source_session,
+                            tool_use_id,
+                            content,
+                            inherited,
+                            metrics,
+                        )
+                        .await
+                    else {
+                        continue;
+                    };
+                    if projected != *content {
+                        let ContentBlock::ToolResult { content, .. } = &mut updated.content[index]
+                        else {
+                            unreachable!()
+                        };
+                        *content = projected;
+                    }
+                }
+                ContentBlock::Text { text, .. }
+                    if text.contains("[elided code block ")
+                        || text.contains("[elided xml block ") =>
+                {
+                    *uncertain = true;
+                    metrics.loss("post_shake_transcript");
+                }
+                _ => {}
+            }
+        }
+        updated
+    }
+
+    async fn project_result(
+        &mut self,
+        home: &Path,
+        source_session: &str,
+        tool_call_id: &str,
+        content: &str,
+        inherited: bool,
+        metrics: &mut Metrics,
+    ) -> Option<String> {
+        let call = self.calls.get_mut(tool_call_id).and_then(Option::take);
+        if inherited || call.as_ref().is_some_and(|call| call.inherited) {
+            metrics.dispatch.tool_inherited_skipped += 1;
+            return None;
+        }
+        let mut context = ToolContext {
+            session_id: self.session.clone(),
+            message_id: String::new(),
+            tool_call_id: tool_call_id.into(),
+            working_dir: None,
+            stdin_request_tx: None,
+            graceful_shutdown_signal: None,
+            execution_mode: ToolExecutionMode::AgentTurn,
+        };
+        if context.root_invocation_id() != tool_call_id {
+            metrics.dispatch.tool_nested_skipped += 1;
+            return None;
+        }
+        let Some(call) = call else {
+            metrics.dispatch.tool_matches_missing += 1;
+            return None;
+        };
+        let started = Instant::now();
+        let original = artifacts::original(home, source_session, content);
+        metrics.original_read_ns += started.elapsed().as_nanos();
+        let raw = match original {
+            artifacts::Original::Inline => Cow::Borrowed(content),
+            artifacts::Original::Verified(raw) if !artifacts::looks_transformed(&raw) => {
+                metrics.verified_originals += 1;
+                metrics.verified_original_bytes += raw.len();
+                Cow::Owned(raw)
+            }
+            artifacts::Original::Missing => {
+                metrics.missing_originals += 1;
+                metrics.loss("tool_original_missing");
+                return None;
+            }
+            artifacts::Original::Unknown | artifacts::Original::Verified(_) => {
+                metrics.unknown_originals += 1;
+                metrics.loss("tool_original_unknown");
+                return None;
+            }
+        };
+        let name = call.name?;
+        context.message_id = call.message_id;
+        if raw.len() >= ELIGIBLE_BYTES {
+            metrics.dispatch.tool_eligible += 1;
+            *metrics
+                .dispatch
+                .tool_eligible_by_name
+                .entry(name)
+                .or_default() += 1;
+        }
+
+        let raw_bytes = raw.len();
+        let digest = Sha256::digest(raw.as_bytes());
+        let counters = &mut metrics.dispatch;
+        counters.tool_offers += 1;
+        counters.tool_raw_bytes += raw_bytes;
+        *self.offer.lock().expect("replay offer lock") = Some(Offer {
+            name: if name == "exec" { "codemode" } else { name },
+            message_id: context.message_id.clone(),
+            tool_call_id: context.tool_call_id.clone(),
+            output: ToolOutput::new(raw.into_owned()),
+        });
+        let started = Instant::now();
+        let result = self.registry.execute(name, json!({}), context).await;
+        counters.write_ns += started.elapsed().as_nanos();
+        let ran = self
+            .offer
+            .lock()
+            .expect("replay offer lock")
+            .take()
+            .is_none();
+        counters.tool_runs += usize::from(ran);
+        let output = match result {
+            Ok(output) if ran => output,
+            _ => {
+                counters.tool_gate_errors += 1;
+                metrics.loss("tool_dispatch_error");
+                return None;
+            }
+        };
+        counters.tool_guarded_bytes += output.output.len();
+        counters.tool_output_mismatches += usize::from(output.output != content);
+        let handle = format!("result:{digest:x}");
+        let advertised_original = output.output.contains(&handle)
+            || output
+                .structured
+                .as_ref()
+                .and_then(|value| value.get("handle"))
+                .and_then(Value::as_str)
+                == Some(handle.as_str());
+        let generated_receipt = format!("Result stored ({raw_bytes} bytes): {handle}");
+        if advertised_original {
+            counters.tool_handles += 1;
+            match artifacts::original(home, &self.session, &generated_receipt) {
+                artifacts::Original::Verified(_) => counters.verified_generated_files += 1,
+                _ => metrics.loss("generated_result_unverified"),
+            }
+        } else if output.output.starts_with("Result stored (") {
+            counters.tool_handles += 1;
+            metrics.loss("generated_result_mismatch");
+        }
+        Some(output.output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn one_shot_stub_reaches_the_registry_guard_and_spills_verified_bytes() {
+        let sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let home = sandbox.root().canonicalize().unwrap();
+        let mut session =
+            jcode_base::session::Session::create_with_id("session-source".into(), None, None);
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "bash".into(),
+                input: json!({"command": "saved input is never sent"}),
+                thought_signature: None,
+            }],
+        );
+        let raw = "synthetic output\n".repeat(1600);
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call-1".into(),
+                content: raw.clone(),
+                is_error: Some(true),
+            }],
+        );
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "call-2".into(),
+                name: "exec".into(),
+                input: json!({"code": "saved input is never sent"}),
+                thought_signature: None,
+            }],
+        );
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call-2".into(),
+                content: "synthetic inline output".into(),
+                is_error: None,
+            }],
+        );
+        let mut dispatch = Dispatch::new(Some("openai"), Some("gpt-5")).await;
+        let mut metrics = Metrics::default();
+        let mut uncertain = false;
+        let mut rows = Vec::new();
+        for row in session.iter_messages() {
+            rows.push(
+                dispatch
+                    .replay_row(
+                        row,
+                        &home,
+                        session.id(),
+                        false,
+                        &mut metrics,
+                        &mut uncertain,
+                    )
+                    .await,
+            );
+        }
+        let ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } = &rows[1].content[0]
+        else {
+            panic!("tool result")
+        };
+        assert_eq!(tool_use_id, "call-1");
+        assert_eq!(*is_error, Some(true));
+        assert!(content.len() < raw.len());
+        assert!(
+            matches!(artifacts::original(&home, &dispatch.session, content),
+            artifacts::Original::Verified(recovered) if recovered == raw)
+        );
+        assert_eq!(metrics.dispatch.tool_offers, 2);
+        assert_eq!(metrics.dispatch.tool_runs, 2);
+        assert_eq!(metrics.dispatch.tool_gate_errors, 0);
+        assert_eq!(metrics.dispatch.verified_generated_files, 1);
+        dispatch
+            .replay_row(
+                session.last_message().unwrap(),
+                &home,
+                session.id(),
+                false,
+                &mut metrics,
+                &mut uncertain,
+            )
+            .await;
+        assert_eq!(metrics.dispatch.tool_runs, 2);
+        assert_eq!(metrics.dispatch.tool_matches_missing, 1);
+    }
+}

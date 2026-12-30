@@ -21,6 +21,13 @@ struct Descriptor<'a> {
 // from replay even if they exist, so they are accounted for as unknown.
 const MAX_ORIGINAL_BYTES: u64 = 64 * 1024 * 1024;
 
+pub(super) fn looks_transformed(content: &str) -> bool {
+    content.starts_with("Result stored (")
+        || content.starts_with("[elided tool_result ")
+        || content.contains("[Original: use read_result result:")
+        || content.contains("[Tool output truncated by jcode:")
+}
+
 pub(super) fn original(home: &Path, session: &str, content: &str) -> Original {
     let (handle, expected) = if let Some(receipt) = content.strip_prefix("Result stored (") {
         let Some((bytes, suffix)) = receipt.split_once(" bytes)") else {

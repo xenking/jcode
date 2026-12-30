@@ -1,9 +1,12 @@
 //! Offline replay of the persistent history portion of logical requests.
 //!
 //! Run with a private disposable JCODE_HOME and pass one manifest row per line
-//! on stdin. Fingerprints are optional via NATIVE_CONTEXT_REPLAY_FINGERPRINTS.
+//! on stdin. Set JCODE_HOOKS_DISABLED=1. Fingerprints are optional via
+//! NATIVE_CONTEXT_REPLAY_FINGERPRINTS.
 #[path = "native_context_replay/artifacts.rs"]
 mod artifacts;
+#[path = "native_context_replay/dispatch.rs"]
+mod dispatch;
 
 use jcode_base::compaction::{CompactionManager, CompactionReplayFormat, message_token_estimate};
 use jcode_base::session::{Session, StoredMessage, StoredReplayEventKind};
@@ -29,6 +32,9 @@ struct Sample {
 
 #[derive(Default, Serialize)]
 struct Metrics {
+    #[serde(flatten)]
+    dispatch: dispatch::Counters,
+    model_family: String,
     requests: usize,
     inherited_responses: usize,
     cold_prefix_bytes: usize,
@@ -100,20 +106,29 @@ struct Fingerprint<'a> {
     history_tokens: usize,
     common_prefix_bytes: usize,
     history_uncertain: bool,
+    model_family: &'a str,
+    active_messages: usize,
+    tool_results: usize,
+    tool_bytes: usize,
+    prepare_ns: u128,
     sha256: String,
 }
 
-fn main() {
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
     std::panic::set_hook(Box::new(|_| {
         eprintln!("native context replay failed unexpectedly")
     }));
-    if let Err(code) = run() {
+    if let Err(code) = run().await {
         eprintln!("native context replay: {code}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), &'static str> {
+async fn run() -> Result<(), &'static str> {
+    if jcode_env::var_os("JCODE_HOOKS_DISABLED").is_none() {
+        return Err("tool replay requires JCODE_HOOKS_DISABLED=1");
+    }
     let home = private_home().ok_or("expected a private disposable JCODE_HOME")?;
     if !matches!(
         fs::symlink_metadata(home.join("todos")),
@@ -141,6 +156,7 @@ fn run() -> Result<(), &'static str> {
                     &mut metrics,
                     &mut fingerprints,
                 )
+                .await
                 .map_err(|_| "cannot write replay fingerprint")?;
                 metrics.replay_ns = replay_started.elapsed().as_nanos();
             }
@@ -150,7 +166,7 @@ fn run() -> Result<(), &'static str> {
         write_row(
             &mut output,
             &Report {
-                schema: 1,
+                schema: 4,
                 scope: "logical_history_at_saved_response_boundaries",
                 sample: &sample,
                 metrics,
@@ -267,7 +283,7 @@ fn load(home: &Path, path: &Path, metrics: &mut Metrics) -> Option<Session> {
     loaded
 }
 
-fn replay(
+async fn replay(
     source: &Session,
     home: &Path,
     alias: &str,
@@ -278,13 +294,17 @@ fn replay(
     if source.is_swarm_worker() {
         prefix.mark_swarm_worker();
     }
-    let mut manager = CompactionManager::new();
-    manager.set_active_model(source.provider_key(), source.model());
-    metrics.token_budget = manager.token_budget();
-    metrics.config_sha256 = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(manager.effective_config())?)
-    );
+    let mut dispatch = dispatch::Dispatch::new(source.provider_key(), source.model()).await;
+    let compaction = dispatch.registry.compaction();
+    {
+        let manager = compaction.read().await;
+        metrics.token_budget = manager.token_budget();
+        metrics.model_family = format!("{:?}", manager.token_family());
+        metrics.config_sha256 = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(manager.effective_config())?)
+        );
+    }
     let format = CompactionReplayFormat::for_route(
         source.provider_key().unwrap_or_default(),
         source.model().unwrap_or_default(),
@@ -324,6 +344,7 @@ fn replay(
             metrics.inherited_responses += 1;
         }
         if matches!(row.role, Role::Assistant) && !inherited {
+            let mut manager = compaction.write().await;
             emit_boundary(
                 &mut prefix,
                 &mut manager,
@@ -336,13 +357,26 @@ fn replay(
                 uncertain_prefix || checkpoint_uncertain,
             )?;
         }
-        inspect_originals(row, home, source.id(), metrics, &mut uncertain_prefix);
-        manager.notify_message_added_blocks(&row.content);
+        let row = dispatch
+            .replay_row(
+                row,
+                home,
+                source.id(),
+                inherited,
+                metrics,
+                &mut uncertain_prefix,
+            )
+            .await;
+        compaction
+            .write()
+            .await
+            .notify_message_added_blocks(&row.content);
         prefix.append_stored_message(row.clone());
         metrics.source_messages += 1;
 
         if !inherited && source.has_omitted_response_after(&row.id) {
             metrics.omitted_responses += 1;
+            let mut manager = compaction.write().await;
             emit_boundary(
                 &mut prefix,
                 &mut manager,
@@ -369,52 +403,6 @@ fn replay(
     Ok(())
 }
 
-fn inspect_originals(
-    row: &StoredMessage,
-    home: &Path,
-    session_id: &str,
-    metrics: &mut Metrics,
-    uncertain_prefix: &mut bool,
-) {
-    for block in row.content.iter() {
-        match block {
-            ContentBlock::ToolResult { content, .. } => {
-                metrics.source_tool_results += 1;
-                let started = Instant::now();
-                match artifacts::original(home, session_id, content) {
-                    artifacts::Original::Inline => {}
-                    artifacts::Original::Verified(original) => {
-                        metrics.verified_originals += 1;
-                        metrics.verified_original_bytes += original.len();
-                    }
-                    artifacts::Original::Missing => {
-                        metrics.missing_originals += 1;
-                        metrics.loss("tool_original_missing");
-                    }
-                    artifacts::Original::Unknown => {
-                        metrics.unknown_originals += 1;
-                        metrics.loss("tool_original_unknown");
-                    }
-                }
-                metrics.original_read_ns += started.elapsed().as_nanos();
-                if content.starts_with("[elided tool_result ")
-                    || content.contains("[Original: use read_result result:")
-                {
-                    *uncertain_prefix = true;
-                    metrics.loss("post_shake_transcript");
-                }
-            }
-            ContentBlock::Text { text, .. }
-                if text.contains("[elided code block ") || text.contains("[elided xml block ") =>
-            {
-                *uncertain_prefix = true;
-                metrics.loss("post_shake_transcript");
-            }
-            _ => {}
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn emit_boundary(
     prefix: &mut Session,
@@ -429,23 +417,21 @@ fn emit_boundary(
 ) -> io::Result<()> {
     let started = Instant::now();
     let messages = project_request(prefix, manager, format);
-    metrics.prepare_ns += started.elapsed().as_nanos();
+    let prepare_ns = started.elapsed().as_nanos();
+    metrics.prepare_ns += prepare_ns;
     let started = Instant::now();
     current.clear();
     serialize_history(current, &messages)?;
-    let common = current
-        .iter()
-        .zip(previous.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let common = common_prefix(current, previous);
     let tokens = messages
         .iter()
         .map(|m| message_token_estimate(manager.token_family(), m))
         .sum::<usize>();
     let mut tool_bytes = 0;
+    let mut tool_results = 0;
     for block in messages.iter().flat_map(|m| m.content.iter()) {
         if let ContentBlock::ToolResult { content, .. } = block {
-            metrics.tool_results += 1;
+            tool_results += 1;
             tool_bytes += content.len();
         }
     }
@@ -459,6 +445,7 @@ fn emit_boundary(
     metrics.history_tokens += tokens;
     metrics.peak_tokens = metrics.peak_tokens.max(tokens);
     metrics.common_prefix_bytes += common;
+    metrics.tool_results += tool_results;
     metrics.tool_bytes += tool_bytes;
     metrics.active_messages += messages.len();
     metrics.peak_active_messages = metrics.peak_active_messages.max(messages.len());
@@ -478,6 +465,11 @@ fn emit_boundary(
                 history_tokens: tokens,
                 common_prefix_bytes: common,
                 history_uncertain: uncertain,
+                model_family: &metrics.model_family,
+                active_messages: messages.len(),
+                tool_results,
+                tool_bytes,
+                prepare_ns,
                 sha256: format!("{:x}", Sha256::digest(&*current)),
             },
         )?;
@@ -485,6 +477,23 @@ fn emit_boundary(
     std::mem::swap(previous, current);
     metrics.measure_ns += started.elapsed().as_nanos();
     Ok(())
+}
+
+// Match byte-for-byte while letting equal runs use slice comparison.
+fn common_prefix(current: &[u8], previous: &[u8]) -> usize {
+    let len = current.len().min(previous.len());
+    let mut matched = 0;
+    for (left, right) in current[..len]
+        .chunks(8192)
+        .zip(previous[..len].chunks(8192))
+    {
+        if left == right {
+            matched += left.len();
+        } else {
+            return matched + left.iter().zip(right).take_while(|(a, b)| a == b).count();
+        }
+    }
+    matched
 }
 
 fn project_request(
@@ -537,8 +546,8 @@ mod tests {
         }]
     }
 
-    #[test]
-    fn replay_reads_only_the_prefix_before_the_response() {
+    #[tokio::test]
+    async fn replay_reads_only_the_prefix_before_the_response() {
         let home = tempfile::tempdir().unwrap();
         let mut source = Session::create_with_id("session-example".into(), None, None);
         source.set_system_prompt(Some("final prompt".into()));
@@ -557,6 +566,7 @@ mod tests {
             &mut metrics,
             &mut fingerprints,
         )
+        .await
         .unwrap();
         let rows = fingerprints.unwrap();
         let rows = std::str::from_utf8(&rows)
@@ -573,8 +583,8 @@ mod tests {
         assert_eq!(rows[1]["common_prefix_bytes"], first.len() - 1);
     }
 
-    #[test]
-    fn inherited_responses_supply_context_without_charging_another_call() {
+    #[tokio::test]
+    async fn inherited_responses_supply_context_without_charging_another_call() {
         let home = tempfile::tempdir().unwrap();
         let mut parent = Session::create(None, None);
         parent.add_message(Role::User, text("before fork"));
@@ -589,14 +599,16 @@ mod tests {
         fork.add_message(Role::Assistant, text("child reply"));
         let mut metrics = Metrics::default();
         let mut fingerprints = Some(Vec::new());
-        replay(&fork, home.path(), "alias", &mut metrics, &mut fingerprints).unwrap();
+        replay(&fork, home.path(), "alias", &mut metrics, &mut fingerprints)
+            .await
+            .unwrap();
         assert_eq!(metrics.requests, 1);
         assert_eq!(metrics.inherited_responses, 1);
         assert_eq!(metrics.active_messages, 3);
     }
 
-    #[test]
-    fn image_markers_keep_their_session_identity() {
+    #[tokio::test]
+    async fn image_markers_keep_their_session_identity() {
         let home = tempfile::tempdir().unwrap();
         let mut source = Session::create_with_id("session-with-images".into(), None, None);
         source.add_message(
@@ -619,13 +631,14 @@ mod tests {
             &mut metrics,
             &mut fingerprints,
         )
+        .await
         .unwrap();
         let row: serde_json::Value = serde_json::from_slice(&fingerprints.unwrap()).unwrap();
         assert_eq!(row["sha256"], format!("{:x}", Sha256::digest(expected)));
     }
 
-    #[test]
-    fn final_checkpoint_is_never_replayed_into_the_first_request() {
+    #[tokio::test]
+    async fn final_checkpoint_is_never_replayed_into_the_first_request() {
         let home = tempfile::tempdir().unwrap();
         let mut source = Session::create_with_id("session-example".into(), None, None);
         source.add_message(Role::User, text("keep this query"));
@@ -648,6 +661,7 @@ mod tests {
             &mut metrics,
             &mut fingerprints,
         )
+        .await
         .unwrap();
         let row: serde_json::Value = serde_json::from_slice(&fingerprints.unwrap()).unwrap();
         let expected = br#"[{"role":"user","content":[{"type":"text","text":"keep this query"}]}]"#;
