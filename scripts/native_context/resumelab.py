@@ -410,14 +410,20 @@ def cold_run(binary, parent, arm, scorer, device, repeat):
         active = label.startswith("cold-")
         trace = [row for row in stage_fixture.read_json_lines(replica / "context_selection_v1.jsonl")
                  if row.get("phase") == "cold_resume"]
+        applied = [row for row in trace if row.get("state") in ("applied", "fallback")]
         effective = "attention_and_lexical" if scorer else "lexical"
         expected = [cold_fixture.FACTS[index]] if active else []
         visible = [fact for fact in cold_fixture.FACTS if fact in json.dumps(request["messages"])]
         checks = dict(
-            trace_matches_projection=bool(trace) == active and all(
+            trace_matches_projection=bool(applied) == active and all(
                 row.get("effective") == effective and row.get("requested") == "attention_and_lexical"
-                for row in trace
+                for row in applied
             ),
+            held_out_without_disclosure=all(
+                t.get("state") == "holdout" and t.get("effective") == "stock"
+                and t.get("ranges") == [] and not t.get("available") for t in trace if t not in applied
+            ),
+            timeout_recorded=not timeout or (len(trace) == 1 and trace[0].get("fallback_reason") == "timeout"),
             expected_facts_visible=visible == expected,
             current_path_visible="src/current.rs" in json.dumps(request["messages"]),
             canonical_unchanged=rows_after[:len(history)] == history,

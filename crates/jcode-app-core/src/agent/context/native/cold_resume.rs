@@ -11,7 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 const GOAL_BYTES: usize = 1024;
-const MAX_RANK_TIME: Duration = Duration::from_secs(5);
+// The scorer already bounds its configurable deadline (including cold load
+// and queue wait). Let its timeout result reach the main task for accounting.
+fn outer_deadline(scorer: Duration) -> Duration {
+    (scorer + Duration::from_millis(250)).max(Duration::from_secs(5))
+}
 
 pub(super) struct UserGoal {
     index: usize,
@@ -176,6 +180,12 @@ impl Agent {
         }
         let limit = manager.cold_resume_request_limit(&mut self.session, now, ttl);
         let candidate_count = ranked.draft.candidates.len();
+        if ranked.selected.is_empty() {
+            if Decision::enabled() {
+                ranked.record_holdout(self.session.id());
+            }
+            return;
+        }
         match manager.apply_cold_resume(
             &mut self.session,
             ranked.draft,
@@ -234,7 +244,7 @@ impl Pending {
         let cancelled = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let flag = cancelled.0.clone();
         match tokio::time::timeout(
-            MAX_RANK_TIME,
+            outer_deadline(self.settings.timeout()),
             tokio::task::spawn_blocking(move || self.rank_blocking(&flag)),
         )
         .await
@@ -274,14 +284,19 @@ impl Pending {
                 None,
                 scored.queue_ms,
             ),
-            Err("cancelled" | "timeout") => return None,
+            Err("cancelled") => return None,
+            Err("timeout") => (None, "stock", Some("timeout"), 0),
             Err(reason) => (None, "lexical", Some(reason), 0),
         };
         if stopped() {
             return None;
         }
-        let selected = select_indices(&lexical, attention.as_deref());
-        (!selected.is_empty()).then_some(Ranked {
+        let selected = if method == "stock" {
+            Vec::new()
+        } else {
+            select_indices(&lexical, attention.as_deref())
+        };
+        Some(Ranked {
             draft: self.draft,
             domain: self.domain,
             boundary: self.boundary,
@@ -294,6 +309,47 @@ impl Pending {
             elapsed_ms: started.elapsed().as_millis() as u64,
             goal_id: self.goal.id,
         })
+    }
+}
+
+impl Ranked {
+    // There is no selected source. Bind this decision only to the new user
+    // row, with no preview, source reference, or claimed savings.
+    fn record_holdout(&self, sid: &str) {
+        Decision {
+            schema: "context_selection_v1".into(),
+            identity: Identity::for_replay(
+                sid,
+                &self.goal_id,
+                "cold_resume",
+                &self.settings.revision(),
+                "unchanged",
+            ),
+            state: SelectionState::Holdout,
+            phase: "cold_resume".into(),
+            requested: "attention_and_lexical".into(),
+            effective: "stock".into(),
+            fallback_reason: Some(self.reason.unwrap_or("no_relevant_excerpt").into()),
+            fallback_applied: false,
+            volumes: Volumes {
+                units: "bytes".into(),
+                method: "utf8_source_excerpt".into(),
+                original: None,
+                stock: Some(0),
+                shown: 0,
+                saved_vs_stock: Some(0),
+                hypothetical_savings: None,
+            },
+            candidates: self.draft.candidates.len(),
+            omitted: None,
+            incomplete_source: true,
+            map_truncated: false,
+            available: false,
+            queue_ms: self.queue_ms,
+            elapsed_ms: self.elapsed_ms,
+            ranges: Vec::new(),
+        }
+        .record();
     }
 }
 
@@ -418,6 +474,15 @@ fn select_indices(lexical: &[f32], attention: Option<&[f32]>) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_resume_reports_the_scorer_deadline_before_the_outer_guard() {
+        assert_eq!(outer_deadline(Duration::ZERO), Duration::from_secs(5));
+        assert_eq!(
+            outer_deadline(Duration::from_secs(60)),
+            Duration::from_millis(60_250)
+        );
+    }
 
     #[test]
     fn two_goals_select_different_exact_evidence_and_empty_overlap_abstains() {
