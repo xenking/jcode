@@ -196,6 +196,47 @@ impl Agent {
             })
     }
 
+    fn selection_for_call(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Option<(
+        crate::context_selection::CallIntent,
+        Arc<dyn Fn() -> bool + Send + Sync>,
+    )> {
+        use crate::session::last_user_prompt;
+        let observer = self.server_turn_observer();
+        let identity = observer.snapshot().1?;
+        let messages = self.session.iter_messages();
+        let latest = last_user_prompt(messages.as_slice());
+        let task = self
+            .is_swarm_worker()
+            .then(|| {
+                messages
+                    .as_slice()
+                    .iter()
+                    .find_map(|row| last_user_prompt(std::slice::from_ref(row)))
+            })
+            .flatten();
+        let name = Registry::resolve_tool_name_for_session(self.session.id(), &call.name);
+        let goal = crate::context_selection::CallIntent::capture(name, &call.input, latest, task);
+        let session = self.session.clone();
+        let provider = self.provider.clone();
+        let route = (provider.name().to_owned(), provider.model());
+        let signal = ctx.graceful_shutdown_signal.clone();
+        let active = Arc::new(move || {
+            observer.snapshot().1.as_ref() == Some(&identity)
+                && signal.as_ref().is_none_or(|s| !s.is_set())
+                && provider.name() == route.0
+                && provider.model() == route.1
+                && !provider.owns_agent_loop()
+                && !restricted_session(&session)
+                && session.migration_lease_block().is_none()
+                && permits(session.id(), READER)
+        });
+        Some((goal, active))
+    }
+
     pub(super) async fn registry_for_call(&self, call: &ToolCall, ctx: &ToolContext) -> Registry {
         let mut registry = self.registry.clone();
         let mode = self.context_runtime.mode(self);
@@ -218,6 +259,12 @@ impl Agent {
         let manager = compaction.read().await;
         if digest {
             registry.bind_native_context_reader(&manager);
+            if manager.effective_config().native_ranking != crate::config::NativeRanking::Off
+                && ctx.tool_call_id == call.id
+                && let Some((goal, active)) = self.selection_for_call(call, ctx)
+            {
+                registry.bind_native_context_selection(&manager, ctx, goal, active, false);
+            }
             return registry;
         }
         let observer = self.server_turn_observer();

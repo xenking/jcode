@@ -406,7 +406,7 @@ pub struct Registry {
     skills: Arc<RwLock<SkillRegistry>>,
     validators: Arc<validation::Validators>,
     compaction: Arc<RwLock<CompactionManager>>,
-    native_context_reader: Option<crate::message::TokenFamily>,
+    native_context_reader: Option<native_context::Reader>,
     native_transcript: Option<std::sync::Weak<dyn Tool>>,
 }
 

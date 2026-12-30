@@ -5,8 +5,11 @@ use jcode_message_types::token_estimate::estimate_text;
 use serde_json::Value;
 use std::{borrow::Cow, sync::Arc};
 
+#[path = "native_context/binding.rs"]
+mod binding;
 #[path = "native_context/selection.rs"]
 mod selection;
+pub(super) use binding::Reader;
 
 const MAX_DIGEST_TOKENS: usize = 1000;
 const MIN_ORIGINAL_TOKENS: usize = 750;
@@ -60,7 +63,7 @@ impl Registry {
             .effective_config()
             .native_context
             .digest()
-            .then(|| manager.token_family());
+            .then(|| manager.token_family().into());
     }
 
     pub(super) async fn digest_native_context_result(
@@ -70,7 +73,7 @@ impl Registry {
         ctx: &ToolContext,
         output: &mut ToolOutput,
     ) {
-        let Some(family) = self.native_context_reader else {
+        let Some(reader) = &self.native_context_reader else {
             return;
         };
         if !matches!(name, "bash" | "bg" | "agentgrep" | "batch" | "codemode")
@@ -92,23 +95,56 @@ impl Registry {
             return;
         }
 
+        let family = reader.family;
         let max_bytes = self.max_tool_output_bytes(false).await;
-        let Some(digest) = Digest::from_output(name, input, output, family, max_bytes) else {
+        let Some(mut digest) = Digest::from_output(name, input, output, family, max_bytes) else {
             return;
         };
+        let mut selection = None;
+        if let Some(binding) = reader.ranking.as_deref() {
+            if !binding.current(ctx) {
+                return;
+            }
+            let pending = binding
+                .select(name, input, output, &mut digest, family, max_bytes)
+                .await;
+            if !self.native_context_reader_available(session).await || !binding.current(ctx) {
+                return;
+            }
+            selection = Some((binding, pending));
+        }
+        let ranked = selection.is_some();
         let original = Arc::new(std::mem::take(&mut output.output));
         let source = Arc::clone(&original);
         let session = ctx.session_id.clone();
         let published = tokio::task::spawn_blocking(move || {
-            result_artifact::save_native_context_original(&session, &source)
+            let handle = result_artifact::save_native_context_original(&session, &source)?;
+            if ranked {
+                let verified = crate::session::verified_context_original(
+                    &session,
+                    &handle,
+                    result_artifact::NATIVE_CONTEXT_MAX_BYTES,
+                )?;
+                anyhow::ensure!(
+                    verified == *source,
+                    "context receipt does not match original"
+                );
+            }
+            anyhow::Ok(handle)
         })
         .await;
         if let Ok(Ok(handle)) = published
             && self.native_context_reader_available(&ctx.session_id).await
+            && selection
+                .as_ref()
+                .is_none_or(|(binding, _)| binding.current(ctx))
         {
             output.output = digest.render(original.len(), &handle);
             output.structured = None;
             codemode_ledger::clear_report_boundary(&mut output.metadata);
+            if let Some((binding, pending)) = selection {
+                binding.publish(ctx, pending, &original, &output.output, max_bytes);
+            }
         } else {
             crate::logging::debug("Could not publish a readable native context receipt");
             output.output = Arc::unwrap_or_clone(original);
@@ -229,20 +265,28 @@ impl Digest {
             _ => return None,
         };
         let digest = Self { body };
-        let sample = digest.render(original.len(), result_artifact::SAMPLE_HANDLE);
+        digest
+            .fits(original, original_tokens, family, max_bytes)
+            .then_some(digest)
+    }
+
+    fn fits(
+        &self,
+        original: &str,
+        original_tokens: usize,
+        family: TokenFamily,
+        max_bytes: usize,
+    ) -> bool {
+        let sample = self.render(original.len(), result_artifact::SAMPLE_HANDLE);
         let tokens = estimate_text(family, &sample);
         if sample.len() > max_bytes
             || tokens > MAX_DIGEST_TOKENS
             || tokens + MIN_SAVED_TOKENS > original_tokens
         {
-            return None;
+            return false;
         }
-        if original.len() > max_bytes
-            && !result_artifact::plain_preview_is_larger(original, max_bytes, family, tokens)
-        {
-            return None;
-        }
-        Some(digest)
+        original.len() <= max_bytes
+            || result_artifact::plain_preview_is_larger(original, max_bytes, family, tokens)
     }
 }
 

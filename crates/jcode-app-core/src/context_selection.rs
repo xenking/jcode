@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(feature = "context-scorer")]
 mod runtime;
+mod work;
+pub use work::{Measurement, Work};
+mod intent;
+pub use intent::CallIntent;
 mod trace;
 pub use trace::{Decision, Identity, Range, SelectionState, Volumes};
 pub(crate) use trace::{SearchStats, record_search};
@@ -160,7 +164,9 @@ mod tests {
             device: "cpu",
             timeout: Duration::ZERO,
         };
-        let run = |s, stop| score(s, "", &["example"], "question", &|| stop).unwrap_err();
+        let run = |s: &ScoringSettings, stop: bool| {
+            score(s, "", &["example"], "question", &|| stop).unwrap_err()
+        };
         assert_eq!(run(&settings, true), "cancelled");
         assert_eq!(run(&settings, false), "timeout");
         settings.timeout = Duration::from_secs(2);
