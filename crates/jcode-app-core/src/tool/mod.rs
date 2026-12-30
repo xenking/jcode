@@ -1278,13 +1278,18 @@ impl Registry {
         }
         Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
 
-        if digest_eligible && gate_context.is_empty() && approval_note.is_none() {
+        let unselected = if digest_eligible && gate_context.is_empty() && approval_note.is_none() {
             self.digest_native_context_result(resolved_name, &input, &ctx, &mut output)
-                .await;
-        }
+                .await
+        } else {
+            None
+        };
         output = self
             .guard_context_overflow(&ctx.session_id, output, codemode.is_some())
             .await?;
+        if let Some(outcome) = unselected {
+            outcome.record(&ctx, &output.output);
+        }
         match approval_note.as_deref() {
             Some(note) if codemode.is_some() => {
                 let metadata = output.metadata.get_or_insert_with(|| serde_json::json!({}));

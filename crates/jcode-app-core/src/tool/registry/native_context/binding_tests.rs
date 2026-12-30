@@ -49,6 +49,54 @@ fn configured(home: &std::path::Path, weight: &str) -> CompactionManager {
 }
 
 #[tokio::test]
+async fn passthrough_and_revoked_selection_record_only_the_guarded_view() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _trace = jcode_env::EnvVarGuard::set("JCODE_CONTEXT_SELECTION_TRACE", "1");
+    let manager = configured(home.path(), "lexical");
+    let ctx = context("rank-declined");
+    let mut registry = bound(&ctx, "handleLeaseLoss", &manager).await;
+    let raw = "unsummarizable fixture without a search header\n".repeat(140);
+    registry
+        .register(
+            "agentgrep".into(),
+            Arc::new(FixtureTool("agentgrep", ToolOutput::new(raw.clone()))),
+        )
+        .await;
+    let input = json!({"query":"fixture"});
+    let first = registry
+        .execute("agentgrep", input.clone(), ctx.clone())
+        .await
+        .unwrap();
+    let goal = CallIntent::capture("agentgrep", &input, Some("handleLeaseLoss"), None);
+    registry.bind_native_context_selection(&manager, &ctx, goal, Arc::new(|| false), true);
+    let second = registry.execute("agentgrep", input, ctx).await.unwrap();
+    assert_eq!(first.output, second.output);
+    assert!(!first.output.contains("Context digest ("));
+    assert!(registry.take_last_selection().is_none());
+    let trace = std::fs::read_to_string(home.path().join("context_selection_v1.jsonl")).unwrap();
+    assert!(!trace.contains("unsummarizable"));
+    assert!(!trace.contains("handleLeaseLoss"));
+    let rows: Vec<crate::context_selection::Decision> = trace
+        .lines()
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].state, SelectionState::Passthrough);
+    assert_eq!(rows[1].state, SelectionState::Unavailable);
+    assert_eq!(rows[0].volumes.original, Some(raw.len()));
+    assert_eq!(rows[1].volumes.original, None);
+    for row in rows {
+        assert!(!row.available && !row.fallback_applied && row.exact_map().is_none());
+        assert_eq!(row.volumes.shown, first.output.len());
+        assert_eq!(row.volumes.saved_vs_stock, Some(0));
+    }
+    drop(state);
+    crate::config::invalidate_config_cache();
+}
+
+#[tokio::test]
 async fn parallel_reads_have_call_local_goals_and_true_line_coordinates() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

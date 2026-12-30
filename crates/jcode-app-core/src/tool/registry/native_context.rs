@@ -72,15 +72,16 @@ impl Registry {
         input: &Value,
         ctx: &ToolContext,
         output: &mut ToolOutput,
-    ) {
-        let Some(reader) = &self.native_context_reader else {
-            return;
-        };
+    ) -> Option<binding::Unselected> {
+        let reader = self.native_context_reader.as_ref()?;
         if !matches!(name, "bash" | "bg" | "agentgrep" | "batch" | "codemode")
             || output.output.len() < 1024
         {
-            return;
+            return None;
         }
+        let skipped = |reason, raw: Option<&str>, pending: Option<&binding::Pending>| {
+            binding::Unselected::new(reader, ctx, reason, raw, pending)
+        };
         let session = ctx.session_id.as_str();
         if ctx.execution_mode != ToolExecutionMode::AgentTurn
             || ctx.root_invocation_id() != ctx.tool_call_id
@@ -92,24 +93,24 @@ impl Registry {
                 && sdk::config(session).is_some_and(|config| !config.custom.is_empty())
             || !self.native_context_reader_available(session).await
         {
-            return;
+            return skipped("reader_or_scope", None, None);
         }
 
         let family = reader.family;
         let max_bytes = self.max_tool_output_bytes(false).await;
         let Some(mut digest) = Digest::from_output(name, input, output, family, max_bytes) else {
-            return;
+            return skipped("stock_guard", Some(&output.output), None);
         };
         let mut selection = None;
         if let Some(binding) = reader.ranking.as_deref() {
             if !binding.current(ctx) {
-                return;
+                return skipped("scope_changed", None, None);
             }
             let pending = binding
                 .select(name, input, output, &mut digest, family, max_bytes)
                 .await;
             if !self.native_context_reader_available(session).await || !binding.current(ctx) {
-                return;
+                return skipped("scope_changed", None, Some(&pending));
             }
             selection = Some((binding, pending));
         }
@@ -148,7 +149,13 @@ impl Registry {
         } else {
             crate::logging::debug("Could not publish a readable native context receipt");
             output.output = Arc::unwrap_or_clone(original);
+            return skipped(
+                "receipt_unavailable",
+                None,
+                selection.as_ref().map(|(_, result)| result),
+            );
         }
+        None
     }
 
     async fn native_context_reader_available(&self, session: &str) -> bool {

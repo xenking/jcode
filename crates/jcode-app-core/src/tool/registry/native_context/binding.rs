@@ -19,6 +19,10 @@ use std::{
     time::Instant,
 };
 
+#[path = "outcome.rs"]
+mod outcome;
+pub(in crate::tool) use outcome::Unselected;
+
 pub(in crate::tool) struct Reader {
     pub(super) family: TokenFamily,
     pub(super) ranking: Option<Box<Binding>>,
