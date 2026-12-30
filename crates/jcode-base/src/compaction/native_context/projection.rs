@@ -13,15 +13,16 @@ use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
 pub(in crate::compaction) struct NativeContextRuntime {
     pub(super) history: Mutex<History>,
     projection: Vec<ProjectedFold>,
+    pub(super) cold_resume: Vec<super::cold_resume::ProjectedExcerpt>,
     owner: Option<ProjectionOwner>,
     refreshed: bool,
 }
 
 #[derive(PartialEq, Eq)]
-struct ProjectedFold {
-    id: String,
+pub(super) struct ProjectedFold {
+    pub(super) id: String,
     range: Range<usize>,
-    source_tokens: usize,
+    pub(super) source_tokens: usize,
     handles: Vec<String>,
 }
 
@@ -99,7 +100,10 @@ impl CompactionManager {
         owner.matches_verified_prefix(&hist).then_some(hist)
     }
 
-    fn effective_native_folds<'a>(&'a self, session: &Session) -> Vec<&'a ProjectedFold> {
+    pub(super) fn effective_native_folds<'a>(
+        &'a self,
+        session: &Session,
+    ) -> Vec<&'a ProjectedFold> {
         let Some(hist) = self.authorized_native_history(session) else {
             return Vec::new();
         };
@@ -350,6 +354,7 @@ impl CompactionManager {
             return;
         };
         let control = crate::compaction::native_proof::before(&projection.messages);
+        self.project_cold_resume(session, prefix_len, &effective, projection);
         for fold in effective.into_iter().rev() {
             let start = prefix_len + fold.range.start - self.compacted_count;
             let end = start + fold.range.len();
@@ -377,6 +382,7 @@ impl CompactionManager {
         };
         self.token_estimate_with(session.provider_messages())
             .saturating_sub(omitted)
+            .saturating_add(self.cold_resume_tokens(session, format))
     }
 
     /// Status runs in an open tool group. Start from the live transcript and

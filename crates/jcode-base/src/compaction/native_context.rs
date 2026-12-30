@@ -2,6 +2,8 @@
 //! checkpoint keep their original positions. The canonical call is the only
 //! copy of the summary.
 
+mod cold_resume;
+pub use cold_resume::{ColdResumeApplied, ColdResumeCandidate, ColdResumeDraft};
 mod history;
 mod projection;
 pub(super) use projection::NativeContextRuntime;
@@ -427,6 +429,7 @@ impl FoldLedger {
             session_id: session.id().to_owned(),
             migration_epoch: session.migration_epoch(),
             blocks: Vec::new(),
+            cold_resume: None,
         }
     }
 

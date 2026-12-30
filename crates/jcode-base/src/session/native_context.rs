@@ -11,6 +11,27 @@ pub(crate) struct FoldLedger {
     pub(crate) session_id: String,
     pub(crate) migration_epoch: u64,
     pub(crate) blocks: Vec<FoldBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cold_resume: Option<ColdResumeManifest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ColdResumeManifest {
+    pub(crate) version: u8,
+    pub(crate) domain: [u8; 32],
+    pub(crate) checkpoint: usize,
+    pub(crate) end: usize,
+    pub(crate) prefix: [u8; 32],
+    pub(crate) excerpts: Vec<ColdResumeExcerpt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ColdResumeExcerpt {
+    pub(crate) fold: String,
+    pub(crate) result: usize,
+    pub(crate) artifact: Option<String>,
+    pub(crate) first_line: usize,
+    pub(crate) last_line: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +118,12 @@ impl Session {
         self.native_context
             .as_ref()
             .is_some_and(|ledger| !ledger.blocks.is_empty())
+    }
+
+    pub fn has_cold_resume_projection(&self) -> bool {
+        self.native_context
+            .as_ref()
+            .is_some_and(|ledger| ledger.cold_resume.is_some())
     }
 
     pub(crate) fn native_context_ledger(&self) -> Option<&FoldLedger> {

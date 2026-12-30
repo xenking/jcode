@@ -1211,6 +1211,13 @@ impl Agent {
                     None
                 };
                 self.refresh_context_projection(&mut manager);
+                if let Some(pending) = self.prepare_cold_resume(&manager, now, ttl) {
+                    drop(manager);
+                    let ranked = pending.rank().await;
+                    manager = compaction.write().await;
+                    self.refresh_context_projection(&mut manager);
+                    self.apply_cold_resume(&mut manager, ranked);
+                }
                 let mut folded_fits = manager.has_native_context_projection()
                     && manager.native_context_fits(&mut self.session, replay_format, now, ttl);
                 if starts_background

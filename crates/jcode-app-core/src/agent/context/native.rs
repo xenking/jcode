@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+#[path = "native/cold_resume.rs"]
+mod cold_resume;
 #[path = "native/navigation.rs"]
 mod navigation;
 #[path = "native/semantic.rs"]
@@ -31,6 +33,7 @@ pub(super) struct ContextRuntime {
     config: Option<Box<CompactionConfig>>,
     locked: Option<Surface>,
     sources: sources::Sources,
+    cold_goal: Option<cold_resume::UserGoal>,
     pub(super) projected: bool,
 }
 
@@ -341,12 +344,12 @@ impl Agent {
 
     pub(super) fn refresh_context_projection(&mut self, manager: &mut CompactionManager) {
         if self.context_runtime.config.is_none() && !manager.has_native_context_projection() {
+            if self.session.has_cold_resume_projection() {
+                manager.refresh_cold_resume(&mut self.session, None);
+            }
             return;
         }
-        let allowed = self.context_surface() == Some(Surface::Stages)
-            && self.advertised_context_tool(NAME)
-            && self.advertised_context_tool(READER)
-            && self.session.migration_lease_block().is_none();
+        let allowed = self.context_projection_allowed();
         let cold = allowed
             && !manager.is_compacting()
             && !crate::tool::interactive::has_pending(self.session.id())
@@ -366,17 +369,17 @@ impl Agent {
                 false
             }
         };
+        let domain = self
+            .cold_resume_enabled(manager)
+            .then(|| self.cold_resume_domain())
+            .flatten();
+        let cold_overlay_changed = manager.refresh_cold_resume(&mut self.session, domain);
         let projected = manager.has_native_context_projection();
         if allowed {
             jcode_base::compaction::native_proof::observe_offers(manager, &self.session, cold);
         }
-        if changed || self.context_runtime.projected != projected {
-            manager.clear_observed_input_tokens();
-            self.provider.reset_request_continuation();
-            self.provider_session_id = None;
-            self.session.forget_provider_session();
-            self.cache_tracker.reset();
-            self.kv_cache_monitor.reset_for_compaction();
+        if changed || cold_overlay_changed || self.context_runtime.projected != projected {
+            self.reset_context_projection_continuation(manager);
         }
         self.context_runtime.projected = projected;
     }

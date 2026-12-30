@@ -90,14 +90,29 @@ fn opaque(domain: &str, parts: &[&str]) -> String {
 
 impl Identity {
     pub(crate) fn for_call(ctx: &ToolContext, revision: &str, rendered: &str) -> Self {
+        Self::for_replay(
+            &ctx.session_id,
+            &ctx.message_id,
+            &ctx.tool_call_id,
+            revision,
+            rendered,
+        )
+    }
+
+    pub(crate) fn for_replay(
+        sid: &str,
+        row_id: &str,
+        tool_call_id: &str,
+        revision: &str,
+        rendered: &str,
+    ) -> Self {
         static LOCAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         let local = LOCAL.get_or_init(|| uuid::Uuid::new_v4().to_string());
-        let sid = &ctx.session_id;
         Self {
             connection_scope: opaque("local runtime", &[local, sid]),
             session: opaque("session", &[sid]),
-            row: opaque("row", &[sid, &ctx.message_id]),
-            tool_call: opaque("tool", &[sid, &ctx.message_id, &ctx.tool_call_id]),
+            row: opaque("row", &[sid, row_id]),
+            tool_call: opaque("tool", &[sid, row_id, tool_call_id]),
             source_revision: opaque("source", &[sid, revision]),
             representation: opaque("view", &[sid, rendered]),
             projection_version: 1,
