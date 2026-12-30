@@ -62,11 +62,18 @@ pub(super) struct Counters {
 impl Counters {
     // Hash what reaches dispatch, including identity and order. The ephemeral
     // destination session differs between processes and is deliberately omitted.
-    fn observe(&mut self, ctx: &ToolContext, name: &str, hints: &Value, output: &ToolOutput) {
+    fn observe(
+        &mut self,
+        ctx: &ToolContext,
+        name: &str,
+        hints: &Value,
+        output: &ToolOutput,
+    ) -> serde_json::Result<()> {
         let offered = (&ctx.message_id, &ctx.tool_call_id, name, hints, output);
         let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, &offered).expect("serializable offer");
+        serde_json::to_writer(&mut hash, &offered)?;
         self.inputs.update(hash.finalize());
+        Ok(())
     }
 
     pub fn finish(&mut self) {
@@ -116,7 +123,9 @@ impl Tool for Stub {
                 && context.execution_mode == ToolExecutionMode::AgentTurn),
             "replay offer identity mismatch"
         );
-        Ok(slot.take().expect("matched offer").output)
+        slot.take()
+            .map(|offer| offer.output)
+            .ok_or_else(|| anyhow::anyhow!("replay slot empty"))
     }
 }
 
@@ -135,7 +144,7 @@ fn hints(name: &str, input: &Value) -> Value {
             let cmd = input
                 .get("command")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
+                .unwrap_or("")
                 .trim();
             if !cmd.contains(['\n', '\r', '|', '&', ';', '>', '<', '`', '$']) {
                 if cmd.starts_with("git ls-files ") || cmd == "git ls-files" {
@@ -374,8 +383,6 @@ impl Dispatch {
         let raw_bytes = raw.len();
         let digest = Sha256::digest(raw.as_bytes());
         let counters = &mut metrics.dispatch;
-        counters.tool_offers += 1;
-        counters.tool_raw_bytes += raw_bytes;
         let mut output = ToolOutput::new(raw.into_owned());
         if name == "agentgrep"
             && let Some(mode @ ("grep" | "find")) = call.hints["mode"].as_str()
@@ -397,13 +404,29 @@ impl Dispatch {
             counters.metadata_unavailable += 1;
             *counters.inferred_by_name.entry(name).or_default() += 1;
         }
-        counters.observe(&context, name, &call.hints, &output);
-        *self.offer.lock().expect("replay offer lock") = Some(Offer {
-            name: if name == "exec" { "codemode" } else { name },
-            message_id: context.message_id.clone(),
-            tool_call_id: context.tool_call_id.clone(),
-            output,
-        });
+        if counters
+            .observe(&context, name, &call.hints, &output)
+            .is_err()
+        {
+            counters.tool_gate_errors += 1;
+            metrics.fail("offer_serialization_error");
+            return None;
+        }
+        {
+            let Ok(mut slot) = self.offer.lock() else {
+                counters.tool_gate_errors += 1;
+                metrics.fail("offer_slot_unavailable");
+                return None;
+            };
+            *slot = Some(Offer {
+                name: if name == "exec" { "codemode" } else { name },
+                message_id: context.message_id.clone(),
+                tool_call_id: context.tool_call_id.clone(),
+                output,
+            });
+        }
+        counters.tool_offers += 1;
+        counters.tool_raw_bytes += raw_bytes;
         let started = Instant::now();
         let registry = if name == "read_result" {
             &self.recorded_reader
@@ -417,9 +440,7 @@ impl Dispatch {
         let ran = self
             .offer
             .lock()
-            .expect("replay offer lock")
-            .take()
-            .is_none();
+            .is_ok_and(|mut slot| slot.take().is_none());
         counters.tool_runs += usize::from(ran);
         let output = match result {
             Ok(output) if ran => output,
@@ -487,12 +508,14 @@ mod tests {
                     graceful_shutdown_signal: None,
                     execution_mode: ToolExecutionMode::AgentTurn,
                 };
-                counters.observe(
-                    &context,
-                    "bash",
-                    &json!({"command":hint}),
-                    &ToolOutput::new(*line),
-                );
+                counters
+                    .observe(
+                        &context,
+                        "bash",
+                        &json!({"command":hint}),
+                        &ToolOutput::new(*line),
+                    )
+                    .unwrap();
             }
             counters.finish();
             counters.input_sha256

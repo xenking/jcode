@@ -45,10 +45,7 @@ pub(super) fn original(home: &Path, session: &str, content: &str) -> Original {
             }
             (descriptor.handle, Some(bytes))
         } else if let Some(handle) = suffix.strip_prefix(": ") {
-            (
-                handle.split(['.', '\n']).next().unwrap_or_default(),
-                Some(bytes),
-            )
+            (handle.split(['.', '\n']).next().unwrap_or(""), Some(bytes))
         } else {
             return Original::Unknown;
         }

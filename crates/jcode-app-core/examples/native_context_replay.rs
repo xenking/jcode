@@ -233,7 +233,9 @@ impl Sample {
 
 fn private_home() -> Option<PathBuf> {
     let configured = PathBuf::from(std::env::var_os("JCODE_HOME")?);
-    let home = configured.canonicalize().ok()?;
+    let Ok(home) = configured.canonicalize() else {
+        return None;
+    };
     if !configured.is_absolute()
         || !private_directory(&home)
         || !jcode_base::storage::running_with_sandboxed_home()
@@ -288,8 +290,11 @@ fn load(home: &Path, path: &Path, metrics: &mut Metrics) -> Option<Session> {
     let sessions = home.join("sessions");
     if !path.is_absolute()
         || path.extension().is_none_or(|ext| ext != "json")
-        || path.parent()?.canonicalize().ok()? != sessions
-        || sessions.canonicalize().ok()? != sessions
+        || !path
+            .parent()?
+            .canonicalize()
+            .is_ok_and(|dir| dir == sessions)
+        || !sessions.canonicalize().is_ok_and(|dir| dir == sessions)
     {
         return None;
     }
@@ -305,7 +310,14 @@ fn load(home: &Path, path: &Path, metrics: &mut Metrics) -> Option<Session> {
     }
 
     let started = Instant::now();
-    let loaded = Session::load_from_path(&snapshot).ok().filter(|s| {
+    let loaded = match Session::load_from_path(&snapshot) {
+        Ok(session) => Some(session),
+        Err(_) => {
+            metrics.loss("session_load_error");
+            None
+        }
+    }
+    .filter(|s| {
         snapshot.file_stem().and_then(|v| v.to_str()) == Some(s.id())
             && s.id().starts_with("session_")
             && s.id()
@@ -402,10 +414,8 @@ async fn replay(
         "{:x}",
         Sha256::digest(serde_json::to_vec(manager.effective_config())?)
     );
-    let format = CompactionReplayFormat::for_route(
-        provider.unwrap_or_default(),
-        source.model().unwrap_or_default(),
-    );
+    let format =
+        CompactionReplayFormat::for_route(provider.unwrap_or(""), source.model().unwrap_or(""));
     if provider.is_none() || source.model().is_none() {
         metrics.loss("unknown_route");
     }
