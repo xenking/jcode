@@ -14,6 +14,7 @@ import random
 import re
 from statistics import median
 
+import exposure
 from cases import TYPES
 from corpus import PROFILES, dump
 from runner import LABELS, checksum, require, safe_output
@@ -51,7 +52,8 @@ OPTIONAL = tuple("""
 """.split())
 BOOL_FIELDS = {"partial", "unconfirmed_tail"}
 PEAK_FIELDS = {"peak_bytes", "peak_tokens", "peak_active_messages"}
-WORK_FIELDS = ("requests", "source_messages", "source_tool_results")
+WORK_FIELDS = ("requests", "source_messages", "source_tool_results", "tool_offers", "tool_raw_bytes",
+               "tool_eligible", "metadata_unavailable")
 PREFIX_FIELDS = ("history_bytes", "history_tokens", "common_prefix_bytes", "active_messages",
                  "tool_results", "tool_bytes", "prepare_ns")
 TIMING_FIELDS = ("elapsed_ns", "cpu_sec", "rss_bytes")
@@ -67,6 +69,9 @@ class Run:
     prefix_hashes: bytes
     offers: bytes
     timing: dict
+    scope: dict
+    by_tool: dict
+    operations: dict
 
 
 def integer(value):
@@ -159,7 +164,8 @@ def load_run(root, arm, split, repeat):
             "invalid run identity digest")
     integer(identity["seed"])
     hashes = obj(summary["hashes"])
-    labels, sessions = {}, {}
+    labels, sessions, scope, by_tool = {}, {}, {}, {}
+    operations = defaultdict(list)
     offers = hashlib.sha256()
     for row in json_lines(path / "rows.jsonl", hashes["rows.jsonl"]):
         metrics = replay_row(row)
@@ -169,6 +175,9 @@ def load_run(root, arm, split, repeat):
         offers.update(alias.encode() + bytes.fromhex(row["input_sha256"]))
         sessions[alias] = metrics
         labels[alias] = tuple(row[k] for k in LABELS[1:])
+        scope[alias] = exposure.labels(row)
+        exposure.by_tool(by_tool, row)
+        exposure.timing(operations, row)
     require(sessions and identity["selection"] == checksum(list(sessions)), "selection mismatch")
     require(integer(summary["sessions"]) == len(sessions), "session count mismatch")
     trees = {}
@@ -187,8 +196,10 @@ def load_run(root, arm, split, repeat):
     require(integer(summary["peak_tokens"]) == max(row["peak_tokens"] for row in sessions.values()),
             "summary peak mismatch")
     traces, keys, fingerprints = read_prefix(path / "prefix.jsonl", hashes["prefix.jsonl"], sessions)
+    operations["prepare_ns"] = [m["prepare_ns"] for rows in traces.values() for _, _, m in rows]
     timing = {field: number(summary[field]) for field in TIMING_FIELDS}
-    return Run(identity, labels, sessions, traces, keys, fingerprints, offers.digest(), timing)
+    return Run(identity, labels, sessions, traces, keys, fingerprints, offers.digest(), timing,
+               scope, by_tool, operations)
 
 
 def load_group(root, split, repeat):
@@ -202,6 +213,8 @@ def load_group(root, split, repeat):
         require(run.labels == base.labels and run.prefix_keys == base.prefix_keys,
                 f"request join parity failed for {arm}")
         require(run.offers == base.offers, f"ordered tool input mismatch for {arm}")
+        require(all(run.scope[alias][:3] == base.scope[alias][:3] for alias in run.labels),
+                f"route or profile decision differs in {arm}")
         require(all(all(row[k] == base.sessions[alias][k] for k in WORK_FIELDS)
                     for alias, row in run.sessions.items()), f"source work parity failed for {arm}")
         if arm != "A":
@@ -307,7 +320,7 @@ def reduce_tree(rows):
     return result
 
 
-def replay_report(runs):
+def replay_report(runs, calibration=None):
     base = runs["A"]
     by_tree = defaultdict(list)
     cohorts = defaultdict(lambda: defaultdict(list))
@@ -315,6 +328,13 @@ def replay_report(runs):
         by_tree[tree].append(alias)
         for field, value in zip(LABELS[2:], labels):
             cohorts[f"{field}/{value}"][tree].append(alias)
+        for field, value in zip(("provider", "route", "access", "fold_gate"), runs["D"].scope[alias]):
+            cohorts[f"{field}/{value}"][tree].append(alias)
+        for arm, run in runs.items():
+            row = run.sessions[alias]
+            row["sessions"] = 1
+            if calibration:
+                row.update(exposure.scenario(arm, labels[1], runs["D"].scope[alias][3], row, calibration))
     cohorts["all"] = by_tree
     for tree, aliases in by_tree.items():
         requests = sum(base.sessions[alias]["requests"] for alias in aliases)
@@ -348,6 +368,7 @@ def replay_report(runs):
 
 def timing_report(root, replay):
     by_arm = defaultdict(list)
+    operations = {arm: defaultdict(list) for arm in ARMS}
     first = None
     for repeat in range(1, 6):
         runs = load_group(root, "timing", repeat)
@@ -363,6 +384,8 @@ def timing_report(root, replay):
                         all(run.sessions[alias][field] == full.sessions[alias][field] for field in WORK_FIELDS)
                         for alias, labels in run.labels.items()), "timing subset changed source work")
             by_arm[arm].append(run.timing)
+            for key, samples in run.operations.items():
+                operations[arm][key].extend(samples)
 
     def distribution(values):
         ordered = sorted(values)
@@ -379,7 +402,9 @@ def timing_report(root, replay):
             fields[field] = dict(delta=distribution([a - b for a, b in values]),
                                  percent=distribution(relatives) if relatives else None,
                                  percent_repeats=len(relatives))
-    return dict(repeats=5, arms=arms, pairs=pairs)
+    return dict(repeats=5, arms=arms, pairs=pairs,
+                pooled_operations={a: {k: exposure.distribution(v) for k, v in samples.items()}
+                                   for a, samples in operations.items()})
 
 
 USAGE_FIELDS = ("prompt_tokens", "input_tokens", "cache_read_input_tokens",
@@ -560,6 +585,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=Path, required=True)
     parser.add_argument("--timing", type=Path)
+    parser.add_argument("--wire", type=Path, help="one complete cleaned A/A0/B/C/D daemon evidence directory")
     parser.add_argument("--live", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -567,13 +593,21 @@ def main():
         out = safe_output(args.out)
         require(not any(out.iterdir()), "output directory must be empty")
         runs = load_group(args.runs, "all", 1)
-        cohorts, bins = replay_report(runs)
-        report = dict(schema=1, replay_schema=SCHEMA,
+        calibration = None
+        if args.wire:
+            import wire
+            calibration = exposure.calibrate(wire.aggregate(args.wire))
+        cohorts, bins = replay_report(runs, calibration)
+        report = dict(schema=2, replay_schema=SCHEMA,
                       compatibility=dict(identity_parity=True, paired_request_keys=True, ordered_tool_inputs=True,
                                          source_work_parity=True,
                                          a_a0_prefix_hash_parity=True),
                       bootstrap=dict(unit="tree", seed=SEED, resamples=RESAMPLES, confidence=0.95),
                       replay=dict(cohorts=cohorts, tree_peak_metrics=sorted(PEAK_FIELDS),
+                                  tools={a: r.by_tool for a, r in runs.items()},
+                                  calibration_schema_bytes=calibration,
+                                  operations={a: {k: exposure.distribution(v) for k, v in r.operations.items()}
+                                              for a, r in runs.items()},
                                   history_uncertain_selection="union_of_arms",
                                   route_and_profile="fixed_snapshot_scenario_without_historical_timeline"),
                       timing=timing_report(args.timing, runs) if args.timing else None,

@@ -52,6 +52,12 @@ def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_
         row = dict.fromkeys(METRICS, 0)
         row.update(alias=alias, tree=tree, role=role, split=cohort, profile="default", family="openai",
                    schema=8, input_sha256="0" * 64 if change_input else "1" * 64,
+                   runtime_provider="openai", route="openai_responses", profile_reader=True, profile_navigation=True,
+                   fold_gate="provider_native" if arm == "D" else "off",
+                   outputs_by_name={}, tool_eligible_by_name={}, digests_by_name={}, inferred_by_name={},
+                   eligible_raw_bytes={}, eligible_projected_bytes={}, dispatch_samples_ns=[0] * requests,
+                   digest_samples_ns=[], tool_offers=requests, write_ns=0, digest_write_ns=0, digests=0,
+                   tool_raw_bytes=requests * 12, tool_eligible=0, metadata_unavailable=0,
                    partial=False, requests=requests, source_messages=requests + 1,
                    history_bytes=size * requests, history_tokens=requests * 2,
                    cold_prefix_bytes=size, warm_delta_bytes=size,
@@ -60,6 +66,7 @@ def write_run(directory, arm, split="all", repeat=1, *, change_hash=False, drop_
                    uncertain_history_requests=uncertainty, ignored=PRIVATE_TEXT)
         if arm in {"C", "D"}:
             row["digests"] = requests
+            row["digest_samples_ns"] = [0] * requests
         rows.append(row)
         for req in range(1, requests + 1):
             prefix_hash = digest(f"{size}".encode())
@@ -122,7 +129,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(cohorts["length/long"]["pairs"]["B/A"]["history_bytes"]["delta"], 30)
         self.assertEqual(cohorts["history_uncertain"]["pairs"]["B/A"]["history_bytes"]["delta"], -11)
         self.assertEqual(cohorts["role/worker"]["pairs"]["B/A"]["history_bytes"]["delta"], -18)
-        self.assertNotIn("digests", all_trees["pairs"]["C/A"])
+        self.assertEqual(all_trees["pairs"]["C/A"]["digests"]["delta"], 35)
         self.assertEqual(all_trees["pairs"]["D/C"]["digests"]["delta"], 0)
         rows = list(csv.DictReader(paired.splitlines()))
         row, = [r for r in rows if (r["comparison"], r["metric"], r["tree_alias"]) ==
