@@ -349,9 +349,14 @@ fn result_text(payload: &Value) -> Option<&str> {
 }
 
 fn receipt_id(text: &str) -> Option<&str> {
-    let text = match text.split_once('\n') {
-        Some((line, rest)) if line.starts_with("[tool timing: ") && line.ends_with(']') => rest,
-        _ => text,
+    let text = if let Some(timed) = text.strip_prefix("[tool timing: ") {
+        let (timing, rest) = timed.split_once(']')?;
+        if timing.len() > 256 || timing.contains(['\n', '\r']) {
+            return None;
+        }
+        rest.strip_prefix([' ', '\n'])?
+    } else {
+        text
     };
     let (id, numbers) = text
         .strip_prefix("Context fold ")?
@@ -431,6 +436,7 @@ mod tests {
         );
         let block = json!({"type":"text","text":text});
         assert_eq!(result_text(&json!([block])).and_then(receipt_id), Some(id));
+        assert_eq!(receipt_id(&text.replace("]\n", "] ")), Some(id));
         assert!(result_text(&json!([block, block])).is_none());
         assert!(receipt_id(&format!("quoted\n{text}")).is_none());
     }
