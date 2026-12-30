@@ -1505,7 +1505,8 @@ async fn check_restored_session(stopped_case: bool) {
             .unwrap()
             .clone();
         {
-            let agent = agent.lock().await;
+            let mut agent = agent.lock().await;
+            agent.set_memory_enabled(false);
             let last = agent.iter_messages().last().unwrap();
             assert_eq!(last.display_role, Some(StoredDisplayRole::System));
             assert!(last.content.iter().any(|block| matches!(block,
