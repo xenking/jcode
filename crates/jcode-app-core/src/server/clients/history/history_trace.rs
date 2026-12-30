@@ -1,12 +1,15 @@
 use crate::message::{ContentBlock, Role};
 use crate::session::{RenderedMessage, Session};
+use jcode_base::request_usage::ApiEquivalents;
 use jcode_harness_api::history_trace::{
     HistoryAttempt, HistoryTrace, HistoryUsage, MAX_HISTORY_ATTEMPTS,
 };
+use std::cell::LazyCell;
 use std::collections::HashMap;
 
 pub(super) fn project(session: &Session, rows: &[RenderedMessage]) -> Vec<Option<HistoryTrace>> {
     let mut traces = vec![None; rows.len()];
+    let prices = LazyCell::new(|| ApiEquivalents::for_session(session.id()));
     let mut ordinal = 0;
     let mut start = None;
     for (i, row) in rows.iter().enumerate() {
@@ -14,7 +17,13 @@ pub(super) fn project(session: &Session, rows: &[RenderedMessage]) -> Vec<Option
             continue;
         }
         if let Some(owner) = start.take() {
-            attach(session, &rows[owner..i], &mut traces[owner..i], ordinal);
+            attach(
+                session,
+                &rows[owner..i],
+                &mut traces[owner..i],
+                ordinal,
+                &prices,
+            );
         }
         // An explicit OpenRig delivery starts an execution turn, never a
         // human prompt, authorization or a cue to retire the user's queue.
@@ -28,7 +37,13 @@ pub(super) fn project(session: &Session, rows: &[RenderedMessage]) -> Vec<Option
         }
     }
     if let Some(owner) = start {
-        attach(session, &rows[owner..], &mut traces[owner..], ordinal);
+        attach(
+            session,
+            &rows[owner..],
+            &mut traces[owner..],
+            ordinal,
+            &prices,
+        );
     }
     traces
 }
@@ -38,6 +53,7 @@ fn attach(
     rows: &[RenderedMessage],
     traces: &mut [Option<HistoryTrace>],
     ordinal: usize,
+    prices: &LazyCell<ApiEquivalents, impl FnOnce() -> ApiEquivalents>,
 ) {
     let (Some(owner), Some(start)) = (&rows[0].id, rows[0].stored_index) else {
         return;
@@ -147,7 +163,7 @@ fn attach(
                 duration_ms: timing.total_ms,
                 cancelled: timing.cancel_completed_ms.is_some(),
                 usage: if attempt + 1 == usage.attempt_timings.len() {
-                    receipt(usage, timing)
+                    receipt(usage, timing, prices)
                 } else {
                     None
                 },
@@ -159,6 +175,7 @@ fn attach(
 fn receipt(
     usage: &jcode_session_types::StoredTokenUsage,
     timing: &jcode_session_types::AttemptTiming,
+    prices: &LazyCell<ApiEquivalents, impl FnOnce() -> ApiEquivalents>,
 ) -> Option<HistoryUsage> {
     let identity = timing.identity.as_deref();
     let row = HistoryUsage {
@@ -169,6 +186,10 @@ fn receipt(
         output_tokens: (!usage.partial).then_some(usage.output_tokens),
         cache_read_tokens: usage.cache_read_input_tokens,
         metered_cost_nanos: usage.response_cost_nanos().map(|n| n.to_string()),
+        api_equivalent_nanos: identity
+            .filter(|id| id.request_id.is_some() && usage.metered_cost_nanos.is_none())
+            .and_then(|id| prices.nanos(id, usage))
+            .map(|n| n.to_string()),
     };
     (row.valid() && row != HistoryUsage::default()).then_some(row)
 }
@@ -198,7 +219,8 @@ mod tests {
         data.partial = true;
         let mut timing = data.attempt_timings[0].clone();
         timing.identity = None;
-        let result = receipt(&data, &timing).unwrap();
+        let prices = LazyCell::new(ApiEquivalents::default);
+        let result = receipt(&data, &timing, &prices).unwrap();
         assert_eq!(result.cache_read_tokens, Some(4));
         assert!(result.model.is_none());
         assert!(result.prompt_tokens.is_none() && result.output_tokens.is_none());
@@ -206,11 +228,64 @@ mod tests {
         data.partial = false;
         data.unpriced = true;
         assert!(
-            receipt(&data, &timing)
+            receipt(&data, &timing, &prices)
                 .unwrap()
                 .metered_cost_nanos
                 .is_none()
         );
+    }
+
+    #[test]
+    fn history_trace_prices_follow_the_recorded_session_model_and_counters() {
+        use jcode_base::request_usage::{RequestRecord, record};
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let mut data = usage(55);
+        let mut timing = data.attempt_timings[0].clone();
+        let mut request = RequestRecord {
+            request_id: "request-55".into(),
+            session_id: "history-price".into(),
+            provider: "example".into(),
+            model: "model-55".into(),
+            api_method: "subscription".into(),
+            cached_input: 4,
+            uncached_input: 20,
+            cache_write: Some(0),
+            output: 30,
+            cost_micros: Some(451),
+            estimated_cost: true,
+            miss_reason: None,
+            missed_tokens: 0,
+        };
+        record(&request).unwrap();
+        let estimate = |data: &jcode_session_types::StoredTokenUsage,
+                        timing: &jcode_session_types::AttemptTiming,
+                        session: &str| {
+            let prices = LazyCell::new(|| ApiEquivalents::for_session(session));
+            receipt(data, timing, &prices).unwrap().api_equivalent_nanos
+        };
+        let host = "history-price";
+        assert_eq!(estimate(&data, &timing, host), None);
+        data.metered_cost_nanos = None;
+        assert_eq!(estimate(&data, &timing, host).as_deref(), Some("451000"));
+        assert_eq!(estimate(&data, &timing, "other"), None);
+        data.unpriced = true;
+        assert_eq!(estimate(&data, &timing, host), None);
+        data.unpriced = false;
+        data.partial = true;
+        assert_eq!(estimate(&data, &timing, host), None);
+        data.partial = false;
+        data.output_tokens += 1;
+        assert_eq!(estimate(&data, &timing, host), None);
+        data.output_tokens -= 1;
+        timing.identity.as_mut().unwrap().model = "other".into();
+        assert_eq!(estimate(&data, &timing, host), None);
+        request.request_id = "other".into();
+        request.estimated_cost = false;
+        record(&request).unwrap();
+        let id = timing.identity.as_mut().unwrap();
+        id.model = request.model;
+        id.request_id = Some(request.request_id);
+        assert_eq!(estimate(&data, &timing, host), None);
     }
 
     #[test]

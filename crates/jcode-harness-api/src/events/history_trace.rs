@@ -23,6 +23,9 @@ pub struct HistoryUsage {
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metered_cost_nanos: Option<String>,
+    /// Estimated API equivalent from the session host, never a subscription debit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_equivalent_nanos: Option<String>,
 }
 
 impl HistoryUsage {
@@ -35,9 +38,22 @@ impl HistoryUsage {
                 .cache_read_tokens
                 .zip(self.prompt_tokens)
                 .is_none_or(|(cached, all)| cached <= all)
-            && self.metered_cost_nanos.as_deref().is_none_or(|s| {
-                s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok()
-            })
+            && (self.api_equivalent_nanos.is_none()
+                || (self.metered_cost_nanos.is_none()
+                    && self.request_id.is_some()
+                    && self.provider.is_some()
+                    && self.model.is_some()
+                    && self.prompt_tokens.is_some()
+                    && self.output_tokens.is_some()))
+            && self
+                .metered_cost_nanos
+                .as_deref()
+                .or(self.api_equivalent_nanos.as_deref())
+                .is_none_or(|s| {
+                    s.len() <= 20
+                        && s.bytes().all(|b| b.is_ascii_digit())
+                        && s.parse::<u64>().is_ok()
+                })
     }
 }
 

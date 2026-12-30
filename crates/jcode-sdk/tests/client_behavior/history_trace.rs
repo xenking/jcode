@@ -82,6 +82,63 @@ fn history_trace_requires_this_session_and_capability_and_skips_unknown_versions
 }
 
 #[test]
+fn history_trace_preserves_a_single_attributable_api_estimate() {
+    let mut client = fake_harness(move |frame, writer| {
+        let mut fragments = vec![];
+        for (index, extra) in [
+            json!({}),
+            json!({"metered_cost_nanos": "1"}),
+            json!({"api_equivalent_nanos":"18446744073709551616"}),
+            json!({"request_id":null}),
+            json!({"model":null}),
+            json!({"output_tokens":null}),
+        ]
+        .into_iter()
+        .enumerate()
+        .rev()
+        {
+            let mut usage = json!({"request_id":"r","model":"example","provider":"test",
+                "prompt_tokens":25,"output_tokens":2,"api_equivalent_nanos":"9007199254741000"});
+            usage
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let row = json!({
+                "message":{"role":"assistant","id":format!("row-{index}"),"content":"text"},
+                "images":[],
+                "trace":{"version":1,"turn_row_id":"human","turn_ordinal":2,"attempts":[
+                    {"round":1,"attempt":1,"started_at_ms":1000,"duration_ms":500,"usage":usage}
+                ]}
+            })
+            .to_string();
+            fragments.push(json!({"index":index,"start":0,"total":row.len(),"text":row}));
+        }
+        reply(
+            frame,
+            ApiEvent::HistoryPage {
+                session_id: "s".into(),
+                fragments,
+                before: None,
+            },
+            writer,
+        );
+    });
+    client.capabilities.push(HISTORY_TRACE_CAPABILITY.into());
+    let loaded = client.get_history_page_with_trace("s", None).unwrap();
+    let usage = loaded.traces[0].as_ref().unwrap().attempts[0]
+        .usage
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        usage.api_equivalent_nanos.as_deref(),
+        Some("9007199254741000")
+    );
+    assert!(usage.metered_cost_nanos.is_none());
+    assert_eq!(loaded.page.messages.len(), 6);
+    assert!(loaded.traces[1..].iter().all(Option::is_none));
+}
+
+#[test]
 fn history_trace_rejects_non_progressing_page_and_empty_fragment() {
     for cursor in ["same", "other"] {
         let client = fake_harness(move |frame, writer| {
