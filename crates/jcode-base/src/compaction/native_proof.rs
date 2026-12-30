@@ -224,24 +224,71 @@ impl Control {
         })
     }
 
+    fn prepared(mut self, projected: &[Message], timestamps: bool) -> Option<Bound> {
+        // The real send path stamps both user and tool result blocks after
+        // projection. Preserve exact equality rather than stripping prefixes.
+        if timestamps {
+            self.original = Message::with_timestamps(&self.original);
+            self.paired(&Message::with_timestamps(projected))
+        } else {
+            self.paired(projected)
+        }
+    }
+
     pub(super) fn bind(self, projected: &[Message]) {
+        let timestamps = crate::config::config().features.message_timestamps;
         if let Ok(mut slot) = PENDING.lock() {
-            *slot = self.paired(projected);
+            *slot = self.prepared(projected, timestamps);
         }
     }
 }
 
 impl Bound {
+    fn matches(&self, key: uuid::Uuid, messages: &[Message]) -> bool {
+        key == self.control.key
+            && messages.len() <= MAX_MESSAGES
+            && messages.get(..self.len).and_then(fingerprint) == Some(self.digest)
+    }
+
     fn consume(self, key: uuid::Uuid, messages: &[Message]) -> Option<Vec<Message>> {
-        if key != self.control.key
-            || messages.len() > MAX_MESSAGES
-            || self.digest != fingerprint(messages.get(..self.len)?)?
-        {
+        if !self.matches(key, messages) {
             return None;
         }
         let mut control = self.control.original;
         control.extend_from_slice(&messages[self.len..]);
         Some(control)
+    }
+}
+
+/// Observe a match in an isolated loopback preflight without consuming the
+/// one-shot control. This marker cannot be used as evidence of a live request.
+pub fn verify_preflight(messages: &[Message]) {
+    if jcode_env::var_os("JCODE_NATIVE_PROOF_PREFLIGHT").as_deref()
+        != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+    let Some(key) = fixture_key() else { return };
+    let Some(home) = jcode_env::var_os("JCODE_HOME") else {
+        return;
+    };
+    let paired = PENDING.lock().is_ok_and(|slot| {
+        slot.as_ref()
+            .is_some_and(|bound| bound.matches(key, messages))
+    });
+    if paired {
+        let path = std::path::PathBuf::from(home).join("matched-control");
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Err(error) = options.write(true).create_new(true).open(path)
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            crate::logging::debug("Could not mark the synthetic control preflight");
+        }
     }
 }
 
@@ -255,6 +302,37 @@ pub fn control_for(messages: &[Message]) -> Option<Vec<Message>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_proof_stamps_both_histories_and_refuses_mismatched_prefixes() {
+        let key = uuid::Uuid::new_v4();
+        let full = vec![Message::user("early"), Message::user("retained")];
+        let trimmed = &full[1..];
+        let bind = |timestamps| {
+            Control {
+                key,
+                original: full.clone(),
+            }
+            .prepared(trimmed, timestamps)
+            .unwrap()
+        };
+        let stamped = Message::with_timestamps(trimmed);
+        assert!(bind(true).consume(key, trimmed).is_none());
+        assert!(bind(false).consume(key, &stamped).is_none());
+        assert!(
+            bind(true)
+                .consume(key, &[Message::user("changed")])
+                .is_none()
+        );
+        let mut outbound = stamped;
+        outbound.push(Message::user("request-only epilogue"));
+        let mut expected = Message::with_timestamps(&full);
+        expected.push(outbound[1].clone());
+        assert_eq!(
+            fingerprint(&bind(true).consume(key, &outbound).unwrap()),
+            fingerprint(&expected)
+        );
+    }
 
     #[test]
     fn native_context_proof_is_bound_to_the_exact_prefix_and_fixture() {
