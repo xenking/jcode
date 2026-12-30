@@ -26,9 +26,12 @@ def stage(destination, base):
             "refusing to overwrite a pre-existing probe")
     (target / names[1]).mkdir()
     shutil.copyfile(source / names[0], target / names[0])
-    for filename in ("artifacts.rs", "dispatch.rs", "arm.rs"):
-        src = script.with_name("control_arm.rs") if filename == "arm.rs" else source / names[1] / filename
-        shutil.copyfile(src, target / names[1] / filename)
+    for filename in ("artifacts.rs", "dispatch.rs", "relevance.rs"):
+        shutil.copyfile(source / names[1] / filename, target / names[1] / filename)
+    # Use the same pre-call features on both sides. Only the candidate can
+    # bind those features to a product ranking policy.
+    shutil.copyfile(source.parent / "src/context_selection/intent.rs", target / names[1] / "intent.rs")
+    shutil.copyfile(script.with_name("control_arm.rs"), target / names[1] / "arm.rs")
 
 
 if __name__ == "__main__":
