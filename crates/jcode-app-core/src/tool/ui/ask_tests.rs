@@ -20,6 +20,32 @@ fn input() -> Value {
     json!({"questions": [{"question": "Which?", "options": [{"label": "A (Recommended)"}, {"label": "B"}]}]})
 }
 
+#[test]
+fn ask_schema_and_errors_suggest_a_working_native_form() -> Result<()> {
+    let schema = AskTool.parameters_schema();
+    let help = schema["properties"]["body"]["properties"]["express"]["description"]
+        .as_str()
+        .expect("Express help");
+    let compile = |source: &str| {
+        Body {
+            express: Some(source.into()),
+            view: None,
+        }
+        .compile()
+    };
+    let example = help.split('`').nth(1).expect("form source");
+    let body = compile(example)?;
+    let fields = jcode_applet_types::form::fields(&body)?;
+    assert_eq!(fields.len(), 2);
+    assert!(fields[0].props.required);
+    assert_eq!(fields[1].initial(), Some(json!(2)));
+    for invalid in [r#"root = Input("name", "Your name")"#, "root = Unknown()"] {
+        let error = compile(invalid).unwrap_err().to_string();
+        assert!(error.contains(example), "{error}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn ask_reports_exact_recovery_for_invalid_body_and_stale_request_id() {
     let context = ctx("ask-replay-invalid", None);
