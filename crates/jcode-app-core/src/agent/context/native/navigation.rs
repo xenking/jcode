@@ -370,17 +370,15 @@ fn excerpt(
     }
     let safe = redact_preview_secrets(text);
     let at = safe.find(query)?;
-    let offset = safe.ceil_char_boundary(at.saturating_sub(64));
-    let mut end = safe.floor_char_boundary((at + query.len() + 96).min(safe.len()));
-    loop {
-        let Ok(encoded) = serde_json::to_string(&safe[offset..end]) else {
-            return None;
-        };
-        if encoded.len() <= 768 {
-            break;
-        }
-        end = safe.floor_char_boundary(end - 1);
-    }
+    let start = safe.ceil_char_boundary(at.saturating_sub(64));
+    let tail = safe.floor_char_boundary((at + query.len() + 96).min(safe.len()));
+    // JSON escapes can make the match itself larger than the preview budget.
+    // Drop only its neighbours. A hit must show the complete literal.
+    let (offset, end) = if serde_json::to_string(&safe[start..tail]).ok()?.len() > 768 {
+        (at, at + query.len())
+    } else {
+        (start, tail)
+    };
     Some(json!({"source":id()?, "kind":kind, "offset":offset, "excerpt":&safe[offset..end]}))
 }
 
@@ -395,6 +393,13 @@ fn search(
         !query.trim().is_empty() && query.len() <= 256,
         "query must be 1..256 UTF-8 bytes"
     );
+    // At most 256 input bytes times six for JSON control escapes. Reserve
+    // space for references and pagination even for a page of such matches.
+    let limit = if serde_json::to_string(query)?.len() > 768 {
+        limit.min(4)
+    } else {
+        limit
+    };
     let mut matches = Vec::new();
     let mut skipped = 0usize;
     let mut bytes = 0usize;
