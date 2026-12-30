@@ -167,21 +167,30 @@ fn inline_text<'a>(
     occurrence: usize,
     occurrences: usize,
 ) -> Result<&'a [u8]> {
+    let copied = stored
+        .attachment_data
+        .as_ref()
+        .context("missing file metadata")?
+        .display_content
+        .matches(header)
+        .count();
+    let separator = format!("\n\n{}", crate::prompt::SWARM_USER_MESSAGE_REMINDER);
     let mut matches = stored
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => Some(text.strip_suffix(&separator).unwrap_or(text)),
             _ => None,
         })
         .flat_map(|text| {
             text.match_indices(header)
                 .map(move |(start, prefix)| &text[start + prefix.len()..])
         });
-    ensure!(matches.clone().count() == occurrences);
+    ensure!(matches.clone().count() == copied + occurrences);
     matches
-        .nth(occurrence)
+        .nth(copied + occurrence)
         .and_then(|text| text.get(..size))
+        .filter(|text| !text.contains("[#img_"))
         .map(str::as_bytes)
         .context("missing inline data")
 }
@@ -322,6 +331,121 @@ mod tests {
             std::os::unix::fs::symlink(target, saved).unwrap();
         }
         assert!(chunk(&session, &big, 0).is_err());
+    }
+
+    #[test]
+    fn history_attachment_never_leaks_a_swarm_reminder_or_a_copied_file_header() {
+        let _sandbox = AuthTestSandbox::new().unwrap();
+        let mut session = Session::create_with_id("history-inline".into(), None, None);
+        let body = "actual [#file 1] λ  \r\n";
+        let display = format!(
+            "literal [#file 1]\n\n[Attachment: notes.txt (text/plain, {} bytes)]\n{}",
+            body.len(),
+            "x".repeat(body.len())
+        );
+        let dir = crate::session::session_path(session.id())
+            .unwrap()
+            .with_extension("attachments");
+        let prepared = crate::attachment::prepare(
+            &dir,
+            vec![Attachment::File {
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                size: body.len() as u64,
+                data: Some(STANDARD.encode(body)),
+                path: None,
+            }],
+        )
+        .unwrap();
+        for (prompt, legacy) in [("old [#file 1]", true), (display.as_str(), false)] {
+            let mut input = prompt.to_string();
+            prepared.apply_to(&mut input);
+            let text = if legacy {
+                crate::prompt::with_swarm_user_message_reminder(&input, Some("swarm"))
+            } else {
+                crate::prompt::with_swarm_input_reminder(&input, Some("swarm"), true)
+            };
+            session.add_message(
+                Role::User,
+                vec![ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }],
+            );
+            session.set_last_message_attachments(MessageAttachments {
+                display_content: prompt.to_string(),
+                items: prepared.items.clone(),
+            });
+        }
+        session.save().unwrap();
+        let session = Session::load(session.id()).unwrap();
+        let ids = rows(&session);
+        let get = |row: usize| {
+            chunk(
+                &session,
+                &key(&session, &ids[row], HistoryAttachment::File(1)),
+                0,
+            )
+        };
+        assert!(
+            get(0).is_err(),
+            "the old body was truncated before the reminder"
+        );
+        assert_eq!(STANDARD.decode(get(1).unwrap().1).unwrap(), body.as_bytes());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn history_attachment_keeps_literal_image_markers_out_of_annotation_rewrites() {
+        let _sandbox = AuthTestSandbox::new().unwrap();
+        let mut session = Session::create_with_id("history-literal".into(), None, None);
+        let dir = crate::session::session_path(session.id())
+            .unwrap()
+            .with_extension("attachments");
+        let body = "repeat [#image 1], [image 1] and [#file 1]";
+        let prepared = crate::attachment::prepare(
+            &dir,
+            vec![Attachment::File {
+                name: "note.txt".into(),
+                mime: "text/plain".into(),
+                size: body.len() as u64,
+                data: Some(STANDARD.encode(body)),
+                path: None,
+            }],
+        )
+        .unwrap();
+        let display_content = "Read [#image 1] [#file 1]".to_string();
+        let mut text = display_content.clone();
+        prepared.apply_to(&mut text);
+        assert!(text.ends_with(body) && !text.contains(dir.to_str().unwrap()));
+        session.add_message(
+            Role::User,
+            vec![
+                ContentBlock::Image {
+                    media_type: "image/png".into(),
+                    data: "YWJj".into(),
+                },
+                ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                },
+            ],
+        );
+        session.set_last_message_attachments(MessageAttachments {
+            display_content,
+            items: prepared.items,
+        });
+        session.save().unwrap();
+        let session = Session::load(session.id()).unwrap();
+        let row = rows(&session).remove(0);
+        let query = key(&session, &row, HistoryAttachment::File(1));
+        assert_eq!(
+            STANDARD
+                .decode(chunk(&session, &query, 0).unwrap().1)
+                .unwrap(),
+            body.as_bytes()
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]

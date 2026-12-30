@@ -701,9 +701,14 @@ impl Agent {
         let text = if continues_turn {
             user_message.to_string()
         } else {
-            crate::prompt::with_swarm_user_message_reminder(
+            crate::prompt::with_swarm_input_reminder(
                 user_message,
                 self.provider.reasoning_effort().as_deref(),
+                attachment_data.as_ref().is_some_and(|data| {
+                    data.items.iter().any(|item| {
+                        matches!(item, jcode_session_types::StoredAttachment::File { .. })
+                    })
+                }),
             )
         };
         let mut warning = None;

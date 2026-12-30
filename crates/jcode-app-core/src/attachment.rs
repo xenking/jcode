@@ -262,11 +262,22 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
             && bytes.len() <= MAX_INLINE_TEXT_BYTES
             && std::str::from_utf8(&bytes).is_ok()
         {
-            result.text.push_str(&format!(
-                "\n\n[Attachment: {name} ({mime}, {} bytes)]\n{}",
-                bytes.len(),
-                std::str::from_utf8(&bytes)?
-            ));
+            let body = std::str::from_utf8(&bytes)?;
+            let inline = format!(
+                "\n\n[Attachment: {name} ({mime}, {} bytes)]\n{body}",
+                bytes.len()
+            );
+            if ["[#image ", "[image ", "[#img_"]
+                .iter()
+                .any(|marker| inline.contains(marker))
+                || inline.ends_with(&format!(
+                    "\n\n{}",
+                    crate::prompt::SWARM_USER_MESSAGE_REMINDER
+                ))
+            {
+                saved_path = Some(save(dir, &bytes)?.to_string_lossy().into_owned());
+            }
+            result.text.push_str(&inline);
         } else {
             let path = save(dir, &bytes)?;
             let hint = if bytes.len() > MAX_INLINE_TEXT_BYTES && std::str::from_utf8(&bytes).is_ok()
