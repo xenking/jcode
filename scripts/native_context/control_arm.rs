@@ -23,7 +23,7 @@ pub(super) fn boundary(
     Ok(false)
 }
 
-#[path = "intent.rs"]
+#[path = "../../crates/jcode-app-core/src/context_selection/intent.rs"]
 mod intent;
 pub(super) use intent::CallIntent;
 pub(super) async fn bind_selection(
