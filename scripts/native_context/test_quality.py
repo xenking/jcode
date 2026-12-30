@@ -225,9 +225,38 @@ class QualityTest(unittest.TestCase):
         self.assertEqual(opaque["tail.display_mrr_upper"], 1)
         self.assertEqual(opaque["tail.calls_with_unknown_display_rank"], 1)
 
+    def test_pair_keeps_common_denominator_and_reports_first_stage_loss(self):
+        keys = ("common", "fallback", "absent", "wrong")
+        events = [event for key in keys for event in (call(key, "agentgrep"), result(key, self.raw))]
+        events.append(call("read", "read", file_path="src/first.rs", start_line=10, end_line=10))
+        self.freeze(events)
+        self.complete("C", [self.evidence(key, self.raw) for key in keys])
+        ranked = self.evidence("common", [self.raw.splitlines()[3]], spans=[])
+        ranked["measurement"]["decision"]["effective"] = "lexical"
+        self.complete("C-L", [ranked, self.evidence("fallback", self.raw),
+                              self.evidence("wrong", self.raw, original_bytes=0)])
+        pairs = {(pair["left"], pair["right"]): pair["groups"] for pair in self.report()["pairs"]}
+        group = pairs["C", "C-L"]["overall"]
+        self.assertEqual(group["assignments"]["observed_union_calls"], 4)
+        self.assertEqual(group["assignments"]["valid_intersection_calls"], 2)
+        self.assertEqual(group["missing"]["right"],
+                         {"no_selection_record": 1, "original_sha_or_length_mismatch": 1})
+        self.assertEqual(group["full"]["left"]["next12.weak_lines"], 4)
+        self.assertEqual(group["full"]["right"]["next12.weak_lines"], 4)
+        self.assertEqual(group["assignments"]["paired_activated_calls"], 1)
+        self.assertEqual(group["assignments"]["right_activation_unconfirmed"], 1)
+        self.assertEqual(group["paired_activated"]["right"]["next12.weak_lines"], 2)
+        self.assertEqual(group["assignments"]["paired_changed_calls"], 1)
+        self.assertEqual(pairs["C", "C-L"][f"tree:{self.alias}"], group)
+        missing = pairs["C-L", "C-Q"]["overall"]
+        self.assertEqual(missing["missing"]["right"]["missing_slot_evidence"], 3)
+        self.assertEqual(missing["assignments"]["right_sessions_missing_slot_evidence"], 1)
+        self.assertEqual(missing["full"]["left"], {})
+
     def test_nonprivate_output_rejected(self):
         self.freeze([call("search", "agentgrep"), result("search", self.raw)])
-        self.out.mkdir(mode=0o755)
+        self.out.mkdir()
+        self.out.chmod(0o755)
         run = self.run_cli()
         self.assertEqual(run.returncode, 2)
         self.assertEqual(os.listdir(self.out), [])

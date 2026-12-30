@@ -4,6 +4,7 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
 import json
@@ -552,31 +553,138 @@ def serialize(counts):
     return report
 
 
-def selection_rows(matrix, plan, slot):
+class SelectionRows:
+    def __init__(self, stream, offsets, metadata):
+        self.stream = stream
+        self.offsets = offsets
+        self.metadata = metadata
+
+    def verify_unchanged(self):
+        now = os.fstat(self.stream.fileno())
+        check((now.st_size, now.st_mtime_ns, now.st_ctime_ns) == self.metadata,
+              "selection_changed_during_analysis")
+
+    def __iter__(self):
+        return iter(self.offsets)
+
+    def __contains__(self, key):
+        return key in self.offsets
+
+    def __len__(self):
+        return len(self.offsets)
+
+    def __getitem__(self, key):
+        offset = self.offsets[key]
+        if offset is None:
+            return None
+        self.stream.seek(offset)
+        return json.loads(self.stream.readline())
+
+
+def selection_rows(matrix, plan, slot, files):
     run = private_root(run_path(matrix, slot))
     summary = json.loads(private_bytes(run / "summary.json", run))
     check(summary["identity"] == identity(plan, slot), "slot_identity_mismatch")
-    raw = private_bytes(run / "selections.jsonl", run)
-    check(sha(raw) == summary["hashes"]["selections.jsonl"], "selection_file_mismatch")
-    rows, counts = defaultdict(list), Counter()
-    for line in raw.splitlines():
-        try:
-            record = json.loads(line)
-            check(isinstance(record, dict) and match(LABEL, record.get("alias"))
-                  and match(HEX, record.get("call_sha256")), "invalid_selection_key")
-            rows[(record["alias"], record["call_sha256"])].append(record)
-        except (ValueError, UnicodeError):
-            counts["invalid_selection_record"] += 1
-    result = {}
-    for key, variants in rows.items():
-        if len(variants) == 1:
-            result[key] = variants[0]
-        else:
-            counts["duplicate_selection_join_key"] += len(variants)
-    return result, counts
+    fd = os.open(run / "selections.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with ExitStack() as pending:
+        stream = pending.enter_context(os.fdopen(fd, "rb"))
+        initial = os.fstat(stream.fileno())
+        check(stat.S_ISREG(initial.st_mode) and not initial.st_mode & 0o077, "unsafe_selection_file")
+        digest = hashlib.sha256()
+        offsets, counts = {}, Counter()
+        while line := stream.readline():
+            offset = stream.tell() - len(line)
+            digest.update(line)
+            try:
+                record = json.loads(line)
+                check(isinstance(record, dict) and match(LABEL, record.get("alias"))
+                      and match(HEX, record.get("call_sha256")), "invalid_selection_key")
+                key = record["alias"], record["call_sha256"]
+                if key not in offsets:
+                    offsets[key] = offset
+                else:
+                    counts["duplicate_selection_join_key"] += 2 if offsets[key] is not None else 1
+                    offsets[key] = None
+            except (ValueError, UnicodeError):
+                counts["invalid_selection_record"] += 1
+        check(digest.hexdigest() == summary["hashes"]["selections.jsonl"], "selection_file_mismatch")
+        files.enter_context(pending.pop_all())
+        return SelectionRows(stream, offsets, (initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns)), counts
 
 
-def score(rows, root, samples, buckets):
+def comparisons(info):
+    slots = {entry["arm"]: slot for slot, entry in info.items()}
+    for name, left in slots.items():
+        arm = ARMS[name]
+        factors = []
+        if arm.base in ("C", "D") and arm.rank in ("0", "L"):
+            factors.extend(("ranking", rank, arm.semantic, arm.cold)
+                           for rank in (("L",) if arm.rank == "0" else ("Q", "H")))
+        if not arm.semantic:
+            factors.append(("semantic", arm.rank, True, arm.cold))
+        if not arm.cold:
+            factors.append(("cold", arm.rank, arm.semantic, True))
+        for factor, rank, semantic, cold in factors:
+            other = type(arm)(arm.base, rank, semantic, cold).name
+            if other in slots:
+                yield name, other, left, slots[other], factor
+
+
+def rank_active(record, rank):
+    if rank == "0":
+        return True
+    measurement = record.get("measurement")
+    decision = measurement.get("decision") if isinstance(measurement, dict) else None
+    return (isinstance(decision, dict) and decision.get("schema") == "context_selection_v1"
+            and decision.get("effective") == {"L": "lexical", "Q": "neural", "H": "hybrid"}[rank])
+
+
+def pair_group():
+    return dict(assignments=Counter(), missing={"left": Counter(), "right": Counter()},
+                full={"left": Counter(), "right": Counter()},
+                paired_changed={"left": Counter(), "right": Counter()},
+                paired_activated={"left": Counter(), "right": Counter()})
+
+
+def add_pairs(pairs, present, valid, missing, sample, info):
+    for left_name, right_name, left, right, factor, groups in pairs:
+        if left not in present and right not in present:
+            continue
+        labels = ("overall", f'tree:{sample["tree"]}') if sample else ("overall",)
+        for label in labels:
+            group = groups[label]
+            assigned = group["assignments"]
+            assigned["observed_union_calls"] += 1
+            for side, slot in (("left", left), ("right", right)):
+                if slot not in valid:
+                    reason = missing.get(slot, info[slot].get("slot_exclusion", "no_selection_record"))
+                    group["missing"][side][reason] += 1
+            if left not in valid or right not in valid:
+                continue
+            left_counts, left_record = valid[left]
+            right_counts, right_record = valid[right]
+            assigned["valid_intersection_calls"] += 1
+            group["full"]["left"].update(left_counts)
+            group["full"]["right"].update(right_counts)
+            if left_counts["changed_representation"] or right_counts["changed_representation"]:
+                assigned["paired_changed_calls"] += 1
+                group["paired_changed"]["left"].update(left_counts)
+                group["paired_changed"]["right"].update(right_counts)
+            if factor != "ranking":
+                assigned["activation_unobservable"] += 1
+                continue
+            left_active = rank_active(left_record, ARMS[left_name].rank)
+            right_active = rank_active(right_record, ARMS[right_name].rank)
+            assigned["left_activation_unconfirmed"] += not left_active
+            assigned["right_activation_unconfirmed"] += not right_active
+            if not (left_active and right_active):
+                continue
+            assigned["paired_activated_calls"] += 1
+            group["paired_activated"]["left"].update(left_counts)
+            group["paired_activated"]["right"].update(right_counts)
+
+
+def score(rows, root, samples, buckets, pairs, info):
     # Share only source evaluation across arms. Each slot owns its view evidence.
     all_calls = defaultdict(set)
     for slot_rows in rows.values():
@@ -596,8 +704,8 @@ def score(rows, root, samples, buckets):
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 source_error = "unavailable_session_events"
         for key in sorted(keys):
-            present = [(slot, slot_rows[(alias, key)]) for slot, slot_rows in rows.items()
-                       if (alias, key) in slot_rows]
+            present = {slot: slot_rows[(alias, key)] for slot, slot_rows in rows.items()
+                       if (alias, key) in slot_rows}
             try:
                 check(source_error is None, source_error)
                 check(key in trace.call_ids and key in trace.results, "missing_call_or_result")
@@ -627,17 +735,25 @@ def score(rows, root, samples, buckets):
                         expected[window][1]["distinct_future_calls"] = len(selected)
                         expected[window][1]["observed_window"] = 1
             except Invalid as err:
-                for slot, _ in present:
-                    buckets[slot]["exclusions"][str(err)] += 1
+                reasons = {slot: str(err) for slot in present}
+                for slot, reason in reasons.items():
+                    buckets[slot]["exclusions"][reason] += 1
+                add_pairs(pairs, present, {}, reasons, sample, info)
                 continue
             except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                for slot, _ in present:
+                reasons = dict.fromkeys(present, "unavailable_original")
+                for slot in present:
                     buckets[slot]["exclusions"]["unavailable_original"] += 1
+                add_pairs(pairs, present, {}, reasons, sample, info)
                 continue
 
             changed = set()
             validated = []
-            for slot, record in present:
+            reasons, valid = {}, {}
+            for slot, record in present.items():
+                if record is None:
+                    reasons[slot] = "duplicate_selection_join_key"
+                    continue
                 try:
                     check(record.get("tool") == call.name, "tool_mismatch")
                     check(record.get("original_sha256") == raw_sha
@@ -648,8 +764,9 @@ def score(rows, root, samples, buckets):
                     if (record["shown_sha256"], record["shown_bytes"]) != (raw_sha, raw_size):
                         changed.add(slot)
                 except Invalid as err:
+                    reasons[slot] = str(err)
                     buckets[slot]["exclusions"][str(err)] += 1
-            for slot, _, exposure in validated:
+            for slot, record, exposure in validated:
                 counts = exposure.counts.copy()
                 counts["verified_originals"] += 1
                 counts["changed_representation"] += slot in changed
@@ -658,6 +775,7 @@ def score(rows, root, samples, buckets):
                     if weak is not None:
                         values.update(measure(source, weak, exposure))
                     counts.update({window + "." + label: n for label, n in values.items()})
+                valid[slot] = counts, record
                 group = buckets[slot]["groups"]
                 for label in ("overall", f"tool:{call.name}", f"tree:{sample['tree']}",
                               f"alias:{alias}", f"task:{sample['tree']}:{alias}"):
@@ -668,9 +786,10 @@ def score(rows, root, samples, buckets):
                 if slot in changed:
                     group["changed_here"].update(counts)
                     group[f"changed_here:tool:{call.name}"].update(counts)
+            add_pairs(pairs, present, valid, reasons, sample, info)
 
 
-def evaluate(manifest_path, matrix_path):
+def evaluate(manifest_path, matrix_path, evidence_files):
     manifest_path = manifest_path.resolve(strict=True)
     snapshot = private_root(manifest_path.parent / "snapshot")
     manifest_bytes = private_bytes(manifest_path)
@@ -697,15 +816,33 @@ def evaluate(manifest_path, matrix_path):
         info[index] = dict(slot=index, arm=slot["arm"], mode=arm.mode, ranking=arm.rank,
                            semantic=arm.semantic, cold=arm.cold, status="complete")
         try:
-            rows[index], invalid = selection_rows(matrix_path, plan, slot)
+            rows[index], invalid = selection_rows(matrix_path, plan, slot, evidence_files)
             exclusions.update(invalid)
         except (FileNotFoundError, Invalid, OSError, ValueError, TypeError, KeyError) as err:
             reason = str(err) if isinstance(err, Invalid) else (
                 "missing_slot_evidence" if isinstance(err, FileNotFoundError) else "invalid_slot_evidence")
             exclusions[reason] += 1
             info[index]["status"] = "excluded"
+            info[index]["slot_exclusion"] = reason
     check(info, "no_all_slots")
-    score(rows, snapshot, samples, buckets)
+    pairs = [(*pair, defaultdict(pair_group)) for pair in comparisons(info)]
+    score(rows, snapshot, samples, buckets, pairs, info)
+    for slot_rows in rows.values():
+        slot_rows.verify_unchanged()
+    sample_counts = Counter(sample["tree"] for sample in samples.values())
+    paired = []
+    for left_name, right_name, left, right, factor, groups in pairs:
+        groups["overall"]["assignments"]["planned_sessions_per_arm"] = len(samples)
+        for tree, n in sample_counts.items():
+            groups[f"tree:{tree}"]["assignments"]["planned_sessions_per_arm"] = n
+        for group in groups.values():
+            for side, slot in (("left", left), ("right", right)):
+                if reason := info[slot].get("slot_exclusion"):
+                    group["assignments"][side + "_sessions_missing_slot_evidence"] = group["assignments"]["planned_sessions_per_arm"]
+                    group["assignments"][side + "_slot_exclusion"] = reason
+            for subset in ("full", "paired_changed", "paired_activated"):
+                group[subset] = {side: serialize(counts) if counts else {} for side, counts in group[subset].items()}
+        paired.append(dict(left=left_name, right=right_name, factor=factor, groups=dict(groups)))
     aggregate = defaultdict(Counter)
     totals = Counter()
     slots = []
@@ -724,10 +861,12 @@ def evaluate(manifest_path, matrix_path):
                     weak_lines="Exact original lines with explicit file or range access, matching edit or symbol values, or a literal diagnostic reference.",
                     rank="One-based rendered line position including generated lines. Candidate rank is reported separately on observed ranks.",
                     coverage="Exact observed matches divided by weak lines. Ambiguous duplicates and opaque views lack exact ranks.",
-                    changed_in_any_slot="Verified shared call identities with a changed view in at least one analyzed slot.",
+                    changed_in_any_slot="Descriptive per-arm slice. For comparisons use paired_changed, which requires verified evidence in both arms and a changed view in either.",
+                    paired="Pair denominators use the observed union and verified intersection. Calls absent from both selections are uncounted. Missing slot assignments are counted separately by session.",
+                    activation="Conditional ranking estimates require recorded effective ranking on both ranked arms. Semantic and cold activation are unobservable here. Conditional estimates are descriptive.",
                     aggregation="Call-weighted arm observations. Tree and task labels are manifest aliases. A task is a tree and session pair.",
                     repeats="Exact command string equality and recorded read calls. Overlap counts a later read after a same-path edit with an intersecting preceding pre-edit read.",
-                ), exclusions=dict(totals), slots=slots,
+                ), exclusions=dict(totals), slots=slots, pairs=paired,
                 groups={label: serialize(counts) for label, counts in aggregate.items()})
 
 
@@ -760,7 +899,8 @@ def main():
         corpus = args.manifest.resolve().parent
         check(not out.is_relative_to(matrix) and not out.is_relative_to(corpus / "snapshot")
               and out != corpus, "output_overlaps_input")
-        report = evaluate(args.manifest, matrix)
+        with ExitStack() as evidence_files:
+            report = evaluate(args.manifest, matrix, evidence_files)
         write_report(out, report)
     except Invalid as err:
         print(f"quality: {err}", file=sys.stderr)
