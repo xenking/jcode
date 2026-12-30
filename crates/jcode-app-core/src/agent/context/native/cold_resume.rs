@@ -425,10 +425,24 @@ fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
 
 // Attention is relative to the supplied candidates. A sharp peak can be
 // entirely unrelated to the question. Before automatically reintroducing
-// old data, require a distinctive shared term or an explicit reference to
-// the past. Explicit semantic searches do not use this gate.
+// old data, require an anchored match or a reference to the past.
+// Explicit semantic searches do not use this gate.
 fn needs_history(lexical: &[f32], question: &str) -> bool {
-    lexical.iter().any(|&v| v > 0.0)
+    lexical.iter().any(|&v| v > 0.0) || history_cue(question)
+}
+
+fn history_cue(question: &str) -> bool {
+    let lower = question.trim_start().to_lowercase();
+    [
+        "what caused ",
+        "how did ",
+        "what did ",
+        "why did ",
+        "what was ",
+        "which was ",
+    ]
+    .iter()
+    .any(|phrase| lower.starts_with(phrase))
         || terms(question).any(|term| {
             matches!(
                 term.as_str(),
@@ -496,13 +510,24 @@ fn lexical_scores(items: &[&str], question: &str) -> Vec<f32> {
             matches
         })
         .collect();
+    let history = history_cue(question);
     overlaps
         .into_iter()
-        .map(|matches| {
+        .map(|mut matches| {
+            matches.retain(|term| counts[term] * 2 <= items.len().max(2));
+            // A single ordinary noun can match an unrelated prior topic.
+            // Keep single-term anchors only for explicit recall or code IDs.
+            if !history && let [term] = matches.as_slice() {
+                let identifier = term.contains('_')
+                    || (term.bytes().any(|b| b.is_ascii_digit())
+                        && term.bytes().any(|b| b.is_ascii_alphabetic()));
+                if !identifier {
+                    return 0.0;
+                }
+            }
             matches
                 .into_iter()
                 .filter_map(|term| counts.get(term))
-                .filter(|&&count| count * 2 <= items.len().max(2))
                 .map(|&count| (items.len() as f32 / count as f32).ln().max(0.1))
                 .sum()
         })
@@ -555,8 +580,20 @@ mod tests {
             &scores,
             "\u{41d}\u{430}\u{43f}\u{43e}\u{43c}\u{43d}\u{438} \u{43a}\u{43e}\u{434}"
         ));
-        let goal = "Which atlas port?";
+        let goal = "Is the server running?";
+        assert!(!needs_history(&lexical_scores(&samples, goal), goal));
+        let goal = "What caused our timeout?";
+        let no_overlap = lexical_scores(&samples, goal);
+        assert_eq!(no_overlap, [0.0; 3]);
+        assert!(needs_history(&no_overlap, goal));
+        assert_eq!(select_indices(&no_overlap, Some(&[0.03, 0.91, 0.06])), [1]);
+        let goal = "Which atlas server?";
         assert!(needs_history(&lexical_scores(&samples, goal), goal));
+        let goal = "Explain E0423";
+        assert!(needs_history(
+            &lexical_scores(&["error E0423", "current"], goal),
+            goal
+        ));
     }
 
     #[test]
