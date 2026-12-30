@@ -336,7 +336,6 @@ pub async fn run_bridge_stdio_with_cleanup(
     cleanup_on_eof: bool,
 ) -> Result<()> {
     capture_bridge_identity().context("capture stdio bridge generation before accepting input")?;
-    drop(search_index::warm_on_start());
     let (input, mut writer) = std::os::unix::net::UnixStream::pair()?;
     input.set_nonblocking(true)?;
     let input = tokio::net::UnixStream::from_std(input)?;
