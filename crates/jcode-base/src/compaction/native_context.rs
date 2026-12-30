@@ -207,7 +207,12 @@ fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> 
     if name != "context" {
         return None;
     }
-    let mut input = FoldInput::deserialize(input).ok()?;
+    let Ok(mut input) = FoldInput::deserialize(input) else {
+        if input.get("action").and_then(serde_json::Value::as_str) == Some("fold") {
+            crate::logging::debug("Ignoring malformed context fold input");
+        }
+        return None;
+    };
     if input.action != "fold" {
         return None;
     }
