@@ -43,21 +43,7 @@ impl Registry {
                 .is_some_and(|signal| signal.is_set())
             || matches!(name, "batch" | "codemode")
                 && sdk::config(session).is_some_and(|config| !config.custom.is_empty())
-            || sdk::custom(session, "read_result")
-            || !creation_allows(session, "read_result")
-            || self.check_turn_scope("read_result").is_err()
-            || self.check_builtin_policy(session, "read_result").is_err()
-            || remote_exec::sandbox::check(session, "read_result").is_err()
-            || remote_exec::routes("read_result", session)
-        {
-            return;
-        }
-        if !self
-            .tools
-            .read()
-            .await
-            .get("read_result")
-            .is_some_and(|tool| Arc::ptr_eq(tool, &result_artifact::READER))
+            || !self.native_context_reader_available(session).await
         {
             return;
         }
@@ -73,17 +59,32 @@ impl Registry {
             result_artifact::save_native_context_original(&session, &source)
         })
         .await;
-        match published {
-            Ok(Ok(handle)) => {
-                output.output = digest.render(original.len(), &handle);
-                output.structured = None;
-                codemode_ledger::clear_report_boundary(&mut output.metadata);
-            }
-            _ => {
-                crate::logging::debug("Could not publish native context artifact");
-                output.output = Arc::unwrap_or_clone(original);
-            }
+        if let Ok(Ok(handle)) = published
+            && self.native_context_reader_available(&ctx.session_id).await
+        {
+            output.output = digest.render(original.len(), &handle);
+            output.structured = None;
+            codemode_ledger::clear_report_boundary(&mut output.metadata);
+        } else {
+            crate::logging::debug("Could not publish a readable native context receipt");
+            output.output = Arc::unwrap_or_clone(original);
         }
+    }
+
+    async fn native_context_reader_available(&self, session: &str) -> bool {
+        const READER: &str = "read_result";
+        !sdk::custom(session, READER)
+            && creation_allows(session, READER)
+            && self.check_turn_scope(READER).is_ok()
+            && self.check_builtin_policy(session, READER).is_ok()
+            && remote_exec::sandbox::check(session, READER).is_ok()
+            && !remote_exec::routes(READER, session)
+            && self
+                .tools
+                .read()
+                .await
+                .get(READER)
+                .is_some_and(|tool| Arc::ptr_eq(tool, &result_artifact::READER))
     }
 }
 
@@ -343,6 +344,9 @@ fn grep_lines(text: &str, trusted_search: bool) -> Option<String> {
         if grep_row(line) {
             seen += 1;
             let (path, _) = line.split_once(':')?;
+            if !trusted_search && !path.contains(['/', '.', '\\']) {
+                return None;
+            }
             if representative.len() < 8 && line.len() <= 512 && !paths.contains(&path) {
                 paths.push(path);
                 representative.push(line);

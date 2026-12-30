@@ -496,6 +496,14 @@ fn classifier_protects_short_distinct_incomplete_and_source_results() {
             "bash",
             ToolOutput::new("   Compiling incomplete_0001 v0.1.0\n".repeat(300)),
         ),
+        (
+            "bash",
+            ToolOutput::new(
+                ("2026-01-01 10:12:26 scheduled retry\n".to_owned()
+                    + "2026-01-01 11:05:32 worker drained\n")
+                    .repeat(120),
+            ),
+        ),
         ("read", ToolOutput::new(&original)),
         ("read_result", ToolOutput::new(&original)),
         ("mcp__vendor__build", ToolOutput::new(&original)),
