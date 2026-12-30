@@ -5,8 +5,8 @@ use jcode_message_types::token_estimate::estimate_text;
 use serde_json::Value;
 use std::{borrow::Cow, sync::Arc};
 
+#[path = "native_context/selection.rs"]
 mod selection;
-
 
 const MAX_DIGEST_TOKENS: usize = 1000;
 const MIN_ORIGINAL_TOKENS: usize = 750;

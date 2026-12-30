@@ -2,6 +2,7 @@ use super::{TokenFamily, ToolOutput, Value, estimate_text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+#[path = "selection/extract.rs"]
 mod extract;
 
 const MAX_CANDIDATES: usize = 1024;
@@ -9,13 +10,13 @@ const MAX_SHOWN_ROW_BYTES: usize = 512;
 const MAX_SPANS: usize = 512;
 
 #[derive(Clone, Copy)]
-pub(in crate::tool::registry) enum Method {
+pub(super) enum Method {
     Lexical,
     Neural,
     Hybrid,
 }
 
-pub(in crate::tool::registry) struct Span {
+pub(super) struct Span {
     pub first: usize,
     pub last: usize,
     pub file_line: Option<usize>,
@@ -24,7 +25,7 @@ pub(in crate::tool::registry) struct Span {
     pub rank: Option<usize>,
 }
 
-pub(in crate::tool::registry) struct Rendered {
+pub(super) struct Rendered {
     pub body: String,
     pub spans: Vec<Span>,
     pub incomplete: bool,
@@ -59,7 +60,7 @@ struct Candidate {
     item: String,
 }
 
-pub(in crate::tool::registry) struct Pool<'a> {
+pub(super) struct Pool<'a> {
     text: std::borrow::Cow<'a, str>,
     lines: Vec<Range<usize>>,
     candidates: Vec<Candidate>,
@@ -73,7 +74,7 @@ pub(in crate::tool::registry) struct Pool<'a> {
 
 impl<'a> Pool<'a> {
     // Called only after stock Digest::from_output accepts the original output.
-    pub(in crate::tool::registry) fn extract(
+    pub(super) fn extract(
         name: &str,
         input: &Value,
         output: &'a ToolOutput,
@@ -185,14 +186,14 @@ impl<'a> Pool<'a> {
         });
     }
 
-    pub(in crate::tool::registry) fn items(&self) -> Vec<&str> {
+    pub(super) fn items(&self) -> Vec<&str> {
         self.candidates
             .iter()
             .map(|candidate| candidate.item.as_str())
             .collect()
     }
 
-    pub(in crate::tool::registry) fn render(
+    pub(super) fn render(
         &self,
         goal: &str,
         mode: Method,
@@ -465,4 +466,5 @@ impl<'a> Pool<'a> {
 }
 
 #[cfg(test)]
+#[path = "selection/tests.rs"]
 mod tests;
