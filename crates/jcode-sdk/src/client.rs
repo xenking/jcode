@@ -636,6 +636,17 @@ impl JcodeClient {
         self.capabilities.iter().any(|c| c == capability)
     }
 
+    fn request_id(&self, request: &ApiRequest) -> u64 {
+        // Preserve monotonic IDs. Only voice replies use even IDs so late
+        // errors keep their origin after the request waiter has timed out.
+        let seq = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let voice = matches!(
+            request,
+            ApiRequest::TranscribeAudio { .. } | ApiRequest::TranscribeStream(_)
+        );
+        seq * 2 - 1 + u64::from(voice)
+    }
+
     /// Send a raw request and wait for its reply frame.
     pub fn request(&self, request: ApiRequest) -> Result<ServerFrame> {
         let timeout = match request {
@@ -710,7 +721,7 @@ impl JcodeClient {
             ));
         }
         let (tx, rx) = channel();
-        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.request_id(&request);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
         let frame = ClientFrame::new(id, request);
         if let Err(error) = self.write(&frame) {
@@ -738,7 +749,7 @@ impl JcodeClient {
 
     /// Write a request without expecting a request-level reply.
     pub fn notify(&self, request: ApiRequest) -> Result<()> {
-        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.request_id(&request);
         self.write(&ClientFrame::new(id, request))
     }
 

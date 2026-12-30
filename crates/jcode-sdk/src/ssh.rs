@@ -894,11 +894,15 @@ mod tests {
 
     #[test]
     fn final_clone_drop_kills_and_reaps_but_earlier_clone_drop_does_not() {
-        let pong = serde_json::to_string(&ServerFrame::reply(2, ApiEvent::Pong)).unwrap();
+        // Echo the client's actual ping ID. Request IDs need not be consecutive.
         let script = format!(
-            "read -r hello; printf '%s\\n' {}; read -r ping; printf '%s\\n' {}; exec /bin/sleep 30",
+            r#"read -r hello
+printf '%s\n' {}
+read -r ping
+id=${{ping#*\"id\":}}
+printf '{{"v":1,"reply_to":%s,"ev":"pong"}}\n' "${{id%%,*}}"
+exec /bin/sleep 30"#,
             shell_quote(&hello()),
-            shell_quote(&pong)
         );
         let (transport, pid) = fake(&script);
         let client = JcodeClient::over_ssh(transport, options()).unwrap();

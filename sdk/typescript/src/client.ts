@@ -487,6 +487,8 @@ export class JcodeClient extends EventEmitter {
         waiter.resolve(frame);
         continue;
       }
+      // Only audio requests use even IDs. Late errors must not end a turn.
+      if (typeof replyTo === "number" && replyTo % 2 === 0) continue;
       if (frame.ev === "session_git" || frame.ev === "session_git_head"
         || frame.ev === "transcript_stream" || frame.ev === "audio_transcript") continue;
       if (frame.ev === "tool_call" && typeof frame.session_id === "string"
@@ -526,6 +528,12 @@ export class JcodeClient extends EventEmitter {
     this.emit("close", error);
   }
 
+  private requestId(request: ApiRequest): number {
+    const seq = this.nextId++;
+    const voice = request.req === "transcribe_audio" || request.req === "transcribe_stream";
+    return seq * 2 - 1 + Number(voice);
+  }
+
   /** Send a raw request and await its reply frame. */
   request(request: ApiRequest): Promise<ServerFrame> {
     return this.requestFrame(request);
@@ -561,7 +569,7 @@ export class JcodeClient extends EventEmitter {
         "This server cannot run a queued skill. Update the runtime and API bridge. Your prompt has not been sent.",
       ));
     }
-    const id = this.nextId++;
+    const id = this.requestId(request);
     return new Promise<ServerFrame>((resolve, reject) => {
       const entry: Pending = { resolve, reject, onReply };
       if (timeoutMs > 0) {
@@ -904,7 +912,7 @@ export class JcodeClient extends EventEmitter {
   /** Write a request without expecting a request-level reply. */
   notify(request: ApiRequest): void {
     if (this.closed) throw this.closeError ?? new Error("client closed");
-    const id = this.nextId++;
+    const id = this.requestId(request);
     this.transport.write(encodeFrame({ v: API_VERSION_MAJOR, id, ...request }));
   }
 

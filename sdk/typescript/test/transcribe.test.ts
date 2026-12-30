@@ -59,6 +59,8 @@ test("live transcription sends PCM16LE and keeps late and unsolicited replies pr
       send({ ...reply, reply_to: 123456, text: "late" });
       const text = req.op === "push" ? "draft" : req.op === "finish" ? "done" : undefined;
       send({ ...reply, reply_to: req.id, text });
+      // A timed-out recording also has no waiting promise.
+      send({ v: 1, ev: "error", reply_to: req.id, code: "invalid_request", message: "late dictation failure" });
     },
   });
   t.after(() => server.close());

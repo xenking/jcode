@@ -41,7 +41,10 @@ fn bridge(
         write_frame(&mut writer, &ServerFrame::reply(hello.id, ok)).unwrap();
         let mut seen = Vec::new();
         let mut answers = answers.into_iter();
+        let mut last_id = hello.id;
         while let Ok(frame) = read_frame::<_, ClientFrame>(&mut reader) {
+            assert!(frame.id > last_id);
+            last_id = frame.id;
             if matches!(frame.request, ApiRequest::Ping) {
                 write_frame(&mut writer, &ServerFrame::reply(frame.id, ApiEvent::Pong)).unwrap();
                 break;
@@ -52,7 +55,16 @@ fn bridge(
                 write_frame(&mut writer, &ServerFrame::reply(99_999, answer.clone())).unwrap();
                 write_frame(&mut writer, &ServerFrame::event(answer.clone())).unwrap();
             }
+            let live = matches!(answer, ApiEvent::TranscriptStream(_));
             write_frame(&mut writer, &ServerFrame::reply(frame.id, answer)).unwrap();
+            if live {
+                // The request no longer has a waiter, as after a timeout.
+                let late = ApiEvent::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message: "late dictation failure".into(),
+                };
+                write_frame(&mut writer, &ServerFrame::reply(frame.id, late)).unwrap();
+            }
         }
         seen
     });
@@ -66,6 +78,30 @@ fn bridge(
     )
     .unwrap();
     (client, server)
+}
+
+#[test]
+fn a_late_upload_error_is_private_but_a_turn_error_still_reaches_the_subscriber() {
+    let error = |message: &str| ApiEvent::Error {
+        code: ErrorCode::InvalidRequest,
+        message: message.into(),
+    };
+    let (client, server) = bridge(vec![], vec![error("voice"), error("turn")]);
+    let events = client.events(Some("chat"));
+    client
+        .notify(ApiRequest::TranscribeAudio {
+            wav: "AA==".into(),
+            language: None,
+        })
+        .unwrap();
+    client.send_message("chat", "test", vec![], None).unwrap();
+    client.ping().unwrap();
+    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(
+        events.next_timeout(Duration::from_millis(50)),
+        Some(error("turn"))
+    );
+    assert!(events.next_timeout(Duration::from_millis(25)).is_none());
 }
 
 #[test]
