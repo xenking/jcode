@@ -105,12 +105,12 @@ def json_lines(path, expected):
     require(digest.hexdigest() == expected, f"checksum mismatch for {path.name}")
 
 
-def replay_row(row):
-    require(row["schema"] == SCHEMA, "unsupported replay schema")
+def replay_row(row, *, schema=SCHEMA, extra=()):
+    require(row["schema"] == schema, "unsupported replay schema")
     require(all(ALIAS.fullmatch(row[k]) for k in ("alias", "tree")), "invalid replay alias")
     for key, allowed in LABEL_VALUES.items():
         require(row[key] in allowed, f"invalid replay {key}")
-    metrics = {key: row[key] for key in REQUIRED}
+    metrics = {key: row[key] for key in (*REQUIRED, *extra)}
     metrics.update({key: row[key] for key in OPTIONAL if key in row})
     for key, value in metrics.items():
         if key in BOOL_FIELDS:
@@ -121,7 +121,7 @@ def replay_row(row):
     return metrics
 
 
-def read_prefix(path, expected, sessions):
+def read_prefix(path, expected, sessions, *, observe=None):
     previous, counts = {}, Counter()
     by_alias = defaultdict(Counter)
     traces, observed = defaultdict(list), Counter()
@@ -129,6 +129,8 @@ def read_prefix(path, expected, sessions):
     for row in json_lines(path, expected):
         alias = row["alias"]
         require(alias in sessions, "unpaired prefix alias")
+        if observe is not None:
+            observe(row)
         counts[alias] += 1
         require(integer(row["request"]) == counts[alias], "invalid prefix sequence")
         require(type(row["history_uncertain"]) is type(row["inferred_envelope"]) is bool
