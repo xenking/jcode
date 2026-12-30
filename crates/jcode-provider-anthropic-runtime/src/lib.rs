@@ -1584,6 +1584,7 @@ impl AnthropicProvider {
         let api_tools = jcode_provider_anthropic::format_tools(&tools, is_oauth, cache_ttl_1h);
         let (thinking, output_config, temperature) =
             self.build_reasoning_request_parts(&model, is_oauth);
+        let dynamic = system_dynamic.unwrap_or_default();
         let control_messages = control.as_ref().map(|messages| {
             let (messages, output_config, _) = self.plan_effort_controls(
                 messages,
@@ -1597,7 +1598,7 @@ impl AnthropicProvider {
                 is_oauth,
                 &api_tools,
                 !server_tools.is_empty(),
-                system_dynamic.unwrap_or_default(),
+                dynamic,
                 cache_ttl_1h,
             );
             (messages, output_config)
@@ -1610,7 +1611,7 @@ impl AnthropicProvider {
                 is_oauth,
                 &api_tools,
                 !server_tools.is_empty(),
-                system_dynamic.unwrap_or_default(),
+                dynamic,
                 cache_ttl_1h,
             );
 

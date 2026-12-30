@@ -4,9 +4,8 @@
 //! User continues chatting while summary is generated. When ready, seamlessly
 //! swaps in the compacted context.
 //!
-//! The CompactionManager does NOT store its own copy of messages. Instead,
-//! callers pass `&[Message]` references when needed. The manager tracks how
-//! many messages from the front have been compacted via `compacted_count`.
+//! Callers lend messages to the compaction manager. Its `compacted_count`
+//! tracks how many messages in the prefix have been compacted.
 //!
 //! ## Compaction Modes
 //!

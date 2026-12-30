@@ -8,6 +8,20 @@ use super::Message;
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 
+/// Observation is optional. Report the failed operation, never the payload,
+/// OS error details, path or untrusted values from the provider.
+pub fn observed<T, E>(operation: &'static str, result: Result<T, E>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(_) => {
+            crate::logging::debug(&format!(
+                "Synthetic context observation failed during {operation}"
+            ));
+            None
+        }
+    }
+}
+
 const MAX_MESSAGES: usize = 512;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
@@ -38,22 +52,34 @@ fn fixture_key() -> Option<uuid::Uuid> {
         .file_name()?
         .to_str()?
         .starts_with("jcode-native-proof-")
-        || home.parent()? != Path::new("/tmp").canonicalize().ok()?
-        || home.canonicalize().ok()? != home
-        || home.metadata().ok()?.permissions().mode() & 0o777 != 0o700
+        || home.parent()?
+            != observed(
+                "resolve temporary directory",
+                Path::new("/tmp").canonicalize(),
+            )?
+        || observed("resolve test home", home.canonicalize())? != home
+        || observed("inspect home", home.metadata())?
+            .permissions()
+            .mode()
+            & 0o777
+            != 0o700
     {
         return None;
     }
     let path = home.join("native-proof.json");
-    let metadata = path.symlink_metadata().ok()?;
+    let metadata = observed("inspect sentinel", path.symlink_metadata())?;
     if !metadata.is_file()
         || metadata.len() > 4096
         || metadata.permissions().mode() & 0o777 != 0o600
     {
         return None;
     }
-    let config: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let key = uuid::Uuid::parse_str(config["key"].as_str()?).ok()?;
+    let bytes = observed("open sentinel", std::fs::read(path))?;
+    let config: serde_json::Value = observed("parse sentinel", serde_json::from_slice(&bytes))?;
+    let key = observed(
+        "validate sentinel key",
+        uuid::Uuid::parse_str(config["key"].as_str()?),
+    )?;
     (key.get_version_num() == 4).then_some(key)
 }
 
@@ -164,7 +190,7 @@ fn append_offers(
 }
 
 fn fingerprint(messages: &[Message]) -> Option<[u8; 32]> {
-    let bytes = serde_json::to_vec(messages).ok()?;
+    let bytes = observed("serialize control messages", serde_json::to_vec(messages))?;
     (bytes.len() <= MAX_BYTES).then(|| Sha256::digest(bytes).into())
 }
 
@@ -173,8 +199,11 @@ pub(super) fn before(messages: &[Message]) -> Option<Control> {
     if messages.len() > MAX_MESSAGES {
         return None;
     }
-    let bytes = serde_json::to_vec(messages).ok()?;
-    if bytes.len() > MAX_BYTES || !std::str::from_utf8(&bytes).ok()?.contains("JCODE_PROOF_") {
+    let bytes = observed("serialize control messages", serde_json::to_vec(messages))?;
+    if bytes.len() > MAX_BYTES
+        || !observed("validate control encoding", std::str::from_utf8(&bytes))?
+            .contains("JCODE_PROOF_")
+    {
         return None;
     }
     Some(Control {
@@ -219,7 +248,7 @@ impl Bound {
 /// Serializer-only counterfactual. Never feed this to a transport.
 pub fn control_for(messages: &[Message]) -> Option<Vec<Message>> {
     let key = fixture_key()?;
-    let pair = PENDING.lock().ok()?.take()?;
+    let pair = observed("lock pending control", PENDING.lock())?.take()?;
     pair.consume(key, messages)
 }
 

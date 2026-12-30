@@ -13,6 +13,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
 };
 
+use jcode_base::compaction::native_proof::observed;
 use jcode_provider_anthropic::ApiToolParam;
 use jcode_provider_core::request_compression::CompressionMode;
 
@@ -60,16 +61,14 @@ impl Proof {
         let home = PathBuf::from(jcode_env::var_os("JCODE_HOME")?);
         let home = isolated_home(&home)?;
         let mut bytes = Vec::new();
-        open_private(&home.join(SENTINEL), false)?
-            .take(4097)
-            .read_to_end(&mut bytes)
-            .ok()?;
+        let mut file = open_private(&home.join(SENTINEL), false)?.take(4097);
+        observed("read observation setup", file.read_to_end(&mut bytes))?;
         if bytes.len() > 4096 {
             return None;
         }
 
-        let setup: Setup = serde_json::from_slice(&bytes).ok()?;
-        let key = Uuid::parse_str(&setup.key).ok()?;
+        let setup: Setup = observed("parse observation JSON", serde_json::from_slice(&bytes))?;
+        let key = observed("validate observer key", Uuid::parse_str(&setup.key))?;
         if key.get_version() != Some(uuid::Version::Random)
             || !(1..=24).contains(&setup.markers.len())
             || setup.markers.iter().enumerate().any(|(index, marker)| {
@@ -99,24 +98,28 @@ impl Proof {
         request: &ApiRequest,
         first_attempt: bool,
     ) -> Option<Uuid> {
-        let prepared = builder.try_clone()?.build().ok()?;
+        let prepared = observed("inspect prepared request", builder.try_clone()?.build())?;
         let wire = prepared.body()?.as_bytes()?;
         if wire.len() as u64 > LIMIT {
             return None;
         }
-        let wire_counts = self.counts(std::str::from_utf8(wire).ok()?);
+        let wire_counts = self.counts(observed(
+            "validate request encoding",
+            std::str::from_utf8(wire),
+        )?);
         if wire_counts.iter().all(|&count| count == 0) {
             return None;
         }
 
-        let logical = serde_json::to_vec(&request.messages).ok()?;
+        let logical = observed("measure messages", serde_json::to_vec(&request.messages))?;
         let mut logical_counts = vec![0; self.markers.len()];
         let mut messages = Vec::with_capacity(request.messages.len());
         let mut folds = Vec::new();
         let mut pending_folds = std::collections::HashMap::new();
         for message in &request.messages {
-            let bytes = serde_json::to_vec(message).ok()?;
-            let mut value: Value = serde_json::from_slice(&bytes).ok()?;
+            let bytes = observed("measure message", serde_json::to_vec(message))?;
+            let mut value: Value =
+                observed("parse observation JSON", serde_json::from_slice(&bytes))?;
             let mut metadata = self.measure_message(
                 &value,
                 &bytes,
@@ -131,7 +134,7 @@ impl Proof {
                     }
                 }
             }
-            let normalized = serde_json::to_vec(&value).ok()?;
+            let normalized = observed("measure normalized message", serde_json::to_vec(&value))?;
             metadata["normalized_hash"] = json!(self.fingerprint(b'm', &normalized));
             messages.push(metadata);
         }
@@ -153,8 +156,14 @@ impl Proof {
         }
         let control = if first_attempt {
             self.control.as_ref().and_then(|request| {
-                let wire = serde_json::to_string(request).ok()?;
-                let logical = serde_json::to_string(&request.messages).ok()?;
+                let wire = observed(
+                    "measure unprojected request",
+                    serde_json::to_string(request),
+                )?;
+                let logical = observed(
+                    "measure unprojected messages",
+                    serde_json::to_string(&request.messages),
+                )?;
                 Some((
                     wire.len(),
                     logical.len(),
@@ -309,7 +318,7 @@ impl Proof {
 
     fn emit(&self, record: Value) -> bool {
         static WRITE: Mutex<()> = Mutex::new(());
-        let Some(_guard) = WRITE.lock().ok() else {
+        let Ok(_guard) = WRITE.lock() else {
             return false;
         };
         let Some(mut file) = open_private(&self.home.join(OUTPUT), true) else {
@@ -319,7 +328,7 @@ impl Proof {
             return false;
         };
         line.push(b'\n');
-        file.metadata().ok().is_some_and(|metadata| {
+        file.metadata().is_ok_and(|metadata| {
             metadata.len().saturating_add(line.len() as u64) <= LIMIT
                 && file.write_all(&line).is_ok()
         })
@@ -371,22 +380,26 @@ fn receipt_id(text: &str) -> Option<&str> {
         return None;
     }
     let (before, after) = numbers.split_once(" after ")?;
-    before.parse::<usize>().ok()?;
-    after.parse::<usize>().ok()?;
+    if before.parse::<usize>().is_err() || after.parse::<usize>().is_err() {
+        return None;
+    }
     Some(id)
 }
 
 #[cfg(unix)]
 fn isolated_home(home: &Path) -> Option<PathBuf> {
-    let root = Path::new("/tmp").canonicalize().ok()?;
-    let parent = home.parent()?.canonicalize().ok()?;
+    let root = observed(
+        "resolve temporary directory",
+        Path::new("/tmp").canonicalize(),
+    )?;
+    let parent = observed("resolve observer parent", home.parent()?.canonicalize())?;
     let name = home.file_name()?.to_str()?;
     let suffix = name.strip_prefix("jcode-native-proof-")?;
     if parent != root || suffix.len() < 6 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
     let candidate = parent.join(name);
-    let metadata = candidate.symlink_metadata().ok()?;
+    let metadata = observed("inspect observer home", candidate.symlink_metadata())?;
     (metadata.is_dir() && metadata.mode() & 0o777 == 0o700).then_some(candidate)
 }
 
@@ -410,8 +423,11 @@ fn open_private(path: &Path, append: bool) -> Option<File> {
         }
         _ => return None,
     };
-    let file = options.read(!append).append(append).open(path).ok()?;
-    let after = file.metadata().ok()?;
+    let file = observed(
+        "open observer file",
+        options.read(!append).append(append).open(path),
+    )?;
+    let after = observed("inspect observer file", file.metadata())?;
     before
         .as_ref()
         .is_none_or(|metadata| metadata.ino() == after.ino() && metadata.dev() == after.dev())

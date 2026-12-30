@@ -374,7 +374,10 @@ fn excerpt(
     let tail = safe.floor_char_boundary((at + query.len() + 96).min(safe.len()));
     // JSON escapes can make the match itself larger than the preview budget.
     // Drop only its neighbours. A hit must show the complete literal.
-    let (offset, end) = if serde_json::to_string(&safe[start..tail]).ok()?.len() > 768 {
+    let Ok(encoded) = serde_json::to_string(&safe[start..tail]) else {
+        return None;
+    };
+    let (offset, end) = if encoded.len() > 768 {
         (at, at + query.len())
     } else {
         (start, tail)
