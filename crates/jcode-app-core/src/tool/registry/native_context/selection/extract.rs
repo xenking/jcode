@@ -27,7 +27,9 @@ impl Pool<'_> {
             _ => return None,
         }
         let (matches, _) = self.line(1).strip_prefix("matches: ")?.split_once(" in ")?;
-        let total_matches = matches.parse::<usize>().ok()?;
+        let Ok(total_matches) = matches.parse::<usize>() else {
+            return None;
+        };
         self.mandatory.extend([0, 1]);
         let mut file = None;
         let mut symbols = None;
@@ -43,7 +45,9 @@ impl Pool<'_> {
                 if !decimal(number) {
                     return None;
                 }
-                let number = number.parse::<usize>().ok().filter(|number| *number > 0)?;
+                let Ok(number @ 1..) = number.parse::<usize>() else {
+                    return None;
+                };
                 let file = file?;
                 let mut headers = vec![file];
                 headers.extend(symbols);
@@ -77,11 +81,9 @@ impl Pool<'_> {
     }
 
     fn find(&mut self) -> Option<()> {
-        let total = self
-            .line(1)
-            .strip_prefix("top files: ")?
-            .parse::<usize>()
-            .ok()?;
+        let Ok(total) = self.line(1).strip_prefix("top files: ")?.parse::<usize>() else {
+            return None;
+        };
         self.shown_limit = 6;
         self.label = "files";
         self.mandatory.extend([0, 1]);
@@ -94,7 +96,7 @@ impl Pool<'_> {
             if !line.starts_with(char::is_whitespace) {
                 let (number, _) = line.split_once(". ")?;
                 file += 1;
-                if number.parse::<usize>().ok()? != file {
+                if number.parse::<usize>() != Ok(file) {
                     return None;
                 }
                 self.push(row, None, None, Vec::new());
@@ -160,11 +162,10 @@ impl Pool<'_> {
                     };
                     numbered_match(numbered_line)?;
                     let (number, content) = numbered_line.split_once(':')?;
-                    (
-                        Some(number.parse().ok()?),
-                        Some(group),
-                        line.len() - content.len(),
-                    )
+                    let Ok(number) = number.parse() else {
+                        return None;
+                    };
+                    (Some(number), Some(group), line.len() - content.len())
                 }
             };
             self.push(row, file_line, None, Vec::new());
@@ -303,6 +304,8 @@ impl Pool<'_> {
 
 fn stock_status(stock_body: &str, prefix: &str) -> Option<String> {
     let line = stock_body.lines().next()?;
-    let exit = line.strip_prefix(prefix)?.parse::<i64>().ok()?;
+    let Ok(exit) = line.strip_prefix(prefix)?.parse::<i64>() else {
+        return None;
+    };
     Some(format!("[Context selection: {prefix}{exit}.]"))
 }

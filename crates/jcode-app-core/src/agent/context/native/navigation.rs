@@ -324,27 +324,32 @@ pub(super) fn passage_id(
         _ => return None,
     };
     let (kind, digest, call, error) = block_identity;
-    let digest = Sha256::digest(
-        serde_json::to_vec(&(
-            session.id(),
-            session.migration_epoch(),
-            &row.id,
-            &row.role,
-            row.timestamp,
-            index,
-            part,
-            (kind, &digest[..], call, error),
-        ))
-        .ok()?,
-    );
+    let Ok(identity) = serde_json::to_vec(&(
+        session.id(),
+        session.migration_epoch(),
+        &row.id,
+        &row.role,
+        row.timestamp,
+        index,
+        part,
+        (kind, &digest[..], call, error),
+    )) else {
+        crate::logging::warn("Unable to encode context passage identity");
+        return None;
+    };
+    let digest = Sha256::digest(identity);
     Some(format!("passage:{index}:{part}:{digest:x}"))
 }
 
 pub(super) fn passage_parts(source: &str) -> Option<(usize, usize)> {
     let mut fields = source.split(':');
     (fields.next()? == "passage").then_some(())?;
-    let index = fields.next()?.parse::<usize>().ok()?;
-    let part = fields.next()?.parse::<usize>().ok()?;
+    let (Ok(index), Ok(part)) = (
+        fields.next()?.parse::<usize>(),
+        fields.next()?.parse::<usize>(),
+    ) else {
+        return None;
+    };
     let digest = fields.next()?;
     (digest.len() == 64 && fields.next().is_none()).then_some((index, part))
 }

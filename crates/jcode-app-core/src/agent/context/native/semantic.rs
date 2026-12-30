@@ -129,11 +129,14 @@ impl Cursor {
             input.len() <= 160 && fields.next() == Some(VERSION),
             "{invalid}"
         );
-        let number = |field: Option<&str>| field.and_then(|field| field.parse::<usize>().ok());
-        let cutoff = number(fields.next()).context(invalid)?;
-        let offset = number(fields.next())
-            .filter(|n| (1..MAX_SOURCES + MAX_SUMMARIES).contains(n))
-            .context(invalid)?;
+        let number =
+            |field: Option<&str>| field.context(invalid)?.parse::<usize>().context(invalid);
+        let cutoff = number(fields.next())?;
+        let offset = number(fields.next())?;
+        ensure!(
+            (1..MAX_SOURCES + MAX_SUMMARIES).contains(&offset),
+            "{invalid}"
+        );
         let ranking = match fields.next() {
             Some("semantic") => Ranking::Neural,
             Some("exact_fallback") => Ranking::ExactFallback,
@@ -277,11 +280,9 @@ fn episode_rows(len: usize) -> impl Iterator<Item = usize> {
     )
 }
 
-fn hash(value: &impl serde::Serialize) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value).expect("serializable search identity"))
-    )
+fn hash(value: &impl serde::Serialize) -> Result<String> {
+    let bytes = serde_json::to_vec(value).context("cannot encode semantic search identity")?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 enum SourceRead {
@@ -298,15 +299,12 @@ fn source(
     bytes: &mut usize,
     authorize: &impl Fn() -> Result<()>,
 ) -> Result<SourceRead> {
-    let len = match block {
-        ContentBlock::Text { text, .. } => text.len(),
-        ContentBlock::ToolResult { content, .. } => content.len(),
-        _ => unreachable!("source descriptor only holds eligible content"),
-    };
-    if len > navigation::MAX_ARTIFACT {
-        return Ok(SourceRead::Limited);
-    }
     let (raw, kind, error, artifact) = match block {
+        ContentBlock::Text { text, .. } | ContentBlock::ToolResult { content: text, .. }
+            if text.len() > navigation::MAX_ARTIFACT =>
+        {
+            return Ok(SourceRead::Limited);
+        }
         ContentBlock::Text { text, .. } => (
             std::borrow::Cow::Borrowed(text.as_str()),
             "message",
@@ -350,7 +348,7 @@ fn source(
                 )
             }
         }
-        _ => unreachable!("source descriptor only holds eligible content"),
+        _ => anyhow::bail!("ineligible semantic search source"),
     };
     if artifact.is_none() {
         if raw.len() > *bytes {
@@ -472,7 +470,7 @@ impl Corpus {
                 .iter()
                 .map(|s| (&s.id, s.kind, s.redacted))
                 .collect::<Vec<_>>(),
-        ));
+        ))?;
         let mut corpus = Self {
             cutoff,
             scope_revision,
@@ -632,7 +630,7 @@ impl Corpus {
             hits.iter()
                 .map(|hit| (hit.source, hit.span.start, hit.span.end, hit.exact))
                 .collect::<Vec<_>>(),
-        ));
+        ))?;
         let offset = if let Some(cursor) = &request.cursor {
             ensure!(
                 cursor.revision == revision

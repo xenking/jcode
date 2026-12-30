@@ -15,7 +15,7 @@ output records the versions from the CPU run. Run these commands from this
 directory and set `MODEL` to the local checkpoint directory.
 
 ```sh
-export OMP_NUM_THREADS=4 VECLIB_MAXIMUM_THREADS=4
+export VECLIB_MAXIMUM_THREADS=4
 python run.py --model "$MODEL" --compare golden.json --output /tmp/qwen-cpu.json
 PYTORCH_ENABLE_MPS_FALLBACK=0 python run.py --model "$MODEL" --device mps \
   --compare golden.json --output /tmp/qwen-mps.json
@@ -84,4 +84,5 @@ offsets, a three-window case, ranked results, and byte-budget rendering. It
 does not measure retrieval quality or full-window latency.
 
 The question template, head selection, and score reduction follow the
-[MIT-licensed Spotlight ranker](https://github.com/Snazzie/omp-local-spotlight-ranking/tree/b4ca1c184d9fe8797e60cfa8ed6656d58b0b305a).
+MIT-licensed local Spotlight ranking implementation by Snazzie (revision
+`b4ca1c184d9fe8797e60cfa8ed6656d58b0b305a`).

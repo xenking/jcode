@@ -18,7 +18,16 @@ SOURCES = [
     'The old route src/old.rs was renamed to src/new.rs. The earlier retain decision was reversed; defer is current.',
     'The orchard produces pears and plums during autumn.',
 ]
-QUESTION = 'Какой механизм предотвращает двойное назначение после потери аренды?'
+QUESTION = (
+    '\u041a\u0430\u043a\u043e\u0439 '
+    '\u043c\u0435\u0445\u0430\u043d\u0438\u0437\u043c '
+    '\u043f\u0440\u0435\u0434\u043e\u0442\u0432\u0440\u0430\u0449\u0430\u0435\u0442 '
+    '\u0434\u0432\u043e\u0439\u043d\u043e\u0435 '
+    '\u043d\u0430\u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 '
+    '\u043f\u043e\u0441\u043b\u0435 '
+    '\u043f\u043e\u0442\u0435\u0440\u0438 '
+    '\u0430\u0440\u0435\u043d\u0434\u044b?'
+)
 
 
 def call(binary, root, env, sid, prompt, callback, tools):

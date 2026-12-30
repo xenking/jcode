@@ -85,8 +85,18 @@ impl FoldLedger {
 fn deserialize_cold_resume<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ColdResumeManifest>, D::Error> {
-    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+    let Some(value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    match serde_json::from_value(value) {
+        Ok(manifest) => Ok(Some(manifest)),
+        Err(_) => {
+            crate::logging::warn(
+                "Ignoring unreadable cold resume manifest and retaining context folds",
+            );
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn new_revision() -> u64 {

@@ -11,7 +11,8 @@ using it. The [offline reference](../../scripts/native_context/reference/README.
 lists the checksums, license and source links.
 [Candle](https://github.com/huggingface/candle) supplies the tensor kernels.
 The question template, head IDs and reference reduction follow the MIT-licensed
-[Spotlight ranker](https://github.com/Snazzie/omp-local-spotlight-ranking/tree/b4ca1c184d9fe8797e60cfa8ed6656d58b0b305a).
+local Spotlight ranking implementation by Snazzie (revision
+`b4ca1c184d9fe8797e60cfa8ed6656d58b0b305a`).
 See [LICENSE-Spotlight](LICENSE-Spotlight) for the notice.
 
 ## Inference

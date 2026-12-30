@@ -95,7 +95,10 @@ impl Agent {
     }
 
     pub(super) fn cold_resume_domain(&self) -> Option<[u8; 32]> {
-        let bytes = serde_json::to_vec(&self.request_cache_domain()).ok()?;
+        let Ok(bytes) = serde_json::to_vec(&self.request_cache_domain()) else {
+            crate::logging::warn("Cold resume deferred: unable to encode cache domain");
+            return None;
+        };
         Some(Sha256::digest(bytes).into())
     }
 
@@ -230,13 +233,22 @@ impl Pending {
         }
         let cancelled = CancelOnDrop(Arc::new(AtomicBool::new(false)));
         let flag = cancelled.0.clone();
-        tokio::time::timeout(
+        match tokio::time::timeout(
             MAX_RANK_TIME,
             tokio::task::spawn_blocking(move || self.rank_blocking(&flag)),
         )
         .await
-        .ok()?
-        .ok()?
+        {
+            Ok(Ok(ranked)) => ranked,
+            Ok(Err(error)) => {
+                crate::logging::warn(&format!("Cold resume ranking task failed: {error}"));
+                None
+            }
+            Err(_) => {
+                crate::logging::debug("Cold resume ranking timed out");
+                None
+            }
+        }
     }
 
     fn rank_blocking(self, cancelled: &AtomicBool) -> Option<Ranked> {

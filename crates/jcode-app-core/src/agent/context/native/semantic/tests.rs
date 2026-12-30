@@ -128,7 +128,7 @@ async fn semantic_search_finds_paraphrase_restores_utf8_and_keeps_exact_first() 
         &mut session,
         "read",
         "literal",
-        "Из-за чего таймер оборвал отправку?",
+        "\u{0418}\u{0437}-\u{0437}\u{0430} \u{0447}\u{0435}\u{0433}\u{043e} \u{0442}\u{0430}\u{0439}\u{043c}\u{0435}\u{0440} \u{043e}\u{0431}\u{043e}\u{0440}\u{0432}\u{0430}\u{043b} \u{043e}\u{0442}\u{043f}\u{0440}\u{0430}\u{0432}\u{043a}\u{0443}?",
     );
     pair(
         &mut session,
@@ -147,7 +147,7 @@ async fn semantic_search_finds_paraphrase_restores_utf8_and_keeps_exact_first() 
         &owner,
         &registry,
         &mut session,
-        query("Из-за чего таймер оборвал отправку?", 3, Value::Null),
+        query("\u{0418}\u{0437}-\u{0437}\u{0430} \u{0447}\u{0435}\u{0433}\u{043e} \u{0442}\u{0430}\u{0439}\u{043c}\u{0435}\u{0440} \u{043e}\u{0431}\u{043e}\u{0440}\u{0432}\u{0430}\u{043b} \u{043e}\u{0442}\u{043f}\u{0440}\u{0430}\u{0432}\u{043a}\u{0443}?", 3, Value::Null),
         &[("upload watchdog", 1.0)],
     )
     .await?;
@@ -187,7 +187,7 @@ async fn semantic_search_cursor_freezes_the_prefix_and_rejects_other_queries_and
         &owner,
         &registry,
         &mut history,
-        query("Почему завершился запуск?", 1, Value::Null),
+        query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{0437}\u{0430}\u{0432}\u{0435}\u{0440}\u{0448}\u{0438}\u{043b}\u{0441}\u{044f} \u{0437}\u{0430}\u{043f}\u{0443}\u{0441}\u{043a}?", 1, Value::Null),
         scores,
     )
     .await?;
@@ -198,7 +198,7 @@ async fn semantic_search_cursor_freezes_the_prefix_and_rejects_other_queries_and
         &owner,
         &registry,
         &mut history,
-        query("Почему завершился запуск?", 1, next.clone()),
+        query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{0437}\u{0430}\u{0432}\u{0435}\u{0440}\u{0448}\u{0438}\u{043b}\u{0441}\u{044f} \u{0437}\u{0430}\u{043f}\u{0443}\u{0441}\u{043a}?", 1, next.clone()),
         scores,
     )
     .await?;
@@ -213,7 +213,7 @@ async fn semantic_search_cursor_freezes_the_prefix_and_rejects_other_queries_and
             &owner,
             &registry,
             &mut history,
-            query("Другая причина?", 1, next.clone()),
+            query("\u{0414}\u{0440}\u{0443}\u{0433}\u{0430}\u{044f} \u{043f}\u{0440}\u{0438}\u{0447}\u{0438}\u{043d}\u{0430}?", 1, next.clone()),
             scores
         )
         .await
@@ -233,7 +233,7 @@ async fn semantic_search_cursor_freezes_the_prefix_and_rejects_other_queries_and
             &other_owner,
             &registry,
             &mut other,
-            query("Почему завершился запуск?", 1, next.clone()),
+            query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{0437}\u{0430}\u{0432}\u{0435}\u{0440}\u{0448}\u{0438}\u{043b}\u{0441}\u{044f} \u{0437}\u{0430}\u{043f}\u{0443}\u{0441}\u{043a}?", 1, next.clone()),
             scores
         )
         .await
@@ -249,7 +249,7 @@ async fn semantic_search_cursor_freezes_the_prefix_and_rejects_other_queries_and
             &owner,
             &registry,
             &mut history,
-            query("Почему завершился запуск?", 1, next),
+            query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{0437}\u{0430}\u{0432}\u{0435}\u{0440}\u{0448}\u{0438}\u{043b}\u{0441}\u{044f} \u{0437}\u{0430}\u{043f}\u{0443}\u{0441}\u{043a}?", 1, next),
             scores
         )
         .await
@@ -291,7 +291,7 @@ async fn semantic_sampling_reaches_old_and_recent_tails_in_long_history() -> Res
         &owner,
         &registry,
         &mut session,
-        query("Почему оборвалась задача?", 2, Value::Null),
+        query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{043e}\u{0431}\u{043e}\u{0440}\u{0432}\u{0430}\u{043b}\u{0430}\u{0441}\u{044c} \u{0437}\u{0430}\u{0434}\u{0430}\u{0447}\u{0430}?", 2, Value::Null),
         &[("ancient deadline", 1.0), ("recent transport", 0.8)],
     )
     .await?;
@@ -346,7 +346,7 @@ async fn semantic_artifact_uses_verified_original_and_redacted_restore_coordinat
         &owner,
         &registry,
         &mut session,
-        query("Почему прервалось соединение?", 1, Value::Null),
+        query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{043f}\u{0440}\u{0435}\u{0440}\u{0432}\u{0430}\u{043b}\u{043e}\u{0441}\u{044c} \u{0441}\u{043e}\u{0435}\u{0434}\u{0438}\u{043d}\u{0435}\u{043d}\u{0438}\u{0435}?", 1, Value::Null),
         &[("watchdog closed", 1.0)],
     )
     .await?;
@@ -363,7 +363,7 @@ async fn semantic_artifact_uses_verified_original_and_redacted_restore_coordinat
         &owner,
         &registry,
         &mut session,
-        query("Почему прервалось соединение?", 1, Value::Null),
+        query("\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{043f}\u{0440}\u{0435}\u{0440}\u{0432}\u{0430}\u{043b}\u{043e}\u{0441}\u{044c} \u{0441}\u{043e}\u{0435}\u{0434}\u{0438}\u{043d}\u{0435}\u{043d}\u{0438}\u{0435}?", 1, Value::Null),
         &[("watchdog closed", 1.0)],
     )
     .await?;
@@ -426,7 +426,11 @@ async fn semantic_search_revalidates_artifact_and_authority_after_scoring() -> R
         let registry = Registry::native_context_test_registry().await;
         let (file, receipt) = write_artifact(&session, "watchdog closed the transport")?;
         pair(&mut session, "agentgrep", "artifact", &receipt);
-        let input = query("Почему оборвалось соединение?", 1, Value::Null);
+        let input = query(
+            "\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{043e}\u{0431}\u{043e}\u{0440}\u{0432}\u{0430}\u{043b}\u{043e}\u{0441}\u{044c} \u{0441}\u{043e}\u{0435}\u{0434}\u{0438}\u{043d}\u{0435}\u{043d}\u{0438}\u{0435}?",
+            1,
+            Value::Null,
+        );
         let (call, ctx) = bind(&owner, &registry, &mut session, &input);
         let (entered, paused) = tokio::sync::oneshot::channel();
         let (release, resume) = std::sync::mpsc::channel();
@@ -499,7 +503,7 @@ async fn semantic_search_real_runtime_finds_english_paraphrase_for_russian_query
         pair(&mut session, "agentgrep", id, text);
     }
     let input = query(
-        "Почему процесс завершился раньше, чем закончил отправку данных?",
+        "\u{041f}\u{043e}\u{0447}\u{0435}\u{043c}\u{0443} \u{043f}\u{0440}\u{043e}\u{0446}\u{0435}\u{0441}\u{0441} \u{0437}\u{0430}\u{0432}\u{0435}\u{0440}\u{0448}\u{0438}\u{043b}\u{0441}\u{044f} \u{0440}\u{0430}\u{043d}\u{044c}\u{0448}\u{0435}, \u{0447}\u{0435}\u{043c} \u{0437}\u{0430}\u{043a}\u{043e}\u{043d}\u{0447}\u{0438}\u{043b} \u{043e}\u{0442}\u{043f}\u{0440}\u{0430}\u{0432}\u{043a}\u{0443} \u{0434}\u{0430}\u{043d}\u{043d}\u{044b}\u{0445}?",
         2,
         Value::Null,
     );
@@ -568,7 +572,7 @@ async fn semantic_search_without_a_signal_does_not_claim_an_answer() -> Result<(
         "The path handles cache warmup.",
     );
     let input = query(
-        "Какой comorbidity identifier определён для этого случая?",
+        "\u{041a}\u{0430}\u{043a}\u{043e}\u{0439} comorbidity identifier \u{043e}\u{043f}\u{0440}\u{0435}\u{0434}\u{0435}\u{043b}\u{0451}\u{043d} \u{0434}\u{043b}\u{044f} \u{044d}\u{0442}\u{043e}\u{0433}\u{043e} \u{0441}\u{043b}\u{0443}\u{0447}\u{0430}\u{044f}?",
         3,
         Value::Null,
     );

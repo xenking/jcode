@@ -23,7 +23,7 @@ fn ranks_a_match_at_any_position_and_retains_its_original_header() {
         let pool = Pool::extract("agentgrep", &json!({}), &output, "").unwrap();
         let rendered = pool
             .render(
-                "обработчик потери аренды",
+                "\u{043e}\u{0431}\u{0440}\u{0430}\u{0431}\u{043e}\u{0442}\u{0447}\u{0438}\u{043a} \u{043f}\u{043e}\u{0442}\u{0435}\u{0440}\u{0438} \u{0430}\u{0440}\u{0435}\u{043d}\u{0434}\u{044b}",
                 Method::Lexical,
                 None,
                 TokenFamily::Generic,
@@ -118,7 +118,7 @@ fn neural_and_hybrid_keep_candidates_without_lexical_overlap() {
 fn preserves_unicode_and_exact_rows_when_ansi_and_crlf_are_present() {
     let original = grep_fixture(97)
         .output
-        .replace("src/lease:driver.rs", "src/Синхронизация:driver.rs")
+        .replace("src/lease:driver.rs", "src/\u{0421}\u{0438}\u{043d}\u{0445}\u{0440}\u{043e}\u{043d}\u{0438}\u{0437}\u{0430}\u{0446}\u{0438}\u{044f}:driver.rs")
         .replace("handleLeaseLoss", "\u{1b}[31mhandleLeaseLoss\u{1b}[0m")
         .replace(
             "pub fn fixture_1()",
@@ -136,7 +136,7 @@ fn preserves_unicode_and_exact_rows_when_ansi_and_crlf_are_present() {
             290,
         )
         .unwrap();
-    assert!(view.body.contains("src/Синхронизация:driver.rs"));
+    assert!(view.body.contains("src/\u{0421}\u{0438}\u{043d}\u{0445}\u{0440}\u{043e}\u{043d}\u{0438}\u{0437}\u{0430}\u{0446}\u{0438}\u{044f}:driver.rs"));
     assert!(view.body.contains("@ 97 pub fn handleLeaseLoss_97"));
     assert!(!view.body.contains(['\u{1b}', '\r']));
     let injected = pool
@@ -204,7 +204,7 @@ fn reports_when_the_highest_ranked_original_line_cannot_fit() {
         "pub fn handleLeaseLoss_97() { /* synthetic fixture */ }",
         &format!(
             "{{\"padding\":\"{}\", \"tail\":\"important_key\"}}",
-            "абвг".repeat(1500)
+            "\u{0430}\u{0431}\u{0432}\u{0433}".repeat(1500)
         ),
     );
     let output = ToolOutput::new(original).with_title("agentgrep grep");
