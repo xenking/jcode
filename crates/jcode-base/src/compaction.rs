@@ -16,6 +16,8 @@
 //!   relevance scoring. Falls back to proactive if embeddings are unavailable.
 
 pub mod native_context;
+#[doc(hidden)]
+pub mod native_proof;
 mod replay;
 mod session_replay;
 mod snap_decisions;

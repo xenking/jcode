@@ -349,10 +349,14 @@ impl CompactionManager {
         else {
             return;
         };
+        let control = crate::compaction::native_proof::before(&projection.messages);
         for fold in effective.into_iter().rev() {
             let start = prefix_len + fold.range.start - self.compacted_count;
             let end = start + fold.range.len();
             projection.messages.drain(start..end);
+        }
+        if let Some(control) = control {
+            control.bind(&projection.messages);
         }
     }
 
