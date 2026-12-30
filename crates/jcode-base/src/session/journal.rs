@@ -39,8 +39,7 @@ pub(super) struct SessionJournalMeta {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "super::native_context::deserialize_ledger"
     )]
-    pub(super) native_context:
-        Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
+    pub(super) native_context: Option<std::sync::Arc<super::native_context::FoldLedger>>,
     pub(super) provider_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) model_usage_turn_id: Option<String>,

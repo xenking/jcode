@@ -1,7 +1,61 @@
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::{Deserialize, Serialize};
+
 use super::Session;
-use crate::compaction::native_context::FoldLedger;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct FoldLedger {
+    pub(crate) version: u8,
+    pub(crate) session_id: String,
+    pub(crate) migration_epoch: u64,
+    pub(crate) blocks: Vec<FoldBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FoldBlock {
+    pub id: String,
+    pub topic: String,
+    pub sources: Vec<String>,
+    pub evidence: Vec<String>,
+    pub(crate) range: Range<usize>,
+    pub(crate) carrier: usize,
+    pub(crate) acknowledged_prefix: [u8; 32],
+    pub(crate) result_handles: Vec<String>,
+    pub(crate) state: FoldState,
+    pub before_tokens: usize,
+    pub after_tokens: usize,
+}
+
+pub(crate) type FoldRoute = (Option<String>, Option<String>);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FoldState {
+    Deferred,
+    Applied { route: FoldRoute },
+}
+
+impl FoldBlock {
+    pub fn applied(&self) -> bool {
+        matches!(self.state, FoldState::Applied { .. })
+    }
+
+    pub(crate) fn defer(&mut self) {
+        self.state = FoldState::Deferred;
+    }
+}
+
+impl FoldLedger {
+    pub(crate) fn defer_applied(ledger: &mut std::sync::Arc<Self>) {
+        if ledger.blocks.iter().any(FoldBlock::applied) {
+            for block in &mut std::sync::Arc::make_mut(ledger).blocks {
+                block.defer();
+            }
+        }
+    }
+}
 
 pub(super) fn new_revision() -> u64 {
     static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -13,7 +67,6 @@ pub(super) fn new_revision() -> u64 {
 pub(super) fn deserialize_ledger<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<std::sync::Arc<FoldLedger>>, D::Error> {
-    use serde::Deserialize;
     let Some(value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
         return Ok(None);
     };

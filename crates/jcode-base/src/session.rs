@@ -51,6 +51,7 @@ mod load_telemetry;
 mod maintenance;
 mod memory_profile;
 mod model;
+pub(crate) mod native_context;
 mod parallel_messages;
 pub use parallel_messages::enable_daemon_snapshot_sharing;
 mod persistence;
@@ -195,7 +196,7 @@ pub struct Session {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "native_context::deserialize_ledger"
     )]
-    native_context: Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
+    native_context: Option<std::sync::Arc<native_context::FoldLedger>>,
     /// Provider-specific session ID (e.g., Claude Code CLI session for resume)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_session_id: Option<String>,
@@ -397,7 +398,7 @@ struct SessionStartupStub {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "native_context::deserialize_ledger"
     )]
-    native_context: Option<std::sync::Arc<crate::compaction::native_context::FoldLedger>>,
+    native_context: Option<std::sync::Arc<native_context::FoldLedger>>,
     #[serde(default)]
     provider_session_id: Option<String>,
     #[serde(default)]
@@ -2002,5 +2003,3 @@ mod context_occupancy_tests;
 #[cfg(test)]
 #[path = "session_tests/shared_payload.rs"]
 mod shared_payload_tests;
-
-mod native_context;

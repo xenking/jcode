@@ -11,6 +11,8 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use super::{CompactionManager, ContentBlock, Role, TokenFamily};
+pub use crate::session::native_context::FoldBlock;
+use crate::session::native_context::{FoldLedger, FoldRoute, FoldState};
 use crate::session::{Session, StoredMessage};
 use history::{History, fingerprint, serialized_fingerprint};
 use jcode_compaction_core::content_token_estimate;
@@ -26,47 +28,7 @@ const RESTORE_RESERVE: usize = 96;
 const STAGE_MIN_TOKENS: usize = 4096;
 const STAGE_HINT: &str = "<system-reminder>Earlier completed tool groups may be folded. If this stage is settled, use context status and fold one useful range. Keep current decisions and cite evidence. Skip if uncertain.</system-reminder>";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct FoldLedger {
-    version: u8,
-    session_id: String,
-    migration_epoch: u64,
-    pub(crate) blocks: Vec<FoldBlock>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FoldBlock {
-    pub id: String,
-    pub topic: String,
-    pub sources: Vec<String>,
-    pub evidence: Vec<String>,
-    range: Range<usize>,
-    carrier: usize,
-    acknowledged_prefix: [u8; 32],
-    result_handles: Vec<String>,
-    state: FoldState,
-    pub before_tokens: usize,
-    pub after_tokens: usize,
-}
-
-type FoldRoute = (Option<String>, Option<String>);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum FoldState {
-    Deferred,
-    Applied { route: FoldRoute },
-}
-
 impl FoldBlock {
-    pub fn applied(&self) -> bool {
-        matches!(self.state, FoldState::Applied { .. })
-    }
-
-    fn defer(&mut self) {
-        self.state = FoldState::Deferred;
-    }
-
     pub fn summary<'a>(&self, session: &'a Session) -> Option<&'a str> {
         let ledger = session.native_context_ledger()?.owns(session);
         let (id, input) = input_at(session, self.carrier)?;
@@ -405,14 +367,6 @@ fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl FoldLedger {
-    pub(crate) fn defer_applied(ledger: &mut std::sync::Arc<Self>) {
-        if ledger.blocks.iter().any(FoldBlock::applied) {
-            for block in &mut std::sync::Arc::make_mut(ledger).blocks {
-                block.defer();
-            }
-        }
-    }
-
     fn for_session(session: &Session) -> Self {
         Self {
             version: VERSION,
