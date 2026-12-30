@@ -165,6 +165,10 @@ impl Provider for NeverEndingStreamProvider {
         "never-ending-stream"
     }
 
+    fn model(&self) -> String {
+        self.name().to_owned()
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self)
     }
@@ -189,6 +193,10 @@ impl Provider for CompleteImmediatelyProvider {
 
     fn name(&self) -> &str {
         "complete-immediately"
+    }
+
+    fn model(&self) -> String {
+        self.name().to_owned()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -233,6 +241,10 @@ impl Provider for FanoutStreamProvider {
 
     fn name(&self) -> &str {
         "fanout-stream"
+    }
+
+    fn model(&self) -> String {
+        self.name().to_owned()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
