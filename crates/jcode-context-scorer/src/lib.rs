@@ -67,6 +67,20 @@ impl Model {
     /// Load the pinned checkpoint from ordinary local files. Both devices use
     /// FP32 inference. See the crate README for the revision and expected files.
     pub fn load(directory: &Path, device: Device) -> Result<Self, Error> {
+        Self::load_with_mlp_precision(directory, device, candle_core::DType::F32)
+    }
+
+    /// Load a Metal model with FP16 MLP computation in layers 0 through 17.
+    /// Attention and all residual streams use FP32.
+    pub fn load_metal_mixed_precision(directory: &Path) -> Result<Self, Error> {
+        Self::load_with_mlp_precision(directory, Device::Metal, candle_core::DType::F16)
+    }
+
+    fn load_with_mlp_precision(
+        directory: &Path,
+        device: Device,
+        mlp_precision: candle_core::DType,
+    ) -> Result<Self, Error> {
         let device = match device {
             Device::Cpu => candle_core::Device::Cpu,
             Device::Metal => {
@@ -81,7 +95,7 @@ impl Model {
 
         let checkpoint = VerifiedCheckpoint::new(directory)?;
         let tokenizer = checkpoint.tokenizer()?;
-        let decoder = Decoder::load(&checkpoint, device)?;
+        let decoder = Decoder::load(&checkpoint, device, mlp_precision)?;
         Ok(Self { tokenizer, decoder })
     }
 

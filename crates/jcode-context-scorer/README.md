@@ -23,10 +23,16 @@ indices to original byte ranges. Each request keeps its own key/value cache.
 Each window's prefix runs once and each question continues from that prefix.
 The scorer returns a relative score per item and question.
 
-CPU and Metal both use FP32. The `metal` crate feature enables Metal on macOS.
-CPU on macOS uses Accelerate for matrix multiplication. CPU attention processes
-at most 128 query positions per chunk. Metal uses fused scaled dot-product
-attention. CPU and Metal both extract selected probabilities one row at a time.
+`Model::load` uses FP32 on CPU and Metal. Embeddings stay in the checkpoint's
+BF16 format until the scorer gathers the requested rows, then casts those
+rows to FP32. The `metal` crate feature enables Metal on macOS. CPU on macOS
+uses Accelerate for matrix multiplication. CPU attention processes at most
+128 query positions per chunk. Metal uses fused scaled dot-product attention.
+Both devices extract selected probabilities one row at a time.
+
+`Model::load_metal_mixed_precision` opts into FP16 MLP computation in layers
+0–17. Attention, RMS normalization, RoPE, the residual stream, and the
+calibrated layers use FP32.
 
 The scorer accepts up to eight 2,048-token body windows, 1,024 context tokens,
 four questions of at most 128 formatted tokens each, 4,096 items and 512 KiB
@@ -48,11 +54,13 @@ reference. Run from the workspace root with the Rust dependencies cached.
 export CARGO_NET_OFFLINE=true CARGO_PROFILE_TEST_OPT_LEVEL=2
 justrust test -p jcode-context-scorer --locked cpu_matches_reference -- --ignored --nocapture
 justrust test -p jcode-context-scorer --locked --features metal metal_matches_reference -- --ignored --nocapture
+justrust test -p jcode-context-scorer --locked --features metal metal_mixed_matches_reference -- --ignored --nocapture
 ```
 
 The parity tests check IDs, UTF-8 offsets, window membership, ranks, budgets,
 cached versus fresh inference, and long items in uneven product windows.
-The FP32 maximum and mean absolute error limits are 0.002 and 0.0005.
+The maximum and mean absolute error limits are 0.002 and 0.0005 for both
+precision modes.
 
 ## CPU and Metal benchmark
 
@@ -71,3 +79,7 @@ and measures one repeat of each. A fresh process can read from the OS file cache
 The script saves the raw JSON lines, the host environment, and TSV summaries
 to a private directory under `EVIDENCE_PARENT`. Process peak RSS and physical
 footprint come from macOS `/usr/bin/time -l`.
+
+To compare Metal precision modes, run the same optimized `scorer_bench`
+example with `metal` and `metal-mixed` as the device argument. The example
+reports precision, measured phase times, and expected-winner checks in JSON.

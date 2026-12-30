@@ -52,26 +52,38 @@ struct Ranked {
     text: String,
 }
 
-const FP32: (f32, f32) = (0.002, 0.0005);
+const SCORE_TOLERANCE: (f32, f32) = (0.002, 0.0005);
 
 #[test]
 #[ignore = "requires pinned offline Qwen3-1.7B-Base weights"]
 fn cpu_matches_reference() {
-    verify_model(Device::Cpu);
+    verify_model(Device::Cpu, false);
 }
 
 #[test]
 #[cfg(all(feature = "metal", target_os = "macos"))]
 #[ignore = "requires pinned offline Qwen3-1.7B-Base weights and Metal"]
 fn metal_matches_reference() {
-    verify_model(Device::Metal);
+    verify_model(Device::Metal, false);
 }
 
-fn verify_model(device: Device) {
+#[test]
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[ignore = "requires pinned offline Qwen3-1.7B-Base weights and Metal"]
+fn metal_mixed_matches_reference() {
+    verify_model(Device::Metal, true);
+}
+
+fn verify_model(device: Device, mixed: bool) {
     let path =
         PathBuf::from(jcode_env::var_os("JCODE_SCORER_MODEL").expect("set JCODE_SCORER_MODEL"));
     let start = Instant::now();
-    let model = Model::load(&path, device).expect("pinned local model loads");
+    let model = if mixed {
+        Model::load_metal_mixed_precision(&path)
+    } else {
+        Model::load(&path, device)
+    }
+    .expect("pinned local model loads");
     println!("{device:?} model load {:?}", start.elapsed());
     let fixture: Cases<Case> = serde_json::from_str(FIXTURES).unwrap();
     let golden: Cases<Golden> = serde_json::from_str(GOLDEN).unwrap();
@@ -174,9 +186,9 @@ fn verify_model(device: Device) {
             );
         }
     }
-    check_errors("cached vs reference", &cached_errors, FP32);
-    check_errors("fresh vs reference", &fresh_errors, FP32);
-    check_errors("cached vs fresh", &carry_errors, FP32);
+    check_errors("cached vs reference", &cached_errors, SCORE_TOLERANCE);
+    check_errors("fresh vs reference", &fresh_errors, SCORE_TOLERANCE);
+    check_errors("cached vs fresh", &carry_errors, SCORE_TOLERANCE);
     verify_limits_and_cancellation(&model);
     verify_shared_finalist_window(&model);
 }
@@ -225,7 +237,7 @@ fn check_errors(label: &str, errors: &[f32], (max_bound, mean_bound): (f32, f32)
     );
     assert!(
         max <= max_bound && mean <= mean_bound,
-        "{label} exceeded FP32 tolerance"
+        "{label} exceeded score tolerance"
     );
 }
 
@@ -327,7 +339,7 @@ fn verify_shared_finalist_window(model: &Model) {
         for (actual, expected) in ragged.scores.iter().zip(&whole.scores) {
             collect_errors(&mut errors, actual, expected);
         }
-        check_errors("ragged vs single product window", &errors, FP32);
+        check_errors("ragged vs single product window", &errors, SCORE_TOLERANCE);
     }
 }
 

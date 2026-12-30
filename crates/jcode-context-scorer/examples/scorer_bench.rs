@@ -10,10 +10,11 @@ use serde_json::json;
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
     let directory = PathBuf::from(args.next().ok_or("expected model directory")?);
-    let device = match args.next().as_deref().and_then(|v| v.to_str()) {
-        Some("cpu") => Device::Cpu,
-        Some("metal") => Device::Metal,
-        _ => return Err("expected cpu or metal".into()),
+    let (device, mixed) = match args.next().as_deref().and_then(|v| v.to_str()) {
+        Some("cpu") => (Device::Cpu, false),
+        Some("metal") => (Device::Metal, false),
+        Some("metal-mixed") => (Device::Metal, true),
+        _ => return Err("expected cpu, metal, or metal-mixed".into()),
     };
     let cycles = args
         .next()
@@ -23,10 +24,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .transpose()?
         .unwrap_or(5usize);
     if cycles == 0 || args.next().is_some() {
-        return Err("usage: scorer_bench MODEL {cpu|metal} [cycles]".into());
+        return Err("usage: scorer_bench MODEL {cpu|metal|metal-mixed} [cycles]".into());
     }
     let start = Instant::now();
-    let model = Model::load(&directory, device)?;
+    let model = if mixed {
+        Model::load_metal_mixed_precision(&directory)?
+    } else {
+        Model::load(&directory, device)?
+    };
     let load = start.elapsed();
     println!(
         "{}",
@@ -34,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "schema": 1,
             "event": "load",
             "device": format!("{device:?}"),
-            "precision": "fp32",
+            "precision": if mixed { "fp16-mlp" } else { "fp32" },
             "load_us": micros(load),
         })
     );

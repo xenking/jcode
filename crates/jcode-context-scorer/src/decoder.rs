@@ -9,6 +9,7 @@ use crate::Error;
 
 pub(crate) const HEADS: [(usize, usize); 4] = [(19, 4), (20, 6), (18, 11), (19, 5)];
 const FULL_LAYERS: usize = 20;
+const MIXED_MLP_LAYERS: usize = 18;
 const HIDDEN: usize = 2048;
 const MLP: usize = 6144;
 const QUERY_HEADS: usize = 16;
@@ -141,7 +142,11 @@ enum Forward<'a> {
 }
 
 impl Decoder {
-    pub fn load(checkpoint: &VerifiedCheckpoint<'_>, device: Device) -> Result<Self, Error> {
+    pub fn load(
+        checkpoint: &VerifiedCheckpoint<'_>,
+        device: Device,
+        mlp_precision: DType,
+    ) -> Result<Self, Error> {
         let weights = checkpoint.weights()?;
         let source = SliceSafetensors::new(&weights)?;
         // Cast only the gathered embedding rows, preserving their exact BF16 values.
@@ -151,30 +156,36 @@ impl Decoder {
             "model.embed_tokens.weight",
             &[VOCAB, HIDDEN],
         )?;
-        let layer_weight = |index, suffix: &str, dims: &[usize]| {
+        let layer_weight = |index, suffix: &str, dims: &[usize], precision| {
             load_tensor(
                 &source,
                 &device,
                 &format!("model.layers.{index}.{suffix}.weight"),
                 dims,
             )?
-            .to_dtype(DType::F32)
+            .to_dtype(precision)
             .map_err(Error::from)
         };
         let mut layers = Vec::with_capacity(FULL_LAYERS);
         for index in 0..FULL_LAYERS {
-            let w = |suffix: &str, dims: &[usize]| layer_weight(index, suffix, dims);
+            let w = |suffix: &str, dims: &[usize]| layer_weight(index, suffix, dims, DType::F32);
+            let mlp_dtype = if index < MIXED_MLP_LAYERS {
+                mlp_precision
+            } else {
+                DType::F32
+            };
+            let m = |suffix: &str, dims: &[usize]| layer_weight(index, suffix, dims, mlp_dtype);
             layers.push(Layer {
                 qk: Qk::load(w)?,
                 v_proj: w("self_attn.v_proj", &[KV_HEADS * HEAD_DIM, HIDDEN])?,
                 out_proj: w("self_attn.o_proj", &[HIDDEN, QUERY_HEADS * HEAD_DIM])?,
                 mlp_norm: w("post_attention_layernorm", &[HIDDEN])?,
-                gate: w("mlp.gate_proj", &[MLP, HIDDEN])?,
-                up: w("mlp.up_proj", &[MLP, HIDDEN])?,
-                down: w("mlp.down_proj", &[HIDDEN, MLP])?,
+                gate: m("mlp.gate_proj", &[MLP, HIDDEN])?,
+                up: m("mlp.up_proj", &[MLP, HIDDEN])?,
+                down: m("mlp.down_proj", &[HIDDEN, MLP])?,
             });
         }
-        let last = Qk::load(|suffix, dims| layer_weight(FULL_LAYERS, suffix, dims))?;
+        let last = Qk::load(|suffix, dims| layer_weight(FULL_LAYERS, suffix, dims, DType::F32))?;
         drop(weights);
 
         let frequencies: Vec<_> = (0..HEAD_DIM)
@@ -290,10 +301,11 @@ impl Decoder {
                 .transpose(1, 2)?
                 .reshape((count, QUERY_HEADS * HEAD_DIM))?;
             x = (x + linear(&attention, &layer.out_proj)?)?;
-            let normalized = ops::rms_norm(&x, &layer.mlp_norm, RMS_EPS)?;
+            let normalized =
+                ops::rms_norm(&x, &layer.mlp_norm, RMS_EPS)?.to_dtype(layer.gate.dtype())?;
             let gate = ops::silu(&linear(&normalized, &layer.gate)?)?;
             let up = linear(&normalized, &layer.up)?;
-            x = (x + linear(&(gate * up)?, &layer.down)?)?;
+            x = (x + linear(&(gate * up)?, &layer.down)?.to_dtype(DType::F32)?)?;
             self.device.synchronize()?;
         }
 
