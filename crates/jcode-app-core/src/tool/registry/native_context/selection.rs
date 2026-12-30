@@ -54,6 +54,7 @@ struct Candidate {
     file_line: Option<usize>,
     file: Option<usize>,
     diversity_group: Option<usize>,
+    content_offset: usize,
     headers: Vec<usize>,
     item: String,
 }
@@ -178,6 +179,7 @@ impl<'a> Pool<'a> {
             file_line,
             file,
             diversity_group: file,
+            content_offset: 0,
             headers,
             item: String::new(),
         });
@@ -269,7 +271,8 @@ impl<'a> Pool<'a> {
         let mut kept = 0;
         let mut coverage = 0;
         let mut groups = BTreeSet::new();
-        let mut unique = BTreeSet::<(Option<usize>, Option<usize>, &str)>::new();
+        let mut unique = BTreeSet::<(Option<usize>, &str)>::new();
+        let mut shown_file_lines = BTreeSet::<(usize, usize)>::new();
         let mut remaining: Vec<_> = order
             .into_iter()
             .enumerate()
@@ -304,17 +307,12 @@ impl<'a> Pool<'a> {
                     .diversity_group
                     .zip(candidate.file_line)
                     .is_some_and(|(group, line)| {
-                        groups.contains(&group)
-                            && unique.iter().any(
-                                |&(other_group, other_line, _): &(
-                                    Option<usize>,
-                                    Option<usize>,
-                                    &str,
-                                )| {
-                                    other_group == Some(group)
-                                        && other_line.is_some_and(|other| line.abs_diff(other) <= 2)
-                                },
+                        shown_file_lines
+                            .range(
+                                (group, line.saturating_sub(2))..=(group, line.saturating_add(2)),
                             )
+                            .next()
+                            .is_some()
                     });
                 let base = 1.0 / (1.0 + position as f32 / 12.0);
                 base * (1.0
@@ -332,9 +330,12 @@ impl<'a> Pool<'a> {
             let (position, index) = remaining.remove(next);
             let candidate = &self.candidates[index];
             let identity = (
-                candidate.diversity_group,
-                candidate.file_line,
-                self.line(candidate.row),
+                candidate
+                    .headers
+                    .last()
+                    .copied()
+                    .or(candidate.diversity_group),
+                self.line(candidate.row)[candidate.content_offset..].trim(),
             );
             if unique.contains(&identity) {
                 continue;
@@ -368,6 +369,7 @@ impl<'a> Pool<'a> {
                 selected = trial;
                 unique.insert(identity);
                 groups.extend(candidate.diversity_group);
+                shown_file_lines.extend(candidate.diversity_group.zip(candidate.file_line));
                 coverage |= lexical.get(index).map_or(0, |&(_, terms)| terms);
                 kept += 1;
             }

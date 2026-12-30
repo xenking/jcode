@@ -38,7 +38,8 @@ impl Pool<'_> {
                 continue;
             }
             if let Some(rest) = line.strip_prefix("      - @ ") {
-                let (number, _) = rest.split_once(' ')?;
+                let (number, content) = rest.split_once(' ')?;
+                let content_offset = line.len() - content.len();
                 if !decimal(number) {
                     return None;
                 }
@@ -49,6 +50,7 @@ impl Pool<'_> {
                 headers.extend(group);
                 self.source_incomplete |= line.contains(" [truncated: ");
                 self.push(row, Some(number), Some(file), headers);
+                self.candidates.last_mut()?.content_offset = content_offset;
             } else if line.starts_with("    - ... ") || line.starts_with("... ") {
                 let local = line.starts_with("    ");
                 self.source_incomplete = true;
@@ -146,8 +148,8 @@ impl Pool<'_> {
                 self.mandatory.push(row);
                 continue;
             }
-            let (file_line, group) = match search {
-                ShellSearch::Paths => (None, None),
+            let (file_line, group, content_offset) = match search {
+                ShellSearch::Paths => (None, None, 0),
                 ShellSearch::Matches => {
                     let (numbered_line, group) = if numbered {
                         (line, 0)
@@ -157,12 +159,18 @@ impl Pool<'_> {
                         (numbered_line, group)
                     };
                     numbered_match(numbered_line)?;
-                    let (number, _) = numbered_line.split_once(':')?;
-                    (Some(number.parse().ok()?), Some(group))
+                    let (number, content) = numbered_line.split_once(':')?;
+                    (
+                        Some(number.parse().ok()?),
+                        Some(group),
+                        line.len() - content.len(),
+                    )
                 }
             };
             self.push(row, file_line, None, Vec::new());
-            self.candidates.last_mut()?.diversity_group = group;
+            let candidate = self.candidates.last_mut()?;
+            candidate.diversity_group = group;
+            candidate.content_offset = content_offset;
         }
         self.source_incomplete = matches!(search, ShellSearch::Matches);
         Some(())

@@ -478,3 +478,22 @@ fn exact_scoring_distinguishes_case_and_error_identifiers() {
     let scores = jcode_base::memory::lexical_scores("crate::codec::read_lease E0420", &items);
     assert!(scores[1] > scores[0] && scores[1] > scores[2]);
 }
+
+#[test]
+fn duplicate_lines_do_not_consume_the_examples_for_their_group() {
+    let mut original = String::from(
+        "query: lease\nmatches: 41 in 1 files\n\nsrc/lease.rs\n  symbols: 1 total, 1 matched, 0 other\n    - fn lease_handler @ 1-41",
+    );
+    for line in 1..=40 {
+        original.push_str(&format!("\n      - @ {line} lease_progress"));
+    }
+    original.push_str("\n      - @ 41 lease_reset");
+    let output = ToolOutput::new(original).with_title("agentgrep grep");
+    let pool = Pool::extract("agentgrep", &json!({}), &output, "").unwrap();
+    let view = pool
+        .render("lease", Method::Lexical, None, TokenFamily::Generic, 350)
+        .unwrap();
+    assert_eq!(view.body.matches("lease_progress").count(), 1);
+    assert!(view.body.contains("@ 41 lease_reset"));
+    assert_eq!(pool.items().len(), 41);
+}
