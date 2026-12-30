@@ -38,11 +38,10 @@ impl ScoringSettings {
             None if cfg!(all(feature = "context-metal", target_os = "macos")) => "metal",
             None => "cpu",
         };
-        let timeout = Self::deadline_ms(
-            jcode_env::var("JCODE_CONTEXT_SCORER_TIMEOUT_MS")
-                .ok()
-                .as_deref(),
-        );
+        let timeout = match jcode_env::var("JCODE_CONTEXT_SCORER_TIMEOUT_MS") {
+            Ok(value) => Self::deadline_ms(Some(&value)),
+            Err(_) => Self::deadline_ms(None),
+        };
         Self {
             directory: jcode_env::var_os("JCODE_CONTEXT_SCORER_DIR")
                 .map(PathBuf::from)
