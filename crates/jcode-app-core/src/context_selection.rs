@@ -173,3 +173,6 @@ mod tests {
         assert_eq!(run(&settings, false), "no_checkpoint");
     }
 }
+
+#[cfg(test)]
+mod stress;
