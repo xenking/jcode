@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Validate and compare private native-context replay and subscription measurement runs."""
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import re
+from statistics import median
+
+from cases import TYPES
+from corpus import PROFILES, dump
+from runner import LABELS, checksum, require, safe_output
+
+ARMS = ("A", "A0", "B", "C", "D")
+PAIRS = (("A0", "A"), ("B", "A"), ("C", "B"), ("C", "A"), ("D", "C"), ("D", "A"))
+SEED = 30122026
+RESAMPLES = 2000
+SCHEMA = 5
+DIGEST = re.compile(r"[a-f0-9]{64}")
+ALIAS = re.compile(r"[a-f0-9]{20}")
+LABEL_VALUES = {
+    "split": {"dev", "holdout"},
+    "role": {"main", "worker"},
+    "profile": PROFILES | {"custom"},
+    "family": {"openai", "claude", "deepseek", "gemini", "qwen", "kimi", "unknown"},
+}
+REQUIRED = tuple("""
+    requests source_messages source_tool_results history_tokens history_bytes tool_results tool_bytes
+    common_prefix_bytes warm_delta_bytes cold_prefix_bytes peak_bytes peak_tokens active_messages
+    peak_active_messages errors partial load_ns replay_ns prepare_ns measure_ns original_read_ns
+    elapsed_ns verified_originals missing_originals unknown_originals inherited_responses
+    omitted_responses uncertain_history_requests
+""".split())
+OPTIONAL = tuple("""
+    verified_original_bytes unconfirmed_tail compaction_events checkpoint_requests
+    tool_bytes_after_history_loss tool_eligible tool_offers tool_runs tool_handles
+    verified_generated_files tool_gate_errors tool_matches_missing tool_nested_skipped
+    tool_inherited_skipped tool_output_mismatches tool_raw_bytes tool_guarded_bytes
+    eligible digests digest_input_bytes digest_output_bytes folds fold_offers forced_calls declined
+    projected_requests write_ns search_ns restore_ns restores restored_bytes artifact_bytes
+""".split())
+BOOL_FIELDS = {"partial", "unconfirmed_tail"}
+PEAK_FIELDS = {"peak_bytes", "peak_tokens", "peak_active_messages"}
+WORK_FIELDS = ("requests", "source_messages", "source_tool_results")
+PREFIX_FIELDS = ("history_bytes", "history_tokens", "common_prefix_bytes", "active_messages",
+                 "tool_results", "tool_bytes", "prepare_ns")
+TIMING_FIELDS = ("elapsed_ns", "cpu_sec", "rss_bytes")
+
+
+@dataclass
+class Run:
+    identity: dict
+    labels: dict
+    sessions: dict
+    uncertain: dict
+    prefix_keys: bytes
+    prefix_hashes: bytes
+    uncertainty: dict
+    timing: dict
+
+
+def integer(value):
+    require(type(value) is int and value >= 0, "invalid nonnegative integer")
+    return value
+
+
+def number(value):
+    require(type(value) in (int, float) and math.isfinite(value) and value >= 0,
+            "invalid nonnegative number")
+    return value
+
+
+def obj(value):
+    require(isinstance(value, dict), "expected an object")
+    return value
+
+
+def read_json(path):
+    return obj(json.loads(path.read_bytes()))
+
+
+def json_lines(path, expected):
+    require(DIGEST.fullmatch(expected), "invalid file checksum")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            yield obj(json.loads(line))
+    require(digest.hexdigest() == expected, f"checksum mismatch for {path.name}")
+
+
+def replay_row(row):
+    require(row["schema"] == SCHEMA, "unsupported replay schema")
+    require(all(ALIAS.fullmatch(row[k]) for k in ("alias", "tree")), "invalid replay alias")
+    for key, allowed in LABEL_VALUES.items():
+        require(row[key] in allowed, f"invalid replay {key}")
+    metrics = {key: row[key] for key in REQUIRED}
+    metrics.update({key: row[key] for key in OPTIONAL if key in row})
+    for key, value in metrics.items():
+        if key in BOOL_FIELDS:
+            require(type(value) is bool, f"invalid replay {key}")
+            metrics[key] = int(value)
+        else:
+            integer(value)
+    return metrics
+
+
+def read_prefix(path, expected, sessions, baseline):
+    previous, counts = {}, Counter()
+    by_alias = defaultdict(Counter)
+    uncertain, observed = defaultdict(Counter), defaultdict(bytearray)
+    keys, fingerprints = hashlib.sha256(), hashlib.sha256()
+    for row in json_lines(path, expected):
+        alias = row["alias"]
+        require(alias in sessions, "unpaired prefix alias")
+        counts[alias] += 1
+        require(integer(row["request"]) == counts[alias], "invalid prefix sequence")
+        require(type(row["history_uncertain"]) is bool and DIGEST.fullmatch(row["sha256"]),
+                "invalid prefix fingerprint")
+        key = f'{alias}:{row["request"]}:{integer(row["source_prefix_messages"])}\n'.encode()
+        keys.update(key)
+        fingerprints.update(key + bytes.fromhex(row["sha256"]))
+        metrics = {field: integer(row[field]) for field in PREFIX_FIELDS}
+        history, common = metrics["history_bytes"], metrics["common_prefix_bytes"]
+        require(common <= min(history, previous.get(alias, 0)), "invalid common prefix length")
+        previous[alias] = history
+        metrics.update(requests=1, warm_delta_bytes=history - common,
+                       cold_prefix_bytes=history if counts[alias] == 1 else 0)
+        by_alias[alias].update(metrics)
+        observed[alias].append(row["history_uncertain"])
+        if baseline is None:
+            include = row["history_uncertain"]
+        else:
+            mask = baseline.get(alias, ())
+            index = counts[alias] - 1
+            include = index < len(mask) and mask[index]
+        if include:
+            uncertain[alias].update(metrics)
+    for alias, session in sessions.items():
+        for field in (*PREFIX_FIELDS, "requests", "warm_delta_bytes", "cold_prefix_bytes"):
+            require(by_alias[alias][field] == session[field], f"prefix work mismatch for {field}")
+        require(sum(observed[alias]) == session["uncertain_history_requests"],
+                "prefix uncertainty mismatch")
+    return uncertain, keys.digest(), fingerprints.digest(), observed
+
+
+def load_run(root, arm, split, repeat, baseline=None):
+    path = root / f"{arm}-{split}-{repeat}"
+    summary = read_json(path / "summary.json")
+    identity = obj(summary["identity"])
+    require(identity == read_json(path / "intent.json"), "run intent and summary differ")
+    require(identity["method"] == SCHEMA and identity["arm"] == arm and identity["split"] == split
+            and integer(identity["repeat"]) == repeat, "incompatible run identity")
+    require(all(DIGEST.fullmatch(identity[k]) for k in ("manifest", "build", "selection", "settings")),
+            "invalid run identity digest")
+    integer(identity["seed"])
+    hashes = obj(summary["hashes"])
+    labels, sessions = {}, {}
+    for row in json_lines(path / "rows.jsonl", hashes["rows.jsonl"]):
+        metrics = replay_row(row)
+        alias = row["alias"]
+        require(alias not in sessions, "duplicate session alias")
+        sessions[alias] = metrics
+        labels[alias] = tuple(row[k] for k in LABELS[1:])
+    require(sessions and identity["selection"] == checksum(list(sessions)), "selection mismatch")
+    require(integer(summary["sessions"]) == len(sessions), "session count mismatch")
+    trees = {}
+    for tree, cohort, *_ in labels.values():
+        require(trees.setdefault(tree, cohort) == cohort, "tree crossed splits")
+    require(integer(summary["trees"]) == len(trees), "tree count mismatch")
+    if split == "all":
+        require(trees.keys() <= sessions.keys() and all(labels[tree][0] == tree for tree in trees),
+                "missing tree root")
+    totals = obj(summary["totals"])
+    require(all(integer(totals[k]) > 0 for k in ("requests", "history_bytes")), "no work observed")
+    for key in set(totals) & set(REQUIRED + OPTIONAL):
+        require(all(key in row for row in sessions.values()) and
+                integer(totals[key]) == sum(row[key] for row in sessions.values()),
+                f"summary total mismatch for {key}")
+    require(integer(summary["peak_tokens"]) == max(row["peak_tokens"] for row in sessions.values()),
+            "summary peak mismatch")
+    uncertain, keys, fingerprints, uncertainty = read_prefix(
+        path / "prefix.jsonl", hashes["prefix.jsonl"], sessions, baseline)
+    timing = {field: number(summary[field]) for field in TIMING_FIELDS}
+    return Run(identity, labels, sessions, uncertain, keys, fingerprints, uncertainty, timing)
+
+
+def load_group(root, split, repeat):
+    base = load_run(root, "A", split, repeat)
+    runs = {"A": base}
+    runs.update({arm: load_run(root, arm, split, repeat, base.uncertainty) for arm in ARMS[1:]})
+    off = runs["A0"]
+    for arm, run in runs.items():
+        require(all(run.identity[k] == base.identity[k] for k in ("manifest", "seed", "method", "selection")),
+                f"run identity parity failed for {arm}")
+        require(run.labels == base.labels and run.prefix_keys == base.prefix_keys,
+                f"request join parity failed for {arm}")
+        require(all(all(row[k] == base.sessions[alias][k] for k in WORK_FIELDS)
+                    for alias, row in run.sessions.items()), f"source work parity failed for {arm}")
+        if arm != "A":
+            require(run.identity["build"] == off.identity["build"], f"build parity failed for {arm}")
+    require(base.identity["settings"] == off.identity["settings"], "A/A0 settings differ")
+    require(base.prefix_hashes == off.prefix_hashes, "A/A0 prefix fingerprints differ")
+    return runs
+
+
+def percentile(ordered, q):
+    position = (len(ordered) - 1) * q
+    lo, hi = math.floor(position), math.ceil(position)
+    return ordered[lo] + (position - lo) * (ordered[hi] - ordered[lo])
+
+
+def interval(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return [percentile(ordered, 0.025), percentile(ordered, 0.975)]
+
+
+def percent(delta, baseline):
+    return 100 * delta / baseline if baseline else None
+
+
+def sum_product(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+dot = getattr(math, "sumprod", sum_product)
+
+
+class Bootstrap:
+    def __init__(self):
+        self.weights = None
+        self.size = None
+
+    def sums(self, values):
+        size = len(values)
+        if len(set(values)) == 1:
+            return [values[0] * size] * RESAMPLES
+        if self.size != size:
+            rng = random.Random(SEED)
+            self.size = size
+            self.weights = []
+            for _ in range(RESAMPLES):
+                counts = [0] * size
+                for index in rng.choices(range(size), k=size):
+                    counts[index] += 1
+                self.weights.append(counts)
+        return [dot(values, counts) for counts in self.weights]
+
+
+def estimate(left, right, bootstrap, cache):
+    observed_left, observed_right = sum(left), sum(right)
+    observed_delta = observed_left - observed_right
+    for values in (left, right):
+        if values not in cache:
+            cache[values] = bootstrap.sums(values)
+    differences = [a - b for a, b in zip(cache[left], cache[right])]
+    percentages = [percent(d, b) for d, b in zip(differences, cache[right]) if b]
+    return dict(trees=len(left), observed=observed_left, reference=observed_right,
+                delta=observed_delta, percent=percent(observed_delta, observed_right),
+                delta_ci95=interval(differences), percent_ci95=interval(percentages),
+                percent_resamples=len(percentages))
+
+
+def summarize(bins):
+    """Map arm to tree totals, then compare only trees measured on both sides."""
+    bootstrap, cache = Bootstrap(), {}
+    fields = sorted({key for trees in bins.values() for totals in trees.values() for key in totals})
+    arms = {}
+    for arm, trees in bins.items():
+        arms[arm] = dict(trees=len(trees), metrics={})
+        for field in fields:
+            values = [totals[field] for totals in trees.values() if field in totals]
+            if values:
+                metric = dict(observed=sum(values), trees=len(values))
+                if field in PEAK_FIELDS:
+                    metric["maximum"] = max(values)
+                arms[arm]["metrics"][field] = metric
+    pairs = {}
+    for arm, reference in PAIRS:
+        left, right = bins[arm], bins[reference]
+        pairs[f"{arm}/{reference}"] = metrics = {}
+        for field in fields:
+            common = sorted(tree for tree in left.keys() & right.keys()
+                            if field in left[tree] and field in right[tree])
+            if common:
+                metrics[field] = estimate(tuple(left[tree][field] for tree in common),
+                                          tuple(right[tree][field] for tree in common), bootstrap, cache)
+    return dict(arms=arms, pairs=pairs)
+
+
+def reduce_tree(rows):
+    if not rows:
+        return {}
+    result = {}
+    for field in set.intersection(*(set(row) for row in rows)):
+        reducer = max if field in PEAK_FIELDS else sum
+        result[field] = reducer(row[field] for row in rows)
+    return result
+
+
+def replay_report(runs):
+    base = runs["A"]
+    by_tree = defaultdict(list)
+    cohorts = defaultdict(lambda: defaultdict(list))
+    for alias, (tree, *labels) in base.labels.items():
+        by_tree[tree].append(alias)
+        for field, value in zip(LABELS[2:], labels):
+            cohorts[f"{field}/{value}"][tree].append(alias)
+    cohorts["all"] = by_tree
+    for tree, aliases in by_tree.items():
+        requests = sum(base.sessions[alias]["requests"] for alias in aliases)
+        length = "short" if requests <= 5 else "long" if requests >= 30 else "mid"
+        cohorts[f"length/{length}"][tree] = aliases
+
+    overall, report = None, {}
+    for cohort, trees in sorted(cohorts.items()):
+        bins = {arm: {tree: reduce_tree([run.sessions[alias] for alias in aliases])
+                      for tree, aliases in trees.items()} for arm, run in runs.items()}
+        report[cohort] = summarize(bins)
+        if cohort == "all":
+            overall = bins
+    affected = {tree: aliases for tree, aliases in by_tree.items()
+                if any(base.uncertain[alias]["requests"] for alias in aliases)}
+    report["history_uncertain"] = summarize({
+        arm: {tree: sum_counts(run.uncertain[alias] for alias in aliases)
+              for tree, aliases in affected.items()} for arm, run in runs.items()
+    })
+    return report, overall
+
+
+def timing_report(root, replay):
+    by_arm = defaultdict(list)
+    first = None
+    for repeat in range(1, 6):
+        runs = load_group(root, "timing", repeat)
+        if first is None:
+            first = runs["A"]
+        for arm, run in runs.items():
+            full = replay[arm]
+            require(all(run.identity[k] == full.identity[k] for k in ("manifest", "seed", "build", "settings")),
+                    f"timing identity mismatch for {arm}")
+            require(run.labels == first.labels and run.prefix_keys == first.prefix_keys,
+                    "timing repeat changed selection or requests")
+            require(all(labels == full.labels.get(alias) and
+                        all(run.sessions[alias][field] == full.sessions[alias][field] for field in WORK_FIELDS)
+                        for alias, labels in run.labels.items()), "timing subset changed source work")
+            by_arm[arm].append(run.timing)
+
+    def distribution(values):
+        ordered = sorted(values)
+        return dict(min=ordered[0], max=ordered[-1], p50=median(ordered), p95=percentile(ordered, 0.95))
+
+    arms = {arm: {field: distribution([row[field] for row in rows]) for field in TIMING_FIELDS}
+            for arm, rows in by_arm.items()}
+    pairs = {}
+    for arm, reference in PAIRS:
+        pairs[f"{arm}/{reference}"] = fields = {}
+        for field in TIMING_FIELDS:
+            values = [(a[field], b[field]) for a, b in zip(by_arm[arm], by_arm[reference])]
+            relatives = [percent(a - b, b) for a, b in values if b]
+            fields[field] = dict(delta=distribution([a - b for a, b in values]),
+                                 percent=distribution(relatives) if relatives else None,
+                                 percent_repeats=len(relatives))
+    return dict(repeats=5, arms=arms, pairs=pairs)
+
+
+USAGE_FIELDS = ("prompt_tokens", "input_tokens", "cache_read_input_tokens",
+                "cache_creation_input_tokens", "output_tokens")
+
+
+def live_metrics(metrics):
+    accepted = metrics["accepted"]
+    require(type(accepted) is bool, "invalid live outcome")
+    require(not accepted or not metrics.get("stop"), "accepted live attempt also stopped")
+    result = Counter(attempts=1, accepted=int(accepted), failed=int(not accepted))
+    usage = obj(metrics.get("usage", {}))
+    if "calls" in metrics:
+        result.update(calls=integer(metrics["calls"]), attempts_with_calls=1)
+    elif accepted:
+        raise ValueError("accepted live attempt lacks call count")
+    if "elapsed_ns" in metrics:
+        result.update(elapsed_ns=integer(metrics["elapsed_ns"]), attempts_with_elapsed_ns=1)
+    cache_alias = usage.get("cache_read_tokens")
+    cache_input = usage.get("cache_read_input_tokens")
+    if cache_alias is not None:
+        integer(cache_alias)
+        require(cache_input is None or cache_input == cache_alias, "conflicting live cache counters")
+    for field in USAGE_FIELDS:
+        value = usage.get(field)
+        if field == "cache_read_input_tokens" and value is None:
+            value = cache_alias
+        if value is not None:
+            result.update({field: integer(value), f"attempts_with_{field}": 1})
+    return result
+
+
+def live_totals(rows, totals):
+    attempts = totals["attempts"]
+    accepted = totals["accepted"]
+    return dict(assigned=attempts, unstarted=2 * len(TYPES) - attempts, accepted=accepted,
+                failed=totals["failed"], interrupted=totals["interrupted"],
+                accepted_percent=percent(accepted, attempts),
+                total_model_calls_observed=totals["calls"] if totals["attempts_with_calls"] else None,
+                attempts_with_calls=totals["attempts_with_calls"],
+                observed_elapsed_ns=totals["elapsed_ns"] if totals["attempts_with_elapsed_ns"] else None,
+                attempts_with_elapsed_ns=totals["attempts_with_elapsed_ns"],
+                observed_model_calls_per_accepted=(totals["calls"] / accepted
+                                                   if accepted and totals["attempts_with_calls"] else None),
+                trees=len(rows), usage={
+                    field: dict(observed=totals[field] if totals[f"attempts_with_{field}"] else None,
+                                attempts_observed=totals[f"attempts_with_{field}"])
+                    for field in USAGE_FIELDS
+                })
+
+
+def paired_live(by_arm):
+    report = {}
+    for arm, reference in PAIRS:
+        left, right = by_arm[arm], by_arm[reference]
+        keys = left.keys() & right.keys()
+        trees = sorted({task for task, _ in keys})
+        report[f"{arm}/{reference}"] = result = dict(trees=len(trees), pairs=len(keys))
+        if not trees:
+            continue
+        clusters = [
+            {task: sum_counts([rows[key] for key in keys if key[0] == task]) for task in trees}
+            for rows in (left, right)
+        ]
+        bootstrap, cache = Bootstrap(), {}
+        fields = ("accepted", "failed", "interrupted", "attempts_with_calls", *USAGE_FIELDS)
+        for field in fields:
+            if field in USAGE_FIELDS:
+                measured = [task for task in trees if all(
+                    rows[task][f"attempts_with_{field}"] == rows[task]["attempts"] for rows in clusters)]
+            else:
+                measured = trees
+            if measured:
+                a, b = (tuple(side[task][field] for task in measured) for side in clusters)
+                result[field] = estimate(a, b, bootstrap, cache)
+        # A missing call count leaves this paired estimate unidentified for that tree.
+        measured = [task for task in trees if all(
+            rows[task]["attempts_with_calls"] == rows[task]["attempts"] for rows in clusters)]
+        if measured:
+            calls, accepted = [[tuple(side[task][field] for task in measured) for side in clusters]
+                               for field in ("calls", "accepted")]
+            result["calls"] = estimate(*calls, bootstrap, cache)
+            left_calls, right_calls = map(bootstrap.sums, calls)
+            left_accepts, right_accepts = map(bootstrap.sums, accepted)
+            samples = [(a / n, b / m) for a, b, n, m in
+                       zip(left_calls, right_calls, left_accepts, right_accepts) if n and m]
+            la, ra = map(sum, accepted)
+            lhs = sum(calls[0]) / la if la else None
+            rhs = sum(calls[1]) / ra if ra else None
+            delta = lhs - rhs if lhs is not None and rhs is not None else None
+            relative = [percent(a - b, b) for a, b in samples if b]
+            result["model_calls_per_accepted"] = dict(
+                trees=len(measured), observed=lhs, reference=rhs, delta=delta,
+                percent=percent(delta, rhs) if delta is not None else None,
+                delta_ci95=interval([a - b for a, b in samples]), percent_ci95=interval(relative),
+                delta_resamples=len(samples), percent_resamples=len(relative))
+    return report
+
+
+def sum_counts(rows):
+    totals = Counter()
+    for row in rows:
+        totals.update(row)
+    return totals
+
+
+def live_report(root):
+    from live import order
+
+    expected = {key: (index, task["kind"], arm)
+                for index, (key, task, arm) in enumerate(order([{"kind": kind} for kind in TYPES]))}
+    files = {f.stem for suffix in ("json", "started") for f in root.glob(f"*.{suffix}")}
+    require(root.is_dir() and files and files <= expected.keys(), "invalid or empty live directory")
+    by_arm = {arm: {} for arm in ARMS}
+    protocol, builds = None, {}
+    for key in sorted(files):
+        index, task, arm = expected[key]
+        receipt_path, started_path = root / f"{key}.json", root / f"{key}.started"
+        receipt = read_json(receipt_path) if receipt_path.exists() else None
+        started = read_json(started_path) if started_path.exists() else None
+        identity = obj(receipt["identity"]) if receipt is not None else started
+        require(started is None or identity == started, "live attempt identity differs from receipt")
+        require(identity["protocol"] == 1 and integer(identity["index"]) == index and
+                identity["arm"] == arm and identity["task"] == task and identity["subscription"] is True,
+                "invalid live attempt identity")
+        require(all(DIGEST.fullmatch(identity[k]) for k in ("cases", "build")), "invalid live digest")
+        live_protocol = (identity["cases"], identity["effort"], identity["model"], integer(identity["limit"]))
+        if protocol is None:
+            protocol = live_protocol
+        require(protocol == live_protocol, "mixed live trial protocols")
+        require(builds.setdefault("base" if arm == "A" else "probe", identity["build"]) ==
+                identity["build"], "mixed live builds")
+        attempt = int(key.split("-")[1])
+        if receipt is not None:
+            metrics = obj(receipt["metrics"])
+            require(metrics.get("arm", arm) == arm and metrics.get("kind", task) == task,
+                    "live metrics and identity differ")
+            result = live_metrics(metrics)
+        else:
+            result = Counter(attempts=1, failed=1, interrupted=1)
+        by_arm[arm][task, attempt] = result
+    return dict(arms={
+        arm: live_totals({key[0] for key in rows}, sum_counts(rows.values()))
+        for arm, rows in by_arm.items()
+    }, pairs=paired_live(by_arm))
+
+
+ADVERSE_FIELDS = {
+    "history_tokens", "history_bytes", "tool_bytes", "warm_delta_bytes", "cold_prefix_bytes",
+    "peak_tokens", "peak_bytes", "errors", "partial", "elapsed_ns", "prepare_ns", "tool_gate_errors",
+    "tool_output_mismatches", "forced_calls", "artifact_bytes",
+}
+
+
+def write_pairs(path, bins):
+    with path.open("x", newline="", encoding="utf8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("comparison", "tree_alias", "metric", "observed", "reference",
+                         "delta", "percent", "adverse_rank"))
+        for arm, reference in PAIRS:
+            left, right = bins[arm], bins[reference]
+            trees = sorted(left.keys() & right.keys())
+            fields = sorted({k for tree in trees for k in left[tree].keys() & right[tree].keys()})
+            for field in fields:
+                values = [(tree, left[tree][field], right[tree][field]) for tree in trees
+                          if field in left[tree] and field in right[tree]]
+                rank = {}
+                if field in ADVERSE_FIELDS:
+                    worst = sorted((v for v in values if v[1] > v[2]), key=lambda v: (v[2] - v[1], v[0]))
+                    rank = {v[0]: i for i, v in enumerate(worst[:10], 1)}
+                for tree, a, b in values:
+                    writer.writerow((f"{arm}/{reference}", tree, field, a, b, a - b, percent(a - b, b),
+                                     rank.get(tree)))
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runs", type=Path, required=True)
+    parser.add_argument("--timing", type=Path)
+    parser.add_argument("--live", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        out = safe_output(args.out)
+        require(not any(out.iterdir()), "output directory must be empty")
+        runs = load_group(args.runs, "all", 1)
+        cohorts, bins = replay_report(runs)
+        report = dict(schema=1, replay_schema=SCHEMA,
+                      compatibility=dict(identity_parity=True, paired_request_keys=True,
+                                         source_work_parity=True,
+                                         a_a0_prefix_hash_parity=True),
+                      bootstrap=dict(unit="tree", seed=SEED, resamples=RESAMPLES, confidence=0.95),
+                      replay=dict(cohorts=cohorts, tree_peak_metrics=sorted(PEAK_FIELDS),
+                                  history_uncertain_selection="A_baseline_requests"), timing=timing_report(args.timing, runs) if args.timing else None,
+                      live=live_report(args.live) if args.live else None)
+        write_pairs(out / "paired_results.csv", bins)
+        dump(out / "comparison.json", report)
+    except OSError:
+        parser.exit(1, "compare: could not read inputs or write private output\n")
+    except (KeyError, TypeError, OverflowError, UnicodeError, AttributeError):
+        parser.exit(1, "compare: malformed measurement input\n")
+    except ValueError as exc:
+        parser.exit(1, f"compare: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
