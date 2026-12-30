@@ -1,0 +1,579 @@
+//! Offline replay of the persistent history portion of logical requests.
+//!
+//! Run with a private disposable JCODE_HOME and pass one manifest row per line
+//! on stdin. Fingerprints are optional via NATIVE_CONTEXT_REPLAY_FINGERPRINTS.
+#[path = "native_context_replay/artifacts.rs"]
+mod artifacts;
+
+use jcode_base::compaction::{CompactionManager, CompactionReplayFormat, message_token_estimate};
+use jcode_base::session::{Session, StoredMessage, StoredReplayEventKind};
+use jcode_message_types::{ContentBlock, Message, Role};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Deserialize, Serialize)]
+struct Sample {
+    alias: String,
+    tree: String,
+    role: String,
+    profile: String,
+    #[serde(skip_serializing)]
+    file: PathBuf,
+    family: String,
+    split: String,
+}
+
+#[derive(Default, Serialize)]
+struct Metrics {
+    requests: usize,
+    history_bytes: usize,
+    history_tokens: usize,
+    tool_results: usize,
+    tool_bytes: usize,
+    peak_tokens: usize,
+    common_prefix_bytes: usize,
+    active_messages: usize,
+    peak_active_messages: usize,
+    source_messages: usize,
+    source_tool_results: usize,
+    verified_originals: usize,
+    verified_original_bytes: usize,
+    missing_originals: usize,
+    unknown_originals: usize,
+    omitted_responses: usize,
+    unconfirmed_tail: bool,
+    compaction_events: usize,
+    checkpoint_requests: usize,
+    uncertain_history_requests: usize,
+    tool_bytes_after_history_loss: usize,
+    partial: bool,
+    errors: usize,
+    issues: Vec<&'static str>,
+    load_ns: u128,
+    replay_ns: u128,
+    prepare_ns: u128,
+    measure_ns: u128,
+    original_read_ns: u128,
+    elapsed_ns: u128,
+}
+
+impl Metrics {
+    fn loss(&mut self, code: &'static str) {
+        self.partial = true;
+        if !self.issues.contains(&code) {
+            self.issues.push(code);
+        }
+    }
+
+    fn fail(&mut self, code: &'static str) {
+        self.errors += 1;
+        self.loss(code);
+    }
+}
+
+#[derive(Serialize)]
+struct Report<'a> {
+    schema: u8,
+    scope: &'static str,
+    #[serde(flatten)]
+    sample: &'a Sample,
+    #[serde(flatten)]
+    metrics: Metrics,
+}
+
+#[derive(Serialize)]
+struct Fingerprint<'a> {
+    alias: &'a str,
+    request: usize,
+    source_prefix_messages: usize,
+    history_bytes: usize,
+    history_tokens: usize,
+    common_prefix_bytes: usize,
+    history_uncertain: bool,
+    sha256: String,
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {
+        eprintln!("native context replay failed unexpectedly")
+    }));
+    if let Err(code) = run() {
+        eprintln!("native context replay: {code}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), &'static str> {
+    let home = private_home().ok_or("expected a private disposable JCODE_HOME")?;
+    let mut fingerprints = open_fingerprints()?;
+    let mut output = BufWriter::new(io::stdout().lock());
+    for line in io::stdin().lock().lines() {
+        let line = line.map_err(|_| "cannot read manifest")?;
+        let sample: Sample = serde_json::from_str(&line).map_err(|_| "invalid manifest row")?;
+        if !sample.valid_labels() {
+            return Err("invalid manifest labels");
+        }
+        let started = Instant::now();
+        let mut metrics = Metrics::default();
+        match load(&home, &sample.file, &mut metrics) {
+            Some(source) => {
+                let replay_started = Instant::now();
+                replay(
+                    &source,
+                    &home,
+                    &sample.alias,
+                    &mut metrics,
+                    &mut fingerprints,
+                )
+                .map_err(|_| "cannot write replay fingerprint")?;
+                metrics.replay_ns = replay_started.elapsed().as_nanos();
+            }
+            None => metrics.fail("snapshot_unavailable"),
+        }
+        metrics.elapsed_ns = started.elapsed().as_nanos();
+        write_row(
+            &mut output,
+            &Report {
+                schema: 1,
+                scope: "logical_history_at_saved_response_boundaries",
+                sample: &sample,
+                metrics,
+            },
+        )
+        .map_err(|_| "cannot write report")?;
+        output.flush().map_err(|_| "cannot flush report")?;
+    }
+    if let Some(writer) = &mut fingerprints {
+        writer.flush().map_err(|_| "cannot flush fingerprints")?;
+    }
+    Ok(())
+}
+
+impl Sample {
+    fn valid_labels(&self) -> bool {
+        fn valid_label(label: &str) -> bool {
+            !label.is_empty()
+                && label.len() <= 128
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        }
+        [&self.alias, &self.tree, &self.profile, &self.family]
+            .into_iter()
+            .all(|label| valid_label(label))
+            && matches!(self.role.as_str(), "main" | "worker")
+            && matches!(self.split.as_str(), "dev" | "holdout")
+    }
+}
+
+fn private_home() -> Option<PathBuf> {
+    let configured = PathBuf::from(std::env::var_os("JCODE_HOME")?);
+    let home = configured.canonicalize().ok()?;
+    if !configured.is_absolute()
+        || !private_directory(&home)
+        || !jcode_base::storage::running_with_sandboxed_home()
+    {
+        return None;
+    }
+    Some(home)
+}
+
+#[cfg(unix)]
+fn private_directory(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 == 0)
+}
+
+#[cfg(not(unix))]
+fn private_directory(_path: &Path) -> bool {
+    false
+}
+
+fn open_fingerprints() -> Result<Option<BufWriter<File>>, &'static str> {
+    let Some(path) = std::env::var_os("NATIVE_CONTEXT_REPLAY_FINGERPRINTS").map(PathBuf::from)
+    else {
+        return Ok(None);
+    };
+    if !path.is_absolute() || !path.parent().is_some_and(private_directory) {
+        return Err("expected an absolute fingerprint path in a private directory");
+    }
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(BufWriter::new)
+        .map(Some)
+        .map_err(|_| "cannot create fingerprint file")
+}
+
+fn optional_regular_file(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_file(),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+fn load(home: &Path, path: &Path, metrics: &mut Metrics) -> Option<Session> {
+    let sessions = home.join("sessions");
+    if !path.is_absolute()
+        || path.extension().is_none_or(|ext| ext != "json")
+        || path.parent()?.canonicalize().ok()? != sessions
+        || sessions.canonicalize().ok()? != sessions
+    {
+        return None;
+    }
+    let snapshot = sessions.join(path.file_name()?);
+    let journal = jcode_base::session::session_journal_path_from_snapshot(&snapshot);
+    let journal_backup = journal.with_extension("corrupt.jsonl");
+    let snapshot_backup = snapshot.with_extension("bak");
+    if [&snapshot, &journal, &journal_backup, &snapshot_backup]
+        .into_iter()
+        .any(|entry| !optional_regular_file(entry))
+    {
+        return None;
+    }
+
+    let started = Instant::now();
+    let loaded = Session::load_from_path(&snapshot).ok();
+    metrics.load_ns = started.elapsed().as_nanos();
+    if journal_backup.is_file() {
+        metrics.loss("journal_corruption");
+    }
+    if snapshot_backup.is_file() {
+        metrics.loss("snapshot_backup_present");
+    }
+    loaded
+}
+
+fn replay(
+    source: &Session,
+    home: &Path,
+    alias: &str,
+    metrics: &mut Metrics,
+    fingerprints: &mut Option<impl Write>,
+) -> io::Result<()> {
+    let mut prefix = Session::create_with_id("native-context-replay".into(), None, None);
+    let mut manager = CompactionManager::new();
+    manager.set_active_model(source.provider_key(), source.model());
+    let format = CompactionReplayFormat::for_route(
+        source.provider_key().unwrap_or_default(),
+        source.model().unwrap_or_default(),
+    );
+    if source.provider_key().is_none() || source.model().is_none() {
+        metrics.loss("unknown_route");
+    }
+
+    let mut uncertain_prefix = metrics.partial;
+    let events = source.replay_events();
+    metrics.compaction_events = events
+        .iter()
+        .filter(|event| matches!(event.kind, StoredReplayEventKind::Compaction { .. }))
+        .count();
+    let first_compaction = events
+        .iter()
+        .filter(|event| matches!(event.kind, StoredReplayEventKind::Compaction { .. }))
+        .map(|event| event.timestamp)
+        .min();
+    // Divider summaries have no authoritative provider checkpoint payload or
+    // request join. Keep the surviving transcript and flag affected requests.
+    let historical_checkpoint = source.compaction().is_some();
+    if historical_checkpoint || first_compaction.is_some() {
+        metrics.loss("checkpoint_timeline_unavailable");
+    }
+
+    let mut previous = Vec::new();
+    let mut current = Vec::new();
+    for row in source.iter_messages() {
+        let checkpoint_uncertain = match (first_compaction, row.timestamp) {
+            (Some(compacted_at), Some(at)) => compacted_at <= at,
+            (Some(_), None) => true,
+            (None, _) => historical_checkpoint,
+        };
+        if matches!(row.role, Role::Assistant) {
+            emit_boundary(
+                &mut prefix,
+                &mut manager,
+                format,
+                alias,
+                metrics,
+                fingerprints,
+                &mut previous,
+                &mut current,
+                uncertain_prefix || checkpoint_uncertain,
+            )?;
+        }
+        inspect_originals(row, home, source.id(), metrics, &mut uncertain_prefix);
+        manager.notify_message_added_blocks(&row.content);
+        prefix.append_stored_message(row.clone());
+        metrics.source_messages += 1;
+
+        if source.has_omitted_response_after(&row.id) {
+            metrics.omitted_responses += 1;
+            emit_boundary(
+                &mut prefix,
+                &mut manager,
+                format,
+                alias,
+                metrics,
+                fingerprints,
+                &mut previous,
+                &mut current,
+                uncertain_prefix || checkpoint_uncertain,
+            )?;
+        }
+    }
+
+    metrics.unconfirmed_tail = source.last_message().is_some_and(|row| {
+        matches!(row.role, Role::User) && !source.has_omitted_response_after(&row.id)
+    });
+    if metrics.unconfirmed_tail {
+        metrics.loss("unconfirmed_tail");
+    }
+    if metrics.requests == 0 {
+        metrics.loss("no_observed_response_boundary");
+    }
+    Ok(())
+}
+
+fn inspect_originals(
+    row: &StoredMessage,
+    home: &Path,
+    session_id: &str,
+    metrics: &mut Metrics,
+    uncertain_prefix: &mut bool,
+) {
+    for block in row.content.iter() {
+        match block {
+            ContentBlock::ToolResult { content, .. } => {
+                metrics.source_tool_results += 1;
+                let started = Instant::now();
+                match artifacts::original(home, session_id, content) {
+                    artifacts::Original::Inline => {}
+                    artifacts::Original::Verified(original) => {
+                        metrics.verified_originals += 1;
+                        metrics.verified_original_bytes += original.len();
+                    }
+                    artifacts::Original::Missing => {
+                        metrics.missing_originals += 1;
+                        metrics.loss("tool_original_missing");
+                    }
+                    artifacts::Original::Unknown => {
+                        metrics.unknown_originals += 1;
+                        metrics.loss("tool_original_unknown");
+                    }
+                }
+                metrics.original_read_ns += started.elapsed().as_nanos();
+                if content.starts_with("[elided tool_result ")
+                    || content.contains("[Original: use read_result result:")
+                {
+                    *uncertain_prefix = true;
+                    metrics.loss("post_shake_transcript");
+                }
+            }
+            ContentBlock::Text { text, .. }
+                if text.contains("[elided code block ") || text.contains("[elided xml block ") =>
+            {
+                *uncertain_prefix = true;
+                metrics.loss("post_shake_transcript");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_boundary(
+    prefix: &mut Session,
+    manager: &mut CompactionManager,
+    format: CompactionReplayFormat,
+    alias: &str,
+    metrics: &mut Metrics,
+    fingerprints: &mut Option<impl Write>,
+    previous: &mut Vec<u8>,
+    current: &mut Vec<u8>,
+    uncertain: bool,
+) -> io::Result<()> {
+    let started = Instant::now();
+    let messages = project_request(prefix, manager, format);
+    metrics.prepare_ns += started.elapsed().as_nanos();
+    let started = Instant::now();
+    current.clear();
+    serialize_history(current, &messages)?;
+    let common = current
+        .iter()
+        .zip(previous.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let tokens = messages
+        .iter()
+        .map(|m| message_token_estimate(manager.token_family(), m))
+        .sum::<usize>();
+    let mut tool_bytes = 0;
+    for block in messages.iter().flat_map(|m| m.content.iter()) {
+        if let ContentBlock::ToolResult { content, .. } = block {
+            metrics.tool_results += 1;
+            tool_bytes += content.len();
+        }
+    }
+    metrics.requests += 1;
+    metrics.history_bytes += current.len();
+    metrics.history_tokens += tokens;
+    metrics.peak_tokens = metrics.peak_tokens.max(tokens);
+    metrics.common_prefix_bytes += common;
+    metrics.tool_bytes += tool_bytes;
+    metrics.active_messages += messages.len();
+    metrics.peak_active_messages = metrics.peak_active_messages.max(messages.len());
+    metrics.checkpoint_requests += usize::from(manager.compacted_count() > 0);
+    if uncertain {
+        metrics.uncertain_history_requests += 1;
+        metrics.tool_bytes_after_history_loss += tool_bytes;
+    }
+    if let Some(writer) = fingerprints {
+        write_row(
+            writer,
+            &Fingerprint {
+                alias,
+                request: metrics.requests,
+                source_prefix_messages: metrics.source_messages,
+                history_bytes: current.len(),
+                history_tokens: tokens,
+                common_prefix_bytes: common,
+                history_uncertain: uncertain,
+                sha256: format!("{:x}", Sha256::digest(&*current)),
+            },
+        )?;
+    }
+    std::mem::swap(previous, current);
+    metrics.measure_ns += started.elapsed().as_nanos();
+    Ok(())
+}
+
+// This boundary owns the production request-history projection. Future variants
+// can apply context changes here with the same downstream accounting.
+fn project_request(
+    prefix: &mut Session,
+    manager: &mut CompactionManager,
+    format: CompactionReplayFormat,
+) -> Vec<Message> {
+    manager
+        .messages_for_api_session(prefix, true, format)
+        .messages
+}
+
+#[derive(Serialize)]
+struct LogicalMessage<'a> {
+    role: &'a Role,
+    content: Vec<&'a ContentBlock>,
+}
+
+fn serialize_history(output: &mut Vec<u8>, messages: &[Message]) -> io::Result<()> {
+    use serde::ser::SerializeSeq;
+    let mut serializer = serde_json::Serializer::new(output);
+    let mut list = serde::Serializer::serialize_seq(&mut serializer, Some(messages.len()))?;
+    for message in messages {
+        let content = message
+            .content
+            .iter()
+            .filter(|block| !matches!(block, ContentBlock::ReasoningTrace { .. }))
+            .collect();
+        list.serialize_element(&LogicalMessage {
+            role: &message.role,
+            content,
+        })?;
+    }
+    Ok(list.end()?)
+}
+
+fn write_row(output: &mut impl Write, row: &impl Serialize) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, row)?;
+    output.write_all(b"\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(text: &str) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text {
+            text: text.into(),
+            cache_control: None,
+        }]
+    }
+
+    #[test]
+    fn replay_reads_only_the_prefix_before_the_response() {
+        let home = tempfile::tempdir().unwrap();
+        let mut source = Session::create_with_id("session-example".into(), None, None);
+        source.set_system_prompt(Some("final prompt".into()));
+        source.add_message(Role::User, text("query"));
+        source.add_message(Role::Assistant, text("answer"));
+        source.add_message(Role::User, text("later query"));
+        source.add_message(Role::Assistant, text("later answer"));
+        source.add_message(Role::User, text("unconfirmed"));
+
+        let mut fingerprints = Some(Vec::new());
+        let mut metrics = Metrics::default();
+        replay(
+            &source,
+            home.path(),
+            "alias",
+            &mut metrics,
+            &mut fingerprints,
+        )
+        .unwrap();
+        let rows = fingerprints.unwrap();
+        let rows = std::str::from_utf8(&rows)
+            .unwrap()
+            .lines()
+            .map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(metrics.requests, 2);
+        assert!(metrics.unconfirmed_tail);
+        let first = br#"[{"role":"user","content":[{"type":"text","text":"query"}]}]"#;
+        assert_eq!(rows[0]["sha256"], format!("{:x}", Sha256::digest(first)));
+        assert_eq!(rows[0]["source_prefix_messages"], 1);
+        assert_eq!(rows[1]["source_prefix_messages"], 3);
+        assert_eq!(rows[1]["common_prefix_bytes"], first.len() - 1);
+    }
+
+    #[test]
+    fn final_checkpoint_is_never_replayed_into_the_first_request() {
+        let home = tempfile::tempdir().unwrap();
+        let mut source = Session::create_with_id("session-example".into(), None, None);
+        source.add_message(Role::User, text("keep this query"));
+        source.add_message(Role::Assistant, text("answer for the query"));
+        source.adopt_compaction(Some(jcode_base::session::StoredCompactionState {
+            summary_text: "unrelated future checkpoint".into(),
+            plan_context: Some("later plan".into()),
+            openai_encrypted_content: None,
+            snapcompact: None,
+            covers_up_to_turn: 2,
+            original_turn_count: 2,
+            compacted_count: 2,
+        }));
+        let mut metrics = Metrics::default();
+        let mut fingerprints = Some(Vec::new());
+        replay(
+            &source,
+            home.path(),
+            "alias",
+            &mut metrics,
+            &mut fingerprints,
+        )
+        .unwrap();
+        let row: serde_json::Value = serde_json::from_slice(&fingerprints.unwrap()).unwrap();
+        let expected = br#"[{"role":"user","content":[{"type":"text","text":"keep this query"}]}]"#;
+        assert_eq!(row["sha256"], format!("{:x}", Sha256::digest(expected)));
+        assert_eq!(metrics.uncertain_history_requests, 1);
+    }
+}
