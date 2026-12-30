@@ -361,6 +361,43 @@ impl CompactionManager {
             .saturating_sub(omitted)
     }
 
+    /// Last request occupancy for a status call made during an open group.
+    pub fn effective_token_count_with_folds(&self, omitted: usize) -> usize {
+        self.anchored_token_count(self.token_estimate().saturating_sub(omitted))
+    }
+
+    /// Avoid a competing stock reduction only when the verified view is
+    /// below every applicable request target. A foreground hard limit or
+    /// an in-flight compaction must still be handled by the normal guard.
+    pub fn native_context_fits(
+        &self,
+        session: &mut Session,
+        format: CompactionReplayFormat,
+        now: std::time::SystemTime,
+        ttl: Option<u64>,
+    ) -> bool {
+        if self.is_compacting()
+            || format.accepts_native_summary()
+            || !self.has_native_context_projection()
+        {
+            return false;
+        }
+        let Some(limit) = self.reactive_compaction_threshold_tokens() else {
+            return false;
+        };
+        let estimate = self.token_estimate_for_session(session, format);
+        if estimate >= self.token_estimate_with(session.provider_messages()) {
+            return false;
+        }
+        let occupied = self.anchored_token_count(estimate).max(estimate);
+        let hard = self.model_token_budget.max(self.token_budget).max(1);
+        occupied < limit
+            && (occupied as f32 / hard as f32) < crate::compaction::CRITICAL_THRESHOLD
+            && self
+                .cache_expiry_request_target(session.provider_messages(), now, ttl)
+                .is_none_or(|target| occupied < target)
+    }
+
     /// Estimate the actual replay after tool folds, stock checkpoints and plan projection.
     pub fn native_context_projected_tokens(&self, projection: &CompactionProjection) -> usize {
         projection

@@ -109,7 +109,7 @@ fn status(session: &Session, manager: &CompactionManager, surface: Surface, cold
     let blocks = manager.native_context_blocks(session);
     let listed: Vec<_> = blocks.iter().rev().take(6).map(|block| json!({
         "id":block.id, "topic":block.topic, "applied":surface == Surface::Stages
-            && manager.native_context_block_effective(session, block),
+            && manager.native_context_block_in_last_request(session, block),
         "applied_previously":block.applied(), "before":block.before_tokens, "after":block.after_tokens,
     })).collect();
     let question = crate::tool::interactive::has_pending(session.id());
@@ -129,9 +129,18 @@ fn status(session: &Session, manager: &CompactionManager, surface: Surface, cold
     } else {
         "only listed candidates are eligible. Keep decisions, corrections and pending work"
     };
+    let omitted = blocks
+        .iter()
+        .filter(|block| {
+            surface == Surface::Stages
+                && manager.native_context_block_in_last_request(session, block)
+        })
+        .map(|b| b.before_tokens)
+        .sum::<usize>();
     json!({
-        "budget": manager.token_budget(), "occupied_estimate": manager.effective_token_count(),
-        "history_estimate": manager.token_estimate(), "summary_estimate": manager.summary_tokens(),
+        "budget": manager.token_budget(), "occupied_estimate": manager.effective_token_count_with_folds(omitted),
+        "history_estimate": manager.token_estimate().saturating_sub(omitted),
+        "source_tokens_hidden":omitted, "summary_estimate": manager.summary_tokens(),
         "active_messages":manager.active_messages_count(), "checkpoint":manager.compacted_count(),
         "candidates":offers, "protected":protected, "blocks":listed, "block_count":blocks.len(),
         "cache":if cold {"cold or rebuilding"} else {"defer until cold or rebuilding"},

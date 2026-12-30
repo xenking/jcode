@@ -236,6 +236,7 @@ impl Agent {
         };
         let projected = manager.has_native_context_projection();
         if changed || self.context_runtime.projected != projected {
+            manager.clear_observed_input_tokens();
             self.provider.reset_request_continuation();
             self.provider_session_id = None;
             self.session.forget_provider_session();

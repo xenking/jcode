@@ -1210,7 +1210,11 @@ impl Agent {
                 } else {
                     None
                 };
+                self.refresh_context_projection(&mut manager);
+                let folded_fits = manager.has_native_context_projection()
+                    && manager.native_context_fits(&mut self.session, replay_format, now, ttl);
                 if starts_background
+                    && !folded_fits
                     && route_switch.is_none()
                     && !self.cache_expiry_already_compacted(&manager, now, ttl)
                 {
@@ -1291,7 +1295,7 @@ impl Agent {
                         }
                     }
                 }
-                if starts_background {
+                if starts_background && !folded_fits {
                     let all_messages = self.session.provider_messages();
                     let action = manager.ensure_context_fits(all_messages, self.provider.clone());
                     match action {
@@ -1307,7 +1311,14 @@ impl Agent {
                         crate::compaction::CompactionAction::None => {}
                     }
                 }
-                self.refresh_context_projection(&mut manager);
+                // A stock reduction can cover a range, alter its sources
+                // or make a deferred proposal eligible at this rebuild.
+                if !folded_fits
+                    && (manager.prefix_rewritten_since_response()
+                        || manager.has_native_context_projection())
+                {
+                    self.refresh_context_projection(&mut manager);
+                }
                 let replay = manager.messages_for_api_session(
                     &mut self.session,
                     supports_archive,
