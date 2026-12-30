@@ -301,6 +301,7 @@ pub(super) fn connection_presence_pong(
             jcode_session_types::routing::ROUTE_PIN_SETTINGS_CAPABILITY.into(),
             crate::protocol::DESKTOP_STATE_CAPABILITY.into(),
             jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY.into(),
+            jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY.into(),
             jcode_usage_types::USAGE_STATS_CAPABILITY.into(),
         ],
         user_connected_session_ids,
@@ -362,6 +363,7 @@ mod tests {
         };
         assert!(capabilities.iter().any(|cap| cap == "desktop_state_v1"));
         assert!(capabilities.iter().any(|cap| cap == "desktop_splits_v1"));
+        assert!(capabilities.iter().any(|cap| cap == "desktop_activity_v1"));
     }
 
     #[test]

@@ -932,6 +932,12 @@ pub enum ApiRequest {
         space: String,
     },
 
+    /// Track only turn activity for these sessions on a subscribed connection.
+    /// Replaces the previous watch. An empty list stops the watch.
+    DesktopStateWatchActivity {
+        session_ids: Vec<String>,
+    },
+
     /// Apply `changes` on top of `expected_rev`. A key another writer changed
     /// after `expected_rev` conflicts; other keys apply. Replies with
     /// `DesktopStateApplied`, `DesktopStateConflict` or `DesktopStateRejected`.

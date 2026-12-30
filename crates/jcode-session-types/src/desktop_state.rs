@@ -13,6 +13,8 @@ use serde_json::Value;
 pub const DESKTOP_STATE_CAPABILITY: &str = "desktop_state_v1";
 /// Ordered tabs with nested horizontal or vertical splits.
 pub const DESKTOP_SPLITS_CAPABILITY: &str = "desktop_splits_v1";
+/// Push active watched session IDs over the Desktop state connection.
+pub const DESKTOP_ACTIVITY_CAPABILITY: &str = "desktop_activity_v1";
 /// Value of the `v` field every entry must carry.
 pub const DESKTOP_STATE_SCHEMA: u32 = 1;
 pub const MAX_SPACE_ID_LEN: usize = 64;

@@ -212,6 +212,7 @@ pub struct BridgeState {
     pub(crate) client_asks_supported: bool,
     /// The daemon serves `desktop_state_*` on a dedicated connection.
     pub(crate) desktop_state_supported: bool,
+    pub(crate) desktop_activity_supported: bool,
     /// Legacy id -> API id of in-flight Desktop state requests.
     pending_desktop_state: Vec<(u64, u64)>,
     /// Legacy id of the unsolicited model-catalog probe sent after attach. Its

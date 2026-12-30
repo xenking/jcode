@@ -4,11 +4,14 @@
 //! on the connection serves only those requests and pushes
 //! `desktop_state_changed` for every space it subscribed to. It never attaches
 //! a session, so a Desktop opens one per machine next to its session panels.
+//! Subscribers may also watch the active subset of an explicit list of sessions.
 
 use crate::desktop_state::{DesktopStateHub, PutOutcome, SpaceSnapshot};
 use crate::protocol::{DesktopStateRejection, Request, ServerEvent, decode_request, encode_event};
 use anyhow::Result;
-use jcode_session_types::desktop_state::{DesktopStateViolation, MAX_SPACES};
+use jcode_session_types::desktop_state::{
+    DesktopStateViolation, MAX_ENTRIES_PER_SPACE, MAX_SPACES,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,6 +72,63 @@ async fn snapshot(hub: &Arc<DesktopStateHub>, id: u64, space: String) -> ServerE
     }
 }
 
+#[derive(Default)]
+struct ActivityStream {
+    revision: u64,
+    watch: Option<crate::turn_activity::ActivityWatch>,
+}
+
+impl ActivityStream {
+    fn event(&mut self, id: u64, active: Vec<String>) -> ServerEvent {
+        self.revision += 1;
+        ServerEvent::DesktopStateActivity {
+            id,
+            revision: self.revision,
+            active,
+        }
+    }
+
+    fn replace(&mut self, id: u64, ids: Vec<String>, subscribed: bool) -> ServerEvent {
+        let reject = |reason, message: &str| ServerEvent::DesktopStateRejected {
+            id,
+            reason,
+            message: message.into(),
+        };
+        if !subscribed {
+            return reject(
+                DesktopStateRejection::Invalid,
+                "subscribe to Desktop state first",
+            );
+        }
+        if ids.len() > MAX_ENTRIES_PER_SPACE {
+            return reject(DesktopStateRejection::TooLarge, "too many watched sessions");
+        }
+        if id == 0
+            || ids
+                .iter()
+                .any(|session| !crate::todo::store::is_safe_session_id(session))
+        {
+            return reject(DesktopStateRejection::Invalid, "invalid activity watch");
+        }
+        self.watch = (!ids.is_empty())
+            .then(|| crate::turn_activity::global().watch_activity(ids.into_iter().collect()));
+        let active = self
+            .watch
+            .as_ref()
+            .map(|watch| watch.active())
+            .unwrap_or_default();
+        self.event(id, active)
+    }
+
+    async fn next(&mut self) -> ServerEvent {
+        let Some(watch) = &mut self.watch else {
+            return std::future::pending().await;
+        };
+        let active = watch.changed().await;
+        self.event(0, active)
+    }
+}
+
 /// What the connection does next: a decoded request, or a push to forward.
 enum Next {
     Request(Box<Request>),
@@ -91,7 +151,8 @@ where
     let mut changes = hub.subscribe();
     let mut subscribed: HashSet<String> = HashSet::new();
     let mut pending = Some(first);
-    let mut line = String::new();
+    let mut line = Vec::new();
+    let mut activity = ActivityStream::default();
     loop {
         let request = match pending.take() {
             Some(request) => request,
@@ -99,8 +160,12 @@ where
                 let next = tokio::select! {
                     read = async {
                         let room = (MAX_FRAME_BYTES + 1).saturating_sub(line.len()) as u64;
-                        (&mut *reader).take(room).read_line(&mut line).await
+                        (&mut *reader).take(room).read_until(b'\n', &mut line).await
                     } => next_from_line(read?, &mut line, writer).await?,
+                    event = activity.next() => {
+                        send(writer, &event).await?;
+                        Next::Handled
+                    }
                     change = changes.recv() => match change {
                         Ok(change) => {
                             if change.origin != origin && subscribed.contains(&change.space) {
@@ -139,9 +204,15 @@ where
                         message: format!("at most {MAX_SPACES} subscribed spaces per connection"),
                     }
                 } else {
-                    subscribed.insert(space.clone());
-                    snapshot(&hub, id, space).await
+                    let event = snapshot(&hub, id, space).await;
+                    if let ServerEvent::DesktopState { space, .. } = &event {
+                        subscribed.insert(space.clone());
+                    }
+                    event
                 }
+            }
+            Request::DesktopStateWatchActivity { id, session_ids } => {
+                activity.replace(id, session_ids, !subscribed.is_empty())
             }
             Request::DesktopStatePut {
                 id,
@@ -187,13 +258,13 @@ where
 
 async fn next_from_line<W: AsyncWrite + Unpin>(
     read: usize,
-    line: &mut String,
+    line: &mut Vec<u8>,
     writer: &mut W,
 ) -> Result<Next> {
     if read == 0 {
         return Ok(Next::Closed);
     }
-    if !line.ends_with('\n') {
+    if !line.ends_with(b"\n") {
         if line.len() > MAX_FRAME_BYTES {
             let error = ServerEvent::Error {
                 id: 0,
@@ -204,7 +275,7 @@ async fn next_from_line<W: AsyncWrite + Unpin>(
         }
         return Ok(Next::Closed);
     }
-    let decoded = decode_request(line);
+    let decoded = decode_request(std::str::from_utf8(line)?);
     line.clear();
     match decoded {
         Ok(request) => Ok(Next::Request(Box::new(request))),
@@ -236,7 +307,11 @@ mod tests {
     impl Client {
         /// A connection whose first frame is `first`, served on `hub`.
         async fn connect(hub: &Arc<DesktopStateHub>, first: Value) -> Self {
-            let (client, server) = tokio::io::duplex(8 * 1024 * 1024);
+            Self::connect_sized(hub, first, 8 * 1024 * 1024).await
+        }
+
+        async fn connect_sized(hub: &Arc<DesktopStateHub>, first: Value, size: usize) -> Self {
+            let (client, server) = tokio::io::duplex(size);
             let (server_read, mut server_write) = tokio::io::split(server);
             let (reader, writer) = tokio::io::split(client);
             let first = decode_request(&first.to_string()).unwrap();
@@ -292,6 +367,134 @@ mod tests {
 
     fn draft(text: &str) -> Value {
         json!({"v":1,"text":text,"cursor":0})
+    }
+
+    fn watch(id: u64, sessions: &[&str]) -> Value {
+        json!({"type":"desktop_state_watch_activity","id":id,"session_ids":sessions})
+    }
+
+    async fn activity(client: &mut Client, id: u64, revision: u64, active: &[&str]) {
+        assert_eq!(
+            client.next().await,
+            json!({"type":"desktop_state_activity","id":id,"revision":revision,"active":active})
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_watch_filters_initial_and_short_turns_and_tracks_renames() {
+        let (_dir, hub) = hub();
+        let mut client = Client::connect(&hub, subscribe(1)).await;
+        assert_eq!(client.next().await["rev"], 0);
+        let registry = crate::turn_activity::global();
+        let (before, after, hidden) = ("watch_before", "watch_after", "watch_hidden");
+        let lease = registry.executing(before);
+        let other = registry.executing(hidden);
+        client
+            .send(watch(2, &[before, after, before, "watch_unknown"]))
+            .await;
+        activity(&mut client, 2, 1, &[before]).await;
+
+        let nested = registry.executing(before);
+        drop(lease);
+        drop(other);
+        registry.rename_session(before, after);
+        drop(nested);
+        drop(registry.executing(before));
+        activity(&mut client, 0, 2, &[after]).await;
+        activity(&mut client, 0, 3, &[]).await;
+        activity(&mut client, 0, 4, &[before]).await;
+        activity(&mut client, 0, 5, &[]).await;
+
+        let busy = registry.executing(hidden);
+        client.send(watch(3, &[hidden])).await;
+        activity(&mut client, 3, 6, &[hidden]).await;
+        drop(registry.executing(after));
+        client.send(watch(4, &[])).await;
+        activity(&mut client, 4, 7, &[]).await;
+        drop(busy);
+        assert!(client.silent().await);
+    }
+
+    #[tokio::test]
+    async fn activity_watch_needs_a_valid_subscription_and_rejects_invalid_replacements() {
+        let (_dir, hub) = hub();
+        let mut client = Client::connect(&hub, watch(1, &[])).await;
+        assert_eq!(client.next().await["reason"], "invalid");
+        client
+            .send(json!({"type":"desktop_state_subscribe","id":2,"space":"../bad"}))
+            .await;
+        assert_eq!(client.next().await["reason"], "invalid");
+        client.send(watch(3, &["unknown"])).await;
+        assert_eq!(client.next().await["reason"], "invalid");
+        client.send(subscribe(4)).await;
+        assert_eq!(client.next().await["rev"], 0);
+        client.send(watch(5, &["watch_replace"])).await;
+        activity(&mut client, 5, 1, &[]).await;
+        for (request, reason) in [
+            (watch(6, &["../foreign"]), "invalid"),
+            (watch(7, &[""]), "invalid"),
+            (watch(8, &["s"; MAX_ENTRIES_PER_SPACE + 1]), "too_large"),
+            (watch(0, &["s"]), "invalid"),
+        ] {
+            client.send(request).await;
+            assert_eq!(client.next().await["reason"], reason);
+        }
+        drop(crate::turn_activity::global().executing("watch_replace"));
+        activity(&mut client, 0, 2, &["watch_replace"]).await;
+        activity(&mut client, 0, 3, &[]).await;
+    }
+
+    #[tokio::test]
+    async fn activity_watch_recovers_the_filtered_snapshot_on_lag() {
+        let registry = crate::turn_activity::ActivityRegistry::default();
+        let mut watch = registry.watch_activity(["a".to_owned(), "b".to_owned()].into());
+        let _hidden = registry.executing("other");
+        for _ in 0..512 {
+            drop(registry.executing("b"));
+        }
+        let a = registry.executing("a");
+        let limit = Duration::from_secs(1);
+        assert_eq!(
+            tokio::time::timeout(limit, watch.changed()).await.unwrap(),
+            ["a"]
+        );
+        drop(a);
+        assert!(
+            tokio::time::timeout(limit, watch.changed())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_push_preserves_a_partially_read_utf8_put() {
+        let (_dir, hub) = hub();
+        let mut client = Client::connect_sized(&hub, subscribe(1), 128).await;
+        client.next().await;
+        client.send(watch(2, &["watch_partial"])).await;
+        activity(&mut client, 2, 1, &[]).await;
+        let marker = '\u{1f331}';
+        let body = draft(&format!("{}{marker}", "a".repeat(256)));
+        let frame = format!("{}\n", put(3, "test", 0, "draft/p1", body.clone()));
+        let split = frame.find(marker).unwrap() + 1;
+        client
+            .writer
+            .write_all(&frame.as_bytes()[..split])
+            .await
+            .unwrap();
+        let lease = crate::turn_activity::global().executing("watch_partial");
+        activity(&mut client, 0, 2, &["watch_partial"]).await;
+        client
+            .writer
+            .write_all(&frame.as_bytes()[split..])
+            .await
+            .unwrap();
+        let applied = client.next().await;
+        assert_eq!(applied["type"], "desktop_state_applied");
+        assert_eq!(applied["entries"][0]["value"], body);
+        drop(lease);
+        activity(&mut client, 0, 3, &[]).await;
     }
 
     #[tokio::test]

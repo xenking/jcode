@@ -962,6 +962,7 @@ impl Request {
             Request::SetRoutingMultiplier { id, .. } => *id,
             Request::ListSkills { id, .. } => *id,
             Request::DesktopStateGet { id, .. }
+            | Request::DesktopStateWatchActivity { id, .. }
             | Request::DesktopStateSubscribe { id, .. }
             | Request::DesktopStatePut { id, .. } => *id,
             Request::AgentRegister { id, .. } => *id,
@@ -1005,6 +1006,7 @@ impl Request {
         matches!(
             self,
             Request::DesktopStateGet { .. }
+                | Request::DesktopStateWatchActivity { .. }
                 | Request::DesktopStateSubscribe { .. }
                 | Request::DesktopStatePut { .. }
         )

@@ -28,6 +28,16 @@ impl BridgeState {
             Ok(ApiRequest::DesktopStateSubscribe { space }) => {
                 json!({"type": "desktop_state_subscribe", "space": space})
             }
+            Ok(ApiRequest::DesktopStateWatchActivity { session_ids }) => {
+                if !self.desktop_activity_supported {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::UnknownRequest,
+                        "Desktop activity is unavailable on this daemon.",
+                    );
+                }
+                json!({"type":"desktop_state_watch_activity", "session_ids":session_ids})
+            }
             Ok(ApiRequest::DesktopStatePut {
                 space,
                 device,
@@ -85,6 +95,10 @@ impl BridgeState {
                 reason: serde_json::from_value(event["reason"].clone())
                     .unwrap_or(jcode_harness_api::DesktopStateRejection::Unavailable),
                 message: event["message"].as_str().unwrap_or_default().to_string(),
+            },
+            "desktop_state_activity" => ApiEvent::DesktopStateActivity {
+                revision: event["revision"].as_u64()?,
+                active: serde_json::from_value(event["active"].clone()).ok()?,
             },
             "desktop_state_changed" => {
                 return Some(vec![ServerFrame::event(ApiEvent::DesktopStateChanged {
@@ -156,6 +170,32 @@ mod tests {
             &frames[0].event,
             ApiEvent::DesktopStateApplied { rev: 4, .. }
         ));
+    }
+
+    #[test]
+    fn watch_activity_requires_the_capability_and_separates_snapshots_from_pushes() {
+        let watch =
+            json!({"v":1,"id":17,"req":"desktop_state_watch_activity","session_ids":["a","b"]});
+        let mut old = state(&["desktop_state_v1"]);
+        assert!(error_message(&old.api_request_to_legacy(&watch)).contains("activity"));
+
+        let mut bridge = state(&["desktop_state_v1", "desktop_activity_v1"]);
+        let outbound = bridge.api_request_to_legacy(&watch);
+        let sent = legacy(&outbound);
+        assert_eq!(sent["type"], "desktop_state_watch_activity");
+        assert_eq!(sent["session_ids"], json!(["a", "b"]));
+        let response = bridge.legacy_event_to_api(&json!({"type":"desktop_state_activity",
+            "id":sent["id"],"revision":1,"active":["b"]}));
+        assert_eq!(response[0].reply_to, Some(17));
+        assert!(
+            matches!(&response[0].event, ApiEvent::DesktopStateActivity { revision:1,active } if active == &["b"])
+        );
+        let pushed = bridge.legacy_event_to_api(&json!({"type":"desktop_state_activity",
+            "id":0, "revision":2, "active":[]}));
+        assert_eq!(pushed[0].reply_to, None);
+        assert!(
+            matches!(&pushed[0].event, ApiEvent::DesktopStateActivity { revision:2, active } if active.is_empty())
+        );
     }
 
     #[test]

@@ -1482,6 +1482,14 @@ pub enum ServerEvent {
         message: String,
     },
 
+    /// Snapshot of active watched sessions. id 0 denotes an unsolicited change.
+    #[serde(rename = "desktop_state_activity")]
+    DesktopStateActivity {
+        id: u64,
+        revision: u64,
+        active: Vec<String>,
+    },
+
     /// Pushed to subscribers when another connection changed the space.
     #[serde(rename = "desktop_state_changed")]
     DesktopStateChanged {

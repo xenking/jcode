@@ -473,6 +473,13 @@ pub enum ApiEvent {
         message: String,
     },
 
+    /// Full active subset for the current watch. Revision is connection-local
+    /// and independent of the persisted Desktop state revision.
+    DesktopStateActivity {
+        revision: u64,
+        active: Vec<String>,
+    },
+
     /// Another connection changed a subscribed space.
     DesktopStateChanged {
         space: String,

@@ -49,6 +49,7 @@ fn route_of(request: &Request) -> Route {
         | Request::DesktopStateGet { .. }
         | Request::DesktopStatePut { .. }
         | Request::DesktopStateSubscribe { .. }
+        | Request::DesktopStateWatchActivity { .. }
         | Request::GetState { .. }
         | Request::GetTodos { .. }
         | Request::OpenrigHostIdentity { .. }

@@ -960,6 +960,10 @@ pub enum Request {
     #[serde(rename = "desktop_state_subscribe")]
     DesktopStateSubscribe { id: u64, space: String },
 
+    /// Replace this subscribed connection's activity watch. An empty list stops it.
+    #[serde(rename = "desktop_state_watch_activity")]
+    DesktopStateWatchActivity { id: u64, session_ids: Vec<String> },
+
     /// Apply `changes` on top of `expected_rev`. Answered with
     /// `desktop_state_applied`, `desktop_state_conflict` or
     /// `desktop_state_rejected`.

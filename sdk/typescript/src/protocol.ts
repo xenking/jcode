@@ -1079,6 +1079,7 @@ export type ApiRequest =
   | { req: "transcribe_stream"; stream_id: number; op: "push"; pcm: string }
   /** Needs a dedicated connection with no attached session. */
   | { req: "desktop_state_get"; space: string }
+  | { req: "desktop_state_watch_activity"; session_ids: string[] }
   | { req: "desktop_state_subscribe"; space: string }
   | { req: "desktop_state_put"; space: string; device: string; expected_rev: number; changes: DesktopStateChange[] }
   | { req: "set_reasoning_effort"; session_id: string; effort: string }
@@ -1413,6 +1414,7 @@ export type ApiEvent =
   | { ev: "file_reference_opened"; session_id: string; preview: FileReferencePreview }
   | { ev: "audio_transcript"; text: string }
   | { ev: "transcript_stream"; stream_id: number; finished: boolean; text?: string }
+  | { ev: "desktop_state_activity"; revision: number; active: string[] }
   | { ev: "desktop_state"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_applied"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_conflict"; space: string; rev: number; full: boolean; entries: DesktopStateEntry[] }
@@ -1726,6 +1728,7 @@ export const KNOWN_EVENT_KINDS = [
   "desktop_state_applied",
   "desktop_state_conflict",
   "desktop_state_rejected",
+  "desktop_state_activity",
   "desktop_state_changed",
   "context_occupancy",
   "cache_keepalive",
@@ -1879,6 +1882,7 @@ export const KNOWN_REQUEST_KINDS = [
   "transcribe_stream",
   "desktop_state_get",
   "desktop_state_subscribe",
+  "desktop_state_watch_activity",
   "desktop_state_put",
   "set_reasoning_effort",
   "set_speed_mode",

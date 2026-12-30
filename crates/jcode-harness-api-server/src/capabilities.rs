@@ -62,6 +62,7 @@ pub struct DaemonCapabilities {
     side_questions: bool,
     desktop_state: bool,
     desktop_splits: bool,
+    desktop_activity: bool,
     usage_stats: bool,
     transcription: bool,
 }
@@ -116,6 +117,8 @@ impl DaemonCapabilities {
             route_pin_settings: has(ROUTE_PIN_CAPABILITY) && has(ROUTE_PIN_SETTINGS_CAPABILITY),
             side_questions: has(SIDE_QUESTIONS_CAPABILITY),
             desktop_state: has(DESKTOP_STATE_CAPABILITY),
+            desktop_activity: has(DESKTOP_STATE_CAPABILITY)
+                && has(jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY),
             desktop_splits: has(DESKTOP_STATE_CAPABILITY)
                 && has(jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY),
             usage_stats: has(USAGE_STATS_CAPABILITY),
@@ -128,6 +131,10 @@ impl DaemonCapabilities {
     pub fn with_transcription(mut self, available: bool) -> Self {
         self.transcription = available;
         self
+    }
+
+    pub fn desktop_activity(&self) -> bool {
+        self.desktop_activity
     }
 
     pub fn desktop_state(&self) -> bool {
@@ -338,6 +345,10 @@ impl DaemonCapabilities {
             (self.route_pin, ROUTE_PIN_CAPABILITY),
             (self.route_pin_settings, ROUTE_PIN_SETTINGS_CAPABILITY),
             (self.desktop_state, DESKTOP_STATE_CAPABILITY),
+            (
+                self.desktop_activity,
+                jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY,
+            ),
             (
                 self.desktop_splits,
                 jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY,

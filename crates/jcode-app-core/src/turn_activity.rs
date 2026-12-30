@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 
 /// The tool whose pending call stands for a whole rollout wait.
 pub(crate) const ROLLOUT_WAIT_TOOL: &str = "rollout_wait";
@@ -163,12 +163,17 @@ enum Participant {
 #[derive(Default)]
 struct SessionState {
     participants: BTreeMap<u64, Participant>,
+    desktop_active: bool,
     checkpoint_requested: bool,
     checkpointed: bool,
     checkpoint_error: Option<String>,
     /// Set while the session has any participant.
     started: Option<Instant>,
 }
+
+mod watch;
+use watch::ActivityEdge;
+pub(crate) use watch::ActivityWatch;
 
 #[path = "turn_activity_snapshot.rs"]
 mod turn_activity_snapshot;
@@ -212,6 +217,7 @@ struct Hold {
 
 #[derive(Default)]
 struct State {
+    activity: Option<broadcast::WeakSender<ActivityEdge>>,
     revision: u64,
     next_token: u64,
     hold: Option<Hold>,
@@ -729,7 +735,16 @@ impl ActivityRegistry {
             session.checkpoint_error = None;
             session.started = Some(Instant::now());
         }
+        let started = !session.desktop_active
+            && !matches!(
+                participant,
+                Participant::Admission | Participant::QueueResume
+            );
         session.participants.insert(token, participant);
+        if started {
+            session.desktop_active = true;
+            ActivityEdge::publish(state.activity.as_ref(), None, Some(session_id));
+        }
         self.changed.notify_waiters();
         AdmissionGuard {
             registry: self.clone(),
@@ -823,13 +838,17 @@ impl ActivityRegistry {
             return;
         }
         let mut state = self.lock();
-        if let Some(old) = state.sessions.remove(old) {
-            let new = state.sessions.entry(new.to_owned()).or_default();
-            new.participants.extend(old.participants);
-            new.checkpoint_requested |= old.checkpoint_requested;
-            new.checkpointed |= old.checkpointed;
-            new.started = [new.started, old.started].into_iter().flatten().min();
+        if let Some(source) = state.sessions.remove(old) {
+            let dest = state.sessions.entry(new.to_owned()).or_default();
+            dest.participants.extend(source.participants);
+            dest.desktop_active |= source.desktop_active;
+            dest.checkpoint_requested |= source.checkpoint_requested;
+            dest.checkpointed |= source.checkpointed;
+            dest.started = [dest.started, source.started].into_iter().flatten().min();
             state.next();
+            if source.desktop_active {
+                ActivityEdge::publish(state.activity.as_ref(), Some(old), Some(new));
+            }
         }
         self.changed.notify_waiters();
     }
@@ -1066,10 +1085,15 @@ impl AdmissionGuard {
             return;
         };
         let mut changed = false;
-        for session in state.sessions.values_mut() {
-            changed |= session.participants.remove(&token).is_some();
-            if session.participants.is_empty() {
-                session.started = None;
+        for (id, session) in &mut state.sessions {
+            if session.participants.remove(&token).is_some() {
+                changed = true;
+                if session.participants.is_empty() {
+                    session.started = None;
+                    if std::mem::take(&mut session.desktop_active) {
+                        ActivityEdge::publish(state.activity.as_ref(), Some(id), None);
+                    }
+                }
             }
         }
         if changed {

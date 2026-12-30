@@ -63,7 +63,7 @@ fn hello_and_ping_pass_and_hello_cannot_claim_the_owner_ui() {
     assert_eq!(hello["client"], REMOTE_CLIENT);
     let reply = json!({"reply_to":1,"ev":"hello_ok","capabilities":[
         "live_attach",SESSION_GIT_HEAD,SESSION_GIT_VIEW,SESSION_GIT_INDEX,SESSION_FILE_REPLACE,
-        "resolve_sessions_v1","desktop_state_v1","desktop_splits_v1"
+        "resolve_sessions_v1","desktop_state_v1","desktop_splits_v1","desktop_activity_v1"
     ]});
     let release = gate.release(reply.to_string().as_bytes()).unwrap();
     assert_eq!(

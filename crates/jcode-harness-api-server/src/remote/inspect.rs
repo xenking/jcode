@@ -212,6 +212,7 @@ impl Gate {
                             | jcode_harness_api::RESOLVE_SESSIONS_CAPABILITY
                             | jcode_harness_api::DESKTOP_STATE_CAPABILITY
                             | jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY
+                            | jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY
                     )
                 )
             });

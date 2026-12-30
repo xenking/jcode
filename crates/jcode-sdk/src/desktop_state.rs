@@ -187,10 +187,69 @@ pub struct DesktopStateStream {
     client: JcodeClient,
 }
 
+/// The current active subset on a single subscribed connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopActivity {
+    pub revision: u64,
+    pub active: Vec<String>,
+}
+
+/// Activity data is never part of the persisted document or its revision.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DesktopMessage {
+    Update(DesktopStateUpdate),
+    Activity(DesktopActivity),
+}
+
 impl DesktopStateStream {
     /// Wait up to `timeout` for the next update. `Ok(None)` is a timeout; an
     /// error means the connection is gone and must be re-established.
     pub fn next_timeout(&self, timeout: Duration) -> Result<Option<DesktopStateUpdate>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.next_message_timeout(left)? {
+                Some(DesktopMessage::Update(update)) => return Ok(Some(update)),
+                Some(DesktopMessage::Activity(_)) if !left.is_zero() => continue,
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    /// Replace the session IDs watched by this connection and return their
+    /// current active subset. An empty list disables activity pushes.
+    /// Ignore pushes at or below the latest snapshot's revision.
+    pub fn watch_activity(&self, session_ids: Vec<String>) -> Result<DesktopActivity> {
+        if !self
+            .client
+            .supports(jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY)
+        {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "Desktop activity is unavailable",
+            ));
+        }
+        match self
+            .client
+            .request(ApiRequest::DesktopStateWatchActivity { session_ids })?
+            .event
+        {
+            ApiEvent::DesktopStateActivity { revision, active } => {
+                Ok(DesktopActivity { revision, active })
+            }
+            ApiEvent::DesktopStateRejected { message, .. } => {
+                Err(Error::new(ErrorKind::UnexpectedReply, message))
+            }
+            ApiEvent::Error { code, message } => Err(Error::new(ErrorKind::Harness(code), message)),
+            _ => Err(Error::new(
+                ErrorKind::UnexpectedReply,
+                "Expected desktop activity",
+            )),
+        }
+    }
+
+    /// Read either a document update or an ephemeral activity snapshot.
+    pub fn next_message_timeout(&self, timeout: Duration) -> Result<Option<DesktopMessage>> {
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -202,6 +261,12 @@ impl DesktopStateStream {
                 };
             };
             let update = match event {
+                ApiEvent::DesktopStateActivity { revision, active } => {
+                    return Ok(Some(DesktopMessage::Activity(DesktopActivity {
+                        revision,
+                        active,
+                    })));
+                }
                 ApiEvent::DesktopStateChanged {
                     space,
                     rev,
@@ -228,7 +293,7 @@ impl DesktopStateStream {
                     continue;
                 }
             };
-            return Ok(Some(update));
+            return Ok(Some(DesktopMessage::Update(update)));
         }
     }
 }

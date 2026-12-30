@@ -197,6 +197,7 @@ impl ClientConnection {
             }
             Request::DesktopStateGet { id, .. }
             | Request::DesktopStatePut { id, .. }
+            | Request::DesktopStateWatchActivity { id, .. }
             | Request::DesktopStateSubscribe { id, .. } => {
                 send_client_event_best_effort(
                     &self.client_event_tx,

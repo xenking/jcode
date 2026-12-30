@@ -13,6 +13,7 @@ impl BridgeState {
             routing_supported: daemon.routing(),
             client_asks_supported: daemon.client_asks(),
             desktop_state_supported: daemon.desktop_state(),
+            desktop_activity_supported: daemon.desktop_activity(),
             force_stop_turn_supported: daemon.force_stop_turn(),
             session_close_supported: daemon.session_close(),
             agent_messages_supported: daemon.agent_messages(),
