@@ -96,7 +96,42 @@ python3 "$S/live.py" --base-binary "$BASE" --binary "$CANDIDATE" \
   --cases "$OUT/cases.json" --out "$OUT/trials"
 ```
 
-Only with authorization to use the local macOS subscription, a reviewed binary, working sandbox and sufficient quota, repeat the last command with `--subscription`. This spends real inference quota. Protocol 2 schedules two repetitions × three cases × five modes with a five-response ceiling per trial. There is no paid fallback. A started slot is never retried. The historical diagnosis, a superseded instruction and a requested retrieval are evaluated independently. The Responses route cannot apply a text fold. A D/C comparison on it tests the configuration and navigation path. The forced-fold experiment and scripted daemon are separate mechanical tests. Include `--live "$OUT/trials/live"` with `compare.py` and select a fresh output directory for the extended report.
+The dry run above does not consume quota. The commands below use a reviewed macOS binary, an active subscription and a read-only login in a disposable sandbox. Only the commands containing `--subscription` can invoke a live model. Capture the printed plan ID independently. Resume in the **same directory** with the same build, protocol and ID. An interrupted claim stays in the denominator. An incomplete campaign, duplicate or changed receipt, unverified model or wrong route blocks a final pass.
+
+### Short diagnostics
+
+The Responses route owns compaction. It can test the answer and retrieval but cannot prove text folding. Protocol 2 schedules two repetitions of three synthetic diagnostics for all five modes, with a five-response ceiling. Keep historical results from different protocols separate.
+
+```bash
+short=(python3 "$S/short_campaign.py" --out "$OUT/trials" --base-binary "$BASE" \
+       --binary "$CANDIDATE" --cases "$OUT/cases.json")
+SHORT_ID=$("${short[@]}" --prepare)
+"${short[@]}" --resume "$SHORT_ID" --subscription --max-attempts 1
+# Review route, quota and actual model before the remaining slots.
+"${short[@]}" --resume "$SHORT_ID" --subscription --max-attempts 29
+python3 "$S/short_campaign.py" --out "$OUT/trials" --report "$SHORT_ID" --final
+python3 "$S/compare.py" --campaign "$OUT/trials/campaign" --run-id "$SHORT_ID" \
+  --final --out "$OUT/short-comparison"
+```
+
+### Long stage trials
+
+Use a separate private directory for a two-response status pilot. Keep `--pilot` for both issuance and invocation of that pilot. Each issue first verifies the loopback tools, permissions and C/D restarts. The main run assigns eight synthetic trials. Each has four separate client invocations with limits of 6, 3, 5 and 2 model responses, 1,800 output tokens per response and a 160-second limit per invocation. A one-second test TTL creates a deliberate cold transition. Report that separately from any natural cache behavior. The autonomous question never suggests a fold. The prompted question explicitly requests one when offered. C uses the same questions and has no stage action.
+
+```bash
+stage=(python3 "$S/stages.py" --binary "$CANDIDATE")
+"${stage[@]}" --out "$OUT/stage-pilot" --pilot
+"${stage[@]}" --out "$OUT/stage-pilot" --pilot --run-id "$PILOT_ID" --subscription
+"${stage[@]}" --out "$OUT/stages"
+"${stage[@]}" --out "$OUT/stages" --run-id "$STAGE_ID" --subscription --max-attempts 1
+"${stage[@]}" --out "$OUT/stages" --run-id "$STAGE_ID" --subscription
+python3 "$S/compare.py" --campaign "$OUT/stages" --run-id "$STAGE_ID" \
+  --out "$OUT/stage-comparison" --final
+```
+
+Omit `--final` on reporting commands for partial coverage. A completed campaign can include genuine task failures. Inspect the terminal outcomes and exclusions separately. The long trial observes a real offer, matching evidence, deferred receipt, stable warm prefix, actual body after the cold transition, exact authorized restore and another restart. A same-state request without the projection supplies **only** control byte counts. A correct answer or a forced offline fold alone cannot establish application. Keep both usage and endpoint latency, even for failed attempts.
+
+The runner selects the direct Haiku 5.5 route with explicit effort `none` and `JCODE_ANTHROPIC_EXPLICIT_THINKING_OFF=1` only inside the disposable process. [Haiku 5.5 defaults to adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration) if the field is omitted. The observer checks the actual outgoing opt-out. Normal requests retain their previous defaults. Signed history remains protected. The observer is inert outside the isolated test home with its one-use setup. It records lengths, marker counts, aggregate tool actions and fingerprints in private files. Keep those files off Git. Do not use this entry point on user transcripts.
 
 ## Read the measurements
 
@@ -105,6 +140,6 @@ Only with authorization to use the local macOS subscription, a reviewed binary, 
 - The scripted replay proposes a fixed, prefix-local fold every eighth eligible boundary, up to eight calls per session. It also tests a stale range. The next boundary models a cold rebuild. Count `forced_calls`, `folds` and `projected_requests` separately. Historical costs never include synthetic calls.
 - `cold_estimated_bytes` includes replay history, the calibration schema on each authorized request and each simulated fold-generation request. `warm_delta_estimated_bytes` uses the longest matching logical prefix and pays the schema once per session. `warm_plus_cold_fold_bytes` adds the full extra requests and their schemas. These scenarios omit unrelated prompt components, generated output and status calls. They cannot measure actual provider cache hits, incremental network traffic, subscription quota or money.
 - Direct HTTP body bytes come from the loopback capture. The schema increment is measured by compact reserialization with and without the new tool. Compare the first tool receipt in matching journeys. Whole-journey sums have different work, including intentional restores and the legacy resume.
-- Timings separate load, projection, instrumentation and dispatch. Dispatch samples include the in-memory stub and any artifact write. Digest samples include selection and persistence. Process CPU and peak RSS are from `wait4`. The 95% bootstrap intervals resample paired task trees with seed 30122026 and 2,000 resamples. Repeated calls, workers and repeated timing cycles are not independent tasks. Missing telemetry stays unknown.
+- Timing p95 uses nearest rank. Five samples therefore report their maximum. Timings separate load, projection, instrumentation and dispatch. Dispatch samples include the in-memory stub and any artifact write. Digest samples include selection and persistence. Process CPU and peak RSS are from `wait4`. The 95% bootstrap intervals resample paired task trees with seed 30122026 and 2,000 resamples. Repeated calls, workers and repeated timing cycles are not independent tasks. Missing telemetry stays unknown.
 
 Run `python3 -m unittest discover -s scripts/native_context` and `justrust test -p jcode-app-core --example native_context_replay` to validate the controls and synthetic fixtures.
