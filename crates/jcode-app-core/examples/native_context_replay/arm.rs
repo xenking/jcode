@@ -62,13 +62,25 @@ pub(super) fn boundary(
     manager
         .refresh_native_context(prefix, true, cold, available)
         .map_err(|_| io::Error::other("could not revalidate fold"))?;
-    if cold
-        && manager
-            .native_context_blocks(prefix)
-            .last()
-            .is_some_and(|newest| manager.native_context_block_effective(prefix, newest))
-    {
-        metrics.folds += 1;
+    if cold {
+        let last = prefix
+            .iter_messages()
+            .rev()
+            .flat_map(|m| m.content.iter())
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } if tool_use_id.starts_with("benchmark_fold_") => Some(content),
+                _ => None,
+            });
+        if manager.native_context_blocks(prefix).iter().any(|b| {
+            last.is_some_and(|text| text.starts_with(&format!("Context fold {} deferred.", b.id)))
+                && manager.native_context_block_effective(prefix, b)
+        }) {
+            metrics.folds += 1;
+        }
     }
 
     // The fixed cadence observes only this prefix. One invalid proposal per
