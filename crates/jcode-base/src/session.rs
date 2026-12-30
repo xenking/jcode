@@ -1950,23 +1950,6 @@ impl Session {
         self.provider_messages().to_vec()
     }
 
-    /// Keep only the client's metadata stub after rendering local history or
-    /// saving authoritative metadata. The server owns the transcript. Release
-    /// the backing allocations too, since the stub will not refill them.
-    pub fn strip_transcript_for_remote_client(&mut self) {
-        self.messages = Vec::new();
-        self.compaction = None;
-        self.native_context = None;
-        self.native_context_revision = native_context::new_revision();
-        self.env_snapshots = Vec::new();
-        self.memory_injections = Vec::new();
-        self.replay_events = Vec::new();
-        self.rebuild_memory_profile_cache();
-        self.reset_provider_messages_cache();
-        self.reset_persist_state(true);
-        self.persist_state.transcript_stripped = true;
-    }
-
     /// Remove all ToolUse content blocks from a specific message.
     /// Used when tool calls are discarded (e.g. due to truncated output / max_tokens).
     pub fn remove_tool_use_blocks(&mut self, message_id: &str) {

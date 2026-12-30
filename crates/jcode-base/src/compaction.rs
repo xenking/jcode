@@ -20,12 +20,13 @@ mod replay;
 mod session_replay;
 mod snap_decisions;
 mod snap_index;
-pub use replay::{format_compaction_plan, native_compaction_transcript_summary};
+pub use replay::{
+    MISSING_NATIVE_SUMMARY, format_compaction_plan, native_compaction_transcript_summary,
+    openai_native_replay_route, oversized_native_summary,
+};
 use snap_index::build_snapcompact_index;
 
 use crate::message::{ContentBlock, Message, Role};
-
-pub const MISSING_NATIVE_SUMMARY: &str = "This provider cannot read the OpenAI compaction checkpoint, and no readable summary or original compacted history was available. Earlier context may be incomplete.";
 
 pub struct CompactionReplay {
     pub messages: Vec<Message>,
@@ -76,18 +77,6 @@ impl CompactionReplayFormat {
     }
 }
 
-pub fn openai_native_replay_route(provider: &str, model: &str) -> bool {
-    provider.eq_ignore_ascii_case("openai")
-        && model.trim() != jcode_provider_core::CHATGPT_WEB_MODEL
-}
-
-pub fn oversized_native_summary(encrypted_content_len: usize, readable: Option<String>) -> String {
-    let warning = openai_encrypted_content_fallback_summary(encrypted_content_len);
-    match readable {
-        Some(text) => format!("{warning}\n\n{text}"),
-        None => warning,
-    }
-}
 use crate::provider::Provider;
 use crate::provider::openai_request::{
     openai_encrypted_content_fallback_summary, openai_encrypted_content_is_sendable,
