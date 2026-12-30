@@ -309,7 +309,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read text, images, PDFs, video (up to 16 MiB), session-image://<image_id> or session-file://<id>."
+        "Read text, images, PDFs, video (up to 16 MiB), or session-image://<image_id>."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -320,7 +320,7 @@ impl Tool for ReadTool {
                 "intent": super::intent_schema_property(),
                 "file_path": {
                     "type": "string",
-                    "description": "Path to a file, session-image://<image_id> from any session, session-image://N or session-file://<id> from this session."
+                    "description": "File path or session-image://<image_id> (any chat), session-image://N or session-file://<id> (here)."
                 },
                 "start_line": {
                     "type": "integer",

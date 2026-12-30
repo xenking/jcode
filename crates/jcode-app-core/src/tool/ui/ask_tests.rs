@@ -23,9 +23,9 @@ fn input() -> Value {
 #[test]
 fn ask_schema_and_errors_suggest_a_working_native_form() -> Result<()> {
     let schema = AskTool.parameters_schema();
-    let help = schema["properties"]["body"]["properties"]["express"]["description"]
+    let example = schema["properties"]["body"]["properties"]["express"]["examples"][0]
         .as_str()
-        .expect("Express help");
+        .expect("Express form example");
     let compile = |source: &str| {
         Body {
             express: Some(source.into()),
@@ -33,7 +33,6 @@ fn ask_schema_and_errors_suggest_a_working_native_form() -> Result<()> {
         }
         .compile()
     };
-    let example = help.split('`').nth(1).expect("form source");
     let body = compile(example)?;
     let fields = jcode_applet_types::form::fields(&body)?;
     assert_eq!(fields.len(), 2);

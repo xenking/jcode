@@ -235,7 +235,13 @@ async fn submit(
         .await?
         .expect("provider submission");
     let prompt = stored_prompt(prompt, images)?;
-    let expected = Message::user_with_images(&prompt, images.to_vec());
+    let mut expected = Message::user(&prompt);
+    for (media_type, data) in images {
+        expected.content.push(ContentBlock::Image {
+            media_type: media_type.clone(),
+            data: data.clone(),
+        });
+    }
     assert_eq!(submitted, prompt);
     assert_eq!(current["content"], json!(expected.content));
     Ok(started)

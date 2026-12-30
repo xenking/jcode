@@ -135,9 +135,13 @@ impl Tool for AskTool {
                 "clear_body": {"type": "boolean", "description": "Remove the native layout on update."},
                 "body": {
                     "type": "object", "additionalProperties": false,
-                    "description": "Use view or express. Omit questions for forms. Every Input, Select and Toggle needs a unique bind and field.label. Put required, default, mode, min and max inside field.",
+                    "description": "Use view or express. Omit questions for forms. Each control needs a unique bind and field.label.",
                     "properties": {
-                        "express": {"type": "string", "description": format!("Example: `{FORM_EXAMPLE}`. Put multiline:true beside field. Use field.mode=multiple for a multi-select. Stack([children], {{\"direction\":\"horizontal\"}}) lays out a row.")},
+                        "express": {
+                            "type": "string",
+                            "description": "Nest required, default, mode, min, max in field. Use field.mode=multiple. Set multiline beside field.",
+                            "examples": [FORM_EXAMPLE]
+                        },
                         "view": {"type": "object", "description": "Applet View without actions, tabs or HTML. Controls need unique binds and fields."}
                     }
                 },
