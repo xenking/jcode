@@ -20,6 +20,8 @@ mod navigation;
 
 const NAME: &str = "context";
 const READER: &str = "read_result";
+const TRANSCRIPT: &str = "conversation_search";
+const REQUIRED: [&str; 3] = [NAME, READER, TRANSCRIPT];
 
 #[derive(Default)]
 pub(super) struct ContextRuntime {
@@ -90,12 +92,9 @@ impl Agent {
     pub(super) fn context_surface(&self) -> Option<Surface> {
         let mode = self.context_runtime.mode(self);
         if !mode.navigation()
-            || [NAME, READER].iter().any(|name| {
+            || REQUIRED.iter().any(|name| {
                 !permits(self.session.id(), name) || self.validate_tool_allowed(name).is_err()
             })
-            || self
-                .registry
-                .tool_is_disabled(&self.disabled_tools, "conversation_search")
         {
             return None;
         }
@@ -277,8 +276,7 @@ impl BoundCall {
                 && self.observer.snapshot().1.as_ref() == Some(&self.identity)
                 && !restricted_session(&self.session)
                 && self.session.migration_lease_block().is_none()
-                && permits(self.session.id(), NAME)
-                && permits(self.session.id(), READER),
+                && REQUIRED.iter().all(|name| permits(self.session.id(), name)),
             "context unavailable for this call"
         );
         Ok(())

@@ -236,7 +236,7 @@ fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()>
     ctx.session_id = "session_another".into();
     assert!(call.authorize(&ctx, &input).is_err());
     ctx.session_id = call.session.id().into();
-    for denied in [NAME, READER] {
+    for denied in REQUIRED {
         crate::tool::set_session_tool_policy(
             &ctx.session_id,
             None,
@@ -246,6 +246,22 @@ fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Result<()>
         crate::tool::clear_session_tool_policy(&ctx.session_id);
         assert!(result.is_err());
     }
+    let restricted = [NAME.to_owned(), READER.to_owned()];
+    {
+        let _registration = crate::tool::register_session_tool_policy(
+            &ctx.session_id,
+            Some(restricted.clone().into_iter().collect()),
+            Default::default(),
+        );
+        assert!(call.authorize(&ctx, &input).is_err());
+    }
+    {
+        let _registration =
+            crate::tool::register_session_tool_policy(&ctx.session_id, None, Default::default());
+        crate::tool::install_creation_ceiling(&ctx.session_id, Some(&restricted));
+        assert!(call.authorize(&ctx, &input).is_err());
+    }
+    call.authorize(&ctx, &input)?;
     drop(lease);
     let _new_lease = owner.claim(call.session.id())?;
     assert!(call.authorize(&ctx, &input).is_err());
@@ -267,7 +283,11 @@ fn local_transcript_authority_does_not_transfer_with_identity_or_budget() -> Res
     hosted.use_external_store();
     assert!(restricted_session(&hosted));
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    crate::tool::sdk::configure(s.id(), "isolated-native-context", Default::default(), tx)?;
+    let overlay = crate::protocol::SessionToolConfig {
+        enabled: Some(REQUIRED.into_iter().map(str::to_owned).collect()),
+        ..Default::default()
+    };
+    crate::tool::sdk::configure(s.id(), "isolated-native-context", overlay, tx)?;
     let unavailable = restricted_session(&s);
     crate::tool::sdk::remove_session(s.id());
     assert!(unavailable);
