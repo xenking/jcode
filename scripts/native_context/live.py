@@ -153,7 +153,31 @@ def grade(rows, state, expected, requested):
                 and (verified or not requested))
     usage = done.get("run_usage") or {}
     calls = sum(r.get("type") == "message_end" for r in rows)
+    # Collect only finite action labels. Never write the request or its arguments.
+    operations = Counter()
+    input_chunks = []
+    for event in rows:
+        if event.get("type") == "tool_start":
+            input_chunks.clear()
+        elif event.get("type") == "tool_input" and isinstance(event.get("delta"), str):
+            input_chunks.append(event["delta"])
+        elif event.get("type") == "tool_exec" and event.get("name") == "context":
+            try:
+                params = json.loads("".join(input_chunks))
+            except ValueError:
+                params = {}
+            action = params.get("action") if isinstance(params, dict) else None
+            operations[action if action in ("search", "restore", "status", "fold") else "unknown"] += 1
+            input_chunks.clear()
+    def observed(key, choices):
+        value = done.get(key)
+        return value if value in choices else "other" if value else None
     return dict(state, accepted=bool(accepted), facts=facts, requested=requested, actions=dict(actions),
+                operations=dict(operations),
+                observed_provider=observed("upstream_provider", ("openai", "openai-compatible", "openrouter")),
+                connection=observed("connection_type", ("https", "http", "websocket", "sse")),
+                service_tier=observed("reported_service_tier", ("default", "priority", "standard", "auto")),
+                observed_start_model=any(r.get("type") == "start" and r.get("model") == MODEL for r in rows),
                 tool_errors=sum(bool(r.get("error")) for r in ends), retrieved_id=verified,
                 calls=calls, completed=bool(done), response_sha=hashlib.sha256(text.encode()).hexdigest(),
                 usage={k: usage.get(k) for k in ("prompt_tokens", "input_tokens", "cache_read_tokens",

@@ -90,7 +90,7 @@ def normalized_wire(records, manifest, proof):
             value = re.sub(r"^\[tool timing: [^\n]*\]", "[tool timing]", value)
         return value
 
-    return [normalize({key: value for key, value in record.items() if key != "time"})
+    return [normalize({key: value for key, value in record.items() if key not in {"time", "wire_bytes", "wire_sha256"}})
             for record in records]
 
 
@@ -354,7 +354,7 @@ class Journey:
         self.require(page["text"] == self.folded_original[:4096],
                      "Context restore did not return the exact original excerpt")
         self.require(page["next"] == 4096, "Context restore did not report the next offset")
-        self.require(wire_result(records[:1], self.folded_call) is None,
+        self.require(wire_result(records, self.folded_call) is None,
                      "Restoring an excerpt unfolded old provider history")
         blocks = stored_results(saved, self.folded_call)
         self.require(len(blocks) == 1 and blocks[0]["content"] == self.folded_original,

@@ -5,6 +5,7 @@ Only the model is substituted: tests still use Jcode's HTTP client, tools,
 transcripts, daemons, SSH transport and TUI. Optional file gates let a test
 hold a real streamed turn while submitting /cloud, without timing sleeps.
 """
+import hashlib
 import json
 import shlex
 import os
@@ -296,14 +297,21 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+        req = json.loads(raw or b"{}")
         msgs = req.get("messages", [])
-        with LOCK, open(LOG, "a") as log:
-            log.write(json.dumps({"label": LABEL, "messages": msgs, "agent": bool(req.get("tools")),
-                                  "model": req.get("model"), "reasoning_effort": req.get("reasoning_effort"),
-                                  "tools": req.get("tools", []),
-                                  "time": time.time()}) + "\n")
         flat = json.dumps(msgs)
+        record = {"label": LABEL, "messages": msgs, "agent": bool(req.get("tools")),
+                  "model": req.get("model"), "reasoning_effort": req.get("reasoning_effort"),
+                  "tools": req.get("tools", []), "time": time.time()}
+        if "[e2e:native-context:" in flat:
+            # Record the serialized body, excluding headers. Keep all request
+            # options in the equality check, including provider service fields.
+            record.update(wire_bytes=len(raw), wire_sha256=hashlib.sha256(raw).hexdigest(),
+                          wire_options={k: v for k, v in req.items()
+                                        if k not in {"messages","tools","model","reasoning_effort"}})
+        with LOCK, open(LOG, "a") as log:
+            log.write(json.dumps(record) + "\n")
         seen_notice = "moved from" in flat and "to cloud host" in flat
         text = f"[{LABEL}] ack. saw_cloud_notice={seen_notice}"
         if "[e2e:pad]" in json.dumps(msgs[-1:] if msgs else []):

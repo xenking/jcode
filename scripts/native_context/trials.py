@@ -165,7 +165,9 @@ def seed(binary, root, env, arm, case):
         require(verified or expected["id"] in payload, "missing diagnostic")
         require(any(m.get("role") == "tool" and m.get("content") == payload
                     for m in seen[-1]["messages"]), "payload changed on restart")
-        info = dict(raw_bytes=len(body.encode()), tool_bytes=len(raw), tool_sha=hashlib.sha256(raw).hexdigest(),
+        digest = bool(re.search(r"Context digest \(\d+ bytes\): result:[0-9a-f]{64}\. Use read_result\.", payload))
+        require(not digest or (arm in ("C", "D") and verified), "invalid model receipt")
+        info = dict(digest=digest, raw_bytes=len(body.encode()), tool_bytes=len(raw), tool_sha=hashlib.sha256(raw).hexdigest(),
                     handle_verified=verified, source_visible=expected["id"] in payload,
                     tools=names(seen[-1]), instruction_bytes=sum(len(m["content"].encode())
                         for m in seen[-1]["messages"] if m["role"] == "system"),
