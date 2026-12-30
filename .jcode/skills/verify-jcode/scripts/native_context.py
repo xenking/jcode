@@ -11,10 +11,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 MODES = {"A0": "off", "B": "links", "C": "digest", "D": "fold"}
+DIGEST_MODES = {"C", "D"}
 ERROR = "error[E0001]: fixture failed to compile"
 SPOT = "fixture_source_marker"
 DIGEST = re.compile(r"^Context digest \((\d+) bytes\): (result:[0-9a-f]{64})\. Use read_result\.$")
 HANDLE = re.compile(r"result:([0-9a-f]{64})")
+
+
+def elapsed_ms(start):
+    return round((time.monotonic() - start) * 1000, 3)
 
 
 def build_log(role):
@@ -146,18 +151,15 @@ class Journey:
         self.require(len(stored) == 1, f"{role}: expected one persisted result for {call_id}")
         self.require(stored[0].get("is_error", False) is False,
                      f"{role}: command exit changed tool execution error flag")
-        self.require(stored[0]["content"].encode() == original,
-                     f"{role}: canonical saved Bash output changed")
+        self.require(stored[0]["content"] == projection,
+                     f"{role}: saved Bash result differs from the provider receipt")
         paired = [m for r in records for m in r["messages"]
                   if any(tool.get("id") == call_id and tool["function"]["name"] == "bash"
                          for tool in m.get("tool_calls", []))]
         timed = any(m.get("tool_call_id") == call_id and m.get("content", "").startswith("[tool timing: ")
                     for r in records for m in r["messages"])
         self.require(paired and timed, f"{role}: provider tool pairing or timing changed")
-        if self.variant in {"A", "A0"}:
-            self.require(projection.encode() == original, f"{role}: legacy payload changed")
-            self.require(not HANDLE.search(projection), f"{role}: unexpected handle with native context off")
-        else:
+        if self.variant in DIGEST_MODES:
             match = HANDLE.search(projection)
             self.require(match and len(projection.encode()) < len(original), f"{role}: missing or oversized projection")
             sha = hashlib.sha256(original).hexdigest()
@@ -168,18 +170,18 @@ class Journey:
             if not proof_file.exists():
                 proof_file.write_bytes(artifact.read_bytes())
             self.proof[f"{role}_original_sha256"] = sha
-            if self.variant in {"C", "D"}:
-                headline = DIGEST.fullmatch(projection.splitlines()[0])
-                self.require(headline and int(headline[1]) == len(original),
-                             f"{role}: invalid digest header")
-                for detail in (ERROR, "src/item_abcd.rs:50:23", "could not compile", "exit code: 101"):
-                    self.require(detail.lower() in projection.lower(), f"{role}: digest lost {detail}")
-            else:
-                self.require(not projection.startswith("Context digest"), f"{role}: links mode produced a digest")
+            headline = DIGEST.fullmatch(projection.splitlines()[0])
+            self.require(headline and int(headline[1]) == len(original),
+                         f"{role}: invalid digest header")
+            for detail in (ERROR, "src/item_abcd.rs:50:23", "could not compile", "exit code: 101"):
+                self.require(detail.lower() in projection.lower(), f"{role}: digest lost {detail}")
+        else:
+            self.require(projection.encode() == original,
+                         f"{role}: {self.variant} changed the normal inline Bash payload")
         return original
 
     def restored(self, role, step, records, original):
-        if self.variant in {"A", "A0"}:
+        if self.variant not in DIGEST_MODES:
             return
         data = bytearray()
         for offset in range(0, len(original), 4096):
@@ -204,15 +206,21 @@ class Journey:
         self.h.tmux("kill-session", "-t", "verify")
         self.wait(lambda: not self.api["alive"](self.h.state["processes"]["tmux"]["pid"]),
                   "old terminal closed", 10)
+        started = time.monotonic()
         replacement = self.h.start_replacement(old)
+        replacement_ms = elapsed_ms(started)
         members = self.workers()
         self.require(set(members) == {self.worker} and members[self.worker]["status"] == "ready",
                      "Same headless worker must restore ready on the replacement daemon")
+        resumed = time.monotonic()
         self.h.start_tui(resume=self.sid)
+        resume_ms = elapsed_ms(resumed)
         self.h.doctor()
         current = self.h.observe("state")["remote_session_id"]
         self.require(current == self.sid, "TUI resumed a different session")
-        self.proof["restarts"].append({"before": old, "after": replacement})
+        self.proof["restarts"].append({"before": old, "after": replacement,
+                                       "daemon_spawn_to_debug_ready_ms": replacement_ms,
+                                       "tmux_resume_to_ready_ms": resume_ms})
 
     def budget(self):
         dbpath = self.h.root / "data/worker-budgets.sqlite3"
@@ -275,7 +283,9 @@ class Journey:
         for source in (path, path.with_suffix(".journal.jsonl")):
             if source.is_file():
                 shutil.copyfile(source, self.h.root / "data/sessions" / source.name)
+        started = time.monotonic()
         self.h.start_tui(resume=sid)
+        self.proof["a0_legacy_tmux_resume_to_ready_ms"] = elapsed_ms(started)
         self.h.doctor()
         self.sid = sid
         resumed, records = self.stage("old-off-guard")
@@ -367,7 +377,7 @@ class Journey:
         self.proof["worker_session"] = self.worker
         budget_before = self.budget()
         self.dump(self.h.evidence / "native-context-worker-budget-before.json", budget_before)
-        calls_per_read = 3 if self.variant in {"B", "C", "D"} else 0
+        calls_per_read = 3 if self.variant in DIGEST_MODES else 0
         self.require(budget_before["usage"]["tool_calls"] == 1 + calls_per_read,
                      "Worker budget did not account for Bash and the retrieval pages")
         self.require(len(worker_wire) == 2 + calls_per_read,
@@ -375,7 +385,7 @@ class Journey:
 
         if self.variant == "D":
             self.fold()
-        elif self.variant in {"A", "A0"}:
+        elif self.variant in {"A", "A0", "B"}:
             _, records = self.stage("off-guard")
             receipt = wire_result(records, "native_off_guard")
             match = HANDLE.search(receipt or "")
@@ -395,8 +405,10 @@ class Journey:
             self.output("root", root_saved, root_wire)
             self.restored("root", step, root_wire, root_original)
             worker_start = len(self.h.records())
+            wake_started = time.monotonic()
             self.stage(f"dm-{step}", self.worker)
             worker_saved, worker_wire = self.worker_stage(step, worker_start)
+            self.proof["restarts"][-1]["worker_dm_to_ready_ms"] = elapsed_ms(wake_started)
             self.output("worker", worker_saved, worker_wire)
             self.restored("worker", step, worker_wire, worker_original)
             self.require(len(worker_wire) == 1 + calls_per_read,
@@ -409,10 +421,17 @@ class Journey:
                      "Worker budget changed unexpectedly across restart and artifact reads")
         self.require(budget_after["limits"] == budget_before["limits"], "Worker budget limits changed on restart")
         self.card("native-context-root-card-resumed", root_original)
-        names = {schema.get("function", {}).get("name") for record in self.h.records()[self.start:]
-                 for schema in record["tools"]}
-        self.require(("context" in names) == (self.variant in {"B", "C", "D"}),
-                     "Context tool exposure differs from the selected mode")
+        def check_schema(records, expected):
+            schemas = [schema["function"] for record in records for schema in record["tools"]
+                       if schema.get("function", {}).get("name") == "context"]
+            self.require(bool(schemas) == bool(expected), "Context tool exposure differs from the selected mode")
+            for schema in schemas:
+                actions = schema["parameters"]["properties"]["action"]["enum"]
+                self.require(set(actions) == expected, f"Unexpected context actions advertised: {actions}")
+
+        lookup = {"status", "search", "restore"} if self.variant in MODES and self.variant != "A0" else set()
+        check_schema(root_wire, lookup | ({"fold"} if self.variant == "D" else set()))
+        check_schema(worker_wire, lookup)
         for role in ("root", "worker"):
             marker = self.h.root / "workspace" / f"native-{role}.count"
             self.require(marker.read_text() == "executed\n", f"{role}: action reran during recovery")
@@ -430,9 +449,11 @@ def run(args, api):
                    "A0 requires --baseline-evidence from an A journey")
     api["require"](not evidence.exists(), "Native context requires a new evidence directory")
     try:
+        started = time.monotonic()
         api["launch"](SimpleNamespace(binary=args.binary, evidence=evidence, cols=160, rows=48,
                                      loopback_exec_worker=False),
                       prepare_workspace=lambda root: prepare(root, args.variant))
+        result["fixture_launch_to_ready_ms"] = elapsed_ms(started)
         h = api["Harness"](evidence)
         journey = Journey(h, args.variant, api)
         result.update(journey.run())
