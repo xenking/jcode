@@ -4632,6 +4632,7 @@ dependencies = [
  "jcode-command-risk",
  "jcode-computer",
  "jcode-config-types",
+ "jcode-context-scorer",
  "jcode-core",
  "jcode-docs-data",
  "jcode-env",

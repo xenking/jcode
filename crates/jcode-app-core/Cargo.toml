@@ -15,6 +15,7 @@ name = "jcode_app_core"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-context-scorer = { path = "../jcode-context-scorer", optional = true }
 jcode-usage-types = { path = "../jcode-usage-types" }
 jcode-env = { path = "../jcode-env" }
 jcode-sys = { path = "../jcode-sys" }
@@ -132,6 +133,8 @@ jemalloc = ["jcode-base/jemalloc"]
 jemalloc-prof = ["jcode-base/jemalloc-prof"]
 # local embeddings live in jcode-base (embedding); forward there.
 embeddings = ["jcode-base/embeddings"]
+context-scorer = ["dep:jcode-context-scorer"]
+context-metal = ["context-scorer", "jcode-context-scorer/metal"]
 # live AWS Bedrock support lives in jcode-base (provider/bedrock); forward there.
 bedrock = ["jcode-base/bedrock"]
 # Used only by the CentOS 7 portable Linux release build.
