@@ -315,7 +315,7 @@ class H(BaseHTTPRequestHandler):
             text = "CONCERN: [e2e] advisor probe concern"
         if ("You just received a direct swarm message" in prompt and last_user > 0
                 and any(marker in text_of(msgs[last_user - 1])
-                        for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:"))):
+                        for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:", "[e2e:native-context:worker-"))):
             last_user -= 1
             prompt = text_of(msgs[last_user])
         if CONTROL and "fixture DM before" in prompt and "[e2e:image-share-" not in prompt:
