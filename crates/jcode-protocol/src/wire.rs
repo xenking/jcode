@@ -1,25 +1,16 @@
 use super::*;
-mod account_usage;
+pub(super) mod account_usage;
 mod defaults;
-mod mcp;
+pub(super) mod mcp;
 mod request_debug;
-mod session_tools;
-pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
+pub(super) mod session_tools;
 use defaults::{default_true, is_false};
-pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
 #[cfg(test)]
 mod account_usage_tests;
 
-/// Self-reported process image and exec generation, never a channel selection.
-pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
-pub use session_tools::{SessionToolConfig, SessionToolDefinition};
-mod queued_prompt;
-pub use queued_prompt::{
-    QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
-    QueuedPromptRemovalOutcome,
-};
-mod spawn_placement;
-pub use spawn_placement::SpawnPlacement;
+pub(super) mod queued_prompt;
+pub(super) mod spawn_placement;
+
 /// Client request to server
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]

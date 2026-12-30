@@ -57,7 +57,10 @@ fn core_health_url(port: Option<&std::ffi::OsStr>, isolated: bool) -> Option<Str
             if !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            digits.parse::<std::num::NonZeroU16>().ok()?.get()
+            let Ok(port) = digits.parse::<std::num::NonZeroU16>() else {
+                return None;
+            };
+            port.get()
         }
         None if isolated => return None,
         None => 7433,

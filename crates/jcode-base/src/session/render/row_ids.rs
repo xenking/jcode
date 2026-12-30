@@ -9,11 +9,18 @@ impl Session {
             .strip_prefix(self.id())?
             .strip_prefix(':')?
             .rsplitn(4, ':');
-        let row = fields.next()?.parse::<usize>().ok()?;
-        let occurrence = fields.next()?.parse::<usize>().ok()?;
+        let (Ok(row), Ok(occurrence)) = (
+            fields.next()?.parse::<usize>(),
+            fields.next()?.parse::<usize>(),
+        ) else {
+            return None;
+        };
         let stamp = match fields.next()? {
             "none" => None,
-            value => Some(value.parse::<i64>().ok()?),
+            value => match value.parse::<i64>() {
+                Ok(ms) => Some(ms),
+                Err(_) => return None,
+            },
         };
         let id = fields.next()?;
         let (index, _) = self

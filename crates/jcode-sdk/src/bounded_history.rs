@@ -151,11 +151,13 @@ impl JcodeClient {
             .map_err(|_| protocol("Invalid history attachment"))?;
         let key = format!("{HISTORY_ATTACHMENT_PREFIX}{selector}");
         let data = history_payload(self, session_id, &key)?;
-        STANDARD
+        let bytes = STANDARD
             .decode(data)
-            .ok()
-            .filter(|bytes| bytes.len() <= HISTORY_ATTACHMENT_LIMIT)
-            .ok_or_else(|| protocol("Invalid history attachment"))
+            .map_err(|_| protocol("Invalid history attachment"))?;
+        if bytes.len() > HISTORY_ATTACHMENT_LIMIT {
+            return Err(protocol("Invalid history attachment"));
+        }
+        Ok(bytes)
     }
 }
 

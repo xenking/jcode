@@ -3,6 +3,8 @@ use crate::server::client_writer::send_client_event_best_effort;
 use crate::server::session_manager::FailureCategory;
 #[path = "../../client_account_retry.rs"]
 pub(super) mod account_retry;
+#[path = "queued_media.rs"]
+mod queued_media;
 
 // A client request ID is not a turn identity: clients can reuse it after cancel.
 pub(super) type ProcessingCompletion = (
@@ -233,66 +235,6 @@ fn keep_startable_after_update(
     }
 }
 
-fn join_queued_media(
-    prompts: &[jcode_agent_runtime::SoftInterruptMessage],
-) -> (String, Vec<(String, String)>) {
-    static MARKER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\[(#?image|video) ([1-9][0-9]*)\]").expect("valid media marker")
-    });
-    let mut content = String::new();
-    let mut media = Vec::new();
-    let (mut images, mut videos) = (0, 0);
-    for (index, prompt) in prompts.iter().enumerate() {
-        if index != 0 {
-            content.push_str("\n\n");
-        }
-        if prompt.images.is_empty() {
-            content.push_str(&prompt.content);
-            continue;
-        }
-        let (image_base, video_base) = (images, videos);
-        let mut slots = Vec::with_capacity(prompt.images.len());
-        for (mime, _) in &prompt.images {
-            if mime.starts_with("video/") {
-                videos += 1;
-                slots.push(("video", videos));
-            } else {
-                images += 1;
-                slots.push(("image", images));
-            }
-        }
-        // Desktop numbers each kind separately. TUI markers use the mixed wire slot.
-        let per_kind = MARKER.captures_iter(&prompt.content).any(|m| {
-            let (_, [kind, digits]) = m.extract();
-            let Ok(n) = digits.parse::<usize>() else {
-                return false;
-            };
-            let count = if kind == "video" {
-                videos - video_base
-            } else {
-                images - image_base
-            };
-            n <= count && (kind == "#image" || slots[n - 1].0 != kind)
-        });
-        let shifted = MARKER.replace_all(&prompt.content, |m: &regex::Captures<'_>| {
-            let (marker, [kind, digits]) = m.extract();
-            let Ok(n) = digits.parse::<usize>() else {
-                return marker.to_owned();
-            };
-            let number = match slots.get(n - 1) {
-                Some(&(slot, ordinal)) if !per_kind && kind == slot => ordinal,
-                _ if kind == "video" && n <= videos - video_base => video_base + n,
-                _ if kind != "video" && n <= images - image_base => image_base + n,
-                _ => return marker.to_owned(),
-            };
-            format!("[{kind} {number}]")
-        });
-        content.push_str(&shifted);
-        media.extend(prompt.images.iter().cloned());
-    }
-    (content, media)
-}
-
 /// Dispatch a daemon-owned prompt after the preceding turn has retired.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_next_queued_prompt(
@@ -350,6 +292,13 @@ pub(super) async fn start_next_queued_prompt(
     {
         return;
     }
+    let markers = match queued_media::Markers::get() {
+        Ok(markers) => markers,
+        Err(error) => {
+            crate::logging::error(&format!("Invalid queued media marker: {error}"));
+            return;
+        }
+    };
     let prompts = match control.take_user_prompt_batch(interrupted_only) {
         Ok(prompts) if !prompts.is_empty() => prompts,
         Ok(_) => return,
@@ -361,7 +310,7 @@ pub(super) async fn start_next_queued_prompt(
         }
     };
     let client_ids: Vec<String> = prompts.iter().filter_map(|p| p.client_id.clone()).collect();
-    let (content, images) = join_queued_media(&prompts);
+    let (content, images) = markers.join_queued_media(&prompts);
     let reminders: Vec<_> = prompts
         .iter()
         .filter_map(|p| p.system_reminder.as_deref())

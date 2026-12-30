@@ -18,8 +18,8 @@ pub(super) fn load(session_id: &str) -> anyhow::Result<Records> {
 }
 
 impl super::Session {
-    pub fn settled_open_ask(&self, call_id: &str) -> Option<Box<AskRecord>> {
-        load(self.id()).ok()?.remove(call_id)
+    pub fn settled_open_ask(&self, call_id: &str) -> anyhow::Result<Option<Box<AskRecord>>> {
+        Ok(load(self.id())?.remove(call_id))
     }
 }
 

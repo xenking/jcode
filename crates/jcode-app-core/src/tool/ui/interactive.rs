@@ -33,14 +33,17 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[path = "interactive/answer.rs"]
+mod answer;
+pub(crate) use answer::{AnswerRx, AnsweredAsk};
 #[path = "interactive/ask.rs"]
 mod ask;
 use ask::Deferred;
 use ask::SavedGrant;
 pub(crate) use ask::{
-    AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
-    mcp_replay_probe, open, open_client, pending_for, prepare_question, update, update_client,
-    wait, withdraw_ask, withdraw_client,
+    MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client, mcp_replay_probe, open,
+    open_client, pending_for, prepare_question, update, update_client, wait, withdraw_ask,
+    withdraw_client,
 };
 pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
@@ -933,87 +936,6 @@ pub(crate) struct Attachment {
 impl Attachment {
     pub(crate) fn session_is(&self, session_id: &str) -> bool {
         self.session_id == session_id
-    }
-
-    pub(crate) async fn answer_with_attachments(
-        &self,
-        request_id: &str,
-        response: AskResponse,
-        attachments: Vec<crate::protocol::ReplyAttachment>,
-    ) -> Result<(), AskAnswerRejection> {
-        let invalid = || AskAnswerRejection::FieldInvalid {
-            field_id: "attachments".into(),
-            message: "Check the files and the selected answers.".into(),
-        };
-        let eligible = |p: &&Pending| {
-            p.shown_on.contains(&self.id)
-                && p.kind.is_question()
-                && p.requester == self.session_id
-                && p.remote.is_none()
-        };
-        let (generation, mut response) = {
-            let state = state();
-            let pending = state
-                .pending
-                .get(request_id)
-                .filter(eligible)
-                .ok_or(AskAnswerRejection::NotPending)?;
-            if response.is_declined() {
-                return Err(invalid());
-            }
-            (pending.generation, pending.validate_reply(response)?)
-        };
-        let mut files = crate::attachment::reply::Files::prepare(&self.session_id, attachments)
-            .await
-            .map_err(|_| invalid())?;
-        let mut state = state();
-        let pending = state
-            .pending
-            .get(request_id)
-            .filter(eligible)
-            .filter(|p| p.generation == generation)
-            .ok_or(AskAnswerRejection::NotPending)?;
-        if pending.revision != response.revision.unwrap_or_default() {
-            return Err(AskAnswerRejection::RevisionChanged);
-        }
-        let fields = body_fields(pending.body.as_deref()).map_err(field_rejection)?;
-        files
-            .apply_to_ask(
-                &pending.questions,
-                &fields,
-                &mut response,
-                !pending.deferred && pending.opener.is_none(),
-            )
-            .map_err(|_| invalid())?;
-        finish_answer(
-            &mut state,
-            request_id,
-            Ok(response),
-            Answerer::Client(Some(self.id)),
-        )?;
-        files.commit();
-        Ok(())
-    }
-
-    pub(crate) fn answer(
-        &self,
-        request_id: &str,
-        response: AskResponse,
-    ) -> Result<(), AskAnswerRejection> {
-        let mut state = state();
-        let pending = state
-            .pending
-            .get(request_id)
-            .filter(|pending| pending.shown_on.contains(&self.id))
-            .filter(|pending| pending.remote.is_none() || self.owner_ui)
-            .ok_or(AskAnswerRejection::NotPending)?;
-        let response = pending.validate_reply(response)?;
-        finish_answer(
-            &mut state,
-            request_id,
-            Ok(response),
-            Answerer::Client(Some(self.id)),
-        )
     }
 
     /// Name this client for the others and have it told when an ask it shows

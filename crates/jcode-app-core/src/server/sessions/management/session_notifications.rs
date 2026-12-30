@@ -114,17 +114,24 @@ pub(in crate::server) async fn handle_applet_action(
     attachments: Option<(u64, Vec<crate::protocol::ReplyAttachment>)>,
     ctx: NotifySessionContext<'_>,
 ) {
+    let reject = |message| {
+        crate::server::client_writer::send_client_event_best_effort(
+            ctx.client_event_tx,
+            ServerEvent::Error {
+                id,
+                message,
+                retry_after_secs: None,
+            },
+            "applet action",
+        );
+    };
     let (revision, files) = match attachments {
         None => (None, None),
         Some((revision, parts)) => {
             match crate::attachment::reply::Files::prepare(&session_id, parts).await {
                 Ok(files) => (Some(revision), Some(files)),
                 Err(_) => {
-                    let _ = ctx.client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: "Invalid or unavailable reply files.".into(),
-                        retry_after_secs: None,
-                    });
+                    reject("Invalid or unavailable reply files.".into());
                     return;
                 }
             }
@@ -158,11 +165,7 @@ pub(in crate::server) async fn handle_applet_action(
     ) {
         Ok(stored) => stored,
         Err(error) => {
-            let _ = ctx.client_event_tx.send(ServerEvent::Error {
-                id,
-                message: error.to_string(),
-                retry_after_secs: None,
-            });
+            reject(error.to_string());
             return;
         }
     };

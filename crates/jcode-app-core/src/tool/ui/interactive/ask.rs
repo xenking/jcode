@@ -130,16 +130,6 @@ async fn prepare(
     }))
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct AnsweredAsk {
-    pub questions: Vec<AskQuestion>,
-    pub response: AskResponse,
-    /// Where the person answered, as a noun phrase.
-    pub by: String,
-}
-
-pub(crate) type AnswerRx = oneshot::Receiver<Result<AnsweredAsk, AskFailure>>;
-
 pub(super) struct Deferred {
     pub(super) requester: String,
     generation: u64,

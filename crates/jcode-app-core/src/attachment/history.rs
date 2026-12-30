@@ -152,8 +152,7 @@ fn confirmed_reply(
         if input["action"] == "open" {
             return session
                 .settled_open_ask(call)
-                .as_deref()
-                .is_some_and(answered);
+                .is_ok_and(|record| record.as_deref().is_some_and(answered));
         }
         return stored.ask.as_deref().is_some_and(answered);
     }

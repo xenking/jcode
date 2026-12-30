@@ -1,5 +1,5 @@
 use crate::protocol::{AskQuestion, AskResponse, ReplyAttachment, ReplyTarget};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jcode_applet_types::{Action, Node, NodeKind, form};
 use jcode_session_types::Attachment;
@@ -26,7 +26,7 @@ fn directory(session: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn resolve(session: &str, token: &str) -> Result<PathBuf> {
-    let (key, ext) = token.split_once('.').unwrap_or_default();
+    let (key, ext) = token.split_once('.').context("Invalid reply file")?;
     ensure!(
         key.len() == 32 && key.bytes().all(|c| c.is_ascii_alphanumeric()) && valid_suffix(ext),
         "Invalid reply file"

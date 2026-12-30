@@ -1751,7 +1751,9 @@ impl BridgeState {
                             .collect()
                     })
                     .unwrap_or_default();
-                let point = event["point"].as_str().unwrap_or_default();
+                // Older daemons may omit the injection point. Only an
+                // explicit delivery acknowledgement suppresses a new turn.
+                let point = event["point"].as_str().unwrap_or("");
                 let mut frames = Vec::new();
                 let raw_content = if point == "already_delivered" {
                     None
