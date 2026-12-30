@@ -6,14 +6,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 pub(super) const INLINE_BYTES: usize = 16 * 1024;
+pub(super) const NATIVE_CONTEXT_MAX_BYTES: usize = 2 * 1024 * 1024;
 const PAGE_BYTES: usize = 8 * 1024;
 const MAX_ROWS: usize = 256;
 const PREVIEW_BYTES: usize = 384;
 const TAIL_WINDOW: usize = PREVIEW_BYTES / 2 + 1;
+pub(super) const SAMPLE_HANDLE: &str =
+    "result:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn path(session: &str, digest: &str) -> Result<PathBuf> {
     ensure!(
@@ -118,8 +122,12 @@ fn publish_file(mut temporary: tempfile::NamedTempFile, path: &Path) -> Result<(
 }
 
 pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<Value> {
+    Ok(describe(store_text(session, text)?, text, shape))
+}
+
+fn describe(handle: impl Into<Value>, text: &str, shape: Option<&Value>) -> Value {
     let mut descriptor = json!({
-        "handle": store_text(session, text)?,
+        "handle": handle.into(),
         "bytes": text.len(),
         "type": match shape {
             Some(Value::Object(_)) => "object",
@@ -147,7 +155,27 @@ pub(super) fn save(session: &str, text: &str, shape: Option<&Value>) -> Result<V
             }
         }
     }
-    Ok(descriptor)
+    descriptor
+}
+
+pub(super) fn plain_preview_is_larger(
+    original: &str,
+    budget: usize,
+    family: crate::message::TokenFamily,
+    digest_tokens: usize,
+) -> bool {
+    let baseline = render(&describe(SAMPLE_HANDLE, original, None), budget);
+    digest_tokens < jcode_message_types::token_estimate::estimate_text(family, &baseline)
+}
+
+pub(super) fn save_native_context_original(session: &str, text: &str) -> Result<String> {
+    let handle = store_text(session, text)?;
+    let file = crate::session::open_result_artifact(session, &handle)?;
+    ensure!(
+        file.metadata()?.len() == text.len() as u64,
+        "invalid stored result size"
+    );
+    Ok(handle)
 }
 
 pub(crate) fn save_shake_original(session: &str, text: &str) -> Result<String> {
@@ -452,14 +480,24 @@ fn project(value: &Value, fields: Option<&[String]>) -> Value {
 }
 
 fn read(session: &str, request: Request) -> Result<Value> {
-    let digest = request
-        .handle
-        .strip_prefix("result:")
-        .context("expected a result: handle")?;
-    let mut file = std::fs::File::open(path(session, digest)?)
+    let mut file = crate::session::open_result_artifact(session, &request.handle)
         .context("result not available in this session")?;
-    if let Selection::Bytes { offset, limit } = request.select {
-        let size = file.metadata()?.len();
+    let size = file.metadata()?.len();
+    if size <= NATIVE_CONTEXT_MAX_BYTES as u64 {
+        let mut bytes = Vec::with_capacity(size as usize);
+        (&mut file).take(size + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 == size
+                && format!("result:{:x}", Sha256::digest(&bytes)) == request.handle,
+            "invalid result artifact content"
+        );
+        return read_selection(Cursor::new(bytes), size, request.select);
+    }
+    read_selection(file, size, request.select)
+}
+
+fn read_selection(mut file: impl Read + Seek, size: u64, select: Selection) -> Result<Value> {
+    if let Selection::Bytes { offset, limit } = select {
         let offset = offset.unwrap_or(0).min(size);
         file.seek(SeekFrom::Start(offset))?;
         let mut bytes = Vec::new();
@@ -470,7 +508,7 @@ fn read(session: &str, request: Request) -> Result<Value> {
             json!({"encoding":"base64", "offset":offset, "bytes":bytes.len(), "data":STANDARD.encode(bytes), "next_offset": (end < size).then_some(end)}),
         );
     }
-    match request.select {
+    match select {
         Selection::Bytes { .. } => unreachable!(),
         Selection::Lines { offset, limit } => {
             line_page(BufReader::new(file), offset.unwrap_or(0), limit)
@@ -514,6 +552,8 @@ fn read(session: &str, request: Request) -> Result<Value> {
         }
     }
 }
+
+pub(super) static READER: LazyLock<Arc<dyn Tool>> = LazyLock::new(|| Arc::new(ReadResultTool));
 
 pub(super) struct ReadResultTool;
 

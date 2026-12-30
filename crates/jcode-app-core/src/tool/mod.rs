@@ -120,6 +120,8 @@ mod patch;
 mod read;
 #[cfg(test)]
 pub(crate) use read::set_test_read_gate;
+#[path = "registry/native_context.rs"]
+mod native_context;
 #[path = "jobs/remote_exec.rs"]
 pub mod remote_exec;
 #[path = "registry/result_artifact.rs"]
@@ -402,6 +404,7 @@ pub struct Registry {
     skills: Arc<RwLock<SkillRegistry>>,
     validators: Arc<validation::Validators>,
     compaction: Arc<RwLock<CompactionManager>>,
+    native_context_reader: Option<crate::message::TokenFamily>,
 }
 
 impl Clone for Registry {
@@ -414,6 +417,7 @@ impl Clone for Registry {
             skills: self.skills.clone(),
             validators: self.validators.clone(),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
+            native_context_reader: None,
         }
     }
 }
@@ -483,6 +487,7 @@ impl Registry {
             skills: Arc::clone(&self.skills),
             validators: Arc::clone(&self.validators),
             compaction: Arc::clone(&self.compaction),
+            native_context_reader: None,
         }
     }
 
@@ -504,6 +509,7 @@ impl Registry {
                 skills: Arc::clone(&skills),
                 validators: Arc::clone(&validators),
                 compaction: Arc::clone(&compaction),
+                native_context_reader: None,
             };
             Some(Arc::new(registry) as Arc<dyn ToolHost>)
         })
@@ -520,6 +526,7 @@ impl Registry {
             skills: Arc::new(RwLock::new(SkillRegistry::default())),
             validators: Arc::default(),
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
+            native_context_reader: None,
         }
     }
 
@@ -1190,6 +1197,8 @@ impl Registry {
 
         let routed = !is_custom && remote_exec::routes(resolved_name, &ctx.session_id);
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
+        let digest_eligible =
+            matches!(dispatch, Dispatch::Direct | Dispatch::ParallelRead) && !is_custom && !routed;
         let dispatch = crate::server::harness_listener::federation::BudgetEffect::tool(
             &ctx.session_id,
             reporting,
@@ -1266,6 +1275,10 @@ impl Registry {
         }
         Self::apply_post_tool_feedback(resolved_name, &input, &ctx, latency_ms, &mut output).await;
 
+        if digest_eligible && gate_context.is_empty() && approval_note.is_none() {
+            self.digest_native_context_result(resolved_name, &input, &ctx, &mut output)
+                .await;
+        }
         output = self
             .guard_context_overflow(&ctx.session_id, output, codemode.is_some())
             .await?;
@@ -1305,30 +1318,31 @@ impl Registry {
 
     const CONTEXT_GUARD_THRESHOLD: f32 = 0.90;
 
+    async fn max_tool_output_bytes(&self, nested: bool) -> usize {
+        if nested {
+            return result_artifact::INLINE_BYTES;
+        }
+        let compaction = self.compaction.read().await;
+        let budget = compaction.token_budget();
+        if budget == 0 {
+            return result_artifact::INLINE_BYTES;
+        }
+        let remaining = ((budget as f32 * Self::CONTEXT_GUARD_THRESHOLD) as usize)
+            .saturating_sub(compaction.effective_token_count());
+        let max_tokens = remaining.min((budget as f32 * Self::SINGLE_OUTPUT_MAX_FRACTION) as usize);
+        compaction
+            .token_family()
+            .bytes_for_tokens(max_tokens)
+            .min(result_artifact::INLINE_BYTES)
+    }
+
     async fn guard_context_overflow(
         &self,
         session: &str,
         mut output: ToolOutput,
         nested: bool,
     ) -> Result<ToolOutput> {
-        let max_bytes = if nested {
-            result_artifact::INLINE_BYTES
-        } else {
-            let compaction = self.compaction.read().await;
-            let budget = compaction.token_budget();
-            if budget == 0 {
-                result_artifact::INLINE_BYTES
-            } else {
-                let remaining = ((budget as f32 * Self::CONTEXT_GUARD_THRESHOLD) as usize)
-                    .saturating_sub(compaction.effective_token_count());
-                let max_tokens =
-                    remaining.min((budget as f32 * Self::SINGLE_OUTPUT_MAX_FRACTION) as usize);
-                compaction
-                    .token_family()
-                    .bytes_for_tokens(max_tokens)
-                    .min(result_artifact::INLINE_BYTES)
-            }
-        };
+        let max_bytes = self.max_tool_output_bytes(nested).await;
         let structured = output.structured.as_ref().map(Value::to_string);
         if output.output.len() <= max_bytes
             && structured

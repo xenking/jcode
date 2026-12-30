@@ -496,19 +496,7 @@ fn test_normalize_arguments_aliases_to_parameters() {
 
 #[test]
 fn test_schema_exposes_optional_child_parameters() {
-    let registry = Registry {
-        turn_scope: None,
-        mcp_policy: Arc::default(),
-        validators: Arc::default(),
-        mcp_manager: Default::default(),
-        tools: std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        skills: std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::skill::SkillRegistry::default(),
-        )),
-        compaction: std::sync::Arc::new(tokio::sync::RwLock::new(
-            crate::compaction::CompactionManager::new(),
-        )),
-    };
+    let registry = Registry::empty();
     let schema = BatchTool::new(registry.downgrade()).parameters_schema();
 
     assert_eq!(

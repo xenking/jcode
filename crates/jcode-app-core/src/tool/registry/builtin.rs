@@ -212,16 +212,13 @@ impl Registry {
             skills: skills.clone(),
             validators: Arc::default(),
             compaction: compaction.clone(),
+            native_context_reader: None,
         };
         let registry_struct_ms = registry_struct_start.elapsed().as_millis();
 
         let base_start = std::time::Instant::now();
         let mut tools_map = Self::base_tools(&skills);
-        insert_tool(
-            &mut tools_map,
-            "read_result",
-            result_artifact::ReadResultTool,
-        );
+        tools_map.insert("read_result".into(), Arc::clone(&result_artifact::READER));
         let base_ms = base_start.elapsed().as_millis();
 
         // Per-session tools that need provider/registry references
