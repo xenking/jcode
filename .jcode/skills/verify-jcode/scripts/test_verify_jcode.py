@@ -19,6 +19,17 @@ LOADER.exec_module(HELPER)
 
 
 class VerificationSafetyTests(unittest.TestCase):
+    def test_only_the_verified_startup_version_is_dynamic(self):
+        text = "<system-reminder>\n# Session Context\nJcode version: v1.0 (abc)\n"
+        manifest = {"runtime": "/tmp/jv-case", "binary_version": "jcode v1.0 (abc)"}
+        proof = {"session": "session_fixture_root", "worker_session": "session_fixture_worker", "restarts": []}
+        rows = [{"role": "user", "content": text},
+                {"role": "tool", "content": text},
+                {"role": "user", "content": text.replace("abc", "xyz")}]
+        normalized = HELPER.native_context.normalized_wire(rows, manifest, proof)
+        self.assertIn("<verified build>", normalized[0]["content"])
+        self.assertEqual(normalized[1:], rows[1:])
+
     def test_welcome_and_normal_startup_require_a_usable_prompt(self):
         self.assertTrue(HELPER.startup_prompt("Ready to use"))
         screen = " jcode · client · perf:reduced\n /model to switch · Fake Model\n1>  \n"

@@ -79,7 +79,14 @@ def normalized_wire(records, manifest, proof):
 
     def normalize(value):
         if isinstance(value, dict):
-            return {key: normalize(item) for key, item in value.items()}
+            result = {key: normalize(item) for key, item in value.items()}
+            content = result.get("content")
+            if (result.get("role") == "user" and isinstance(content, str)
+                    and content.startswith("<system-reminder>\n# Session Context\n")):
+                version = manifest["binary_version"].removeprefix("jcode ")
+                result["content"] = content.replace(f"\nJcode version: {version}\n",
+                                                     "\nJcode version: <verified build>\n", 1)
+            return result
         if isinstance(value, list):
             return [normalize(item) for item in value]
         if isinstance(value, str):
