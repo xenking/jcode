@@ -71,7 +71,7 @@ mod history_provider_label;
 use history_provider_label::*;
 #[path = "../../history_serving.rs"]
 mod history_serving;
-use history_serving::{busy_provider, snapshot_model, write_history_snapshot};
+use history_serving::{service_tiers, session_speed, snapshot_model, write_history_snapshot};
 
 pub(super) async fn handle_get_state(
     id: u64,
@@ -201,16 +201,6 @@ pub(super) async fn handle_get_history(
     Ok(())
 }
 
-fn agent_identity(agent: &Agent, provider: &dyn Provider) -> SessionIdentity {
-    if agent.needs_model_selection() {
-        Agent::read_session(agent, |session| {
-            session_identity(Some(session), None, provider)
-        })
-    } else {
-        session_identity(None, Some(provider), provider)
-    }
-}
-
 async fn build_model_catalog(
     id: u64,
     session_id: &str,
@@ -225,14 +215,9 @@ async fn build_model_catalog(
         (
             agent_identity(agent_guard, provider.as_ref()),
             provider.service_tier(),
-            Some(
-                provider
-                    .available_service_tiers()
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            ),
+            Some(service_tiers(provider.as_ref())),
             provider.reasoning_effort(),
+            session_speed((!agent_guard.needs_model_selection()).then_some(provider.as_ref())),
         )
     })
     .await?;
@@ -243,11 +228,12 @@ async fn build_model_catalog(
         service_tier,
         available_service_tiers,
         reasoning_effort,
+        (speed_mode, speed_options),
         source,
         identity,
     ) = {
         match live {
-            Some((catalog, (identity, tier, tiers, effort))) => {
+            Some((catalog, (identity, tier, tiers, effort, speed))) => {
                 let catalog = catalog.snapshot();
                 // The catalog's name is the profile-aware label the agent's
                 // provider reported when it was built.
@@ -262,6 +248,7 @@ async fn build_model_catalog(
                     tier,
                     tiers,
                     effort,
+                    speed,
                     "live",
                     identity,
                 )
@@ -299,13 +286,7 @@ async fn build_model_catalog(
                         catalog.available_models,
                         catalog.model_routes,
                         provider.service_tier(),
-                        Some(
-                            provider
-                                .available_service_tiers()
-                                .into_iter()
-                                .map(str::to_string)
-                                .collect(),
-                        ),
+                        Some(service_tiers(provider.as_ref())),
                         crate::session_effort::session_effort(&session_id)
                             .or_else(|| {
                                 persisted.as_ref().and_then(|session| {
@@ -313,6 +294,7 @@ async fn build_model_catalog(
                                 })
                             })
                             .or_else(|| provider.reasoning_effort()),
+                        session_speed(registered.as_deref()),
                         "fallback",
                         identity,
                     )
@@ -336,8 +318,8 @@ async fn build_model_catalog(
         available_model_routes,
         available_service_tiers,
         mcp_servers: Vec::new(),
-        speed_mode: provider.speed_mode(),
-        speed_options: provider.speed_options(&provider.model()),
+        speed_mode,
+        speed_options,
         skills: Vec::new(),
         total_tokens: None,
         token_usage_totals: None,
@@ -676,14 +658,12 @@ async fn send_history_from_persisted_session(
     // (including its message transcript) before building and serializing the
     // large History event, so we do not hold Session + rendered payload +
     // serialized wire bytes simultaneously.
-    let identity = session_identity(
-        Some(&session),
-        SessionControlHandle::provider_for_session(session_id).as_deref(),
-        provider.as_ref(),
-    );
-    let live_provider = busy_provider(session_id, provider);
+    let registered = SessionControlHandle::provider_for_session(session_id);
+    let (speed_mode, speed_options) = session_speed(registered.as_deref());
+    let provider = registered.as_ref().unwrap_or(provider);
+    let identity = session_identity(Some(&session), registered.as_deref(), provider.as_ref());
     let provider_model = Some(snapshot_model(
-        live_provider.as_ref(),
+        provider.as_ref(),
         session.model().map(str::to_owned),
     ));
     let subagent_model = session.subagent_model().map(str::to_owned);
@@ -742,15 +722,9 @@ async fn send_history_from_persisted_session(
         autojudge_enabled,
         available_models: Vec::new(),
         available_model_routes: Vec::new(),
-        available_service_tiers: Some(
-            provider
-                .available_service_tiers()
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-        ),
-        speed_mode: provider.speed_mode(),
-        speed_options: provider.speed_options(&provider.model()),
+        available_service_tiers: Some(service_tiers(provider.as_ref())),
+        speed_mode,
+        speed_options,
         mcp_servers: Vec::new(),
         skills: Vec::new(),
         total_tokens: optional_total_tokens(token_usage_totals),
@@ -891,7 +865,6 @@ async fn send_history_with_guard(
 ) -> Result<()> {
     let mut timing = Timing::new("live_history", Some(id), session_id);
     let history_start = Instant::now();
-    let speed_provider = agent_guard.provider_handle();
     let catalog_provider = include_model_catalog.then(|| agent_guard.provider_handle());
     let (
         messages,
@@ -986,14 +959,8 @@ async fn send_history_with_guard(
         )
     };
 
-    let available_service_tiers = Some(
-        agent_guard
-            .provider_handle()
-            .available_service_tiers()
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-    );
+    let session_provider = agent_guard.provider_handle();
+    let available_service_tiers = Some(service_tiers(session_provider.as_ref()));
     let (pinned_skill, pinned_skills, context_occupancy) =
         Agent::read_session(&agent_guard, |session| {
             (
@@ -1005,8 +972,9 @@ async fn send_history_with_guard(
                 session.context_occupancy_tokens(),
             )
         });
-    let session_provider = agent_guard.provider_handle();
     let identity = agent_identity(&agent_guard, session_provider.as_ref());
+    let (speed_mode, speed_options) =
+        session_speed((!agent_guard.needs_model_selection()).then_some(session_provider.as_ref()));
     let hosted = Agent::read_session(&agent_guard, |session| session.has_serverless_route())
         || session_provider.name() == "serverless";
     let was_interrupted = was_interrupted.map(|value| value && !hosted);
@@ -1125,8 +1093,8 @@ async fn send_history_with_guard(
         available_model_routes,
         available_service_tiers,
         mcp_servers,
-        speed_mode: speed_provider.speed_mode(),
-        speed_options: speed_provider.speed_options(&speed_provider.model()),
+        speed_mode,
+        speed_options,
         skills,
         total_tokens: optional_total_tokens(token_usage_totals),
         token_usage_totals: optional_token_usage_totals(token_usage_totals),

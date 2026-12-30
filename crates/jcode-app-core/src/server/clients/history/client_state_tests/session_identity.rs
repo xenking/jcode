@@ -3,10 +3,12 @@
 //! session's own, never the daemon's shared provider or the other session's.
 
 use super::*;
+use jcode_provider_core::{SpeedMode, SpeedOption};
 
 /// A provider with one identity: what it is called and which login it serves.
 #[derive(Clone)]
 struct Fake {
+    speed: SpeedMode,
     label: &'static str,
     model: &'static str,
     account: Option<&'static str>,
@@ -32,6 +34,19 @@ impl Provider for Fake {
     fn model(&self) -> String {
         self.model.to_string()
     }
+    fn speed_mode(&self) -> SpeedMode {
+        self.speed
+    }
+    fn speed_options(&self, model: &str) -> Vec<SpeedOption> {
+        let mut options = vec![SpeedOption::standard()];
+        if model == self.model && self.speed != SpeedMode::Standard {
+            options.push(SpeedOption {
+                mode: self.speed,
+                ..SpeedOption::standard()
+            });
+        }
+        options
+    }
     fn serving_oauth_account_label(&self) -> Option<String> {
         self.account.map(str::to_string)
     }
@@ -42,12 +57,14 @@ impl Provider for Fake {
 }
 
 const OPENAI: Fake = Fake {
+    speed: SpeedMode::Ultrafast,
     label: "OpenAI",
     model: "gpt-6.2-sol",
     account: Some("openai-otter"),
 };
 // Serving, but no request has resolved its account yet.
 const CLAUDE: Fake = Fake {
+    speed: SpeedMode::Standard,
     label: "Claude",
     model: "claude-opus-5-5",
     account: None,
@@ -100,15 +117,19 @@ async fn read_history(event_source: crate::transport::Stream) -> crate::protocol
     serde_json::from_str(String::from_utf8(bytes).unwrap().lines().next().unwrap()).unwrap()
 }
 
-fn identity(event: crate::protocol::ServerEvent) -> Identity {
+fn identity(event: crate::protocol::ServerEvent, expected: &Fake) -> Identity {
     match event {
         crate::protocol::ServerEvent::History {
             provider_name,
             provider_oauth_account_label,
             provider_account_label,
             provider_model,
+            speed_mode,
+            speed_options,
             ..
         } => {
+            assert_eq!(speed_mode, expected.speed_mode());
+            assert_eq!(speed_options, expected.speed_options(expected.model));
             assert_eq!(provider_oauth_account_label, provider_account_label);
             (provider_name, provider_account_label, provider_model)
         }
@@ -121,6 +142,7 @@ async fn answers(
     session_id: &str,
     agent: &Arc<Mutex<Agent>>,
     daemon: &Arc<dyn Provider>,
+    expected: &Fake,
 ) -> (Identity, Identity) {
     let (a, b) = crate::transport::stream_pair().unwrap();
     let (_, write) = a.into_split();
@@ -129,7 +151,7 @@ async fn answers(
         .await
         .unwrap();
     drop(writer);
-    let catalog = identity(read_history(b).await);
+    let catalog = identity(read_history(b).await, expected);
 
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.to_string(), Arc::clone(agent))]),
@@ -160,7 +182,7 @@ async fn answers(
     .await
     .unwrap();
     drop(writer);
-    (catalog, identity(read_history(b).await))
+    (catalog, identity(read_history(b).await, expected))
 }
 
 #[test]
@@ -177,7 +199,12 @@ fn attaching_a_session_names_its_own_provider_and_account_while_another_session_
             // The daemon's shared provider is OpenAI on `openai-otter`. One session
             // runs a Claude model on its own account (the record's route), the
             // other the daemon's OpenAI model.
-            let daemon: Arc<dyn Provider> = Arc::new(OPENAI);
+            // Even on the same model and account the connection can be on
+            // a different speed after a resume.
+            let daemon: Arc<dyn Provider> = Arc::new(Fake {
+                speed: SpeedMode::Fast,
+                ..OPENAI
+            });
             let claude = saved(
                 "session_identity_claude",
                 "claude-opus-5-5",
@@ -191,6 +218,11 @@ fn attaching_a_session_names_its_own_provider_and_account_while_another_session_
                 OPENAI,
             );
             let unrouted = saved("session_identity_unrouted", "claude-opus-5-5", None, CLAUDE);
+            let manager = crate::server::session_manager::SessionManager::new();
+            manager
+                .register_new("session_identity_openai".into(), Arc::clone(&openai))
+                .await
+                .unwrap();
             let anthropic = Some("Anthropic".to_string());
             let own_claude: Identity = (
                 anthropic.clone(),
@@ -208,7 +240,8 @@ fn attaching_a_session_names_its_own_provider_and_account_while_another_session_
             for attach in 1..=3 {
                 let _other_turn = openai.lock().await;
                 let busy = (attach != 2).then(|| claude.try_lock().unwrap());
-                let (catalog, history) = answers("session_identity_claude", &claude, &daemon).await;
+                let (catalog, history) =
+                    answers("session_identity_claude", &claude, &daemon, &CLAUDE).await;
                 // Free, the agent's own provider answers: Claude, its account not
                 // resolved yet. Busy, the record does.
                 let expected = if busy.is_some() {
@@ -223,13 +256,15 @@ fn attaching_a_session_names_its_own_provider_and_account_while_another_session_
             for attach in 1..=3 {
                 let _other_turn = claude.lock().await;
                 let busy = (attach != 2).then(|| openai.try_lock().unwrap());
-                let (catalog, history) = answers("session_identity_openai", &openai, &daemon).await;
+                let (catalog, history) =
+                    answers("session_identity_openai", &openai, &daemon, &OPENAI).await;
                 assert_eq!(catalog, own_openai, "catalog, attach {attach}");
                 assert_eq!(history, own_openai, "history, attach {attach}");
                 drop(busy);
             }
             let busy = unrouted.try_lock().unwrap();
-            let (catalog, history) = answers("session_identity_unrouted", &unrouted, &daemon).await;
+            let (catalog, history) =
+                answers("session_identity_unrouted", &unrouted, &daemon, &CLAUDE).await;
             drop(busy);
             for answer in [catalog, history] {
                 assert_eq!(
