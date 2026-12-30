@@ -72,6 +72,7 @@ def environment(arm, markers):
         work, env = trials.isolation(home, arm)
         env["JCODE_HOME"] = str(home)
         env["JCODE_NATIVE_PROOF"] = "1"
+        env["JCODE_ANTHROPIC_EXPLICIT_THINKING_OFF"] = "1"
         env["JCODE_ANTHROPIC_MAX_TOKENS"] = "1800"
         (home / "config.toml").write_text(settings(
             dict(cache_ttl_secs=1, idle_precompact=False), MODES[arm]) +

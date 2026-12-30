@@ -20,6 +20,20 @@ pub(super) fn request_parts(
     show_thinking: bool,
     effort: Option<&str>,
 ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
+    // Preserve existing payloads unless the operator also requests explicit
+    // disabling on a supported model. This does not depend on compaction.
+    let explicit_off = effort == Some("none")
+        && jcode_env::var("JCODE_ANTHROPIC_EXPLICIT_THINKING_OFF").as_deref() == Ok("1");
+    configured_parts(model, is_oauth, show_thinking, effort, explicit_off)
+}
+
+fn configured_parts(
+    model: &str,
+    is_oauth: bool,
+    show_thinking: bool,
+    effort: Option<&str>,
+    explicit_off: bool,
+) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
     let caps = jcode_provider_core::anthropic_reasoning_caps(model);
     let effort =
         effort.map(|level| jcode_base::prompt::swarm_root_reasoning_effort(level).unwrap_or(level));
@@ -27,7 +41,8 @@ pub(super) fn request_parts(
     // Haiku 5.5 defaults to adaptive thinking when the key is omitted. Only
     // override it for an explicit opt-out. Never strip previously signed data.
     // https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off
-    if effort == Some("none")
+    if explicit_off
+        && effort == Some("none")
         && AnthropicProvider::normalized_model_key(model) == "claude-haiku-5-5"
     {
         return (Some(ApiThinking::Disabled), None, is_oauth.then_some(1.0));
@@ -326,7 +341,19 @@ mod tests {
         for oauth in [false, true] {
             let mut request = request();
             let settings = settings(Some("none"));
-            settings.reshape(&mut request, "claude-haiku-5-5", oauth);
+            let haiku = "claude-haiku-5-5";
+            assert!(
+                configured_parts(haiku, oauth, true, Some("none"), false)
+                    .0
+                    .is_none()
+            );
+            assert!(!matches!(
+                configured_parts(haiku, oauth, true, None, true).0,
+                Some(ApiThinking::Disabled)
+            ));
+            request.model = haiku.to_owned();
+            (request.thinking, request.output_config, request.temperature) =
+                configured_parts(haiku, oauth, true, Some("none"), true);
             let wire = serde_json::to_value(&request).unwrap();
             assert_eq!(wire["thinking"], json!({"type":"disabled"}));
             assert!(!recover_rejected_reasoning(
