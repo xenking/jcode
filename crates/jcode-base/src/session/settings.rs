@@ -238,6 +238,41 @@ impl Session {
         }
     }
 
+    pub fn record_worker_standard_speed(&mut self, reason: &str) {
+        if let Some(speed) = &mut self.worker_speed
+            && speed.effective != jcode_message_types::SpeedMode::Standard
+        {
+            speed.effective = jcode_message_types::SpeedMode::Standard;
+            speed.reason = Some(reason.into());
+        }
+    }
+
+    pub fn persistent_budgets(&self) -> &jcode_message_types::PersistentBudgets {
+        &self.persistent_budgets
+    }
+
+    pub fn set_persistent_minutes(&mut self, minutes: u16) -> anyhow::Result<()> {
+        let after = self
+            .iter_messages()
+            .rev()
+            .find_map(|message| message.timestamp);
+        let next = self
+            .persistent_budgets
+            .changed_after(after, minutes)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Persistent duration must be between 1 and 1440 minutes")
+            })?;
+        if next == self.persistent_budgets {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.persistent_budgets, next);
+        if let Err(error) = self.save_prepared() {
+            self.persistent_budgets = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Forget the speed the user picked, so the session runs at Standard.
     pub fn clear_speed_selection(&mut self) {
         self.speed_selection = None;

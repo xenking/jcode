@@ -16,15 +16,11 @@ pub fn supports_openai_persistent(model: &str) -> bool {
 
 pub fn openai_model_efforts(model: &str, advertised: Option<&[String]>) -> Vec<&'static str> {
     let model = model.rsplit([':', '/']).next().unwrap_or(model);
-    let mut efforts = if let Some(mut levels) = openai_reasoning_efforts(model, advertised) {
-        levels.push("swarm");
-        levels
-    } else if supports_openai_persistent(model) {
-        vec!["low", "medium", "high", "xhigh", "max", "swarm"]
-    } else {
-        OPENAI_SELECTABLE_EFFORTS.to_vec()
-    };
-    add_openai_persistent(model, &mut efforts);
+    let mut efforts = openai_reasoning_efforts(model, advertised)
+        .unwrap_or_else(|| OPENAI_SELECTABLE_EFFORTS.to_vec());
+    if !efforts.contains(&"swarm") {
+        efforts.push("swarm");
+    }
     efforts
 }
 
@@ -261,23 +257,27 @@ pub fn openai_reasoning_efforts(
                 suffix.len() == 11 && suffix.bytes().all(|c| c == b'-' || c.is_ascii_digit())
             })
     });
-    if let Some(advertised) = advertised {
-        return Some(
-            advertised
-                .iter()
-                .filter_map(|effort| canonical_reasoning_effort(effort))
-                .filter(|effort| !is_62 || !matches!(*effort, "none" | "minimal"))
-                .collect(),
-        );
-    }
-    if crate::is_openai_api_only_pro_model(model) {
-        return Some(if model.starts_with("gpt-5-pro") {
+    let mut levels = if let Some(advertised) = advertised {
+        advertised
+            .iter()
+            .filter_map(|effort| canonical_reasoning_effort(effort))
+            .filter(|effort| {
+                *effort != "persistent" && (!is_62 || !matches!(*effort, "none" | "minimal"))
+            })
+            .collect()
+    } else if crate::is_openai_api_only_pro_model(model) {
+        if model.starts_with("gpt-5-pro") {
             vec!["high"]
         } else {
             vec!["medium", "high", "xhigh"]
-        });
-    }
-    is_62.then(|| vec!["low", "medium", "high", "xhigh", "max"])
+        }
+    } else if is_62 || supports_openai_persistent(model) {
+        vec!["low", "medium", "high", "xhigh", "max"]
+    } else {
+        return None;
+    };
+    add_openai_persistent(model, &mut levels);
+    Some(levels)
 }
 
 /// Rungs of the canonical effort ladder, weakest first, as `(level, glyph)`.
@@ -375,6 +375,31 @@ pub fn inferred_reasoning_efforts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_route_efforts_match_the_provider_without_the_swarm_sentinel() {
+        for model in [
+            "gpt-6.3-astra",
+            "gpt-6.3-astra-2026-10-12",
+            "gpt-6.3-astra[1m]",
+        ] {
+            let route = openai_reasoning_efforts(model, None).unwrap();
+            assert_eq!(
+                route,
+                ["low", "medium", "high", "xhigh", "max", "persistent"]
+            );
+            let advertised = ["high".into(), "max".into(), "persistent".into()];
+            assert_eq!(
+                openai_reasoning_efforts(model, Some(&advertised)).unwrap(),
+                ["high", "max", "persistent"]
+            );
+        }
+        assert_eq!(openai_reasoning_efforts("gpt-other", None), None);
+        assert_eq!(
+            openai_reasoning_efforts("gpt-other", Some(&["persistent".into()])),
+            Some(vec![])
+        );
+    }
 
     #[test]
     fn provider_ladders_preserve_distinct_max_semantics() {

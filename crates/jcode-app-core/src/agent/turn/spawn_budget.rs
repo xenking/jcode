@@ -68,6 +68,7 @@ pub(super) struct WorkerBudget<'turn> {
 /// The provider request policy for one dispatch.
 pub(super) struct WorkerRequest {
     pinned: bool,
+    persistent_budgets: jcode_message_types::PersistentBudgets,
     replay_gate: Option<ReplayGate>,
 }
 
@@ -75,7 +76,10 @@ impl WorkerRequest {
     pub(super) async fn run<F: std::future::Future>(self, request: F) -> F::Output {
         jcode_provider_core::request_scope::with_replay_gate(
             self.replay_gate,
-            jcode_provider_core::with_pinned_worker_request(self.pinned, request),
+            jcode_provider_core::request_scope::with_persistent_budgets(
+                self.persistent_budgets,
+                jcode_provider_core::with_pinned_worker_request(self.pinned, request),
+            ),
         )
         .await
     }
@@ -135,6 +139,7 @@ impl<'turn> WorkerBudget<'turn> {
         self.replay_verdicts = budgeted.then_some(verdicts);
         WorkerRequest {
             pinned: session.is_swarm_worker(),
+            persistent_budgets: session.persistent_budgets().clone(),
             replay_gate: budgeted.then_some(gate),
         }
     }

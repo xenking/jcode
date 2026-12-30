@@ -268,6 +268,7 @@ pub(super) fn connection_presence_pong(
             "queued_prompt_batch_interrupt_v1".into(),
             "queued_prompt_mutations_v1".into(),
             "worker_budget_v1".into(),
+            jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY.into(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             "stored_result_v1".into(),
             "queued_prompt_editing".into(),

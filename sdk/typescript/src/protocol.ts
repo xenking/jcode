@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 35;
+export const API_VERSION_MINOR = 36;
 export const SESSION_GIT_HEAD = "session_git_head_v1";
 export const SESSION_GIT_VIEW = "session_git_view_v1";
 export const SESSION_GIT_INDEX = "session_git_index_v1";
@@ -331,7 +331,7 @@ export interface RoutingView {
   api_keys?: RoutingApiKeyView[];
 }
 
-export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "stored_result" | "skill_suggestion" | "followup_policy" | "worker_budget";
+export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "stored_result" | "skill_suggestion" | "followup_policy" | "worker_budget" | "persistent_budget";
 
 export interface SessionFollowupPolicy {
   todo_reminders: boolean;

@@ -13,6 +13,7 @@ pub(super) enum SimpleKind {
     QueueRemoval,
     QueueEdit,
     RuntimeCommand,
+    PersistentBudget(String),
     StoredResult {
         session: String,
         call: String,
@@ -103,6 +104,7 @@ impl BridgeState {
                             | SimpleKind::ContextBreakdown
                             | SimpleKind::ShakeTools
                             | SimpleKind::StoredResult { .. }
+                            | SimpleKind::PersistentBudget(_)
                             | SimpleKind::ClientAsk
                             | SimpleKind::ClientAskList
                     )

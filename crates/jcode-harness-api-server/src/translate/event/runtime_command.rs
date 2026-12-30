@@ -10,7 +10,9 @@ impl BridgeState {
             *pending == id
                 && matches!(
                     kind,
-                    SimpleKind::RuntimeCommand | SimpleKind::StoredResult { .. }
+                    SimpleKind::RuntimeCommand
+                        | SimpleKind::StoredResult { .. }
+                        | SimpleKind::PersistentBudget(_)
                 )
         }) else {
             return vec![];
@@ -26,7 +28,9 @@ impl BridgeState {
             )];
         };
         let stored = command == jcode_harness_api::RuntimeCommand::StoredResult;
+        let budget = command == jcode_harness_api::RuntimeCommand::PersistentBudget;
         let matches_request = match kind {
+            SimpleKind::PersistentBudget(session) => budget && self.confirmed_attachment(&session),
             SimpleKind::StoredResult {
                 session,
                 call,
@@ -39,14 +43,19 @@ impl BridgeState {
                     && data["call_id"] == call
                     && data["handle"] == handle
             }
-            _ => !stored,
+            _ => !stored && !budget,
         };
         if !matches_request {
             return vec![ServerFrame::reply(
                 api_id,
                 ApiEvent::Error {
                     code: ErrorCode::UnknownSession,
-                    message: "Stored result attachment changed".into(),
+                    message: if budget {
+                        "Persistent budget attachment changed"
+                    } else {
+                        "Stored result attachment changed"
+                    }
+                    .into(),
                 },
             )];
         }
@@ -65,6 +74,59 @@ impl BridgeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_budget_requires_support_and_rechecks_the_attachment() {
+        let request = json!({"id":41,"req":"runtime_command","command":"persistent_budget","session_id":"s1","args":["90"]});
+        let mut bridge = BridgeState {
+            runtime_commands_supported: true,
+            session_id: Some("s1".into()),
+            ..Default::default()
+        };
+        let refused = |state: &mut BridgeState| {
+            assert!(matches!(
+                &state.api_request_to_legacy(&request)[..],
+                [Outbound::Reply(ServerFrame {
+                    event: ApiEvent::Error { .. },
+                    ..
+                })]
+            ));
+            assert!(state.pending_simple.is_empty());
+        };
+        refused(&mut bridge);
+        bridge.persistent_budget_supported = true;
+        bridge.session_id = Some("other".into());
+        refused(&mut bridge);
+        bridge.session_id = Some("s1".into());
+        bridge.pending_attach_id = Some((7, 8, Some("other".into())));
+        refused(&mut bridge);
+        bridge.pending_attach_id = None;
+        for scenario in ["ok", "busy", "switched"] {
+            let [Outbound::Legacy(wire)] = &bridge.api_request_to_legacy(&request)[..] else {
+                panic!("expected an attached budget request")
+            };
+            assert_eq!(wire["args"], request["args"]);
+            let mut response = json!({"id":wire["id"], "type":"runtime_command_result","command":"persistent_budget","data":{"minutes":90}});
+            if scenario == "switched" {
+                bridge.session_id = Some("other".into());
+            } else if scenario == "busy" {
+                response = json!({"id":wire["id"],"type":"error","message":"Session is busy"});
+            }
+            bridge.observed_turn_active = true;
+            let frames = bridge.legacy_event_to_api(&response);
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].reply_to, Some(41));
+            assert!(bridge.observed_turn_active);
+            assert!(bridge.pending_simple.is_empty());
+            if scenario == "ok" {
+                assert!(
+                    matches!(&frames[0].event, ApiEvent::RuntimeCommandResult {data,..} if data["minutes"] == 90)
+                );
+            } else {
+                assert!(matches!(&frames[0].event, ApiEvent::Error { .. }));
+            }
+        }
+    }
 
     #[test]
     fn stored_result_requires_confirmed_local_access_and_drops_stale_replies() {

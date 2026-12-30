@@ -10,6 +10,7 @@ pub use crate::storage::{
 mod streaming;
 mod window_closures;
 use chrono::{DateTime, Utc};
+use jcode_message_types::PersistentBudgets;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -213,6 +214,8 @@ pub struct Session {
     reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speed_selection: Option<StoredSpeedSelection>,
+    #[serde(default, skip_serializing_if = "PersistentBudgets::is_empty")]
+    persistent_budgets: PersistentBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     /// This session was spawned as a swarm worker, not a user-started session.
@@ -399,6 +402,8 @@ struct SessionStartupStub {
     reasoning_effort: Option<String>,
     #[serde(default)]
     speed_selection: Option<StoredSpeedSelection>,
+    #[serde(default)]
+    persistent_budgets: PersistentBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     #[serde(default)]
@@ -535,15 +540,6 @@ impl Session {
         })
     }
 
-    pub fn record_worker_standard_speed(&mut self, reason: &str) {
-        if let Some(speed) = &mut self.worker_speed
-            && speed.effective != jcode_message_types::SpeedMode::Standard
-        {
-            speed.effective = jcode_message_types::SpeedMode::Standard;
-            speed.reason = Some(reason.into());
-        }
-    }
-
     pub fn is_worker_model_approved(
         &self,
         model: &str,
@@ -580,6 +576,7 @@ impl Session {
         session.allow_model_fallback = stub.allow_model_fallback;
         session.reasoning_effort = stub.reasoning_effort;
         session.speed_selection = stub.speed_selection;
+        session.persistent_budgets = stub.persistent_budgets;
         session.worker_speed = stub.worker_speed;
         session.is_swarm_worker = stub.is_swarm_worker;
         session.agent_started = stub.agent_started;
@@ -1036,6 +1033,7 @@ impl Session {
             allow_model_fallback: false,
             reasoning_effort: None,
             speed_selection: None,
+            persistent_budgets: Default::default(),
             worker_speed: None,
             is_swarm_worker: false,
             agent_started: false,

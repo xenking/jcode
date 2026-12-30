@@ -126,6 +126,7 @@ pub struct BridgeState {
     pub(crate) user_connected_session_dirs: std::collections::BTreeMap<String, String>,
     pub(crate) runtime_commands_supported: bool,
     stored_result_supported: bool,
+    persistent_budget_supported: bool,
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,

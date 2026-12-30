@@ -23,6 +23,7 @@ pub struct DaemonCapabilities {
     user_connections: bool,
     runtime_commands: bool,
     worker_budget: bool,
+    persistent_budget: bool,
     session_tools: bool,
     session_tool_policy: bool,
     session_followup_policy: bool,
@@ -71,6 +72,7 @@ impl DaemonCapabilities {
             user_connections: has("session_connections"),
             runtime_commands: has("runtime_commands"),
             worker_budget: has("worker_budget_v1"),
+            persistent_budget: has(jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY),
             session_tools: has("session_tools"),
             session_tool_policy: has("session_tool_policy"),
             session_followup_policy: has("session_followup_policy"),
@@ -151,6 +153,10 @@ impl DaemonCapabilities {
 
     pub fn session_tool_policy(&self) -> bool {
         self.session_tool_policy
+    }
+
+    pub fn persistent_budget(&self) -> bool {
+        self.runtime_commands && self.persistent_budget
     }
 
     pub fn session_followup_policy(&self) -> bool {
@@ -264,6 +270,10 @@ impl DaemonCapabilities {
             (
                 self.runtime_commands && self.worker_budget,
                 "worker_budget_v1",
+            ),
+            (
+                self.persistent_budget(),
+                jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY,
             ),
             (self.session_tools, "session_tools"),
             (self.session_tool_policy, "session_tool_policy"),
@@ -388,6 +398,24 @@ mod tests {
             ROUTE_PIN_CAPABILITY,
             ROUTE_PIN_SETTINGS_CAPABILITY
         ]));
+    }
+
+    #[test]
+    fn persistent_budget_is_advertised_only_by_a_capable_runtime() {
+        use jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY as CAP;
+        for (caps, expected) in [
+            (vec!["runtime_commands"], false),
+            (vec![CAP], false),
+            (vec![CAP, "runtime_commands"], true),
+        ] {
+            let daemon = DaemonCapabilities::from_daemon(
+                &caps.into_iter().map(String::from).collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                daemon.hello_capabilities(None).iter().any(|cap| cap == CAP),
+                expected
+            );
+        }
     }
 
     #[test]

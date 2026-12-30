@@ -52,7 +52,23 @@ impl BridgeState {
                 "Daemon does not support session_followup_policy",
             );
         }
-        let kind = if command == jcode_harness_api::RuntimeCommand::StoredResult {
+        let kind = if command == jcode_harness_api::RuntimeCommand::PersistentBudget {
+            if !self.persistent_budget_supported {
+                return Self::error_reply(
+                    api_id,
+                    ErrorCode::UnknownRequest,
+                    "Persistent budget is not supported by this daemon",
+                );
+            }
+            if !self.confirmed_attachment(&session_id) {
+                return Self::error_reply(
+                    api_id,
+                    ErrorCode::UnknownSession,
+                    "Persistent budget requires the attached session",
+                );
+            }
+            SimpleKind::PersistentBudget(session_id)
+        } else if command == jcode_harness_api::RuntimeCommand::StoredResult {
             if !self.stored_result_attached(&session_id) {
                 return Self::error_reply(
                     api_id,

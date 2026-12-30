@@ -278,6 +278,12 @@ impl ClientConnection {
                         return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
                     }
                     let mut guard = self.agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this runtime command after the current turn."))?;
+                    if parsed == jcode_harness_api::RuntimeCommand::PersistentBudget {
+                        anyhow::ensure!(self.client_subscribed && guard.session_id() == self.client_session_id,
+                            "Persistent budget requires the attached session");
+                        anyhow::ensure!(args.is_empty() || !self.client_is_processing,
+                            "Session is busy. Change the duration after the current turn.");
+                    }
                     super::super::runtime_commands::execute(&mut guard, parsed, &args, self.swarm_enabled, serde_json::Value::Null).await
                 }.await;
                 match result {

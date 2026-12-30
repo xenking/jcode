@@ -24,6 +24,7 @@ impl BridgeState {
                 .unwrap_or(false),
             client_name: Some(client_name.to_string()).filter(|n| !n.is_empty()),
             runtime_commands_supported: daemon.runtime_commands(),
+            persistent_budget_supported: daemon.persistent_budget(),
             soft_interrupt_ids_supported: daemon.soft_interrupt_ids(),
             queued_prompts_supported: daemon.queued_prompts(),
             queued_prompt_fifo_supported: daemon.queued_prompt_fifo(),
@@ -58,8 +59,11 @@ impl BridgeState {
     }
 
     pub(super) fn stored_result_attached(&self, session_id: &str) -> bool {
-        self.stored_result_supported
-            && self.pending_attach_id.is_none()
+        self.stored_result_supported && self.confirmed_attachment(session_id)
+    }
+
+    pub(super) fn confirmed_attachment(&self, session_id: &str) -> bool {
+        self.pending_attach_id.is_none()
             && self.session_id.as_deref() == Some(session_id)
             && !self
                 .pending_simple
@@ -70,6 +74,9 @@ impl BridgeState {
     /// Record a fresh daemon capability probe for runtime commands.
     pub fn note_runtime_commands(&mut self, advertised: &[String]) {
         self.runtime_commands_supported = advertised.iter().any(|cap| cap == "runtime_commands");
+        self.persistent_budget_supported = advertised
+            .iter()
+            .any(|cap| cap == jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY);
     }
 
     /// Record the session set the daemon reported, plus any working

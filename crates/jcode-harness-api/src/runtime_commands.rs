@@ -50,6 +50,9 @@ pub enum RuntimeCommand {
     /// Read the attached worker's meters, or add positive amounts with
     /// `extend` followed by `tool_calls=N`, `runtime_secs=N` and/or `requests=N`.
     WorkerBudget,
+    /// Read the attached ChatGPT session's budget (no arguments), set a
+    /// whole number of minutes or reset with "default". Returns PersistentBudget.
+    PersistentBudget,
 }
 
 /// Structured runtime data plus a human-readable rendering. Data is command
@@ -60,4 +63,82 @@ pub struct RuntimeCommandOutput {
     pub command: RuntimeCommand,
     pub data: serde_json::Value,
     pub message: String,
+}
+
+pub const PERSISTENT_BUDGET_CAPABILITY: &str = "persistent_budget_v1";
+
+/// Client clock for ChatGPT Persistent turns, separate from worker limits.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistentBudget {
+    pub supported: bool,
+    pub minutes: u16,
+    pub default_minutes: u16,
+    pub min_minutes: u16,
+    pub max_minutes: u16,
+}
+
+impl PersistentBudget {
+    pub fn new(minutes: Option<u16>) -> Self {
+        use jcode_message_types::PersistentBudgets;
+        Self {
+            supported: minutes.is_some(),
+            minutes: minutes.unwrap_or(PersistentBudgets::DEFAULT_MINUTES),
+            default_minutes: PersistentBudgets::DEFAULT_MINUTES,
+            min_minutes: PersistentBudgets::MIN_MINUTES,
+            max_minutes: PersistentBudgets::MAX_MINUTES,
+        }
+    }
+}
+
+impl crate::ModelRouteInfo {
+    /// Draft-only defaults. Check PERSISTENT_BUDGET_CAPABILITY first. An attached
+    /// session's current value comes from RuntimeCommand::PersistentBudget.
+    pub fn persistent_budget(&self) -> Option<PersistentBudget> {
+        let oauth = self.api_method == "openai-oauth"
+            || self
+                .api_method
+                .strip_prefix("openai-oauth@")
+                .is_some_and(|label| !label.is_empty());
+        (self.available
+            && oauth
+            && self.provider.eq_ignore_ascii_case("openai")
+            && self
+                .reasoning_efforts
+                .as_ref()
+                .is_some_and(|levels| levels.iter().any(|e| e == "persistent")))
+        .then(|| {
+            PersistentBudget::new(Some(
+                jcode_message_types::PersistentBudgets::DEFAULT_MINUTES,
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn persistent_budget_draft_requires_an_advertised_chatgpt_route() {
+        let mut route: crate::ModelRouteInfo = serde_json::from_value(serde_json::json!({
+            "provider":"OpenAI","api_method":"openai-oauth@account",
+            "model":"gpt-6.3-astra","available":true,"detail":"",
+            "reasoning_efforts":["high", "persistent"]
+        }))
+        .unwrap();
+        let budget = route.persistent_budget().unwrap();
+        assert_eq!(
+            (budget.min_minutes, budget.max_minutes, budget.minutes),
+            (1, 1440, 1440)
+        );
+        route.api_method = "openai-api-key".into();
+        assert!(route.persistent_budget().is_none());
+        route.api_method = "openai-oauth".into();
+        assert!(route.persistent_budget().is_some());
+        route.available = false;
+        assert!(route.persistent_budget().is_none());
+        route.available = true;
+        route.reasoning_efforts = None;
+        assert!(route.persistent_budget().is_none());
+        route.reasoning_efforts = Some(vec![]);
+        assert!(route.persistent_budget().is_none());
+    }
 }

@@ -6,7 +6,7 @@
 //! inside it.
 
 use anyhow::Result;
-use jcode_message_types::StreamEvent;
+use jcode_message_types::{PersistentBudgets, StreamEvent};
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
@@ -14,6 +14,20 @@ use tokio::sync::{Mutex, mpsc};
 tokio::task_local! {
     static ACCOUNT_LIMITS_FAIL_FAST: ();
     static REPLAY_GATE: ReplayGate;
+    static PERSISTENT_BUDGETS: PersistentBudgets;
+}
+
+pub async fn with_persistent_budgets<F: Future>(
+    budgets: PersistentBudgets,
+    request: F,
+) -> F::Output {
+    PERSISTENT_BUDGETS.scope(budgets, request).await
+}
+
+pub fn persistent_budgets() -> PersistentBudgets {
+    PERSISTENT_BUDGETS
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| PersistentBudgets::default())
 }
 
 /// Run a provider request that must surface an account limit (rate limit or
@@ -83,6 +97,7 @@ pub async fn with_replay_gate<F: Future>(gate: Option<ReplayGate>, request: F) -
 pub struct RequestScope {
     fail_fast: bool,
     replay_gate: Option<ReplayGate>,
+    persistent_budgets: PersistentBudgets,
 }
 
 impl RequestScope {
@@ -90,6 +105,7 @@ impl RequestScope {
     pub fn capture() -> Self {
         Self {
             fail_fast: account_limit_fail_fast(),
+            persistent_budgets: persistent_budgets(),
             replay_gate: REPLAY_GATE.try_with(Clone::clone).ok(),
         }
     }
@@ -98,7 +114,10 @@ impl RequestScope {
     pub async fn run<F: Future>(self, task: F) -> F::Output {
         with_replay_gate(
             self.replay_gate,
-            with_account_limit_fail_fast(self.fail_fast, task),
+            with_persistent_budgets(
+                self.persistent_budgets,
+                with_account_limit_fail_fast(self.fail_fast, task),
+            ),
         )
         .await
     }

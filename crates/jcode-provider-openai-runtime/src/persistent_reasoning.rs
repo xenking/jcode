@@ -2,11 +2,12 @@
 //! compacted API conversations.
 use super::*;
 use jcode_message_types::{
-    ContentBlock, PersistentTurnState, Role, provider_native::PROVIDER_NATIVE_OPENAI,
+    ContentBlock, PersistentBudgets, PersistentTurnState, Role,
+    provider_native::PROVIDER_NATIVE_OPENAI,
 };
 use serde_json::json;
 
-pub(super) const BUDGET_HOURS: i64 = 24;
+pub(super) const BUDGET_HOURS: i64 = PersistentBudgets::DEFAULT_MINUTES as i64 / 60;
 
 pub(super) fn deadline_update(event: &StreamEvent) -> Option<PersistentTurnState> {
     let StreamEvent::ProviderNative { provider, item } = event else {
@@ -34,8 +35,11 @@ pub(super) fn supported(model: &str, effort: Option<&str>) -> bool {
         && jcode_provider_core::reasoning::supports_openai_persistent(model)
 }
 
-fn client_budget(start: Option<chrono::DateTime<chrono::Utc>>) -> Value {
-    budget_until(start.and_then(|ts| ts.checked_add_signed(chrono::Duration::hours(BUDGET_HOURS))))
+fn client_deadline(
+    start: chrono::DateTime<chrono::Utc>,
+    budgets: &PersistentBudgets,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    start.checked_add_signed(chrono::Duration::minutes(i64::from(budgets.at(start))))
 }
 
 fn budget_until(deadline: Option<chrono::DateTime<chrono::Utc>>) -> Value {
@@ -138,12 +142,20 @@ fn budget_sources(messages: &[ChatMessage]) -> impl Iterator<Item = BudgetSource
 }
 
 pub(super) fn insert_client_budgets(input: &mut Vec<Value>, messages: &[ChatMessage]) {
-    insert_budgets(input, budget_sources(messages));
+    insert_budgets(
+        input,
+        budget_sources(messages),
+        &jcode_provider_core::request_scope::persistent_budgets(),
+    );
 }
 
 /// Never move an already-sent developer message to the newest user-role
 /// item. That invalidates the WebSocket cursor even on an append-only turn.
-fn insert_budgets(input: &mut Vec<Value>, mut sources: impl Iterator<Item = BudgetSource>) {
+fn insert_budgets(
+    input: &mut Vec<Value>,
+    mut sources: impl Iterator<Item = BudgetSource>,
+    budgets: &PersistentBudgets,
+) {
     let mut out = Vec::with_capacity(input.len() + 1);
     let mut needs_budget = true;
     for item in input.drain(..) {
@@ -152,13 +164,15 @@ fn insert_budgets(input: &mut Vec<Value>, mut sources: impl Iterator<Item = Budg
         } else if item["role"] == "user"
             && let Some(BudgetSource::Prompt(start)) = sources.next()
         {
-            out.push(client_budget(start));
+            out.push(budget_until(
+                start.and_then(|time| client_deadline(time, budgets)),
+            ));
             needs_budget = false;
         } else if needs_budget && item["type"] == "function_call" {
             // A native compaction can hide the prompt but retain a tool
             // round. Keep the original relative budget, never restart it at
             // the timestamp of the next notification or split a call pair.
-            out.push(client_budget(None));
+            out.push(budget_until(None));
             needs_budget = false;
         }
         out.push(item);
@@ -216,7 +230,15 @@ pub(super) fn finish_request(
         Some("disabled" | "max") => {
             let codex = request["reasoning"]["effort"] == "disabled";
             if let Some(input) = request["input"].as_array_mut() {
-                insert_client_budgets(input, messages);
+                if codex {
+                    insert_client_budgets(input, messages);
+                } else {
+                    insert_budgets(
+                        input,
+                        budget_sources(messages),
+                        &PersistentBudgets::default(),
+                    );
+                }
             }
             let state = if codex {
                 budget_sources(messages)
@@ -227,8 +249,10 @@ pub(super) fn finish_request(
                     .last()
                     .flatten()
                     .and_then(|started_at| {
-                        let deadline =
-                            started_at.checked_add_signed(chrono::Duration::hours(BUDGET_HOURS))?;
+                        let deadline = client_deadline(
+                            started_at,
+                            &jcode_provider_core::request_scope::persistent_budgets(),
+                        )?;
                         Some(PersistentTurnState::Persistent {
                             started_at,
                             deadline,
@@ -441,7 +465,7 @@ impl Fallback {
             }
             strip_timing(input);
             if !recorded {
-                insert_budgets(input, sources.into_iter());
+                insert_budgets(input, sources.into_iter(), &PersistentBudgets::default());
             }
         }
     }
@@ -457,5 +481,56 @@ fn strip_timing(input: &mut Vec<Value>) {
         {
             message.remove("phase");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn persistent_budget_replay_uses_the_same_clock_in_the_prompt_and_turn_event() {
+        use jcode_provider_core::request_scope::{RequestScope, with_persistent_budgets};
+        let first = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+        let second = first + chrono::Duration::hours(2);
+        let mut messages = [ChatMessage::user("one"), ChatMessage::user("two")];
+        messages[0].timestamp = Some(first);
+        messages[1].timestamp = Some(second);
+        let budgets = PersistentBudgets::default()
+            .changed_after(None, 90)
+            .unwrap()
+            .changed_after(Some(first), 15)
+            .unwrap();
+        let scope = with_persistent_budgets(budgets, async { RequestScope::capture() }).await;
+        let build = |effort: &str| {
+            finish_request(
+                json!({"model":"gpt-6.3-astra","reasoning":{"effort":effort},
+            "input":[{"role":"user","content":"one"},{"role":"user","content":"two"}]}),
+                &messages,
+                &[],
+                Some("persistent"),
+            )
+        };
+        let deadline = second + chrono::Duration::minutes(15);
+        let (wire, state, _) = scope.clone().run(async { build("disabled") }).await;
+        assert_eq!(
+            state,
+            Some(PersistentTurnState::Persistent {
+                started_at: second,
+                deadline
+            })
+        );
+        assert_eq!(
+            wire["input"][0],
+            budget_until(Some(first + chrono::Duration::minutes(90)))
+        );
+        assert_eq!(wire["input"][2], budget_until(Some(deadline)));
+        assert_eq!(wire, scope.clone().run(async { build("disabled").0 }).await);
+        let native = scope.run(async { build("max").0 }).await;
+        assert_eq!(
+            native["input"][2],
+            budget_until(Some(second + chrono::Duration::hours(24)))
+        );
+        assert_eq!(build("disabled").0["input"], native["input"]);
     }
 }

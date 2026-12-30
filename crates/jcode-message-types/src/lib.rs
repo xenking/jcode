@@ -568,51 +568,6 @@ pub fn cache_relevant_message_hashes(messages: &[Message]) -> Vec<u64> {
         .collect()
 }
 
-pub fn ends_with_fresh_user_turn(messages: &[Message]) -> bool {
-    for msg in messages.iter().rev() {
-        if msg.role != Role::User {
-            return false;
-        }
-
-        if msg
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-        {
-            return false;
-        }
-
-        if msg.content.is_empty() {
-            return false;
-        }
-
-        let mut saw_user_text = false;
-        for block in &msg.content {
-            match block {
-                ContentBlock::Text { text, .. } => {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with("<system-reminder>") {
-                        saw_user_text = true;
-                    }
-                }
-                _ => return false,
-            }
-        }
-
-        if saw_user_text {
-            return true;
-        }
-
-        if msg.is_internal_system_reminder() {
-            continue;
-        }
-
-        return false;
-    }
-
-    false
-}
-
 mod dynamic_system_context;
 pub use dynamic_system_context::messages_with_dynamic_system_context;
 
@@ -1004,16 +959,8 @@ pub enum StreamEvent {
     },
 }
 
-/// The effective reasoning mode of a turn that requested Persistent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case")]
-pub enum PersistentTurnState {
-    Persistent {
-        started_at: chrono::DateTime<chrono::Utc>,
-        deadline: chrono::DateTime<chrono::Utc>,
-    },
-    FellBackToMax,
-}
+mod turn;
+pub use turn::{PersistentBudgets, PersistentTurnState, ends_with_fresh_user_turn};
 
 /// Apply a provider's late text correction only to an exact trailing match.
 /// Returns the replaced byte offset, or None for stale/mismatched snapshots.

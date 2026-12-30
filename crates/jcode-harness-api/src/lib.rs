@@ -34,7 +34,9 @@ mod requests;
 mod runtime_commands;
 pub use jcode_protocol::SessionFollowupPolicy;
 pub use jcode_protocol::{MAX_PROMPT_PREVIEWS, PromptPreview};
-pub use runtime_commands::{RuntimeCommand, RuntimeCommandOutput};
+pub use runtime_commands::{
+    PERSISTENT_BUDGET_CAPABILITY, PersistentBudget, RuntimeCommand, RuntimeCommandOutput,
+};
 mod search;
 pub use search::{
     SessionSearchHighlight, SessionSearchHit, SessionSearchResults, SessionSearchRole,
@@ -132,7 +134,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 35;
+pub const API_VERSION_MINOR: u32 = 36;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,
