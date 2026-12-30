@@ -17,6 +17,8 @@ use tokio::sync::RwLock;
 
 #[path = "native/navigation.rs"]
 mod navigation;
+#[path = "native/sources.rs"]
+mod sources;
 
 const NAME: &str = "context";
 const READER: &str = "read_result";
@@ -27,6 +29,7 @@ const REQUIRED: [&str; 3] = [NAME, READER, TRANSCRIPT];
 pub(super) struct ContextRuntime {
     config: Option<Box<CompactionConfig>>,
     locked: Option<Surface>,
+    sources: sources::Sources,
     pub(super) projected: bool,
 }
 
@@ -258,8 +261,12 @@ impl Agent {
             && !crate::tool::interactive::has_pending(self.session.id())
             && self.native_context_cold(manager);
         let sid = self.session.id().to_owned();
+        let sources = &mut self.context_runtime.sources;
+        if !allowed {
+            *sources = sources::Sources::default();
+        }
         let result = manager.refresh_native_context(&mut self.session, allowed, cold, |handle| {
-            navigation::original(&sid, handle).is_ok()
+            sources.available(&sid, handle)
         });
         let changed = match result {
             Ok(changed) => changed,

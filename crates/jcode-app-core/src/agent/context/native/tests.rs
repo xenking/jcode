@@ -295,3 +295,38 @@ fn local_transcript_authority_does_not_transfer_with_identity_or_budget() -> Res
     assert!(restricted_session(&s));
     Ok(())
 }
+
+#[test]
+fn a_warm_fold_rechecks_file_identity_without_caching_text() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let _home = AuthTestSandbox::new()?;
+    let s = session();
+    let sid = s.id();
+    let directory = crate::session::tool_result_dir(sid)?;
+    std::fs::create_dir_all(&directory)?;
+    let text = "verified release log".repeat(1000);
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let handle = format!("result:{digest}");
+    let file = directory.join(digest);
+    std::fs::write(&file, &text)?;
+    let mut sources = sources::Sources::default();
+    assert!(sources.available(sid, &handle));
+    assert!(sources.available(sid, &handle));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        if metadata.ctime_nsec() != 0 && metadata.mtime_nsec() != 0 {
+            assert_eq!(sources.reads, 1);
+        }
+    }
+    std::fs::write(&file, text.replace("verified", "modified"))?;
+    assert!(!sources.available(sid, &handle));
+    std::fs::write(&file, &text)?;
+    assert!(sources.available(sid, &handle));
+    assert!(!sources.available("session_other_nav", &handle));
+    assert!(sources.available(sid, &handle));
+    std::fs::remove_file(file)?;
+    assert!(!sources.available(sid, &handle));
+    Ok(())
+}
