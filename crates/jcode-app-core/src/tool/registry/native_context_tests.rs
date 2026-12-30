@@ -904,3 +904,6 @@ fn bash_search_digests_reject_diagnostics_mixed_output_and_shell_pipelines() {
         );
     }
 }
+
+#[path = "native_context/binding_tests.rs"]
+mod binding_tests;
