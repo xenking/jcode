@@ -42,6 +42,21 @@ pub(super) enum Surface {
 }
 
 impl ContextRuntime {
+    fn semantic(&self, agent: &Agent) -> bool {
+        self.config.as_ref().is_some_and(|config| {
+            if config.models.is_empty() && config.providers.is_empty() {
+                return config.native_semantic_search;
+            }
+            config
+                .resolve(Some(agent.provider.name()), Some(&agent.provider.model()))
+                .native_semantic_search
+        }) && self.mode(agent).navigation()
+    }
+
+    fn ranking_settings(&self, _agent: &Agent) -> crate::context_selection::ScoringSettings {
+        crate::context_selection::ScoringSettings::from_environment()
+    }
+
     pub(super) fn new(config: &CompactionConfig) -> Self {
         let enabled = config.native_context.navigation()
             || config
