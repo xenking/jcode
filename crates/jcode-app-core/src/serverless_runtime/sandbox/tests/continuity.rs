@@ -3,10 +3,9 @@
 //! the account, model responses, and device tool outputs are synthetic.
 use super::*;
 use crate::serverless_client::continuity::{Recovery, seed_pending_for_test};
-use jcode_env::EnvVarGuard;
+use jcode_env::{EnvVarGuard, var};
 use jcode_serverless::auth_proxy::{AuthProxyServer, TenantSecretVault};
 use jcode_serverless::gateway::{CAP_ENV_SANDBOX_V1, CAPABILITIES_HEADER};
-use std::env::var;
 use std::net::SocketAddr;
 use std::process::Stdio;
 

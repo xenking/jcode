@@ -112,8 +112,11 @@ impl Projection {
             + self
                 .streaming_started
                 .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
-        self.value.output_tps_milli = (elapsed.as_secs_f64() > 0.1 && self.total_output > 0)
-            .then(|| (self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64);
+        self.value.output_tps_milli = if elapsed.as_secs_f64() > 0.1 && self.total_output > 0 {
+            Some((self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64)
+        } else {
+            None
+        };
     }
 
     fn observe(&mut self, event: &ServerEvent, now: Instant) {

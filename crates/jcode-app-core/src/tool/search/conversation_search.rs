@@ -69,7 +69,7 @@ impl super::Registry {
                         text.trim_start().starts_with("<system-reminder>")
                             || (msg.role == Role::User
                                 && msg.display_role.is_none()
-                                && crate::message::legacy_display_role(&text).is_some())
+                                && crate::message::legacy_display_role(text).is_some())
                     })
             })
             .map(|msg| msg.to_message())

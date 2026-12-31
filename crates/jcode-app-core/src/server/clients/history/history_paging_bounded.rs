@@ -347,7 +347,7 @@ pub(super) fn page_records(
         let matches = |row: &String| {
             end <= row.len() && row.is_char_boundary(end) && fingerprint(row) == hash
         };
-        let resolved = if rows.get(index).is_some_and(&matches) {
+        let resolved = if rows.get(index).is_some_and(matches) {
             index
         } else {
             let mut found = rows

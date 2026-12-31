@@ -16,9 +16,7 @@ pub(super) fn idle_hosted_provider(
     }
     // A detached client may still hold an agent, and a different attachment
     // may own the turn. Skip a contended registry rather than delaying input.
-    let Some(live) = sessions.try_freeze() else {
-        return None;
-    };
+    let live = sessions.try_freeze()?;
     if !Arc::ptr_eq(live.get(session_id)?, agent)
         || sessions.turn_observer(session_id)?.snapshot().1.is_some()
     {

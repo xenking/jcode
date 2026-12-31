@@ -23,10 +23,8 @@ async fn accept_worker_grant(
     let turn_headers: Vec<_> = headers
         .lines()
         .filter_map(|line| line.split_once(':'))
-        .filter_map(|(name, value)| {
-            name.eq_ignore_ascii_case(TURN_ID_HEADER)
-                .then(|| value.trim())
-        })
+        .filter(|(name, _)| name.eq_ignore_ascii_case(TURN_ID_HEADER))
+        .map(|(_, value)| value.trim())
         .collect();
     assert_eq!(turn_headers, recovery.as_slice());
     socket.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();

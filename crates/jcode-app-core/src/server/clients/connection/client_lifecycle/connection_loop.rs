@@ -856,10 +856,8 @@ impl ClientConnection {
             }
             if self.client_subscribed {
                 let newly_attached = self.ensure_owner_attachment().await;
-                if newly_attached {
-                    if !self.client_is_processing {
-                        dispatch_queued_prompt!(self, true);
-                    }
+                if newly_attached && !self.client_is_processing {
+                    dispatch_queued_prompt!(self, true);
                 }
             }
             if let Some(Some(name)) = view_change
