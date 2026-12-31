@@ -32,6 +32,21 @@ pub use tool::{
     take_accept_large_output,
 };
 
+// Hold this only across a local read/merge/atomic rename. Discovery and tool
+// calls must never wait behind another server's subprocess handshake here.
+fn writer_lock(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 #[cfg(test)]
 #[path = "tests/startup.rs"]
 mod startup_tests;

@@ -8,8 +8,8 @@
 //! recovered) instead of one per attempt, and the "needs login" status shown by
 //! the MCP status surfaces.
 //!
-//! The file is read-modify-written without a lock. A lost update costs at most
-//! one extra attempt, which is cheaper than a lock held across a login.
+//! Readers use atomic snapshots. Serialize only the local read/modify/write,
+//! never a connection attempt or login, so parallel servers keep their updates.
 
 use super::protocol::{McpConfig, McpServerConfig, fingerprint_config};
 use serde::{Deserialize, Serialize};
@@ -67,39 +67,36 @@ fn path() -> Option<PathBuf> {
     crate::storage::jcode_dir().ok().map(|dir| dir.join(FILE))
 }
 
+fn load_file(path: &Path) -> BTreeMap<String, FailureRecord> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 fn load() -> BTreeMap<String, FailureRecord> {
     match path() {
-        Some(path) => std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default(),
+        Some(path) => load_file(&path),
         None => MEMORY.lock().unwrap_or_else(|e| e.into_inner()).clone(),
     }
 }
 
-fn store(records: &BTreeMap<String, FailureRecord>) {
+fn update<T>(edit: impl FnOnce(&mut BTreeMap<String, FailureRecord>) -> (T, bool)) -> T {
     let Some(path) = path() else {
-        *MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = records.clone();
-        return;
+        return edit(&mut MEMORY.lock().unwrap_or_else(|e| e.into_inner())).0;
     };
-    let Ok(json) = serde_json::to_vec_pretty(records) else {
-        return;
-    };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("json.tmp");
-    let written = std::fs::write(&tmp, json).and_then(|()| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    let lock = super::writer_lock(&path);
+    let mut records = load_file(&path);
+    let (value, changed) = edit(&mut records);
+    if changed {
+        let written = lock
+            .map_err(anyhow::Error::from)
+            .and_then(|_lock| crate::storage::write_json_secret_cache(&path, &records));
+        if let Err(error) = written {
+            crate::logging::debug(&format!("MCP failure ledger not saved: {error}"));
         }
-        std::fs::rename(&tmp, &path)
-    });
-    if let Err(error) = written {
-        crate::logging::debug(&format!("MCP failure ledger not saved: {error}"));
     }
+    value
 }
 
 /// The server's recorded failure while its backoff has not elapsed.
@@ -133,18 +130,21 @@ pub fn record_failure(name: &str, message: &str) -> FailureRecord {
 }
 
 fn record(name: &str, config_fingerprint: Option<String>, message: &str) -> FailureRecord {
-    let mut records = load();
-    let previous = records
-        .get(name)
-        .filter(|failure| failure.config_fingerprint == config_fingerprint);
-    let record = FailureRecord {
-        config_fingerprint,
-        failures: previous.map_or(0, |p| p.failures).saturating_add(1),
-        last_failed_unix: now_unix(),
-        message: message.to_string(),
-        needs_login: is_login_error(message),
-    };
-    let changed = previous.is_none_or(|p| p.needs_login != record.needs_login);
+    let (record, changed) = update(|records| {
+        let previous = records
+            .get(name)
+            .filter(|failure| failure.config_fingerprint == config_fingerprint);
+        let record = FailureRecord {
+            config_fingerprint,
+            failures: previous.map_or(0, |p| p.failures).saturating_add(1),
+            last_failed_unix: now_unix(),
+            message: message.to_string(),
+            needs_login: is_login_error(message),
+        };
+        let changed = previous.is_none_or(|p| p.needs_login != record.needs_login);
+        records.insert(name.to_string(), record.clone());
+        ((record, changed), true)
+    });
     let line = format!(
         "MCP server '{name}' failed: {message}; retrying with backoff (next in {}s)",
         backoff_for(record.failures).as_secs()
@@ -154,26 +154,26 @@ fn record(name: &str, config_fingerprint: Option<String>, message: &str) -> Fail
     } else {
         crate::logging::debug(&line);
     }
-    records.insert(name.to_string(), record.clone());
-    store(&records);
     record
 }
 
 /// Record a connection; WARN once if the server had been failing.
 pub fn record_success(name: &str) {
-    let mut records = load();
-    if records.remove(name).is_some() {
+    if remove(name) {
         crate::logging::warn(&format!("MCP server '{name}' recovered"));
-        store(&records);
     }
 }
 
 /// Forget a server's failures without a log line (explicit connect, login).
 pub fn clear(name: &str) {
-    let mut records = load();
-    if records.remove(name).is_some() {
-        store(&records);
-    }
+    remove(name);
+}
+
+fn remove(name: &str) -> bool {
+    update(|records| {
+        let removed = records.remove(name).is_some();
+        (removed, removed)
+    })
 }
 
 pub fn failure(name: &str) -> Option<FailureRecord> {
@@ -255,6 +255,34 @@ mod tests {
         record_success(name);
         assert!(backoff(name).is_none());
         assert!(status_line(name).is_none());
+    }
+
+    #[test]
+    fn parallel_connection_results_preserve_each_servers_retry_window() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        record_failure("restored", "offline");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    record_failure("shared", "offline");
+                    record_failure(&format!("server-{i}"), "offline");
+                    if i == 0 {
+                        record_success("restored");
+                    }
+                });
+            }
+        });
+        let records = load();
+        assert!(!records.contains_key("restored"));
+        assert_eq!(records["shared"].failures, 8);
+        for i in 0..8 {
+            assert_eq!(records[&format!("server-{i}")].failures, 1);
+        }
     }
 
     #[test]
