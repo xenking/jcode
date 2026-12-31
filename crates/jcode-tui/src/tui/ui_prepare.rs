@@ -324,20 +324,14 @@ fn spawned_member_for_tool<'a>(
         return None;
     }
 
-    // Live remote tool output is decorated as `[swarm] Spawned new agent: …`.
-    // The completed ToolCall can also lose its parsed input across a reload or
-    // event race, so the server-issued session ID is the authoritative signal.
-    let session_id = msg
-        .content
-        .lines()
-        .find_map(|line| line.split_once("Spawned new agent: ").map(|(_, id)| id))
-        .map(str::trim);
-    if let Some(member) = session_id.and_then(|session_id| {
-        members
+    let state = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content)?;
+    if !state.expanded {
+        return None;
+    }
+    if let Some(session_id) = tools_ui::spawned_session_id(state.body) {
+        return members
             .iter()
-            .find(|member| member.session_id == session_id)
-    }) {
-        return Some(member);
+            .find(|member| member.session_id == session_id);
     }
 
     // The server may publish the member snapshot before or after the tool result,
