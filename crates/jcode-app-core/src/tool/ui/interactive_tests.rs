@@ -1067,10 +1067,10 @@ async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn an_unreadable_binding_rejects_bound_consent_routing() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let session = crate::id::new_id("session");
     let dir = crate::storage::jcode_dir().unwrap().join("federation");
     std::fs::create_dir_all(&dir).unwrap();
