@@ -496,12 +496,19 @@ fn read(session: &str, request: Request) -> Result<Value> {
     #[cfg(not(unix))]
     {
         let mut file = file;
-        verify_contents(&mut file, &request.handle, size)?;
-        read_selection(file, size, request.select)
+        let mut snapshot = tempfile::spooled_tempfile(NATIVE_CONTEXT_MAX_BYTES);
+        verify_contents(&mut file, &request.handle, size, &mut snapshot)?;
+        snapshot.rewind()?;
+        read_selection(snapshot, size, request.select)
     }
 }
 
-fn verify_contents(file: &mut std::fs::File, handle: &str, size: u64) -> Result<()> {
+fn verify_contents(
+    file: &mut std::fs::File,
+    handle: &str,
+    size: u64,
+    snapshot: &mut impl std::io::Write,
+) -> Result<()> {
     let mut digest = Sha256::new();
     let mut input = file.take(size.saturating_add(1));
     let mut buffer = [0; 16 * 1024];
@@ -511,6 +518,7 @@ fn verify_contents(file: &mut std::fs::File, handle: &str, size: u64) -> Result<
             break;
         }
         digest.update(&buffer[..n]);
+        snapshot.write_all(&buffer[..n])?;
     }
     ensure!(
         input.limit() == 1 && format!("result:{:x}", digest.finalize()) == handle,

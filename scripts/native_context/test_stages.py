@@ -63,6 +63,14 @@ def grade(data):
 
 
 class StagesTest(unittest.TestCase):
+    def test_malformed_tool_stream_is_not_empty_success(self):
+        delta = dict(type="tool_input", delta="invalid")
+        self.assertIsNone(stage_grade.parsed_actions([delta]))
+        self.assertIsNone(stage_grade.parsed_actions([
+            dict(type="tool_start", id=1, name="read"), delta,
+            dict(type="tool_done", id=1, name="read")]))
+        self.assertEqual(stage_grade.parsed_actions([]), [])
+
     def test_overlap_preserves_errors_and_fails_closed(self):
         rows = [dict(type=event, id=i, name="read", error=event == "tool_done")
                 for event in ("tool_start", "tool_done") for i in (1, 2)]

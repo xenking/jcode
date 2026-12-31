@@ -177,6 +177,10 @@ fn standalone_result<'a>(row: &'a StoredMessage, id: &str) -> Option<(&'a str, b
     }
 }
 
+fn context_name(name: &str) -> bool {
+    matches!(name, "context" | "functions.context")
+}
+
 fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> {
     let row = session.message_at(carrier)?;
     if !plain_row(row, Role::Assistant) {
@@ -204,7 +208,7 @@ fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> 
     else {
         return None;
     };
-    if !matches!(name.as_str(), "context" | "functions.context") {
+    if !context_name(name) {
         return None;
     }
     let Ok(mut input) = FoldInput::deserialize(input) else {

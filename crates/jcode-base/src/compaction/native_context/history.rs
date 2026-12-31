@@ -111,13 +111,13 @@ impl History {
                     ContentBlock::ToolUse {
                         id, name, input, ..
                     } => {
-                        self.considered |= name == "context"
+                        self.considered |= super::context_name(name)
                             && matches!(input["action"].as_str(), Some("status" | "fold"));
                         if self.open.is_empty() {
                             self.group_start = index;
                             self.group_ordinary = false;
                         }
-                        self.group_ordinary |= name != "context";
+                        self.group_ordinary |= !super::context_name(name);
                         let counts = self.tool_events.entry(id.clone()).or_default();
                         counts.calls += 1;
                         if !self.open.insert(id.clone()) || counts.calls > 1 {
