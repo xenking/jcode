@@ -116,6 +116,14 @@ fn dispatch_records_repeats_not_arguments_prompts_previews_or_custom_names() {
             ["/help", "/help", "/help", "/test"]
         );
         assert!(app.activate_picker_from_preview());
+        // The model is not committed while its effort picker is still open.
+        assert!(app.model_picker_effort_parent.is_some());
+        let choosing = app.captured_view().unwrap();
+        assert_eq!(choosing.actions.len(), 5);
+        assert_eq!(choosing.actions[4].action.label(), "/model");
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(app.pending_model_switch.is_some());
         let report = app.captured_view().unwrap();
         assert_eq!(report.actions.len(), 6);
         assert_eq!(report.actions[4].action.label(), "/model");
