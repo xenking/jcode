@@ -11,7 +11,6 @@ use super::*;
 )]
 pub enum ServerEvent {
     /// Authoritative attachment boundary, sent before the corresponding History.
-    #[serde(rename = "turn_state")]
     TurnState {
         session_id: String,
         runtime_generation: String,
@@ -19,10 +18,8 @@ pub enum ServerEvent {
         latest_turn_id: u64,
     },
     /// Published before any output from an accepted server turn.
-    #[serde(rename = "turn_started")]
     TurnStarted { identity: TurnIdentity },
     /// All events owned by a turn, including its terminal, share this scope.
-    #[serde(rename = "turn_event")]
     TurnEvent {
         identity: TurnIdentity,
         event: Box<ServerEvent>,
@@ -30,7 +27,6 @@ pub enum ServerEvent {
         text_frames: Option<Vec<jcode_session_types::assistant_text::AssistantTextFrame>>,
     },
     /// Serialized todo card snapshot containing todos, plan, and goals.
-    #[serde(rename = "todos")]
     Todos {
         session_id: String,
         payload: String,
@@ -111,10 +107,8 @@ pub enum ServerEvent {
 
     /// Raw reasoning text for live client styling. Recorded in history even
     /// when older clients ignore this event.
-    #[serde(rename = "reasoning_delta")]
     ReasoningDelta { text: String },
     /// Close the live reasoning region before normal text or a tool call.
-    #[serde(rename = "reasoning_done")]
     ReasoningDone {
         /// Wall-clock reasoning duration in seconds, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,7 +148,6 @@ pub enum ServerEvent {
         memory: Option<Box<jcode_session_types::MemoryDisplay>>,
     },
     /// The tool call and result charges in the provider conversation estimate.
-    #[serde(rename = "tool_token_usage")]
     ToolTokenUsage {
         call_id: String,
         argument_tokens: usize,
@@ -299,7 +292,6 @@ pub enum ServerEvent {
     },
 
     /// Active transport/connection type for the current stream
-    #[serde(rename = "connection_type")]
     ConnectionType {
         connection: String,
         /// Per-request comparison, not a hash or a session-wide transport hint.
@@ -361,7 +353,6 @@ pub enum ServerEvent {
     /// Upstream provider info (e.g., which provider OpenRouter routed to).
     /// A model-bearing observation describes the serving route, not a
     /// ModelChanged acknowledgement or a request to change the saved model.
-    #[serde(rename = "upstream_provider")]
     UpstreamProvider {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,7 +643,6 @@ pub enum ServerEvent {
     DebugResponse { id: u64, ok: bool, output: String },
 
     /// All enabled startup MCP servers have finished discovery for this session.
-    #[serde(rename = "mcp_ready")]
     McpReady {
         session_id: String,
         tool_count: usize,
@@ -678,7 +668,6 @@ pub enum ServerEvent {
     /// An opted-in foreground client may close only this idle attachment,
     /// without losing drafts or queued work. Expiry is in Unix milliseconds.
     /// Never downgrade to the unconditional coordinator close for old clients.
-    #[serde(rename = "mobile_session_close_requested")]
     MobileSessionCloseRequested {
         session_id: String,
         expires_at_ms: u64,
@@ -693,7 +682,6 @@ pub enum ServerEvent {
     },
 
     /// Full conversation history (response to GetHistory)
-    #[serde(rename = "history")]
     History {
         id: u64,
         session_id: String,
@@ -893,7 +881,6 @@ pub enum ServerEvent {
     },
 
     /// Expanded compacted-history window (response to GetCompactedHistory).
-    #[serde(rename = "compacted_history")]
     CompactedHistory {
         id: u64,
         session_id: String,
@@ -908,18 +895,15 @@ pub enum ServerEvent {
     },
 
     /// Side panel state changed for the active session
-    #[serde(rename = "side_panel_state")]
     SidePanelState { snapshot: SidePanelSnapshot },
 
     /// Agent applet instances changed for the active session (full snapshot).
-    #[serde(rename = "applet_state")]
     AppletState {
         session_id: String,
         snapshot: jcode_applet_types::AgentApplets,
     },
 
     /// Server is reloading (clients should reconnect)
-    #[serde(rename = "reloading")]
     Reloading {
         /// New socket path to connect to (if different)
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -930,7 +914,6 @@ pub enum ServerEvent {
     },
 
     /// Progress update during server reload
-    #[serde(rename = "reload_progress")]
     ReloadProgress {
         /// Step name (e.g., "git_pull", "cargo_build", "exec")
         step: String,
@@ -945,7 +928,6 @@ pub enum ServerEvent {
     },
 
     /// Session context cap changed, including the authoritative budget.
-    #[serde(rename = "context_cap_changed")]
     ContextCapChanged {
         id: u64,
         session_id: String,
@@ -955,7 +937,6 @@ pub enum ServerEvent {
     },
 
     /// Session reactive compaction threshold override changed.
-    #[serde(rename = "compaction_threshold_changed")]
     CompactionThresholdChanged {
         id: u64,
         session_id: String,
@@ -967,7 +948,6 @@ pub enum ServerEvent {
     },
 
     /// Model changed (response to cycle_model)
-    #[serde(rename = "model_changed")]
     ModelChanged {
         id: u64,
         model: String,
@@ -1014,7 +994,6 @@ pub enum ServerEvent {
     /// ends. The session keeps running its current model until a later
     /// `model_changed` carrying the same `id` (or `model_change_cancelled`)
     /// settles it.
-    #[serde(rename = "model_change_pending")]
     ModelChangePending {
         id: u64,
         /// The model the switch will move to, or a short description when
@@ -1025,7 +1004,6 @@ pub enum ServerEvent {
     /// A pending model switch will not apply: the user withdrew it, a newer
     /// request replaced it, or the session ended. `id` is the id of the
     /// request that settled it, `pending_id` the id of the switch itself.
-    #[serde(rename = "model_change_cancelled")]
     ModelChangeCancelled {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1036,7 +1014,6 @@ pub enum ServerEvent {
     },
 
     /// Reasoning effort changed (response to set_reasoning_effort)
-    #[serde(rename = "reasoning_effort_changed")]
     ReasoningEffortChanged {
         id: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1050,7 +1027,6 @@ pub enum ServerEvent {
     },
 
     /// Service tier changed (response to set_service_tier)
-    #[serde(rename = "service_tier_changed")]
     ServiceTierChanged {
         id: u64,
         /// Accepted but waiting for access to session configuration, not applied.
@@ -1072,7 +1048,6 @@ pub enum ServerEvent {
     },
 
     /// Transport changed (response to set_transport)
-    #[serde(rename = "transport_changed")]
     TransportChanged {
         id: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1082,7 +1057,6 @@ pub enum ServerEvent {
     },
 
     /// Compaction mode changed (response to set_compaction_mode)
-    #[serde(rename = "compaction_mode_changed")]
     CompactionModeChanged {
         id: u64,
         mode: jcode_config_types::CompactionMode,
@@ -1091,13 +1065,11 @@ pub enum ServerEvent {
     },
 
     /// Usage delta for a route, independent of catalog availability or Agent locks.
-    #[serde(rename = "model_usage_updated")]
     ModelUsageUpdated {
         route: jcode_provider_core::ModelRoute,
     },
 
     /// Available models updated (pushed after auth changes)
-    #[serde(rename = "available_models_updated")]
     AvailableModelsUpdated {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_name: Option<String>,
@@ -1109,7 +1081,6 @@ pub enum ServerEvent {
     },
 
     /// Notification from another agent (file conflict, message, shared context)
-    #[serde(rename = "notification")]
     Notification {
         /// Session ID of the agent that triggered the notification
         from_session: String,
@@ -1123,19 +1094,15 @@ pub enum ServerEvent {
     },
 
     /// External transcript text targeted at the active TUI input.
-    #[serde(rename = "transcript")]
     Transcript { text: String, mode: TranscriptMode },
 
     /// Push-to-talk captured outside this client (e.g. `jcode companion`).
-    #[serde(rename = "voice_activity")]
     VoiceActivity { activity: VoiceActivity },
 
     /// Completed `!cmd` shell execution for a connected remote client.
-    #[serde(rename = "input_shell_result")]
     InputShellResult { result: InputShellResult },
 
     /// Response to comm_read request
-    #[serde(rename = "comm_context")]
     CommContext {
         id: u64,
         /// Shared context entries
@@ -1151,14 +1118,12 @@ pub enum ServerEvent {
     CommSwarms { id: u64, swarms: Vec<SwarmInfo> },
 
     /// Response to comm_list_channels request
-    #[serde(rename = "comm_channels")]
     CommChannels {
         id: u64,
         channels: Vec<SwarmChannelInfo>,
     },
 
     /// Response to comm_summary request
-    #[serde(rename = "comm_summary_response")]
     CommSummaryResponse {
         id: u64,
         session_id: String,
@@ -1169,14 +1134,12 @@ pub enum ServerEvent {
     },
 
     /// Response to comm_status request
-    #[serde(rename = "comm_status_response")]
     CommStatusResponse {
         id: u64,
         snapshot: AgentStatusSnapshot,
     },
 
     /// Response to comm_report request
-    #[serde(rename = "comm_report_response")]
     CommReportResponse {
         id: u64,
         status: String,
@@ -1184,11 +1147,9 @@ pub enum ServerEvent {
     },
 
     /// Response to comm_plan_status request
-    #[serde(rename = "comm_plan_status_response")]
     CommPlanStatusResponse { id: u64, summary: PlanGraphStatus },
 
     /// Response to comm_assign_task request
-    #[serde(rename = "comm_assign_task_response")]
     CommAssignTaskResponse {
         id: u64,
         task_id: String,
@@ -1196,7 +1157,6 @@ pub enum ServerEvent {
     },
 
     /// Response to comm_task_control request
-    #[serde(rename = "comm_task_control_response")]
     CommTaskControlResponse {
         id: u64,
         action: String,
@@ -1208,7 +1168,6 @@ pub enum ServerEvent {
     },
 
     /// Response to comm_read_context request
-    #[serde(rename = "comm_context_history")]
     CommContextHistory {
         id: u64,
         session_id: String,
@@ -1216,7 +1175,6 @@ pub enum ServerEvent {
     },
 
     /// Response to comm_spawn request
-    #[serde(rename = "comm_spawn_response")]
     CommSpawnResponse {
         id: u64,
         session_id: String,
@@ -1240,7 +1198,6 @@ pub enum ServerEvent {
         message: String,
     },
     /// Response to comm_list_models request
-    #[serde(rename = "comm_list_models_response")]
     CommListModelsResponse {
         id: u64,
         /// The coordinator's currently active model (spawn default when no
@@ -1257,7 +1214,6 @@ pub enum ServerEvent {
     },
 
     /// Response to comm_await_members request
-    #[serde(rename = "comm_await_members_response")]
     CommAwaitMembersResponse {
         id: u64,
         /// Whether the condition was met (false = timed out)
@@ -1274,7 +1230,6 @@ pub enum ServerEvent {
     },
 
     /// Response to split request — new session created with cloned conversation
-    #[serde(rename = "split_response")]
     SplitResponse {
         id: u64,
         new_session_id: String,
@@ -1301,7 +1256,6 @@ pub enum ServerEvent {
     },
 
     /// Response to compact request — context compaction status
-    #[serde(rename = "compact_result")]
     CompactResult {
         id: u64,
         /// Human-readable status message
@@ -1311,7 +1265,6 @@ pub enum ServerEvent {
     },
 
     /// Response to resume_all_sessions — summary of which sessions were continued.
-    #[serde(rename = "resume_all_result")]
     ResumeAllResult {
         id: u64,
         /// Number of live sessions that were continued by this request.
@@ -1327,7 +1280,6 @@ pub enum ServerEvent {
 
     /// Current snapshot of the ask. A higher revision replaces the prior card.
     /// Reply with `Request::AskUserResponse`.
-    #[serde(rename = "ask_user_request")]
     AskUserRequest {
         request_id: String,
         questions: Vec<AskQuestion>,
@@ -1348,7 +1300,6 @@ pub enum ServerEvent {
 
     /// Reply to `client_ask_open` or `client_ask_update`. `created` is false
     /// when the key was already open; nothing changed then.
-    #[serde(rename = "client_ask_state")]
     ClientAskState {
         id: u64,
         request_id: String,
@@ -1357,7 +1308,6 @@ pub enum ServerEvent {
     },
 
     /// Reply to `client_ask_list`.
-    #[serde(rename = "client_asks")]
     ClientAsks {
         id: u64,
         open: Vec<crate::OpenClientAsk>,
@@ -1368,7 +1318,6 @@ pub enum ServerEvent {
 
     /// An ask a client opened in this session ended. Pushed to every client
     /// attached to the session; the opener matches `request_id` or `key`.
-    #[serde(rename = "client_ask_resolved")]
     ClientAskResolved {
         session_id: String,
         request_id: String,
@@ -1378,7 +1327,6 @@ pub enum ServerEvent {
 
     /// An `ask_user_request` this client was shown no longer takes an answer:
     /// it was answered on another client or its call stopped. Close its card.
-    #[serde(rename = "ask_closed")]
     AskClosed {
         request_id: String,
         closure: AskClosure,
@@ -1399,7 +1347,6 @@ pub enum ServerEvent {
     /// The routing policy chose the account for the turn just decided.
     /// `pending` names an account a warm session would move to at its next
     /// cache-cold seam, so the header chip can show the intended move.
-    #[serde(rename = "routing_decision")]
     RoutingDecision {
         account: String,
         reason: String,
@@ -1411,7 +1358,6 @@ pub enum ServerEvent {
 
     /// The turn is held until the user answers. Reply with
     /// `Request::RoutingGateAnswer` carrying the same `gate_id`.
-    #[serde(rename = "routing_gate")]
     RoutingGate {
         gate_id: String,
         reason: String,
@@ -1423,11 +1369,9 @@ pub enum ServerEvent {
     },
 
     /// A gate was answered or abandoned. Clients close the matching view.
-    #[serde(rename = "routing_gate_closed")]
     RoutingGateClosed { gate_id: String },
 
     /// Text answer to `Request::RoutingIntent`, ready to print.
-    #[serde(rename = "routing_status")]
     RoutingStatus { id: u64, text: String },
     RoutePinStatus {
         id: u64,
@@ -1435,18 +1379,15 @@ pub enum ServerEvent {
     },
 
     /// Answer to `Request::RoutingView` or `Request::SetRoutingMultiplier`.
-    #[serde(rename = "routing_view")]
     RoutingView { id: u64, view: RoutingView },
 
     /// Answer to `Request::ListSkills`: one `/skills` listing entry per skill.
-    #[serde(rename = "skill_list")]
     SkillList {
         id: u64,
         skills: Vec<serde_json::Value>,
     },
 
     /// Answer to `desktop_state_get` / `desktop_state_subscribe`.
-    #[serde(rename = "desktop_state")]
     DesktopState {
         id: u64,
         space: String,
@@ -1455,7 +1396,6 @@ pub enum ServerEvent {
     },
 
     /// A `desktop_state_put` was applied. `entries` are what changed.
-    #[serde(rename = "desktop_state_applied")]
     DesktopStateApplied {
         id: u64,
         space: String,
@@ -1465,7 +1405,6 @@ pub enum ServerEvent {
 
     /// A `desktop_state_put` lost to another writer. `entries` is what changed
     /// since the request's `expected_rev` (all live entries when `full`).
-    #[serde(rename = "desktop_state_conflict")]
     DesktopStateConflict {
         id: u64,
         space: String,
@@ -1475,7 +1414,6 @@ pub enum ServerEvent {
     },
 
     /// A `desktop_state_put` was refused; nothing was stored.
-    #[serde(rename = "desktop_state_rejected")]
     DesktopStateRejected {
         id: u64,
         reason: DesktopStateRejection,
@@ -1483,7 +1421,6 @@ pub enum ServerEvent {
     },
 
     /// Snapshot of active watched sessions. id 0 denotes an unsolicited change.
-    #[serde(rename = "desktop_state_activity")]
     DesktopStateActivity {
         id: u64,
         revision: u64,
@@ -1491,7 +1428,6 @@ pub enum ServerEvent {
     },
 
     /// Pushed to subscribers when another connection changed the space.
-    #[serde(rename = "desktop_state_changed")]
     DesktopStateChanged {
         space: String,
         rev: u64,
@@ -1501,7 +1437,6 @@ pub enum ServerEvent {
 
     /// Skill suggestion and pinned-mode states for a session. Pushed on every
     /// change and once on attach. Display-only, never model input.
-    #[serde(rename = "skill_advice")]
     SkillAdvice {
         session_id: String,
         #[serde(flatten)]
@@ -1509,7 +1444,6 @@ pub enum ServerEvent {
     },
 
     /// A running command is waiting for stdin input from the user
-    #[serde(rename = "stdin_request")]
     StdinRequest {
         /// Unique request ID for matching the response
         request_id: String,

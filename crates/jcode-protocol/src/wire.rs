@@ -13,10 +13,9 @@ pub(super) mod spawn_placement;
 
 /// Client request to server
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     /// Passive latest-state metadata. Never starts a turn or cancels generation.
-    #[serde(rename = "screen_context")]
     ScreenContext {
         id: u64,
         session_id: String,
@@ -35,7 +34,6 @@ pub enum Request {
         error: Option<String>,
     },
     /// Send a message to the agent
-    #[serde(rename = "message")]
     Message {
         id: u64,
         content: String,
@@ -68,24 +66,19 @@ pub enum Request {
     },
 
     /// Cancel current generation
-    #[serde(rename = "cancel")]
     Cancel { id: u64 },
     /// Finish the running turn at the next safe boundary.
-    #[serde(rename = "finish_now")]
     FinishNow { id: u64 },
     #[serde(rename = "retry_egress")]
     RetryEgress { id: u64 },
 
     /// Abort the current turn of the attached session, without waiting for it.
-    #[serde(rename = "force_stop_turn")]
     ForceStopTurn { id: u64, session_id: String },
 
     /// Close a session: stop its turn, drop queued prompts, and release it from memory.
-    #[serde(rename = "close_session")]
     CloseSession { id: u64, session_id: String },
 
     /// Move the currently executing tool to background
-    #[serde(rename = "background_tool")]
     BackgroundTool { id: u64 },
 
     #[serde(rename = "background_tasks")]
@@ -103,7 +96,6 @@ pub enum Request {
 
     /// Queue a user prompt with a stable caller id. Acknowledged only after
     /// the queue has accepted and persisted it.
-    #[serde(rename = "queue_prompt")]
     QueuePrompt {
         id: u64,
         client_id: String,
@@ -126,7 +118,6 @@ pub enum Request {
     },
 
     /// Change the delivery phase of a prompt that is still queued.
-    #[serde(rename = "set_queued_prompt_mode")]
     SetQueuedPromptMode {
         id: u64,
         client_id: String,
@@ -134,17 +125,14 @@ pub enum Request {
     },
 
     /// Stop the current turn and deliver the selected queued prompt next.
-    #[serde(rename = "interrupt_queued_prompt")]
     InterruptQueuedPrompt { id: u64, client_id: String },
 
     /// Interrupt and deliver these queued prompts together, in queue order.
-    #[serde(rename = "interrupt_queued_prompts")]
     InterruptQueuedPrompts { id: u64, ids: Vec<String> },
     #[serde(rename = "cancel_rollout")]
     CancelRollout { id: u64, rollout_id: String },
 
     /// Obtain a fresh queue snapshot after reconnecting.
-    #[serde(rename = "get_queued_prompts")]
     GetQueuedPrompts { id: u64 },
 
     #[serde(rename = "remove_queued_prompt")]
@@ -164,7 +152,6 @@ pub enum Request {
     /// Hold a queued prompt open for editing so the drain skips it until it is
     /// saved, cancelled, or the holding client disconnects. Requires the
     /// `queued_prompt_editing` capability.
-    #[serde(rename = "set_queued_prompt_editing")]
     SetQueuedPromptEditing {
         id: u64,
         client_id: String,
@@ -175,7 +162,6 @@ pub enum Request {
     /// Replace a still-queued prompt's content and images in place, keeping its
     /// queue position, delivery mode, and active skill. Requires the
     /// `queued_prompt_editing` capability.
-    #[serde(rename = "edit_queued_prompt")]
     EditQueuedPrompt {
         id: u64,
         client_id: String,
@@ -188,7 +174,6 @@ pub enum Request {
     },
 
     /// Soft interrupt: inject message at next safe point without cancelling
-    #[serde(rename = "soft_interrupt")]
     SoftInterrupt {
         id: u64,
         content: String,
@@ -212,7 +197,6 @@ pub enum Request {
     /// Without `client_ids` every queued interrupt is dropped and the request
     /// is acknowledged. With `client_ids` only the matching ones are dropped,
     /// and the daemon answers with `soft_interrupts_cancelled`.
-    #[serde(rename = "cancel_soft_interrupts")]
     CancelSoftInterrupts {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,11 +204,9 @@ pub enum Request {
     },
 
     /// Clear conversation history
-    #[serde(rename = "clear")]
     Clear { id: u64 },
 
     /// Rewind conversation history to the given 1-based message index.
-    #[serde(rename = "rewind")]
     Rewind { id: u64, message_index: usize },
 
     #[serde(rename = "rewind_transcript")]
@@ -234,14 +216,11 @@ pub enum Request {
     },
 
     /// Undo the most recent rewind, if one is available.
-    #[serde(rename = "rewind_undo")]
     RewindUndo { id: u64 },
 
     /// Health check
-    #[serde(rename = "ping")]
     Ping { id: u64 },
     /// Read the local OpenRig identity from the serving daemon, if available.
-    #[serde(rename = "openrig_host_identity")]
     OpenrigHostIdentity { id: u64 },
 
     /// Get current state (debug)
@@ -249,7 +228,6 @@ pub enum Request {
     GetState { id: u64 },
 
     /// Fetch the attached session's todo card without locking its agent.
-    #[serde(rename = "get_todos")]
     GetTodos { id: u64 },
 
     /// Report whether this client's window has focus. Sent only to servers
@@ -259,7 +237,6 @@ pub enum Request {
     /// workspace, a background multiplexer window, the display off), which
     /// lets the server batch its stream more coarsely. Absent means not known
     /// to be hidden, so older clients and servers interoperate unchanged.
-    #[serde(rename = "client_focus")]
     ClientFocus {
         id: u64,
         focused: bool,
@@ -268,7 +245,6 @@ pub enum Request {
     },
 
     /// Execute a debug command (debug socket only)
-    #[serde(rename = "debug_command")]
     DebugCommand {
         id: u64,
         command: String,
@@ -277,15 +253,12 @@ pub enum Request {
     },
 
     /// Execute a client debug command (forwarded to TUI)
-    #[serde(rename = "client_debug_command")]
     ClientDebugCommand { id: u64, command: String },
 
     /// Response from TUI for client debug command
-    #[serde(rename = "client_debug_response")]
     ClientDebugResponse { id: u64, output: String },
 
     /// Subscribe to events (for TUI clients)
-    #[serde(rename = "subscribe")]
     Subscribe {
         id: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -364,15 +337,12 @@ pub enum Request {
     /// Declare that this client is intentionally detaching before its transport
     /// closes. Retained for compatibility with older servers that use
     /// `crash_on_disconnect` for idle sessions too.
-    #[serde(rename = "prepare_disconnect")]
     PrepareDisconnect { id: u64 },
 
     /// Get full conversation history (for TUI sync on connect)
-    #[serde(rename = "get_history")]
     GetHistory { id: u64 },
 
     /// Cursor-based, byte-bounded transcript fragments.
-    #[serde(rename = "get_history_page")]
     GetHistoryPage {
         id: u64,
         before: Option<String>,
@@ -385,7 +355,6 @@ pub enum Request {
 
     /// Text-only previews of owner prompts by session-wide ordinal, so a
     /// client can label history it has not paged in yet.
-    #[serde(rename = "get_prompt_previews")]
     GetPromptPreviews {
         id: u64,
         session_id: String,
@@ -394,11 +363,9 @@ pub enum Request {
     },
 
     /// A bounded slice of a lazily loaded history image (base64 bytes).
-    #[serde(rename = "get_history_image_chunk")]
     GetHistoryImageChunk { id: u64, key: String, offset: usize },
 
     /// List durable image references in the attached session.
-    #[serde(rename = "list_session_images")]
     ListSessionImages { id: u64, session_id: String },
 
     #[serde(rename = "session_context_breakdown")]
@@ -421,7 +388,6 @@ pub enum Request {
     },
 
     /// Retrieve a bounded chunk of one session image by its stable ID.
-    #[serde(rename = "get_session_image")]
     GetSessionImage {
         id: u64,
         session_id: String,
@@ -431,7 +397,6 @@ pub enum Request {
     },
 
     /// Get only provider/model metadata and available models.
-    #[serde(rename = "get_model_catalog")]
     GetModelCatalog {
         id: u64,
         /// Older clients cannot decode new event variants. Only clients that
@@ -441,7 +406,6 @@ pub enum Request {
     },
 
     /// Get a bounded view of compacted historical messages for lazy transcript expansion.
-    #[serde(rename = "get_compacted_history")]
     GetCompactedHistory {
         id: u64,
         /// Expand a recent remote window rather than archived compaction.
@@ -452,7 +416,6 @@ pub enum Request {
     },
 
     /// Trigger server hot reload (build new version, restart)
-    #[serde(rename = "reload")]
     Reload {
         id: u64,
         /// When `true` (the default for backward compatibility), the server
@@ -468,11 +431,9 @@ pub enum Request {
     /// daemons reject it without invoking the legacy interrupting reload path.
     /// The server validates this explicit executable and only replaces itself
     /// if it is strictly newer and an atomic idle reservation succeeds.
-    #[serde(rename = "upgrade_runtime")]
     UpgradeRuntime { id: u64, candidate: String },
 
     /// Resume a specific session by ID
-    #[serde(rename = "resume_session")]
     ResumeSession {
         id: u64,
         session_id: String,
@@ -490,11 +451,9 @@ pub enum Request {
     /// Resume/continue every live session that was interrupted and would
     /// auto-continue on a reload (e.g. crashed/errored mid-turn). This is the
     /// on-demand equivalent of the automatic post-reload recovery sweep.
-    #[serde(rename = "resume_all_sessions")]
     ResumeAllSessions { id: u64 },
 
     /// Deliver a scheduled task to a currently live session.
-    #[serde(rename = "notify_session")]
     NotifySession {
         id: u64,
         session_id: String,
@@ -504,7 +463,6 @@ pub enum Request {
     /// The user pressed something in an agent-mounted applet instance. The
     /// server stores `state`, then wakes the agent (or resolves a waiting
     /// `applet` tool call).
-    #[serde(rename = "applet_action")]
     AppletAction {
         id: u64,
         session_id: String,
@@ -517,7 +475,6 @@ pub enum Request {
     },
 
     /// The user closed an agent-mounted applet instance. No agent wake.
-    #[serde(rename = "close_applet")]
     CloseApplet {
         id: u64,
         session_id: String,
@@ -525,7 +482,6 @@ pub enum Request {
     },
 
     /// Inject externally transcribed text into a live TUI session.
-    #[serde(rename = "transcript")]
     Transcript {
         id: u64,
         text: String,
@@ -537,7 +493,6 @@ pub enum Request {
 
     /// Live push-to-talk state for a TUI session (waveform, live text).
     /// Fire-and-forget: the server answers `Done` once it has fanned out.
-    #[serde(rename = "voice_activity")]
     VoiceActivity {
         id: u64,
         session_id: String,
@@ -545,11 +500,9 @@ pub enum Request {
     },
 
     /// Execute a shell command from `!cmd` in the active remote session.
-    #[serde(rename = "input_shell")]
     InputShell { id: u64, command: String },
 
     /// Cycle the active model (direction: 1 for next, -1 for previous)
-    #[serde(rename = "cycle_model")]
     CycleModel {
         id: u64,
         #[serde(default = "default_model_direction")]
@@ -569,16 +522,13 @@ pub enum Request {
     /// fields), so it would shadow the structured [`Request::SetRoute`] variant
     /// below and make every structured route switch fail with
     /// `missing field \`model\``.
-    #[serde(rename = "set_model")]
     SetModel { id: u64, model: String },
 
     /// Withdraw the model switch the daemon accepted but deferred until the
     /// running turn ends. Answered with `model_change_cancelled`.
-    #[serde(rename = "cancel_pending_model_change")]
     CancelPendingModelChange { id: u64 },
 
     /// Set a session context budget override. Null or zero clears the override.
-    #[serde(rename = "set_context_cap")]
     SetContextCap {
         id: u64,
         session_id: String,
@@ -587,7 +537,6 @@ pub enum Request {
 
     /// Set a session reactive compaction threshold override, in tokens.
     /// Null or zero clears the override.
-    #[serde(rename = "set_compaction_threshold")]
     SetCompactionThreshold {
         id: u64,
         session_id: String,
@@ -595,7 +544,6 @@ pub enum Request {
     },
 
     /// Set the active model by structured route identity.
-    #[serde(rename = "set_route")]
     SetRoute {
         id: u64,
         selection: jcode_provider_core::RouteSelection,
@@ -609,7 +557,6 @@ pub enum Request {
     },
 
     /// Set or clear the session-scoped subagent model preference.
-    #[serde(rename = "set_subagent_model")]
     SetSubagentModel {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,7 +566,6 @@ pub enum Request {
     /// Set routing for a worker role. None clears to the global default.
     /// With `global`, the server updates its own configuration instead of the
     /// session, so remote clients never write a default only they can see.
-    #[serde(rename = "set_agent_model")]
     SetAgentModel {
         id: u64,
         target: String,
@@ -630,7 +576,6 @@ pub enum Request {
     },
 
     /// Launch a subagent immediately in the active session.
-    #[serde(rename = "run_subagent")]
     RunSubagent {
         id: u64,
         prompt: String,
@@ -642,7 +587,6 @@ pub enum Request {
     },
 
     /// Set reasoning effort for providers that expose it (OpenAI: none|minimal|low|medium|high|xhigh|max; Anthropic: none|low|medium|high|xhigh|max; DeepSeek: none|low|medium|high|max)
-    #[serde(rename = "set_reasoning_effort")]
     SetReasoningEffort {
         id: u64,
         effort: String,
@@ -651,7 +595,6 @@ pub enum Request {
     },
 
     /// Set service tier for OpenAI models (priority|fast|flex|off)
-    #[serde(rename = "set_service_tier")]
     SetServiceTier { id: u64, service_tier: String },
     #[serde(rename = "set_speed_mode")]
     SetSpeedMode {
@@ -660,11 +603,9 @@ pub enum Request {
     },
 
     /// Set connection transport for OpenAI models (auto|https|websocket)
-    #[serde(rename = "set_transport")]
     SetTransport { id: u64, transport: String },
 
     /// Non-presentation command executed against the attached live runtime.
-    #[serde(rename = "runtime_command")]
     RuntimeCommand {
         id: u64,
         command: String,
@@ -673,11 +614,9 @@ pub enum Request {
     },
 
     /// Set Copilot premium request conservation mode (0=normal, 1=one-per-session, 2=zero)
-    #[serde(rename = "set_premium_mode")]
     SetPremiumMode { id: u64, mode: u8 },
 
     /// Toggle a runtime feature for this session
-    #[serde(rename = "set_feature")]
     SetFeature {
         id: u64,
         feature: FeatureToggle,
@@ -685,14 +624,12 @@ pub enum Request {
     },
 
     /// Set the compaction mode for this session
-    #[serde(rename = "set_compaction_mode")]
     SetCompactionMode {
         id: u64,
         mode: jcode_config_types::CompactionMode,
     },
 
     /// Set or clear the active session's custom display title.
-    #[serde(rename = "rename_session")]
     RenameSession {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -701,11 +638,9 @@ pub enum Request {
 
     /// Name the attached session as a swarm member: other sessions see DMs
     /// from it signed with this name and can address it by name.
-    #[serde(rename = "set_session_name")]
     SetSessionName { id: u64, name: String },
 
     /// Update spawn authority for the attached session or a live descendant.
-    #[serde(rename = "set_spawn_grant")]
     SetSpawnGrant {
         id: u64,
         target_session_id: String,
@@ -713,14 +648,12 @@ pub enum Request {
     },
 
     /// Replace the active session's process-local environment overlay.
-    #[serde(rename = "set_session_env")]
     SetSessionEnv {
         id: u64,
         env: std::collections::HashMap<String, String>,
     },
 
     /// Install attachment-owned MCP servers, or release the lease with an empty list.
-    #[serde(rename = "set_session_mcp")]
     SetSessionMcp {
         id: u64,
         servers: Vec<SessionMcpServer>,
@@ -729,7 +662,6 @@ pub enum Request {
     /// Bookmark (`saved: true`, optional label) or unbookmark the active
     /// session. Routed through the daemon so its in-memory session, which
     /// owns later writes, does not overwrite the flag.
-    #[serde(rename = "set_session_saved")]
     SetSessionSaved {
         id: u64,
         saved: bool,
@@ -740,11 +672,9 @@ pub enum Request {
     /// Write the active session to disk now, even before its first message.
     /// Out-of-process tools such as `jcode cloud move` read the session file,
     /// so a fresh session must exist on disk with its model and account.
-    #[serde(rename = "persist_session")]
     PersistSession { id: u64 },
 
     /// Split the current session — clone conversation into a new session
-    #[serde(rename = "split")]
     Split { id: u64 },
 
     #[serde(rename = "split_side_question")]
@@ -760,19 +690,15 @@ pub enum Request {
     PromoteSideQuestion { id: u64, session_id: String },
 
     /// Transfer the current session into a compacted handoff session
-    #[serde(rename = "transfer")]
     Transfer { id: u64 },
 
     /// Trigger manual context compaction
-    #[serde(rename = "compact")]
     Compact { id: u64 },
 
     /// Trigger immediate memory extraction for the current session
-    #[serde(rename = "trigger_memory_extraction")]
     TriggerMemoryExtraction { id: u64 },
 
     /// Notify server that auth credentials changed (e.g., after login)
-    #[serde(rename = "notify_auth_changed")]
     NotifyAuthChanged {
         id: u64,
         /// Optional runtime provider identity whose credentials changed. Older
@@ -793,7 +719,6 @@ pub enum Request {
     },
 
     /// Fetch daemon-owned OAuth account usage without acquiring the agent lock.
-    #[serde(rename = "account_usage")]
     AccountUsage { id: u64 },
 
     #[serde(rename = "get_usage_stats")]
@@ -803,12 +728,10 @@ pub enum Request {
     },
 
     /// Fetch credential-free provider usage without an attached session.
-    #[serde(rename = "provider_usage")]
     ProviderUsage { id: u64 },
 
     /// Switch active Anthropic account label on the server session.
     /// This keeps account overrides and provider credential caches in sync.
-    #[serde(rename = "switch_anthropic_account")]
     SwitchAnthropicAccount { id: u64, label: String },
 
     /// Switch active OpenAI account label on the server session.
@@ -828,7 +751,6 @@ pub enum Request {
     /// Invalidate daemon-local usage and quota cooldown state after a Claude
     /// session-limit reset. Like the OpenAI variant it never claims a reset.
     /// `None` pins the default account scope.
-    #[serde(rename = "invalidate_anthropic_usage")]
     InvalidateAnthropicUsage {
         id: u64,
         account_label: Option<String>,
@@ -838,7 +760,6 @@ pub enum Request {
     /// daemon may rotate the refresh grant, so one-shot clients (`jcode run`,
     /// `review`, ...) send this and re-read the credential store once `Done`
     /// arrives. The reply never carries tokens.
-    #[serde(rename = "refresh_auth")]
     RefreshAuth {
         id: u64,
         /// Provider whose login to renew (`claude`).
@@ -849,7 +770,6 @@ pub enum Request {
     },
 
     /// Answer an `ask_user_request` from the `ask` tool.
-    #[serde(rename = "ask_user_response")]
     AskUserResponse {
         id: u64,
         request_id: String,
@@ -870,7 +790,6 @@ pub enum Request {
     /// the card. Answered with `client_ask_state`; its end is pushed to every
     /// client of the session as `client_ask_resolved`. Opening a key that is
     /// still open returns that ask unchanged.
-    #[serde(rename = "client_ask_open")]
     ClientAskOpen {
         id: u64,
         opened_by: AskOpener,
@@ -882,7 +801,6 @@ pub enum Request {
 
     /// Replace the questions or body of an ask this session's clients opened.
     /// Answered with `client_ask_state` carrying the new revision.
-    #[serde(rename = "client_ask_update")]
     ClientAskUpdate {
         id: u64,
         request_id: String,
@@ -895,7 +813,6 @@ pub enum Request {
     },
 
     /// Take back an ask a client opened; `reason` replaces the card.
-    #[serde(rename = "client_ask_withdraw")]
     ClientAskWithdraw {
         id: u64,
         request_id: String,
@@ -904,11 +821,9 @@ pub enum Request {
 
     /// The client-opened asks of the attached session: still open, and the
     /// answered ones the transcript records. Answered with `client_asks`.
-    #[serde(rename = "client_ask_list")]
     ClientAskList { id: u64 },
 
     /// Answer a `routing_gate` the daemon raised for the attached session.
-    #[serde(rename = "routing_gate_answer")]
     RoutingGateAnswer {
         id: u64,
         gate_id: String,
@@ -917,7 +832,6 @@ pub enum Request {
 
     /// Set or read account routing intents for the attached session.
     /// Answered with `routing_status`.
-    #[serde(rename = "routing_intent")]
     RoutingIntent {
         id: u64,
         action: RoutingIntentAction,
@@ -925,14 +839,12 @@ pub enum Request {
 
     /// Read the routing configuration with live usage, for a settings page.
     /// Answered with `routing_view`. Needs no attached session.
-    #[serde(rename = "routing_view")]
     RoutingView { id: u64 },
 
     /// Set or clear one account's capacity multiplier override, persisted in
     /// the routing config. `multiplier: null` (or absent) returns the account
     /// to its plan's multiplier. Answered with `routing_view` carrying the
     /// updated view. Needs no attached session.
-    #[serde(rename = "set_routing_multiplier")]
     SetRoutingMultiplier {
         id: u64,
         account: String,
@@ -942,7 +854,6 @@ pub enum Request {
 
     /// List the skills a new session in `working_dir` would offer, before it
     /// exists. Answered with `skill_list`. Needs no attached session.
-    #[serde(rename = "list_skills")]
     ListSkills {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -952,22 +863,18 @@ pub enum Request {
     /// Read one Desktop state space. First frame of a dedicated connection that
     /// then serves only `desktop_state_*` requests; advertised by
     /// [`crate::DESKTOP_STATE_CAPABILITY`].
-    #[serde(rename = "desktop_state_get")]
     DesktopStateGet { id: u64, space: String },
 
     /// Like `desktop_state_get`, and push `desktop_state_changed` for this
     /// space for the life of the connection.
-    #[serde(rename = "desktop_state_subscribe")]
     DesktopStateSubscribe { id: u64, space: String },
 
     /// Replace this subscribed connection's activity watch. An empty list stops it.
-    #[serde(rename = "desktop_state_watch_activity")]
     DesktopStateWatchActivity { id: u64, session_ids: Vec<String> },
 
     /// Apply `changes` on top of `expected_rev`. Answered with
     /// `desktop_state_applied`, `desktop_state_conflict` or
     /// `desktop_state_rejected`.
-    #[serde(rename = "desktop_state_put")]
     DesktopStatePut {
         id: u64,
         space: String,
@@ -978,7 +885,6 @@ pub enum Request {
     },
 
     /// Send stdin input to a running command that requested it
-    #[serde(rename = "stdin_response")]
     StdinResponse {
         id: u64,
         /// Matches the request_id from StdinRequest
@@ -989,7 +895,6 @@ pub enum Request {
 
     // === Agent-to-agent communication ===
     /// Register as an external agent
-    #[serde(rename = "agent_register")]
     AgentRegister {
         id: u64,
         agent_name: String,
@@ -997,7 +902,6 @@ pub enum Request {
     },
 
     /// Send a task to jcode agent
-    #[serde(rename = "agent_task")]
     AgentTask {
         id: u64,
         from_agent: String,
@@ -1010,16 +914,13 @@ pub enum Request {
     },
 
     /// Query jcode agent's capabilities
-    #[serde(rename = "agent_capabilities")]
     AgentCapabilities { id: u64 },
 
     /// Get conversation context (for handoff between agents)
-    #[serde(rename = "agent_context")]
     AgentContext { id: u64 },
 
     // === Agent communication ===
     /// Share context with other agents
-    #[serde(rename = "comm_share")]
     CommShare {
         id: u64,
         session_id: String,
@@ -1030,7 +931,6 @@ pub enum Request {
     },
 
     /// Read shared context from other agents
-    #[serde(rename = "comm_read")]
     CommRead {
         id: u64,
         session_id: String,
@@ -1039,7 +939,6 @@ pub enum Request {
     },
 
     /// Send a message to other agents
-    #[serde(rename = "comm_message")]
     CommMessage {
         id: u64,
         from_session: String,
@@ -1074,19 +973,16 @@ pub enum Request {
 
     /// List every live swarm (id, label, coordinator, member count) so agents
     /// can discover cross-swarm DM targets.
-    #[serde(rename = "comm_list_swarms")]
     CommListSwarms { id: u64, session_id: String },
 
     /// List every live root session on the daemon (any swarm), so an agent can
     /// find sessions to message or raise. Answered with `comm_members`.
-    #[serde(rename = "comm_list_sessions")]
     CommListSessions { id: u64, session_id: String },
 
     /// Ask the clients attached to another live session to raise/focus it
     /// (Desktop selects the tab, TUI rings the bell, and the server runs the
     /// configured terminal focus hook). `target_session` is an exact session
     /// id or unique friendly name.
-    #[serde(rename = "comm_focus_session")]
     CommFocusSession {
         id: u64,
         session_id: String,
@@ -1095,7 +991,6 @@ pub enum Request {
 
     /// Set (or clear, with an empty label) the human-readable label of the
     /// caller's swarm. Labels are unique across swarms.
-    #[serde(rename = "comm_set_swarm_label")]
     CommSetSwarmLabel {
         id: u64,
         session_id: String,
@@ -1103,15 +998,12 @@ pub enum Request {
     },
 
     /// List agents and their activity
-    #[serde(rename = "comm_list")]
     CommList { id: u64, session_id: String },
 
     /// List swarm channels and subscriber counts
-    #[serde(rename = "comm_list_channels")]
     CommListChannels { id: u64, session_id: String },
 
     /// List members subscribed to a swarm channel
-    #[serde(rename = "comm_channel_members")]
     CommChannelMembers {
         id: u64,
         session_id: String,
@@ -1119,7 +1011,6 @@ pub enum Request {
     },
 
     /// Propose a swarm plan update
-    #[serde(rename = "comm_propose_plan")]
     CommProposePlan {
         id: u64,
         session_id: String,
@@ -1127,7 +1018,6 @@ pub enum Request {
     },
 
     /// Approve a plan proposal (coordinator only)
-    #[serde(rename = "comm_approve_plan")]
     CommApprovePlan {
         id: u64,
         session_id: String,
@@ -1135,7 +1025,6 @@ pub enum Request {
     },
 
     /// Reject a plan proposal (coordinator only)
-    #[serde(rename = "comm_reject_plan")]
     CommRejectPlan {
         id: u64,
         session_id: String,
@@ -1190,11 +1079,9 @@ pub enum Request {
     },
 
     /// List models/routes available for spawning swarm agents
-    #[serde(rename = "comm_list_models")]
     CommListModels { id: u64, session_id: String },
 
     /// Stop/destroy an agent session (coordinator only)
-    #[serde(rename = "comm_stop")]
     CommStop {
         id: u64,
         session_id: String,
@@ -1212,7 +1099,6 @@ pub enum Request {
     },
 
     /// Assign a role to an agent (coordinator only)
-    #[serde(rename = "comm_assign_role")]
     CommAssignRole {
         id: u64,
         session_id: String,
@@ -1221,7 +1107,6 @@ pub enum Request {
     },
 
     /// Get a summary of an agent's recent tool calls
-    #[serde(rename = "comm_summary")]
     CommSummary {
         id: u64,
         session_id: String,
@@ -1231,7 +1116,6 @@ pub enum Request {
     },
 
     /// Get a lightweight status snapshot for an agent, even while it is busy
-    #[serde(rename = "comm_status")]
     CommStatus {
         id: u64,
         session_id: String,
@@ -1239,7 +1123,6 @@ pub enum Request {
     },
 
     /// Submit a structured swarm completion/progress report for this session
-    #[serde(rename = "comm_report")]
     CommReport {
         id: u64,
         session_id: String,
@@ -1261,7 +1144,6 @@ pub enum Request {
     },
 
     /// Read another agent's full conversation context
-    #[serde(rename = "comm_read_context")]
     CommReadContext {
         id: u64,
         session_id: String,
@@ -1269,15 +1151,12 @@ pub enum Request {
     },
 
     /// Attach/resync this session with the swarm plan
-    #[serde(rename = "comm_resync_plan")]
     CommResyncPlan { id: u64, session_id: String },
 
     /// Get a lightweight summary of the current swarm plan graph
-    #[serde(rename = "comm_plan_status")]
     CommPlanStatus { id: u64, session_id: String },
 
     /// Assign a task from the plan to a specific agent (coordinator only)
-    #[serde(rename = "comm_assign_task")]
     CommAssignTask {
         id: u64,
         session_id: String,
@@ -1290,7 +1169,6 @@ pub enum Request {
     },
 
     /// Assign the next runnable unassigned task from the plan (coordinator only)
-    #[serde(rename = "comm_assign_next")]
     CommAssignNext {
         id: u64,
         session_id: String,
@@ -1315,7 +1193,6 @@ pub enum Request {
     },
 
     /// Control an existing assigned task lifecycle (coordinator only)
-    #[serde(rename = "comm_task_control")]
     CommTaskControl {
         id: u64,
         session_id: String,
@@ -1328,7 +1205,6 @@ pub enum Request {
     },
 
     /// Subscribe to a named channel in the swarm
-    #[serde(rename = "comm_subscribe_channel")]
     CommSubscribeChannel {
         id: u64,
         session_id: String,
@@ -1336,7 +1212,6 @@ pub enum Request {
     },
 
     /// Unsubscribe from a named channel in the swarm
-    #[serde(rename = "comm_unsubscribe_channel")]
     CommUnsubscribeChannel {
         id: u64,
         session_id: String,
@@ -1344,7 +1219,6 @@ pub enum Request {
     },
 
     /// Wait until specified (or all) swarm members reach a target status
-    #[serde(rename = "comm_await_members")]
     CommAwaitMembers {
         id: u64,
         session_id: String,
