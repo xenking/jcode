@@ -148,3 +148,126 @@ fn unknown_receipt_suppresses_local_resume_but_an_ordinary_terminal_error_does_n
         }
     });
 }
+
+#[test]
+fn unknown_fence_holds_a_dequeued_send_even_if_another_turn_started() {
+    isolated(async {
+        for overlapping in [false, true] {
+            let mut app = fixture();
+            let mut remote = RemoteConnection::dummy();
+            remote.set_session_id(SID.into());
+            remote.mark_history_loaded();
+            let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+            app.pending_images = image("newer");
+            app.queued_messages.push("earlier [image 1]".into());
+            app.queued_images = image("earlier");
+            app.hidden_queued_system_messages
+                .push("hidden delivery token".into());
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            let line = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let Request::Message { id, content, .. } = serde_json::from_str(&line).unwrap() else {
+                panic!("expected a queued message");
+            };
+            assert_eq!(content, "earlier [image 1]");
+            let identity = crate::protocol::TurnIdentity {
+                runtime_generation: "other-window".into(),
+                turn_id: 22,
+            };
+            if overlapping {
+                handle_server_event(
+                    &mut app,
+                    ServerEvent::TurnStarted {
+                        identity: identity.clone(),
+                    },
+                    &mut remote,
+                );
+            }
+            // An admission failure is unscoped, even on a connection which
+            // has started receiving the other window's scoped stream.
+            let before = app.display_messages().len();
+            handle_server_event(&mut app, unknown_error(id, UNVERIFIED), &mut remote);
+            let notices = &app.display_messages()[before..];
+            assert_eq!(notices.len(), 2);
+            let error = notices.iter().find(|m| m.role == "error").unwrap();
+            assert!(error.content.contains("Reopen the original chat"));
+            assert!(notices.iter().any(|m| m.content.starts_with("Ctrl+S")));
+            assert!(notices.iter().all(|m| m.content.len() <= 72));
+            no_resend(&app);
+            assert_eq!(app.is_processing, overlapping);
+            assert!(app.local_resume.is_none());
+            if overlapping {
+                handle_server_event(
+                    &mut app,
+                    ServerEvent::TurnEvent {
+                        identity,
+                        event: Box::new(ServerEvent::Done { id: 0 }),
+                        text_frames: None,
+                    },
+                    &mut remote,
+                );
+                // The overlapping turn's Done refreshes the context meter
+                // independently of the following History.
+                expect_context_meter(&mut lines).await;
+            }
+            handle_server_event(&mut app, history(), &mut remote);
+            expect_context_meter(&mut lines).await;
+            remote::process_remote_followups(&mut app, &mut remote).await;
+            assert!(!remote::dispatch_due_remote_retry(&mut app, &mut remote).await);
+            assert_eq!(app.input, "unsubmitted draft");
+            assert_eq!(app.pending_images, image("newer"));
+            app.input.clear();
+            app.pending_images.clear();
+            assert!(app.recall_hosted_draft());
+            assert_eq!(app.input, "earlier [image 1]");
+            assert_eq!(app.pending_images, image("earlier"));
+            assert!(!app.has_hosted_draft());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(25), lines.next_line())
+                    .await
+                    .is_err()
+            );
+        }
+    });
+}
+
+#[test]
+fn unverified_image_only_followup_is_reviewable_but_never_resent() {
+    isolated(async {
+        let mut app = fixture();
+        app.input.clear();
+        app.current_message_id = Some(10);
+        app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            content: String::new(),
+            ..pending(false, true)
+        });
+        let mut remote = RemoteConnection::dummy();
+        remote.set_session_id(SID.into());
+        remote.mark_history_loaded();
+        let mut lines = BufReader::new(remote.take_dummy_peer().unwrap()).lines();
+        let event = unknown_error(10, &format!("Stream error: {UNVERIFIED}"));
+        let before = app.display_messages().len();
+        handle_server_event(&mut app, event, &mut remote);
+        let error = &app.display_messages()[before];
+        assert!(error.content.starts_with("Last turn unverified."));
+        assert!(error.content.contains("Nothing resent."));
+        assert!(app.input.is_empty() && app.pending_images.is_empty());
+        assert!(app.has_hosted_draft());
+        let recall = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        handle_remote_key_event(&mut app, recall, &mut remote)
+            .await
+            .unwrap();
+        assert_eq!(app.input, "[image 1]");
+        assert_eq!(app.pending_images, image("earlier"));
+        assert!(!app.has_hosted_draft());
+        no_resend(&app);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), lines.next_line())
+                .await
+                .is_err()
+        );
+    });
+}

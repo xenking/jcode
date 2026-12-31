@@ -134,6 +134,7 @@ include!("tests/guided_choice_events.rs");
 mod client_observation;
 include!("tests/onboarding_golden.rs");
 include!("tests/onboarding_eval.rs");
+mod onboarding_signals;
 include!("tests/onboarding_sim.rs");
 include!("tests/reasoning_region.rs");
 include!("tests/smoothness_benchmark.rs");
