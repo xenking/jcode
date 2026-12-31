@@ -15,7 +15,7 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.stubs = self.root / "stubs"
         self.stubs.mkdir()
         self.install = self.root / "install space"
