@@ -96,9 +96,15 @@ impl BridgeState {
                     .unwrap_or(jcode_harness_api::DesktopStateRejection::Unavailable),
                 message: event["message"].as_str().unwrap_or_default().to_string(),
             },
-            "desktop_state_activity" => ApiEvent::DesktopStateActivity {
-                revision: event["revision"].as_u64()?,
-                active: serde_json::from_value(event["active"].clone()).ok()?,
+            "desktop_state_activity" => match (
+                event["revision"].as_u64(),
+                serde_json::from_value(event["active"].clone()),
+            ) {
+                (Some(revision), Ok(active)) => ApiEvent::DesktopStateActivity { revision, active },
+                _ => ApiEvent::Error {
+                    code: ErrorCode::Internal,
+                    message: "Invalid Desktop activity snapshot from daemon".into(),
+                },
             },
             "desktop_state_changed" => {
                 return Some(vec![ServerFrame::event(ApiEvent::DesktopStateChanged {
@@ -196,6 +202,29 @@ mod tests {
         assert!(
             matches!(&pushed[0].event, ApiEvent::DesktopStateActivity { revision:2, active } if active.is_empty())
         );
+    }
+
+    #[test]
+    fn invalid_activity_snapshots_fail_the_watch_without_losing_correlation() {
+        let mut bridge = state(&["desktop_state_v1", "desktop_activity_v1"]);
+        for (revision, active) in [(json!(1), json!([42])), (json!(null), json!([]))] {
+            let outbound = bridge.api_request_to_legacy(&json!({
+                "v":1, "id":17, "req":"desktop_state_watch_activity", "session_ids":["a"]
+            }));
+            let frames = bridge.legacy_event_to_api(&json!({
+                "type":"desktop_state_activity", "id":legacy(&outbound)["id"],
+                "revision":revision, "active":active
+            }));
+            assert_eq!(frames[0].reply_to, Some(17));
+            assert!(matches!(
+                &frames[0].event,
+                ApiEvent::Error {
+                    code: ErrorCode::Internal,
+                    ..
+                }
+            ));
+            assert!(bridge.pending_desktop_state.is_empty());
+        }
     }
 
     #[test]
