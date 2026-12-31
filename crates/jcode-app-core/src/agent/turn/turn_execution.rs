@@ -60,7 +60,6 @@ impl Agent {
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
         crate::telemetry::record_turn();
-        crate::session_metrics::record_turn(self.session.id());
         self.fire_turn_start_hook("run");
         let result = self.run_turn_observed(&lease, print_output, None).await;
         self.finish_transcript_turn(result.as_ref().err());
