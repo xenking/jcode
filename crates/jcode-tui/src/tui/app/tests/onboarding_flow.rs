@@ -1,4 +1,3 @@
-
 use super::onboarding_flow::{ExternalCli, OnboardingFlow, OnboardingPhase};
 
 #[derive(Clone)]
@@ -1101,13 +1100,14 @@ fn onboarding_state_is_escapable(app: &App) -> bool {
     if app.inline_interactive_state.is_some() || app.session_picker_overlay.is_some() {
         return true;
     }
-    match app.onboarding_phase() {
-        None => true,
-        Some(OnboardingPhase::Suggestions) => true,
-        Some(OnboardingPhase::StartChoice { .. }) => true,
-        Some(OnboardingPhase::Done) => true,
-        _ => false,
-    }
+    matches!(
+        app.onboarding_phase(),
+        None | Some(
+            OnboardingPhase::Suggestions
+                | OnboardingPhase::StartChoice { .. }
+                | OnboardingPhase::Done
+        )
+    )
 }
 
 #[test]

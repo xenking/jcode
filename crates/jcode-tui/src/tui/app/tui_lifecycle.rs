@@ -1386,15 +1386,14 @@ impl App {
             self.advertised_history_base = None;
             return None;
         }
-        if advertised.prefix.is_none() && self.pending_startup_transcript.is_some() {
-            if let Some(rx) = self.pending_startup_transcript.take()
-                && let Ok(item) = rx.recv_timeout(std::time::Duration::from_secs(2))
-            {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let _ = tx.send(item);
-                self.pending_startup_transcript = Some(rx);
-                self.poll_pending_startup_transcript();
-            }
+        if advertised.prefix.is_none()
+            && let Some(rx) = self.pending_startup_transcript.take()
+            && let Ok(item) = rx.recv_timeout(std::time::Duration::from_secs(2))
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = tx.send(item);
+            self.pending_startup_transcript = Some(rx);
+            self.poll_pending_startup_transcript();
         }
         let advertised = self.advertised_history_base.take()?;
         let prefix = advertised.prefix?;

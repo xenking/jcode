@@ -172,10 +172,10 @@ fn register(
             updated_at: String::new(),
         });
         lease.repo_root = remote.cwd;
-        if let Some(updated_at) = remote.updated_at.or_else(|| metadata.updated_at.clone()) {
-            if chrono::DateTime::parse_from_rfc3339(&updated_at).is_ok() {
-                lease.updated_at = updated_at;
-            }
+        if let Some(updated_at) = remote.updated_at.or_else(|| metadata.updated_at.clone())
+            && chrono::DateTime::parse_from_rfc3339(&updated_at).is_ok()
+        {
+            lease.updated_at = updated_at;
         }
         if lease.updated_at.is_empty() {
             lease.updated_at = chrono::Utc::now().to_rfc3339();

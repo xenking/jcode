@@ -229,13 +229,12 @@ async fn dispatch_prepared(
                     app_mod::commands_cloud::CloudCommand::Move { .. }
                         | app_mod::commands_cloud::CloudCommand::MoveSelected { .. }
                 )
-            ) {
-                if let Err(error) = remote.persist_session().await {
-                    app.push_display_message(DisplayMessage::error(format!(
-                        "Could not save this session before moving it: {error}. Nothing moved."
-                    )));
-                    return Ok(());
-                }
+            ) && let Err(error) = remote.persist_session().await
+            {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Could not save this session before moving it: {error}. Nothing moved."
+                )));
+                return Ok(());
             }
             app_mod::commands_cloud::handle_cloud_command(app, trimmed, &session_id);
             return Ok(());
