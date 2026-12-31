@@ -1637,5 +1637,5 @@ fn test_antigravity_individual_quota_429_immediately_auto_fails_over_without_rat
     }
 }
 
-#[path = "remote_failover_routes_additional_tests.rs"]
+#[path = "parts/remote_failover/background_and_failover.rs"]
 mod additional_test_remote_background_shortcut_during_connection_phase;

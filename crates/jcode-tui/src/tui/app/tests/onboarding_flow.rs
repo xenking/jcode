@@ -1611,7 +1611,7 @@ fn import_summary_choose_pill_opens_checkbox_list() {
     });
 }
 
-include!("onboarding_recent_project_tests.rs");
+include!("parts/onboarding/recent_projects.rs");
 
 #[test]
 fn starting_recent_project_review_queues_remote_turn_without_stuck_sending() {
@@ -1658,7 +1658,7 @@ fn recent_project_review_falls_back_cleanly_when_no_repo_is_known() {
     );
 }
 
-include!("onboarding_flow_telemetry.rs");
+include!("parts/onboarding/telemetry.rs");
 
 #[test]
 fn import_less_enter_on_row_toggles_instead_of_committing() {
