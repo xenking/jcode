@@ -26,52 +26,38 @@ static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct ConnectionGuard(pub String);
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        crate::screen_context::remove_owner(&self.0);
-        let mut state = STATE.write().unwrap_or_else(|e| e.into_inner());
-        // Instructions are authorized only while their client is attached.
-        // Tool restrictions below remain fail-closed after disconnection.
-        for overlay in state.overlays.values_mut().filter(|o| o.owner == self.0) {
-            overlay.config.system_prompt_append = None;
-        }
-        // Prompt-only overlays and temporary bridges have no built-in override
-        // to protect after disconnect. Keeping them would permanently block
-        // reload if their grant expires before reconnect. `all` intentionally
-        // includes the empty custom-tool list of a prompt-only overlay.
-        state.overlays.retain(|_, overlay| {
-            !(overlay.owner == self.0
-                && overlay.config.enabled.is_none()
-                && overlay.config.disabled.is_empty()
-                && overlay.config.custom.iter().all(|tool| {
-                    matches!(
-                        tool.name.as_str(),
-                        "cloud_environment" | "speak" | "screen_context"
-                    )
-                }))
-        });
-        for overlay in state.overlays.values_mut().filter(|o| o.owner == self.0) {
-            overlay.sender = None;
-        }
-        state.pending.retain(|_, pending| pending.owner != self.0);
+        release_sessions(&self.0, None);
     }
 }
 
-/// Release the tool ownership this connection holds for sessions it has left.
-///
-/// An overlay's sender is one connection's event stream, so after a connection
-/// switches to another session, the overlay for the old session would deliver
-/// the old session's tool callbacks to a client that is no longer showing it.
-/// The overlay keeps its definitions and denies, like a disconnect, but stops
-/// answering callbacks: the old session's tools are unavailable, not rerouted.
+/// Retire this connection's callbacks and temporary grants before attaching to
+/// another session. Explicit tool restrictions must survive the owner's exit.
 pub(crate) fn release_other_sessions(owner: &str, keep_session: &str) {
+    release_sessions(owner, Some(keep_session));
+}
+
+fn release_sessions(owner: &str, keep_session: Option<&str>) {
+    crate::screen_context::release_owner_sessions(owner, keep_session);
     let mut state = STATE.write().unwrap_or_else(|e| e.into_inner());
-    for (session, overlay) in state.overlays.iter_mut() {
-        if overlay.owner == owner && session != keep_session {
-            overlay.sender = None;
+    let departing = |session: &str, client: &str| client == owner && Some(session) != keep_session;
+    state.overlays.retain(|session, overlay| {
+        if !departing(session, &overlay.owner) {
+            return true;
         }
-    }
+        overlay.sender = None;
+        overlay.config.system_prompt_append = None;
+        overlay.config.enabled.is_some()
+            || !overlay.config.disabled.is_empty()
+            || overlay.config.custom.iter().any(|tool| {
+                !matches!(
+                    tool.name.as_str(),
+                    "cloud_environment" | "speak" | "screen_context"
+                )
+            })
+    });
     state
         .pending
-        .retain(|_, pending| !(pending.owner == owner && pending.session != keep_session));
+        .retain(|_, pending| !departing(&pending.session, &pending.owner));
 }
 
 pub(crate) fn remove_session(session: &str) {
