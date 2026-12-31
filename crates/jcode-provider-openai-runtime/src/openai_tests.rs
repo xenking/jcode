@@ -415,6 +415,8 @@ fn catalog_credential_identity_survives_token_refresh_but_changes_accounts() {
 include!("openai_tests/persistent_terminal.rs");
 include!("openai_tests/opaque_recovery.rs");
 
+#[path = "openai_tests/connection_reset.rs"]
+mod connection_reset;
 include!("openai_tests/persistent_prefix.rs");
 include!("openai_tests/persistent_idle.rs");
 include!("openai_tests/responses_effort.rs");
