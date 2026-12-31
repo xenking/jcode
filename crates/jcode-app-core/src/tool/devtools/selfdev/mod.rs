@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+mod build_lock;
 mod build_queue;
 mod launch;
 mod logs;
@@ -525,25 +526,7 @@ impl BuildRequest {
     }
 }
 
-struct BuildLockGuard {
-    file: Option<std::fs::File>,
-    path: PathBuf,
-}
-
 type SelfDevBuildCommand = build::SelfDevBuildCommand;
-
-impl Drop for BuildLockGuard {
-    fn drop(&mut self) {
-        // Windows does not allow deleting an open lock file. Close the handle
-        // before unlinking so self-dev builds do not leave a permanent lock.
-        self.file.take();
-        if let Err(error) = std::fs::remove_file(&self.path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            crate::logging::warn(&format!("Could not remove self-dev build lock: {error}"));
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct SelfDevTool;

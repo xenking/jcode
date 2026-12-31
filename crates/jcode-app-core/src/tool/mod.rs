@@ -359,36 +359,6 @@ struct McpPolicyIndex {
     settled: Arc<tokio::sync::Notify>,
 }
 
-impl McpPolicyIndex {
-    /// A server finished its first connection attempt, whatever the outcome.
-    fn settle(&mut self, server: &str) {
-        self.connecting.remove(server);
-        self.settled.notify_waiters();
-    }
-
-    /// A connecting server that has registered no tools yet.
-    fn has_cold_server(&self) -> bool {
-        self.connecting
-            .iter()
-            .any(|server| !self.current.values().any(|(owner, _)| owner == server))
-    }
-}
-
-/// Settles one connecting MCP server when it drops.
-struct SettledOnDrop {
-    policy: Arc<StdRwLock<McpPolicyIndex>>,
-    server: String,
-}
-
-impl Drop for SettledOnDrop {
-    fn drop(&mut self) {
-        self.policy
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .settle(&self.server);
-    }
-}
-
 /// Registry of available tools (Arc-wrapped for sharing)
 ///
 /// Clone creates a fresh CompactionManager so each subagent gets independent
@@ -593,62 +563,6 @@ impl Registry {
         }
         defs.retain(|def| creation_allows(session_id, &def.name));
         defs
-    }
-
-    /// Servers still making their first connection, so a script that runs
-    /// during startup can wait for tools it would otherwise not see.
-    pub(crate) fn mark_mcp_connecting(&self, servers: impl IntoIterator<Item = String>) {
-        self.mcp_policy
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .connecting
-            .extend(servers);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mark_mcp_settled(&self, server: &str) {
-        self.mcp_policy
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .settle(server);
-    }
-
-    /// Leaves `connecting` on every path out of one connection's handling,
-    /// including early `continue`s, when the returned guard drops.
-    fn settle_on_drop(&self, server: String) -> SettledOnDrop {
-        SettledOnDrop {
-            policy: Arc::clone(&self.mcp_policy),
-            server,
-        }
-    }
-
-    /// Wait up to `max` for servers that are still connecting and have no
-    /// tools registered yet (a server that was never listed has nothing cached
-    /// to advertise). Returns at once when there is nothing to wait for, so a
-    /// warm session pays nothing.
-    pub(crate) async fn wait_for_cold_mcp_servers(&self, max: std::time::Duration) {
-        let deadline = tokio::time::Instant::now() + max;
-        loop {
-            let (notify, cold) = {
-                let index = self.mcp_policy.read().unwrap_or_else(|e| e.into_inner());
-                (Arc::clone(&index.settled), index.has_cold_server())
-            };
-            if !cold {
-                return;
-            }
-            let notified = notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            // A server may have settled between the check and `enable`.
-            let still_cold = self
-                .mcp_policy
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .has_cold_server();
-            if !still_cold || tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return;
-            }
-        }
     }
 
     /// Whether this call will stop and ask the user. Such a call must stay in
