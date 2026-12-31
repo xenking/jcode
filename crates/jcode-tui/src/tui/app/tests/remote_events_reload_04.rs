@@ -1787,79 +1787,37 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.remote_provider_model = Some("gpt-6-astra".to_string());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
 
-    // Each TokenUsage below simulates a separate provider request.
-    // Standard tier first: 1k in / 1k out = $0.005 + $0.025 = $0.030.
-    let standard_call_cost = 0.030;
-    app.remote_service_tier = None;
-    app.mark_stream_usage_call_boundary();
-    app.handle_server_event(
-        crate::protocol::ServerEvent::TokenUsage {
-            output_tps_milli: None,
-            response_only: false,
-            prompt_tokens: None,
-            pricing: None,
-            cache_write_ttls: None,
-            effective_budget: None,
-            input: 1_000,
-            output: 1_000,
-            cache_read_input: None,
-            cache_creation_input: None,
-        },
-        &mut remote,
-    );
-    let standard_cost = app.cost.total_cost;
-    assert!(
-        (standard_cost - standard_call_cost).abs() < 1e-4,
-        "standard-tier cost should be ${standard_call_cost:.4}, got ${standard_cost:.4}"
-    );
-
-    app.remote_service_tier = Some("auto".to_string());
-    app.mark_stream_usage_call_boundary();
-    app.handle_server_event(
-        crate::protocol::ServerEvent::TokenUsage {
-            output_tps_milli: None,
-            response_only: false,
-            prompt_tokens: None,
-            pricing: None,
-            cache_write_ttls: None,
-            effective_budget: None,
-            input: 1_000,
-            output: 1_000,
-            cache_read_input: None,
-            cache_creation_input: None,
-        },
-        &mut remote,
-    );
-    let fast_call_cost = app.cost.total_cost - standard_cost;
-    assert!(
-        (fast_call_cost - 0.120).abs() < 1e-4,
-        "fast-mode call cost should be ~$0.120, got ${fast_call_cost:.4}"
-    );
-
-    // Fast mode off again: pricing drops back to standard rates.
-    app.remote_service_tier = None;
-    app.mark_stream_usage_call_boundary();
-    let before = app.cost.total_cost;
-    app.handle_server_event(
-        crate::protocol::ServerEvent::TokenUsage {
-            output_tps_milli: None,
-            response_only: false,
-            prompt_tokens: None,
-            pricing: None,
-            cache_write_ttls: None,
-            effective_budget: None,
-            input: 1_000,
-            output: 1_000,
-            cache_read_input: None,
-            cache_creation_input: None,
-        },
-        &mut remote,
-    );
-    let off_call_cost = app.cost.total_cost - before;
-    assert!(
-        (off_call_cost - standard_call_cost).abs() < 1e-4,
-        "post-toggle standard cost should be ${standard_call_cost:.4}, got ${off_call_cost:.4}"
-    );
+    for (tier, expected) in [
+        (None, 0.060),
+        (Some("auto"), 0.060),
+        (Some("priority"), 0.120),
+        (None, 0.060),
+        (Some("flex"), 0.030),
+    ] {
+        app.remote_service_tier = tier.map(str::to_owned);
+        app.mark_stream_usage_call_boundary();
+        let before = app.cost.total_cost;
+        app.handle_server_event(
+            crate::protocol::ServerEvent::TokenUsage {
+                output_tps_milli: None,
+                response_only: false,
+                prompt_tokens: None,
+                pricing: None,
+                cache_write_ttls: None,
+                effective_budget: None,
+                input: 1_000,
+                output: 1_000,
+                cache_read_input: None,
+                cache_creation_input: None,
+            },
+            &mut remote,
+        );
+        let cost = app.cost.total_cost - before;
+        assert!(
+            (cost - expected).abs() < 1e-9,
+            "tier {tier:?} should cost ${expected:.4}, got ${cost:.4}"
+        );
+    }
 }
 
 #[test]
