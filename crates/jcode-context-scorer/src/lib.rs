@@ -2,9 +2,6 @@
 
 //! Local Qwen3-1.7B-Base attention scoring over a caller-provided candidate pool.
 
-#[cfg(not(target_os = "macos"))]
-extern crate candle_nn_cpu as candle_nn;
-
 mod decoder;
 mod input;
 

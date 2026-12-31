@@ -4963,12 +4963,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-context-metal"
+version = "0.1.0"
+dependencies = [
+ "candle-nn",
+]
+
+[[package]]
 name = "jcode-context-scorer"
 version = "0.1.0"
 dependencies = [
  "candle-core",
  "candle-nn",
  "hex",
+ "jcode-context-metal",
  "jcode-env",
  "serde",
  "serde_json",
