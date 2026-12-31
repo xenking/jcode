@@ -386,6 +386,15 @@ async fn both_agent_loops_forget_stale_compaction_input_on_accepted_missing_prom
             let mut agent = Agent::new(Arc::new(provider), Registry::empty());
             let compaction = agent.registry.compaction();
             compaction.write().await.update_observed_input_tokens(9_999);
+            crate::session_telemetry::save_context(
+                &agent.session,
+                9_999,
+                None,
+                "mock-network",
+                None,
+                None,
+                None,
+            );
             if streaming {
                 agent.add_message(Role::User, Message::user("check").content);
                 let (tx, _rx) = tokio_mpsc::unbounded_channel();
@@ -395,7 +404,13 @@ async fn both_agent_loops_forget_stale_compaction_input_on_accepted_missing_prom
                     .run_once_capture_with_attachments("check", vec![])
                     .await?;
             }
-            assert_eq!(compaction.read().await.stats().observed_input_tokens, input);
+            let manager = compaction.read().await;
+            assert_eq!(manager.stats().observed_input_tokens, input);
+            let messages = agent.session.provider_messages();
+            assert_eq!(
+                manager.effective_token_count_with(messages),
+                manager.token_estimate_with(messages)
+            );
             assert_eq!(
                 crate::session_telemetry::load_context(&agent.session).map(|v| v.context_tokens),
                 input

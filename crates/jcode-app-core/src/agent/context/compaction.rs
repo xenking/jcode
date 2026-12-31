@@ -972,9 +972,13 @@ impl Agent {
     pub(super) async fn update_measured_compaction_usage(&mut self, observed: Option<u64>) {
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
-        if let Some(observed) = observed.filter(|&n| n > 0)
+        if let Some(observed) = observed
             && (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
         {
+            if observed == 0 {
+                manager.update_observed_input_tokens(0);
+                return;
+            }
             let estimate = manager.token_estimate_with(self.session.provider_messages());
             let accepted = manager.update_observed_input_tokens_with_estimate(observed, estimate);
             manager.push_token_snapshot(accepted);

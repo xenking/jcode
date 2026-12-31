@@ -102,9 +102,6 @@ impl Agent {
     }
 
     pub(super) async fn record_completed_context_observation(&mut self, prompt_tokens: u64) {
-        if prompt_tokens == 0 {
-            return;
-        }
         self.sync_bound_account_route();
         let policy = self.context_policy().await;
         session_telemetry::save_context(
