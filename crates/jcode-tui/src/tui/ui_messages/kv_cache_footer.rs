@@ -98,7 +98,10 @@ fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
     let Some((reason, tail)) = body.strip_prefix(kind).and_then(take_tag) else {
         return (kv_cache_missed_token_text(body), None);
     };
-    let reason = reason.trim();
+    let reason = match reason.trim() {
+        "provider_switch" => "provider switch",
+        reason => reason,
+    };
     let (prefix, socket, tail) = crate::kv_cache_monitor::notice_tags(tail);
     let missed = kv_cache_missed_token_text(tail);
     let hit = tail.split_once(" cached / ").and_then(|(before, after)| {
@@ -108,7 +111,7 @@ fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
     });
     let lead = match missed {
         Some(missed)
-            if matches!(reason, "provider_switch" | "provider switch")
+            if reason == "provider switch"
                 && body.contains(" tokens uncached on the new provider") =>
         {
             format!("{missed} uncached input")
