@@ -1522,8 +1522,6 @@ async fn one_shot_cleanup_preserves_the_original_command_error() {
 #[path = "commands/tests/ci_run_tests.rs"]
 mod ci_run;
 
-#[path = "commands/tests/cloud_sessions_tests.rs"]
-mod cloud_sessions;
 #[path = "commands/tests/ndjson_metadata_tests.rs"]
 mod ndjson_metadata;
 
@@ -1555,12 +1553,12 @@ const OPENAI_COMPAT_PROFILE_ENV: &[&str] = &[
     "JCODE_PROVIDER_PROFILE_NAME",
 ];
 
-struct SavedEnv {
+pub(super) struct SavedEnv {
     vars: Vec<(String, Option<String>)>,
 }
 
 impl SavedEnv {
-    fn capture(keys: &[&str]) -> Self {
+    pub(super) fn capture(keys: &[&str]) -> Self {
         Self {
             vars: keys
                 .iter()
