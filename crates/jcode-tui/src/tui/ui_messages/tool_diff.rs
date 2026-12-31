@@ -159,7 +159,7 @@ pub(super) fn render_tool_failure_reason(
     indent: usize,
 ) -> Line<'static> {
     let clean = strip_ansi_escape_sequences(content);
-    let summary = tools_ui::parse_tool_failure(&clean)
+    let summary = jcode_tui_tool_display::parse_tool_failure(&clean)
         .map(|failure| failure.reason)
         .unwrap_or_else(|| "Tool call failed".to_string());
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
