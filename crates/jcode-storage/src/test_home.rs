@@ -22,11 +22,12 @@ pub fn isolated_test_home() -> &'static Path {
 /// unix socket paths under it must stay below the 104-byte macOS limit.
 pub fn isolated_test_runtime_dir() -> &'static Path {
     static RUNTIME: OnceLock<std::path::PathBuf> = OnceLock::new();
-    RUNTIME.get_or_init(|| isolated_test_dir("jcode-test-rt"))
+    RUNTIME.get_or_init(|| isolated_test_dir(RUNTIME_PREFIX))
 }
 
+const RUNTIME_PREFIX: &str = "jcode-test-rt";
+
 fn isolated_test_dir(prefix: &str) -> std::path::PathBuf {
-    let pid = std::process::id();
     #[cfg(unix)]
     let real = jcode_sys::passwd_home_dir(jcode_sys::getuid()).map(|home| home.join(".jcode"));
     #[cfg(not(unix))]
@@ -48,8 +49,18 @@ fn isolated_test_dir(prefix: &str) -> std::path::PathBuf {
         // private file. Return the resolved path so nothing below the temp
         // home looks like a symlink.
         let base = base.canonicalize().unwrap_or(base);
-        let dir = base.join(format!("{prefix}-{pid}"));
-        match std::fs::create_dir_all(&dir) {
+        let dir = base.join(format!("{prefix}-{:016x}", rand::random::<u64>()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            // Leave room for the MCP socket name under the Darwin sun_path limit.
+            if prefix == RUNTIME_PREFIX && dir.as_os_str().len() > 50 {
+                continue;
+            }
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
             Ok(()) => return dir.canonicalize().unwrap_or(dir),
             Err(error) => last_error = format!("{}: {error}", dir.display()),
         }
@@ -74,5 +85,13 @@ mod tests {
         assert_eq!(user, isolated_test_runtime_dir());
         assert_ne!(runtime, isolated_test_home());
         assert!(runtime.is_dir());
+        #[cfg(unix)]
+        assert!(
+            runtime
+                .join("jcode-mcp-v1/12345678901234567890123456789012.sock")
+                .as_os_str()
+                .len()
+                < 104
+        );
     }
 }
