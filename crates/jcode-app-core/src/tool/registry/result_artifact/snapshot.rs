@@ -13,6 +13,11 @@ use std::{
 
 const BLOCK: usize = 64 * 1024;
 const MAX_BLOCKS: usize = 32 * 1024;
+// One MiB of hashes per entry, independent of the artifact length.
+fn block_size(size: u64) -> u64 {
+    size.div_ceil(MAX_BLOCKS as u64).max(BLOCK as u64)
+}
+
 type Index = Arc<Vec<[u8; 32]>>;
 type Cache = VecDeque<(String, u64, Index)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -26,14 +31,21 @@ fn index(file: &mut File, handle: &str, size: u64) -> Result<Index> {
     file.rewind()?;
     let mut digest = Sha256::new();
     let mut hashes = Vec::new();
+    let width = block_size(size);
     let mut buf = vec![0; BLOCK];
     let mut left = size;
     while left > 0 {
-        let len = left.min(BLOCK as u64) as usize;
-        file.read_exact(&mut buf[..len])?;
-        digest.update(&buf[..len]);
-        hashes.push(Sha256::digest(&buf[..len]).into());
-        left -= len as u64;
+        let mut block = Sha256::new();
+        let mut remaining = left.min(width);
+        left -= remaining;
+        while remaining > 0 {
+            let n = remaining.min(BLOCK as u64) as usize;
+            file.read_exact(&mut buf[..n])?;
+            digest.update(&buf[..n]);
+            block.update(&buf[..n]);
+            remaining -= n as u64;
+        }
+        hashes.push(block.finalize().into());
     }
     ensure!(
         file.metadata()?.len() == size && format!("result:{:x}", digest.finalize()) == handle,
@@ -53,6 +65,8 @@ struct Checked {
     file: File,
     size: u64,
     hashes: Index,
+    verified: Option<u64>,
+    bytes: Vec<u8>,
 }
 
 impl Read for Checked {
@@ -61,18 +75,26 @@ impl Read for Checked {
         if pos >= self.size || dst.is_empty() {
             return Ok(0);
         }
-        let block = pos / BLOCK as u64;
-        let start = block * BLOCK as u64;
-        let mut bytes = vec![0; (self.size - start).min(BLOCK as u64) as usize];
-        self.file.seek(SeekFrom::Start(start))?;
-        self.file.read_exact(&mut bytes)?;
-        if Sha256::digest(&bytes)[..] != self.hashes[block as usize] {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid result artifact content",
-            ));
+        let width = block_size(self.size);
+        let block = pos / width;
+        let start = block * width;
+        if self.verified != Some(block) {
+            self.verified = None;
+            let n = usize::try_from((self.size - start).min(width)).map_err(io::Error::other)?;
+            self.bytes.clear();
+            self.bytes.try_reserve_exact(n).map_err(io::Error::other)?;
+            self.bytes.resize(n, 0);
+            self.file.seek(SeekFrom::Start(start))?;
+            self.file.read_exact(&mut self.bytes)?;
+            if Sha256::digest(&self.bytes)[..] != self.hashes[block as usize] {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid result artifact content",
+                ));
+            }
+            self.verified = Some(block);
         }
-        let copied = (&bytes[(pos - start) as usize..]).read(dst)?;
+        let copied = (&self.bytes[(pos - start) as usize..]).read(dst)?;
         self.file.seek(SeekFrom::Start(pos + copied as u64))?;
         Ok(copied)
     }
@@ -85,17 +107,20 @@ impl Seek for Checked {
 }
 
 pub(super) fn page(mut file: File, handle: &str, select: Selection, size: u64) -> Result<Value> {
-    if size <= super::NATIVE_CONTEXT_MAX_BYTES as u64 || size > (BLOCK * MAX_BLOCKS) as u64 {
-        // Always verify the entire original for small digests. An exceptionally
-        // large spool is released as soon as its current selection is read.
-        let mut snapshot = tempfile::spooled_tempfile(super::NATIVE_CONTEXT_MAX_BYTES);
+    if size <= super::NATIVE_CONTEXT_MAX_BYTES as u64 {
+        let mut snapshot = Vec::with_capacity(size as usize);
         super::verify_contents(&mut file, handle, size, &mut snapshot)?;
-        snapshot.rewind()?;
-        return read_selection(snapshot, size, select);
+        return read_selection(io::Cursor::new(snapshot), size, select);
     }
     let hashes = index(&mut file, handle, size)?;
     file.rewind()?;
-    let mut checked = Checked { file, size, hashes };
+    let mut checked = Checked {
+        file,
+        size,
+        hashes,
+        verified: None,
+        bytes: Vec::new(),
+    };
     let output = read_selection(&mut checked, size, select)?;
     ensure!(
         checked.file.metadata()?.len() == size,
@@ -108,6 +133,13 @@ pub(super) fn page(mut file: File, handle: &str, select: Selection, size: u64) -
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn native_context_large_page_indexes_are_bounded() {
+        for size in [2u64.pow(31) + 1, 2u64.pow(35), 2u64.pow(40)] {
+            assert!(size.div_ceil(block_size(size)) <= MAX_BLOCKS as u64);
+        }
+    }
 
     #[test]
     fn native_context_portable_pages_detect_rewrites_even_with_a_cached_index() -> Result<()> {
