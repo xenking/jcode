@@ -65,6 +65,10 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
     {
         provider = format!("OpenRouter/{upstream}");
     }
+    let hosted = data
+        .provider_name
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("serverless"));
     let machine = app.remote_status_machine();
     let remote = machine.is_some();
     let (machine, serverless) = match machine {
@@ -90,9 +94,13 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
                 .or_else(|| overscroll_usage_windows(&data))
         },
         cache: app.cache_ttl_status(),
-        auth: method
-            .map(overscroll_serving_auth)
-            .or_else(|| overscroll_auth_label(data.auth_method)),
+        auth: if hosted {
+            method
+                .map(overscroll_serving_auth)
+                .or_else(|| overscroll_auth_label(data.auth_method))
+        } else {
+            None
+        },
         provider: overscroll_provider(&provider, &model),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
             .then(|| session_facts::pretty_model(&model)),
@@ -154,11 +162,10 @@ pub(crate) fn preview_overscroll_line_for_host(
         account_windows: overscroll_usage_windows(data),
         cache: None,
         auth: overscroll_auth_label(data.auth_method),
-        provider: data
-            .provider_name
-            .as_ref()
-            .filter(|name| !name.is_empty() && !overscroll_is_runtime_placeholder(name))
-            .map(|name| overscroll_provider_display(name)),
+        provider: overscroll_provider(
+            data.provider_name.as_deref().unwrap_or_default(),
+            data.model.as_deref().unwrap_or_default(),
+        ),
         model: data
             .model
             .as_ref()
@@ -211,7 +218,7 @@ impl OverscrollFacts {
         use unicode_width::UnicodeWidthStr;
         [
             self.auth.map(|(label, _)| label),
-            self.provider.as_deref(),
+            self.auth.and(self.provider.as_deref()),
             self.model.as_deref(),
         ]
         .into_iter()
@@ -230,33 +237,21 @@ pub(super) struct OverscrollLevels {
     pub(super) dir: u8,
     pub(super) branch: u8,
     pub(super) git: u8,
-    pub(super) context: u8,
     pub(super) cache: u8,
-    pub(super) account_bar: u8,
     pub(super) account_windows: u8,
-    pub(super) context_bar: u8,
-    pub(super) auth: u8,
-    pub(super) provider: u8,
+    pub(super) cost: u8,
+    pub(super) hide_context: bool,
+    pub(super) compact_route: bool,
     pub(super) model: u8,
 }
 
 /// Compaction ladder, applied one step at a time until the line fits.
-///
-/// Priority (most to least important): directory, model, context usage,
-/// git branch, git status, provider, auth. Low-value facts are shortened or
-/// hidden first. The directory, model, and context usage are never hidden,
-/// only shortened, so the line always answers "where am I, what am I running,
-/// how full is the context".
 pub(super) const OVERSCROLL_LADDER: &[fn(&mut OverscrollLevels)] = &[
     |l| l.account_windows = 1,
-    |l| l.account_bar = 1,
-    |l| l.context_bar = 1,
-    |l| l.auth = 1, // hide auth ("OAuth"/"API key")
     |l| l.cache = 1,
     |l| l.git = 1,
     |l| l.branch = 1,
-    |l| l.provider = 1, // hide provider
-    |l| l.context = 1,
+    |l| l.cost = 1,
     |l| l.git = 2, // hide git status
     |l| l.branch = 2,
     |l| l.model = 1,
@@ -303,7 +298,9 @@ pub(super) fn overscroll_fact_spans(
         spans
     };
 
-    if let Some(dir) = &facts.dir {
+    if let Some(dir) = &facts.dir
+        && levels.dir < 2
+    {
         let label = if levels.dir == 0 {
             dir.clone()
         } else {
@@ -318,7 +315,7 @@ pub(super) fn overscroll_fact_spans(
         }
         group.push(Span::styled(label, muted));
         out.push(group);
-    } else if facts.machine.is_some() {
+    } else if facts.machine.is_some() && levels.dir < 2 {
         out.push(machine_spans(levels));
     }
 
@@ -342,7 +339,9 @@ pub(super) fn overscroll_fact_spans(
         out.push(spans);
     }
 
-    if let Some((used, limit)) = facts.context {
+    if let Some((used, limit)) = facts.context
+        && !levels.hide_context
+    {
         out.push(vec![
             Span::styled("󰍛 ", muted),
             overscroll_context_percentage(used, limit),
@@ -356,13 +355,13 @@ pub(super) fn overscroll_fact_spans(
         out.push(spans);
     }
 
-    if levels.provider == 0
+    if levels.cost == 0
         && let Some(cost) = &facts.cost
     {
         out.push(vec![Span::styled(cost.clone(), muted)]);
     }
 
-    if levels.provider == 0 && levels.account_windows == 0 {
+    if levels.account_windows == 0 {
         if let Some(windows) = &facts.account_windows {
             let mut group = Vec::new();
             for (i, word) in windows
@@ -394,7 +393,15 @@ pub(super) fn overscroll_fact_spans(
             ]);
         }
     }
-    let _ = facts.auth;
+
+    if !levels.compact_route
+        && let Some((label, color)) = facts.auth
+    {
+        out.push(vec![Span::styled(label, Style::default().fg(color))]);
+        if let Some(provider) = &facts.provider {
+            out.push(vec![Span::styled(provider.clone(), muted)]);
+        }
+    }
 
     if let Some(model) = &facts.model {
         let mut group = vec![Span::styled(
@@ -462,7 +469,10 @@ pub(super) fn overscroll_fit_facts(
     };
     let width = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
 
-    let mut levels = OverscrollLevels::default();
+    let mut levels = OverscrollLevels {
+        compact_route: facts.model.is_some() && facts.route_width() > max_width,
+        ..Default::default()
+    };
     let mut spans = render(levels);
     for step in OVERSCROLL_LADDER {
         if width(&spans) <= max_width {
@@ -470,6 +480,14 @@ pub(super) fn overscroll_fit_facts(
         }
         step(&mut levels);
         spans = render(levels);
+    }
+    if width(&spans) > max_width && facts.auth.is_some() && facts.model.is_some() {
+        levels.dir = 2;
+        spans = render(levels);
+        if width(&spans) > max_width && facts.context.is_some() {
+            levels.hide_context = true;
+            spans = render(levels);
+        }
     }
     if width(&spans) <= max_width {
         return (spans, true);
