@@ -1,3 +1,4 @@
+use super::admin_session::admin_transcript_view;
 use super::*;
 
 #[test]
