@@ -516,10 +516,10 @@ async fn checkpointed_wait_receives_the_original_answer_once() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let session = crate::id::new_id("session");
     let call = "granted-mcp-call";
     let approval = jcode_tool_core::McpApprovalRequest {
@@ -1004,42 +1004,16 @@ async fn the_newest_live_client_is_the_one_stdin_requests_go_to() {
     assert!(sender("latest-client-session").is_none());
 }
 
-struct StopHome {
-    previous: Option<std::ffi::OsString>,
-    _temp: tempfile::TempDir,
-}
-
-impl StopHome {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let previous = jcode_env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", temp.path());
-        Self {
-            previous,
-            _temp: temp,
-        }
-    }
-}
-
-impl Drop for StopHome {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => crate::env::set_var("JCODE_HOME", value),
-            None => crate::env::remove_var("JCODE_HOME"),
-        }
-    }
-}
-
 fn stop_marker(session: &str) {
     drop(crate::turn_activity::global().stop(session).unwrap());
 }
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let session = crate::id::new_id("session");
     crate::server::harness_listener::federation::register_bound_session(
         &crate::storage::jcode_dir().unwrap(),
@@ -1096,10 +1070,10 @@ async fn an_unreadable_binding_rejects_bound_consent_routing() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let (parent, worker) = ("stopped-parent-live", "stopped-parent-worker");
     stop_marker(parent);
     let (_owner, mut shown) = client(parent, true);
@@ -1114,10 +1088,10 @@ async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_bring_them_back() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let (parent, worker) = ("stop-then-restart-parent", "stop-then-restart-worker");
     let (owner, mut shown) = client(parent, true);
     let waiter = spawn_ask(chained(worker, "approve-before-stop", &[parent]));
@@ -1141,10 +1115,10 @@ async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn an_open_card_of_a_session_stopped_before_restart_is_not_restored() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let (stopped, live) = ("restart-open-stopped", "restart-open-live");
     let mut ids = Vec::new();
     for session in [stopped, live] {

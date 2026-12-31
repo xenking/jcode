@@ -253,13 +253,14 @@ fn reply_part(
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn reply_attachments_follow_the_selected_comment_and_other_once() {
     use crate::protocol::ReplyTarget::*;
     use crate::tool::{Tool, ToolContext, ToolExecutionMode, read::ReadTool};
     use serde_json::json;
-    let _guard = crate::storage::lock_test_env();
-    let home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
+    let home = crate::storage::jcode_dir().unwrap();
     let session = "reply-scope";
     let (owner, mut cards) = client(session, true);
     let (stranger, _rx) = client("other-scope", true);
@@ -359,7 +360,7 @@ async fn reply_attachments_follow_the_selected_comment_and_other_once() {
                 session_id: scope.into(),
                 message_id: "user".into(),
                 tool_call_id: "read".into(),
-                working_dir: Some(home._temp.path().into()),
+                working_dir: Some(home.clone()),
                 stdin_request_tx: None,
                 graceful_shutdown_signal: None,
                 execution_mode: ToolExecutionMode::Direct,
@@ -385,17 +386,17 @@ async fn reply_attachments_follow_the_selected_comment_and_other_once() {
         let token = uri.strip_prefix("session-file://").unwrap();
         let path = crate::attachment::reply::resolve(session, token).unwrap();
         std::fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(home._temp.path(), &path).unwrap();
+        std::os::unix::fs::symlink(&home, &path).unwrap();
         assert!(read(session, uri).await.is_err());
     }
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn reply_attachments_survive_deferred_and_client_opened_forms_without_inline_data() {
     use crate::protocol::{AskRecord, ReplyTarget};
-    let _guard = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let session = "reply-forms";
     let (tx, _legacy) = mpsc::unbounded_channel();
     let (event_tx, mut desktop) = mpsc::unbounded_channel();

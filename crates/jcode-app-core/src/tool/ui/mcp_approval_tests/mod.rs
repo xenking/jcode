@@ -92,12 +92,7 @@ for line in sys.stdin:
 struct Fixture {
     /// Server name; tools dispatch as `mcp__<server>__<tool>`.
     server: &'static str,
-    /// The `JCODE_HOME` holding `mcp.json` for fixtures built with
-    /// [`Fixture::on_disk`]; keeps other tests' env access serialized.
-    disk: Option<(
-        std::sync::MutexGuard<'static, ()>,
-        Option<std::ffi::OsString>,
-    )>,
+    config_file: Option<PathBuf>,
     registry: Registry,
     manager: Arc<RwLock<McpManager>>,
     log: PathBuf,
@@ -149,13 +144,11 @@ impl Fixture {
             server["approval"] = approval;
         }
         let mut config = McpConfig::default();
-        let mut disk = None;
+        let mut config_file = None;
         if on_disk {
-            let lock = crate::storage::lock_test_env();
-            let previous = jcode_env::var_os("JCODE_HOME");
-            crate::env::set_var("JCODE_HOME", home.path());
+            let path = crate::storage::jcode_dir().unwrap().join("mcp.json");
             std::fs::write(
-                home.path().join("mcp.json"),
+                &path,
                 serde_json::to_string_pretty(&json!({
                     "keep": "me",
                     "servers": {name: server, "bystander": {"command": "true", "enabled": false}}
@@ -165,7 +158,7 @@ impl Fixture {
             .unwrap();
             config = McpConfig::load_for_dir(None);
             assert!(config.servers.contains_key(name));
-            disk = Some((lock, previous));
+            config_file = Some(path);
         } else {
             config
                 .servers
@@ -195,7 +188,7 @@ impl Fixture {
             .await;
         Some(Self {
             server: name,
-            disk,
+            config_file,
             registry,
             manager,
             log,
@@ -228,17 +221,6 @@ impl Fixture {
             .await
             .map(|out| out.output)
             .unwrap_or_else(|error| format!("{error:#}"))
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        if let Some((_lock, previous)) = self.disk.take() {
-            match previous {
-                Some(value) => crate::env::set_var("JCODE_HOME", value),
-                None => crate::env::remove_var("JCODE_HOME"),
-            }
-        }
     }
 }
 
@@ -836,11 +818,8 @@ async fn a_live_refresh_replaces_a_cached_proxy_that_lacks_the_new_metadata() {
 }
 
 fn on_disk_config(f: &Fixture) -> serde_json::Value {
-    let home = f
-        .disk
-        .as_ref()
-        .map(|_| crate::storage::jcode_dir().unwrap());
-    serde_json::from_str(&std::fs::read_to_string(home.unwrap().join("mcp.json")).unwrap()).unwrap()
+    let path = f.config_file.as_ref().expect("on-disk fixture");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -908,6 +887,9 @@ fn every_option_line_fits_an_80_column_terminal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn always_allow_tool_is_saved_and_the_next_call_is_not_asked() {
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
         return;
     };
@@ -943,6 +925,9 @@ async fn always_allow_tool_is_saved_and_the_next_call_is_not_asked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn always_allow_server_covers_every_tool_and_revoke_restores_the_gate() {
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
         return;
     };
@@ -968,6 +953,9 @@ async fn always_allow_server_covers_every_tool_and_revoke_restores_the_gate() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn allow_once_saves_nothing() {
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
         return;
     };
@@ -981,6 +969,9 @@ async fn allow_once_saves_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_gated_tool_allowed_for_the_session_stops_asking_in_that_session_only() {
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("server"), &[]).await else {
         return;
     };
@@ -1020,6 +1011,9 @@ async fn a_server_gated_tool_allowed_for_the_session_stops_asking_in_that_sessio
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forged_always_answer_on_a_server_gated_card_saves_and_runs_nothing() {
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("server"), &[]).await else {
         return;
     };
@@ -1036,6 +1030,9 @@ async fn a_forged_always_answer_on_a_server_gated_card_saves_and_runs_nothing() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_always_answer_that_cannot_be_saved_does_not_run_the_call_or_touch_the_file() {
+    if crate::test_home::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
         return;
     };
