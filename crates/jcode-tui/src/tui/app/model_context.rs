@@ -1398,17 +1398,6 @@ impl App {
                 credits.display_value()
             ));
         }
-        if let Some(credits) = &provider.openai_reset_credits {
-            let marker = if credits.available_count > 0 {
-                '+'
-            } else {
-                ':'
-            };
-            details.push(format!(
-                "{marker} Banked resets\t{} available",
-                credits.available_count
-            ));
-        }
         if let Some(offer) = &provider.anthropic_limit_reset {
             let next = offer
                 .next_available_at
@@ -1437,7 +1426,10 @@ impl App {
             }
             lines.extend(details);
         }
-        if lines.len() == 1 {
+        if lines.len() == 1
+            && provider.openai_reset_credits.is_none()
+            && provider.anthropic_banked_resets.is_none()
+        {
             lines.push("- No usage data reported for this account.".to_string());
         }
         lines.join("\n")
