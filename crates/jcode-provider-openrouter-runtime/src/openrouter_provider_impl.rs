@@ -1187,11 +1187,6 @@ impl OpenRouterProvider {
     /// Input capability checks are synchronous, so the in-memory read uses
     /// `try_read` rather than awaiting the tokio lock; a busy lock defers to the
     /// disk copy instead of blocking.
-    #[cfg(test)]
-    pub(crate) fn catalog_declares_image_input(&self, model_id: &str) -> bool {
-        self.catalog_input_support(model_id, "image") == Some(true)
-    }
-
     pub(crate) fn catalog_input_support(&self, model_id: &str, modality: &str) -> Option<bool> {
         if !self.supports_model_catalog {
             return None;
