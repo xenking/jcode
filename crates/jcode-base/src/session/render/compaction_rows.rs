@@ -115,9 +115,6 @@ pub fn compaction_divider_content(
     summary: Option<&str>,
     idle: bool,
 ) -> String {
-    // String writes cannot fail, and these format arguments are only built-in
-    // strings and integers, whose Display implementations cannot return Err.
-    use std::fmt::Write as _;
     let method = method.unwrap_or("summary");
     if method == CACHE_COLD_DIVIDER_METHOD {
         let size = pre_tokens.map(compact_token_count);
@@ -150,55 +147,50 @@ pub fn compaction_divider_content(
     if let Some(duration_ms) = duration_ms {
         parts.push(compaction_duration_label(duration_ms));
     }
-    let label = parts.join(" · ");
-
-    let mut detail = String::new();
+    let mut content = parts.join(" · ");
+    content.push_str("\n\n");
     if let Some(trigger) = trigger {
-        let _ = writeln!(detail, "trigger: {trigger}");
+        content.push_str("trigger: ");
+        content.push_str(trigger);
+        content.push('\n');
     }
-    let _ = writeln!(detail, "method: {method}");
+    content.push_str("method: ");
+    content.push_str(method);
+    content.push('\n');
     if let Some(pre) = pre_tokens {
-        let _ = writeln!(detail, "tokens: {pre} before");
+        content.push_str(&format!("tokens: {pre} before\n"));
     }
     if let Some(post) = post_tokens {
-        let _ = writeln!(detail, "tokens: {post} after");
+        content.push_str(&format!("tokens: {post} after\n"));
     }
     if let Some(count) = messages_compacted {
-        match method {
-            "shake" => {
-                let _ = writeln!(detail, "regions elided: {count}");
-            }
-            "snapcompact" => {
-                let _ = writeln!(detail, "messages archived: {count}");
-            }
-            _ => {
-                let _ = writeln!(detail, "messages summarized: {count}");
-            }
-        }
+        let label = match method {
+            "shake" => "regions elided",
+            "snapcompact" => "messages archived",
+            _ => "messages summarized",
+        };
+        content.push_str(&format!("{label}: {count}\n"));
     }
     if let Some(count) = messages_dropped {
-        let _ = writeln!(detail, "messages dropped: {count}");
+        content.push_str(&format!("messages dropped: {count}\n"));
     }
     if let Some(count) = active_messages {
-        let _ = writeln!(detail, "messages kept verbatim: {count}");
+        content.push_str(&format!("messages kept verbatim: {count}\n"));
     }
     if method == "snapcompact" {
-        detail.push_str("\nScroll up to read earlier messages.");
+        content.push_str("\nScroll up to read earlier messages.");
     } else if method != "shake"
         && let Some(summary) = summary.map(str::trim).filter(|summary| !summary.is_empty())
     {
-        detail.push('\n');
-        detail.push_str(summary);
+        content.push('\n');
+        content.push_str(summary);
     }
-    if detail.trim().is_empty() {
-        label
-    } else {
-        format!("{label}\n\n{detail}")
-    }
+    content
 }
 
 #[test]
-fn snapcompact_divider_explains_how_to_read_older_messages_without_model_instructions() {
+fn snapcompact_divider_explains_how_to_read_older_messages_without_model_instructions()
+-> anyhow::Result<()> {
     let content = compaction_divider_content(
         Some("snapcompact"),
         Some("automatic"),
@@ -213,7 +205,9 @@ fn snapcompact_divider_explains_how_to_read_older_messages_without_model_instruc
         ),
         false,
     );
-    let (label, detail) = content.split_once("\n\n").unwrap();
+    let (label, detail) = content
+        .split_once("\n\n")
+        .ok_or_else(|| anyhow::anyhow!("missing divider detail in {content}"))?;
     assert_eq!(label, "compacted · snapcompact · 524k→100k");
     assert!(detail.contains("tokens: 524000 before"), "{detail}");
     assert!(detail.contains("messages archived: 89"), "{detail}");
@@ -225,6 +219,7 @@ fn snapcompact_divider_explains_how_to_read_older_messages_without_model_instruc
         !detail.contains("Resume prior conversation") && !detail.contains("HISTORY"),
         "{detail}"
     );
+    Ok(())
 }
 
 #[test]
