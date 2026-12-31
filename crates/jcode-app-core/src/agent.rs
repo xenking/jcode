@@ -92,6 +92,8 @@ mod streaming;
 #[cfg(test)]
 #[path = "agent/session/swarm_reminder_tests.rs"]
 mod swarm_reminder_tests;
+#[path = "agent/turn/turn_loops/tool_receipts.rs"]
+mod tool_receipts;
 mod tool_snapshot;
 #[path = "agent/tools/tool_transcript.rs"]
 mod tool_transcript;
