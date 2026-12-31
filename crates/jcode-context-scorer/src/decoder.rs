@@ -442,3 +442,6 @@ fn attention(
     }
     Ok(Tensor::cat(&blocks, 2)?)
 }
+
+#[cfg(all(test, feature = "metal", target_os = "macos"))]
+mod metal_tests;
