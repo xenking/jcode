@@ -1,4 +1,30 @@
 #[test]
+fn test_login_command_opens_inline_login_picker() {
+    let mut app = create_test_app();
+    app.input = "/login".to_string();
+    app.submit_input();
+
+    let picker = app
+        .inline_interactive_state
+        .as_ref()
+        .expect("/login should open inline login picker");
+    assert_eq!(picker.kind, crate::tui::PickerKind::Login);
+    assert!(app.pending_login.is_none());
+}
+
+#[test]
+fn test_commands_alias_shows_help() {
+    let mut app = create_test_app();
+    app.input = "/commands".to_string();
+    app.submit_input();
+
+    assert!(
+        app.help_scroll.is_some(),
+        "/commands should open help overlay"
+    );
+}
+
+#[test]
 fn test_account_openai_compatible_settings_renders_provider_settings() {
     let mut app = create_test_app();
     app.input = "/account openai-compatible settings".to_string();
