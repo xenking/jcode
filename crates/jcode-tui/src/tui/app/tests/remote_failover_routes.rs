@@ -749,9 +749,10 @@ fn test_generic_auto_fallback_skips_opus_even_if_ranked_first() {
                 scopes: Vec::new(),
             })
             .unwrap();
+        let opus_model = "claude-opus-5-6";
         crate::provider::populate_anthropic_models_for_scope(
             &format!("oauth::{claude_label}"),
-            vec!["claude-opus-5-5".into()],
+            vec![opus_model.into()],
         );
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -763,9 +764,9 @@ fn test_generic_auto_fallback_skips_opus_even_if_ranked_first() {
             ..app.session.route()
         });
         app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
-        let mut opus = claude_oauth_route("claude-opus-5-5");
+        let mut opus = claude_oauth_route(opus_model);
         opus.api_method = format!("claude-oauth@{claude_label}");
-        let opus_route = format!("claude-oauth@{claude_label}:claude-opus-5-5");
+        let opus_route = format!("claude-oauth@{claude_label}:{opus_model}");
         app.remote_model_options.insert(0, opus);
         crate::auth::account_pool::AccountPool {
             members: vec![
@@ -777,6 +778,7 @@ fn test_generic_auto_fallback_skips_opus_even_if_ranked_first() {
         }
         .save()
         .unwrap();
+        assert!(crate::provider::MultiProvider::is_failover_route_pool_approved(&opus_route));
         assert!(
             app.offer_fallback_after_error_with_payload(USAGE_EXHAUSTED_ERROR, payload.clone())
         );
