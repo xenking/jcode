@@ -19,6 +19,29 @@ LOADER.exec_module(HELPER)
 
 
 class VerificationSafetyTests(unittest.TestCase):
+    def test_terminal_journey_distinguishes_agent_retries_from_background_transcripts(self):
+        turn = {"agent": True, "messages": [{"role": "user", "content": "[e2e:stream:fresh]"}]}
+        memory = {"agent": False, "messages": [{"role": "user", "content": "User: [e2e:stream:fresh]"}]}
+        HELPER.check_journey_request([turn, memory], "fresh")
+        for records in ([memory], [turn, memory, turn]):
+            with self.assertRaises(RuntimeError):
+                HELPER.check_journey_request(records, "fresh")
+
+    def test_initial_prompt_must_not_race_the_first_run_picker(self):
+        picker = "Welcome to jcode\nHow would you like to begin?"
+        frames = ["1>", picker, "", picker, "1>"]
+        with patch.object(self.harness, "tmux", side_effect=frames) as tmux:
+            self.harness.wait_for_prompt(None)
+        self.assertEqual(tmux.call_count, len(frames))
+        self.assertEqual(tmux.call_args_list[2].args, ("send-keys", "-t", "verify", "Right", "Enter"))
+
+    def test_ready_requires_the_numbered_composer_after_skipping_setup(self):
+        self.assertTrue(HELPER.has_input_prompt(" /tmp/workspace\n1>\n Fake Model\n"))
+        self.assertTrue(HELPER.has_input_prompt("  12>  \n"))
+        for text in ("", "Ready to use", "1> sent text", "1…", "login> ", "reply 1>", "0>"):
+            with self.subTest(text=text):
+                self.assertFalse(HELPER.has_input_prompt(text))
+
     def test_terminal_journey_rejects_missing_duplicate_and_late_output(self):
         good = "STAGEA_fresh STAGEB_fresh"
         HELPER.check_journey_capture(good, "fresh", True)
@@ -30,7 +53,7 @@ class VerificationSafetyTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()
         self.root = self.base / "runtime"
         self.root.mkdir()
         (self.root / "owner").write_text("test-owner")
