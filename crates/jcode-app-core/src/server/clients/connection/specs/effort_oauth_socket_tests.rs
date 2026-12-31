@@ -1,5 +1,6 @@
 use super::*;
 use jcode_provider_anthropic_runtime::AnthropicProvider;
+use jcode_provider_core::DEFAULT_CLAUDE_MODEL;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 
@@ -43,7 +44,7 @@ async fn until(
 
 #[test]
 fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
-    let _lock = crate::storage::lock_test_env();
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let home = IsolatedReloadRecoveryEnv::new();
     let account =
         jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
@@ -56,7 +57,6 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
             scopes: vec![],
         })
         .unwrap();
-    jcode_base::auth::claude::set_active_account(&account).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = format!(
@@ -137,14 +137,20 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
                 "unexpected repeated inference: {requests:?}"
             );
             count.store(requests.len(), Ordering::SeqCst);
-            let body = concat!(
-                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"effort-fixture\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            let start = serde_json::json!({
+                "type":"message_start", "message": {
+                    "id":"effort-fixture", "model":DEFAULT_CLAUDE_MODEL,
+                    "usage":{"input_tokens":1, "output_tokens":0}
+                }
+            });
+            let events = concat!(
                 "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                 "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n",
                 "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                 "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
                 "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
             );
+            let body = format!("event: message_start\ndata: {start}\n\n{events}");
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
     });
@@ -152,7 +158,7 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
     let provider = AnthropicProvider::new();
     provider.set_oauth_account(Some(&account)).unwrap();
     let provider = provider.with_oauth_test_endpoint(&endpoint).unwrap();
-    provider.set_model("claude-opus-5-5").unwrap();
+    provider.set_model(DEFAULT_CLAUDE_MODEL).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -190,7 +196,7 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
     let requests = http.join().unwrap();
     assert!(requests.len() > medium_request);
     for request in &requests {
-        assert_eq!(request["model"], "claude-opus-5-5");
+        assert_eq!(request["model"], DEFAULT_CLAUDE_MODEL);
         assert_eq!(request["thinking"]["type"], "adaptive");
     }
     const BETA: &str = "mid-conversation-output-config-2026-07-01";

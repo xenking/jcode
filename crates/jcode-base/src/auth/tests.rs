@@ -1019,6 +1019,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     crate::provider::models::reset_model_catalog_services_for_tests();
     let previous_override = claude::get_active_account_override();
     let label = claude::primary_account_label();
+    let model = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
     let saved_method = format!("claude-oauth@{label}");
     claude::set_active_account_override(Some(label.clone()));
     crate::env::set_var("ANTHROPIC_API_KEY", "test-independent-api-key");
@@ -1090,11 +1091,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
                 "{case}"
             );
             let mut routes = Vec::new();
-            crate::provider::append_simplified_anthropic_model_routes(
-                &mut routes,
-                "claude-sonnet-4-6",
-                &status,
-            );
+            crate::provider::append_simplified_anthropic_model_routes(&mut routes, model, &status);
             assert_eq!(
                 routes
                     .iter()
@@ -1115,12 +1112,12 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
         }
         let routes = crate::provider::simplified_model_routes_for_picker(
             "Anthropic",
-            "claude-sonnet-4-6",
-            vec!["claude-sonnet-4-6".into()],
+            model,
+            vec![model.into()],
         );
         let saved = routes
             .iter()
-            .find(|r| r.api_method == saved_method && r.model == "claude-sonnet-4-6")
+            .find(|r| r.api_method == saved_method && r.model == model)
             .expect("saved login must have a model route");
         assert_eq!(
             saved.available,
