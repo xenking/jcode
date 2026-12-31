@@ -2,7 +2,7 @@ use super::super::{PendingRemoteMessage, PendingSplitPrompt};
 use super::*;
 #[cfg(test)]
 use crate::tui::app as app_mod;
-use crate::tui::backend::MessageOrigin;
+use crate::tui::backend::{MessageContext, MessageOrigin};
 
 #[expect(
     clippy::too_many_arguments,
@@ -130,14 +130,16 @@ async fn begin_remote_send_with_attachments(
         }
     });
     let msg_id = remote
-        .send_message_with_attachments_and_origin(
+        .send_message_with_attachments(
             content.clone(),
             images.clone(),
             attachments,
-            system_reminder.clone(),
-            app.active_skill.clone(),
-            origin,
-            reconcile_turn,
+            MessageContext {
+                system_reminder: system_reminder.clone(),
+                active_skill: app.active_skill.clone(),
+                origin,
+                reconcile_turn,
+            },
         )
         .await;
     let msg_id = match msg_id {

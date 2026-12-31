@@ -82,6 +82,13 @@ pub(crate) enum MessageOrigin {
     JarvisVoice,
 }
 
+pub(crate) struct MessageContext {
+    pub(crate) system_reminder: Option<String>,
+    pub(crate) active_skill: Option<String>,
+    pub(crate) origin: MessageOrigin,
+    pub(crate) reconcile_turn: Option<String>,
+}
+
 /// Remote connection to jcode server
 pub struct RemoteConnection {
     reader: BufReader<crate::transport::ReadHalf>,
@@ -700,41 +707,22 @@ impl RemoteConnection {
             content,
             images,
             Vec::new(),
-            system_reminder,
-            active_skill,
+            MessageContext {
+                system_reminder,
+                active_skill,
+                origin: MessageOrigin::Runtime,
+                reconcile_turn: None,
+            },
         )
         .await
     }
 
-    async fn send_message_with_attachments(
+    pub(crate) async fn send_message_with_attachments(
         &mut self,
         content: String,
         images: Vec<(String, String)>,
         attachments: Vec<jcode_session_types::Attachment>,
-        system_reminder: Option<String>,
-        active_skill: Option<String>,
-    ) -> Result<u64> {
-        self.send_message_with_attachments_and_origin(
-            content,
-            images,
-            attachments,
-            system_reminder,
-            active_skill,
-            MessageOrigin::Runtime,
-            None,
-        )
-        .await
-    }
-
-    pub(crate) async fn send_message_with_attachments_and_origin(
-        &mut self,
-        content: String,
-        images: Vec<(String, String)>,
-        attachments: Vec<jcode_session_types::Attachment>,
-        system_reminder: Option<String>,
-        active_skill: Option<String>,
-        origin: MessageOrigin,
-        reconcile_turn: Option<String>,
+        context: MessageContext,
     ) -> Result<u64> {
         // Output token usage snapshots are cumulative within a single API call.
         self.last_keyboard_cancel = None;
@@ -742,16 +730,16 @@ impl RemoteConnection {
 
         let id = self.next_request_id;
         let request = Request::Message {
-            resume_cache_pause: matches!(origin, MessageOrigin::Composer),
+            resume_cache_pause: matches!(context.origin, MessageOrigin::Composer),
             id,
-            jarvis_voice: matches!(origin, MessageOrigin::JarvisVoice),
+            jarvis_voice: matches!(context.origin, MessageOrigin::JarvisVoice),
             content,
             images,
             attachments,
-            system_reminder,
-            active_skill,
+            system_reminder: context.system_reminder,
+            active_skill: context.active_skill,
             no_reply: false,
-            reconcile_turn,
+            reconcile_turn: context.reconcile_turn,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
