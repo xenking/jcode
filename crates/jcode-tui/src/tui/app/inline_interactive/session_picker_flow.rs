@@ -1,4 +1,5 @@
 use super::*;
+use crate::serverless::gateway::client_view::Choice;
 
 impl App {
     pub(in super::super) fn open_session_picker(&mut self) {
@@ -737,12 +738,14 @@ impl App {
                     }
                     PickerResult::RestoreCrashedGroup(_) => Vec::new(),
                     PickerResult::StartNewSession => {
+                        self.note_setup_choice(Choice::StartNewSession);
                         self.session_picker_overlay = None;
                         self.session_picker_mode = SessionPickerMode::Resume;
                         self.onboarding_show_suggestions();
                         return;
                     }
                     PickerResult::ReviewRecentProject => {
+                        self.note_setup_choice(Choice::ReviewRecentProject);
                         self.session_picker_overlay = None;
                         self.session_picker_mode = SessionPickerMode::Resume;
                         self.onboarding_start_recent_project_review();

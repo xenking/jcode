@@ -532,7 +532,7 @@ impl App {
     /// Returns true if the key was consumed.
     ///
     /// The screen has two modes:
-    ///   * Summary: arrows/Tab switch between Continue and Import less.
+    ///   * Summary: arrows/Tab cycle through the setup actions.
     ///     Enter/Space activates the focused action.
     ///   * Choose (checkbox list): per-login Yes/No rows.
     ///     - Up / Down / k / j -> move the cursor between logins
@@ -544,10 +544,16 @@ impl App {
         let Some(review) = self.onboarding_import_review_mut() else {
             return false;
         };
+        let was_choosing = review.choosing;
         match review.handle_key(code) {
             ReviewKey::Ignored => return false,
             ReviewKey::Commit => self.onboarding_finish_import_review(true),
-            ReviewKey::Handled => self.update_onboarding_import_review_status(),
+            ReviewKey::Handled => {
+                if !was_choosing && review.choosing {
+                    self.note_setup_choice(Choice::ImportLess);
+                }
+                self.update_onboarding_import_review_status();
+            }
         }
         true
     }
