@@ -354,11 +354,14 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     use crate::server::reminders;
     let due = reminders::deadline(&session_id).expect("todo reminder persisted");
     assert!(!reminders::flush_at(&session_id, &sessions, &context, due - 1).await);
-    assert!(reminders::flush_at(&session_id, &sessions, &context, due).await);
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        provider.continuation_started.notified(),
-    )
+    tokio::time::timeout(Duration::from_secs(10), async {
+        // Done can reach the socket before the actor releases the publication pin.
+        crate::turn_activity::global()
+            .wait_until_idle(&session_id)
+            .await;
+        assert!(reminders::flush_at(&session_id, &sessions, &context, due).await);
+        provider.continuation_started.notified().await;
+    })
     .await
     .expect("the batched reminder starts a separate turn");
 
