@@ -573,13 +573,13 @@ pub async fn fetch_usage_for_access_token(
 
 /// Get usage data synchronously (returns cached data, triggers refresh if stale)
 pub fn get_sync() -> UsageData {
-    if let Some(usage) = USAGE.get() {
-        if let Ok(data) = usage.try_read() {
-            if data.is_stale() {
-                try_spawn_refresh(usage.clone());
-            }
-            return data.display_snapshot();
+    if let Some(usage) = USAGE.get()
+        && let Ok(data) = usage.try_read()
+    {
+        if data.is_stale() {
+            try_spawn_refresh(usage.clone());
         }
+        return data.display_snapshot();
     }
 
     if tokio::runtime::Handle::try_current().is_ok() {

@@ -76,8 +76,10 @@ fn first_hop_prefers_headroom_in_every_reported_window_within_a_tier() {
                 reported_usage("first", short, long),
                 reported_usage("spare", 0.2, 0.4),
             ];
-            let mut pool = crate::auth::account_pool::AccountPool::default();
-            pool.members = vec!["openai:first".into(), "openai:spare".into()];
+            let mut pool = crate::auth::account_pool::AccountPool {
+                members: vec!["openai:first".into(), "openai:spare".into()],
+                ..Default::default()
+            };
             assert_eq!(pool.ordered_members(), ["openai:spare", "openai:first"]);
             pool.set_priority("openai:first", 0);
             assert_eq!(pool.ordered_members()[0], "openai:first");

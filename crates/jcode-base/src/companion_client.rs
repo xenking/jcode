@@ -295,6 +295,41 @@ pub fn is_running() -> bool {
 }
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "legacy deserialization fixture retains the complete wire shape"
+)]
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum OldCompanionRequest {
+    Status,
+    Open {
+        target: String,
+    },
+    Reveal {
+        path: PathBuf,
+    },
+    SpawnTerminal {
+        program: PathBuf,
+        args: Vec<String>,
+        cwd: PathBuf,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        env: Vec<(String, String)>,
+        #[serde(default)]
+        client_terminal_env: Vec<(String, String)>,
+    },
+    PowerActivity {
+        active: bool,
+    },
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -473,39 +508,4 @@ mod tests {
         server.join().unwrap();
         assert!(matches!(error, CompanionError::Failed(ref m) if m == "no opener"));
     }
-}
-
-#[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "legacy deserialization fixture retains the complete wire shape"
-)]
-#[derive(Debug, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum OldCompanionRequest {
-    Status,
-    Open {
-        target: String,
-    },
-    Reveal {
-        path: PathBuf,
-    },
-    SpawnTerminal {
-        program: PathBuf,
-        args: Vec<String>,
-        cwd: PathBuf,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default)]
-        kind: Option<String>,
-        #[serde(default)]
-        session_id: Option<String>,
-        #[serde(default)]
-        env: Vec<(String, String)>,
-        #[serde(default)]
-        client_terminal_env: Vec<(String, String)>,
-    },
-    PowerActivity {
-        active: bool,
-    },
 }

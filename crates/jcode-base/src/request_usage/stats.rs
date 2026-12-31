@@ -140,7 +140,11 @@ fn add(total: &mut UsageTotals, from: &UsageTotals) {
 fn finalize(total: &mut UsageTotals) {
     let reads = total.cache_read_tokens as f64;
     let denominator = total.input_tokens as f64 + reads;
-    total.cache_hit_ratio = (denominator > 0.0).then(|| reads / denominator);
+    total.cache_hit_ratio = if denominator > 0.0 {
+        Some(reads / denominator)
+    } else {
+        None
+    };
 }
 
 #[cfg(test)]
