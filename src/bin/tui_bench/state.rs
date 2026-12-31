@@ -108,7 +108,7 @@ impl BenchState {
         if matches!(args.mode, BenchMode::SidePanel)
             && args.linked_refresh_every > 0
             && frame > 0
-            && frame % args.linked_refresh_every == 0
+            && frame.is_multiple_of(args.linked_refresh_every)
         {
             self.simulate_linked_refresh()?;
         }
