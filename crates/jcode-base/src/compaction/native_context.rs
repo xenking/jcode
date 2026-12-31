@@ -269,7 +269,9 @@ fn result_handles(text: &str) -> Result<Vec<&str>, &'static str> {
     }
     // Only the envelope owns the handle. Preview lines can contain arbitrary
     // diagnostics (notably "test result: FAILED") and even unrelated handles.
-    let first = text.lines().next().unwrap_or_default();
+    let Some(first) = text.lines().next() else {
+        return Ok(Vec::new());
+    };
     let invalid = "malformed result artifact reference";
     let handle = if let Some(header) = first
         .strip_prefix("Context digest (")

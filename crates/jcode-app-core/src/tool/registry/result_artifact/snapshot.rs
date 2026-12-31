@@ -7,7 +7,7 @@ use super::{
 use std::{
     collections::VecDeque,
     fs::File,
-    io,
+    io::{self, Write},
     sync::{Arc, LazyLock, Mutex},
 };
 
@@ -66,7 +66,7 @@ struct Checked {
     size: u64,
     hashes: Index,
     verified: Option<u64>,
-    bytes: Vec<u8>,
+    bytes: tempfile::SpooledTempFile,
 }
 
 impl Read for Checked {
@@ -80,13 +80,19 @@ impl Read for Checked {
         let start = block * width;
         if self.verified != Some(block) {
             self.verified = None;
-            let n = usize::try_from((self.size - start).min(width)).map_err(io::Error::other)?;
-            self.bytes.clear();
-            self.bytes.try_reserve_exact(n).map_err(io::Error::other)?;
-            self.bytes.resize(n, 0);
+            self.bytes = tempfile::spooled_tempfile(super::NATIVE_CONTEXT_MAX_BYTES);
             self.file.seek(SeekFrom::Start(start))?;
-            self.file.read_exact(&mut self.bytes)?;
-            if Sha256::digest(&self.bytes)[..] != self.hashes[block as usize] {
+            let mut digest = Sha256::new();
+            let mut buf = vec![0; BLOCK];
+            let mut remaining = (self.size - start).min(width);
+            while remaining > 0 {
+                let n = remaining.min(BLOCK as u64) as usize;
+                self.file.read_exact(&mut buf[..n])?;
+                digest.update(&buf[..n]);
+                self.bytes.write_all(&buf[..n])?;
+                remaining -= n as u64;
+            }
+            if digest.finalize()[..] != self.hashes[block as usize] {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "invalid result artifact content",
@@ -94,7 +100,8 @@ impl Read for Checked {
             }
             self.verified = Some(block);
         }
-        let copied = (&self.bytes[(pos - start) as usize..]).read(dst)?;
+        self.bytes.seek(SeekFrom::Start(pos - start))?;
+        let copied = self.bytes.read(dst)?;
         self.file.seek(SeekFrom::Start(pos + copied as u64))?;
         Ok(copied)
     }
@@ -119,7 +126,7 @@ pub(super) fn page(mut file: File, handle: &str, select: Selection, size: u64) -
         size,
         hashes,
         verified: None,
-        bytes: Vec::new(),
+        bytes: tempfile::spooled_tempfile(super::NATIVE_CONTEXT_MAX_BYTES),
     };
     let output = read_selection(&mut checked, size, select)?;
     ensure!(
@@ -132,7 +139,6 @@ pub(super) fn page(mut file: File, handle: &str, select: Selection, size: u64) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn native_context_large_page_indexes_are_bounded() {
