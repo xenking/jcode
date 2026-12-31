@@ -375,12 +375,17 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let client = if sandbox::managed(session_id) {
-        sandbox::current(session_id).ok().map(|(client, _)| client)
-    } else if dispatch::native(session_id) {
-        dispatch::native_client(session_id)
-            .ok()
-            .map(|(client, _)| client)
+    let managed = sandbox::managed(session_id);
+    let client = if managed || dispatch::native(session_id) {
+        let selected = if managed {
+            sandbox::current(session_id)
+        } else {
+            dispatch::native_client(session_id)
+        };
+        let Ok((client, _)) = selected else {
+            return (None, None);
+        };
+        Some(client)
     } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
             Ok(target) => swarm_worker(&target),
