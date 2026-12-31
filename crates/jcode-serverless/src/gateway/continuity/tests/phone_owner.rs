@@ -26,12 +26,10 @@ fn listener_pin(port: u16) -> Result<String> {
                 .then(|| fields.nth(5).unwrap())
         })
         .unwrap();
+    let socket = PathBuf::from(format!("socket:[{inode}]"));
     let fd = fs::read_dir("/proc/self/fd")?
         .flatten()
-        .find(|file| {
-            fs::read_link(file.path())
-                .is_ok_and(|p| p == PathBuf::from(format!("socket:[{inode}]")))
-        })
+        .find(|file| fs::read_link(file.path()).is_ok_and(|p| p == socket))
         .unwrap()
         .file_name();
     Ok(format!(
