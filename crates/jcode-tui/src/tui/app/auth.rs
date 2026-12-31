@@ -354,20 +354,20 @@ impl App {
         let saved = crate::auth::oauth::save_claude_login(&oauth_tokens, label, named)
             .await
             .map_err(|e| format!("Failed to save tokens: {}", e))?;
-        let profile_suffix = saved
-            .email
-            .as_deref()
-            .map(|email| format!(" (email: {})", mask_email(email)))
-            .unwrap_or_default();
-        let notice = saved
-            .unchecked_notice()
-            .map(|notice| format!("\n{notice}"))
-            .unwrap_or_default();
-
-        Ok(format!(
-            "Successfully logged in to Claude! (account: {}){}{}",
-            saved.label, profile_suffix, notice
-        ))
+        let mut message = format!(
+            "Successfully logged in to Claude! (account: {})",
+            saved.label
+        );
+        if let Some(email) = saved.email.as_deref() {
+            message.push_str(" (email: ");
+            message.push_str(&mask_email(email));
+            message.push(')');
+        }
+        if let Some(notice) = saved.unchecked_notice() {
+            message.push('\n');
+            message.push_str(&notice);
+        }
+        Ok(message)
     }
 }
 
