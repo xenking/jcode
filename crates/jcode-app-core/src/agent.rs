@@ -1323,10 +1323,10 @@ impl Agent {
                         self.provider.clone(),
                     );
                 }
-                if starts_background
+                let projected_soft_limit = starts_background
                     && !folded_fits
-                    && manager.native_context_below_critical(&mut self.session, replay_format)
-                {
+                    && manager.native_context_below_critical(&mut self.session, replay_format);
+                if projected_soft_limit {
                     manager.maybe_start_compaction_with(
                         self.session.provider_messages(),
                         self.provider.clone(),
@@ -1354,6 +1354,17 @@ impl Agent {
                         || manager.has_native_context_projection())
                 {
                     self.refresh_context_projection(&mut manager);
+                    // A revoked or reduced projection can expose critical history
+                    // after the soft threshold started a background summary.
+                    if projected_soft_limit
+                        && !manager.native_context_below_critical(&mut self.session, replay_format)
+                    {
+                        manager.ensure_context_fits(
+                            self.session.provider_messages(),
+                            self.provider.clone(),
+                        );
+                        self.refresh_context_projection(&mut manager);
+                    }
                 }
                 let replay = manager.messages_for_api_session(
                     &mut self.session,

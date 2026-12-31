@@ -39,7 +39,7 @@ fn verify(file: &mut File, handle: &str, stamp: Stamp) -> Result<bool> {
     {
         return Ok(false);
     }
-    super::verify_contents(file, handle, stamp.size)?;
+    super::verify_contents(file, handle, stamp.size, &mut std::io::sink())?;
     ensure!(
         Stamp::of(file)? == stamp,
         "result changed during verification"

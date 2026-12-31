@@ -9,31 +9,38 @@ from runner import checksum
 from stage_fixture import GROUPS, as_object, digest
 
 
-def actions(events):
+def parsed_actions(events):
     """The CLI's argument deltas lack an ID. Discard ambiguous streams."""
     pending, calls, active = {}, [], None
     for event in events:
         kind, key = event.get("type"), event.get("id")
         if kind == "tool_start":
             if pending or key is None:
-                return []
+                return None
             pending[key] = dict(name=event["name"], data=[], id=key)
             active = key
         elif kind == "tool_input":
             if active not in pending:
-                return []
+                return None
             pending[active]["data"].append(event["delta"])
         elif kind == "tool_done":
             if key not in pending or pending[key]["name"] != event["name"]:
-                return []
+                return None
             record = pending.pop(key)
-            args = as_object("".join(record.pop("data")))
+            try:
+                args = json.loads("".join(record.pop("data")))
+            except (TypeError, ValueError):
+                return None
             if not isinstance(args, dict):
-                return []
+                return None
             record.update(args=args,
                           error=event.get("error"), output=event.get("output", ""))
             calls.append(record)
-    return calls if not pending else []
+    return calls if not pending else None
+
+
+def actions(events):
+    return parsed_actions(events) or []
 
 
 def captures(turn):
@@ -192,7 +199,8 @@ def join(attempt, session, turns, offers, key, originals, markers, source_unchan
 
 def summarize(turns, expected):
     all_rows = [row for t in turns for row in t["rows"]]
-    calls = [c for t in turns for c in actions(t["rows"])]
+    parsed = [parsed_actions(t["rows"]) for t in turns]
+    calls = [c for group in parsed if group for c in group]
     starts = sum(row["type"] == "tool_start" for row in all_rows)
     ends = [row for row in all_rows if row["type"] == "tool_done"]
     traffic = [event for t in turns for event in t["wire"] if event["event"] == "request"]
@@ -218,7 +226,7 @@ def summarize(turns, expected):
         answer = {}
     return dict(calls=len(traffic) or None, message_ends=sum(e["type"]=="message_end" for e in all_rows),
         usage={k: count(k) for k in USAGE_FIELDS}, tool_calls=starts,
-        ambiguous_tools=not (starts == len(calls) == len(ends)),
+        ambiguous_tools=any(group is None for group in parsed),
         tool_errors=sum(bool(row.get("error")) for row in ends),
         read_result=sum(c["name"]=="read_result" for c in calls),
         conversation_search=sum(c["name"]=="conversation_search" for c in calls),

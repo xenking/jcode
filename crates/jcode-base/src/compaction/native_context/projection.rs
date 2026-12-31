@@ -417,10 +417,18 @@ impl CompactionManager {
         session: &mut Session,
         format: CompactionReplayFormat,
     ) -> Option<usize> {
-        if self.is_compacting()
-            || format.accepts_native_summary()
-            || !self.has_native_context_projection()
-        {
+        if self.is_compacting() {
+            return None;
+        }
+        self.projected_occupancy(session, format)
+    }
+
+    fn projected_occupancy(
+        &self,
+        session: &mut Session,
+        format: CompactionReplayFormat,
+    ) -> Option<usize> {
+        if format.accepts_native_summary() || !self.has_native_context_projection() {
             return None;
         }
         let estimate = self.token_estimate_for_session(session, format);
@@ -429,14 +437,15 @@ impl CompactionManager {
     }
 
     /// A verified replay may need a background summary but still have ample
-    /// room for this request. Pending compactions invalidate that guarantee.
+    /// room for this request. Measure the currently authorized projection
+    /// again after a refresh, even with a pending background summary.
     pub fn native_context_below_critical(
         &self,
         session: &mut Session,
         format: CompactionReplayFormat,
     ) -> bool {
         let hard = self.model_token_budget.max(self.token_budget).max(1);
-        self.native_context_occupancy(session, format)
+        self.projected_occupancy(session, format)
             .is_some_and(|occupied| {
                 (occupied as f32 / hard as f32) < crate::compaction::CRITICAL_THRESHOLD
             })
