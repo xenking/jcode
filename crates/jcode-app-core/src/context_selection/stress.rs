@@ -12,7 +12,15 @@ fn context_selection_stress_rejects_invalid_work_before_admission() {
         ([oversized.as_str()], "Where is the log?", "source_limit"),
     ] {
         assert_eq!(
-            score(&settings, "", &items, question, &|| false).unwrap_err(),
+            score(
+                &settings,
+                "",
+                &items,
+                question,
+                &|| false,
+                &super::QueueTime::default()
+            )
+            .unwrap_err(),
             expected
         );
     }
@@ -90,7 +98,14 @@ mod native {
         let items: [_; SUBJECTS.len()] =
             std::array::from_fn(|i| SUBJECTS[(2 * case + i) % SUBJECTS.len()].2);
         let start = Instant::now();
-        let answer = score(settings, context, &items, question, stopped);
+        let answer = score(
+            settings,
+            context,
+            &items,
+            question,
+            stopped,
+            &super::QueueTime::default(),
+        );
         Observation {
             elapsed: start.elapsed(),
             answer,

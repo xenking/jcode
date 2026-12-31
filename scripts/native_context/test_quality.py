@@ -32,6 +32,19 @@ def result(key, value):
                 content=[dict(type="tool_result", tool_use_id=key, content=value)])
 
 
+class DisplayTests(unittest.TestCase):
+    def test_ansi_correspondence_preserves_original_identity(self):
+        import quality
+        plain = "src/lib.rs:42:fn lost_lease() {}"
+        for prefix in ["\x1b[31m", "\x1b]0;window\x07", "\x9b31m", "\x1bPtext\x1b\\"]:
+            raw = prefix + plain + "\x1b[0m\r\n"
+            record = dict(line_hashes=[digest(plain)], digest=True, shown_sha256=digest(plain),
+                          shown_bytes=len(plain))
+            seen = quality.view(record, raw, digest(raw), len(raw.encode()))
+            self.assertEqual(seen.positions, {1: 2})
+            self.assertNotEqual(digest(raw), digest(plain))
+
+
 class QualityTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

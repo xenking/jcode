@@ -621,9 +621,10 @@ fn independent_fold_revalidates_protected_evidence_and_suffix() -> Result<()> {
 fn strict_context_binding_normalizes_only_nullable_optional_arguments() {
     let tool = ContextTool {
         surface: Surface::Stages,
+        semantic: true,
         call: None,
     };
-    let args = json!({"action":"status","offset":null,"cursor":null,"query":null,"topic":null});
+    let args = json!({"action":"status","offset":null,"mode":null,"cursor":null,"query":null,"topic":null});
     let mut request = ToolCall {
         name: NAME.into(),
         input: args,

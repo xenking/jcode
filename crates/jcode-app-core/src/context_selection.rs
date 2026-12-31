@@ -30,6 +30,22 @@ impl ScoringSettings {
         explicit.map_or(2_000, |ms| ms.parse::<u64>().unwrap_or(0).min(120_000))
     }
 
+    fn model_directory(
+        explicit: Option<std::ffi::OsString>,
+        home: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        // Explicit invalid paths disable scoring; never silently load a
+        // different checkpoint. A daemon need not inherit the launch shell.
+        if let Some(path) = explicit {
+            return Some(PathBuf::from(path)).filter(|p| p.is_absolute());
+        }
+        if !cfg!(feature = "context-scorer") {
+            return None;
+        }
+        let dir = home()?.join("models/context/qwen3-1.7b-base-ea980cb0");
+        (dir.is_absolute() && dir.is_dir()).then_some(dir)
+    }
+
     pub(crate) fn from_environment() -> Self {
         let device = match jcode_env::var_os("JCODE_CONTEXT_SCORER_DEVICE").as_deref() {
             Some(v) if v == "cpu" => "cpu",
@@ -43,9 +59,9 @@ impl ScoringSettings {
             Err(_) => Self::deadline_ms(None),
         };
         Self {
-            directory: jcode_env::var_os("JCODE_CONTEXT_SCORER_DIR")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute()),
+            directory: Self::model_directory(jcode_env::var_os("JCODE_CONTEXT_SCORER_DIR"), || {
+                crate::storage::jcode_dir().ok()
+            }),
             device,
             timeout: Duration::from_millis(timeout),
         }
@@ -90,6 +106,34 @@ fn valid(scores: &[f32], items: usize) -> bool {
         && scores.iter().any(|&x| x > 0.0)
 }
 
+/// A single request's wait for an inference slot. Independent of the result
+/// so an outer timeout can sample it while the blocking worker is still waiting.
+#[derive(Default)]
+pub(crate) struct QueueTime {
+    entered: std::sync::OnceLock<Instant>,
+    elapsed: std::sync::OnceLock<Duration>,
+}
+
+impl QueueTime {
+    #[cfg(any(feature = "context-scorer", test))]
+    fn measure<T>(&self, start: Instant, wait: impl FnOnce() -> T) -> T {
+        let _ = self.entered.set(start);
+        let result = wait();
+        let _ = self.elapsed.set(start.elapsed());
+        result
+    }
+
+    pub(crate) fn millis(&self) -> u64 {
+        self.entered.get().map_or(0, |start| {
+            self.elapsed
+                .get()
+                .copied()
+                .unwrap_or_else(|| start.elapsed())
+                .as_millis() as u64
+        })
+    }
+}
+
 /// Synchronous facade for blocking workers only. A timed out or cancelled
 /// request can never publish an answer from an earlier invocation.
 pub(crate) fn score(
@@ -98,6 +142,7 @@ pub(crate) fn score(
     items: &[&str],
     question: &str,
     stopped: &(dyn Fn() -> bool + Sync),
+    queue: &QueueTime,
 ) -> Result<Scores, &'static str> {
     let start = Instant::now();
     if stopped() {
@@ -122,7 +167,7 @@ pub(crate) fn score(
     {
         return Err("source_limit");
     }
-    let result = runtime::submit(start, settings, context, items, question, stopped)?;
+    let result = runtime::submit(start, settings, context, items, question, stopped, queue)?;
     if stopped() {
         return Err("cancelled");
     }
@@ -145,6 +190,7 @@ mod runtime {
         _: &[&str],
         _: &str,
         _: &(dyn Fn() -> bool + Sync),
+        _: &QueueTime,
     ) -> Result<Scores, &'static str> {
         Err("not_compiled")
     }
@@ -153,6 +199,45 @@ mod runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_lookup_stays_in_the_selected_home_and_respects_explicit_overrides() {
+        let root = tempfile::tempdir().unwrap();
+        let home = || Some(root.path().to_owned());
+        let directory = root.path().join("models/context/qwen3-1.7b-base-ea980cb0");
+        assert_eq!(ScoringSettings::model_directory(None, home), None);
+        std::fs::create_dir_all(&directory).unwrap();
+        assert_eq!(
+            ScoringSettings::model_directory(None, home),
+            cfg!(feature = "context-scorer").then_some(directory)
+        );
+        assert_eq!(
+            ScoringSettings::model_directory(Some("relative".into()), home),
+            None
+        );
+        let explicit = root.path().join("manual");
+        assert_eq!(
+            ScoringSettings::model_directory(Some(explicit.clone().into_os_string()), home),
+            Some(explicit)
+        );
+    }
+
+    #[test]
+    fn queue_wait_survives_timeout_and_later_fallback() {
+        let queue = QueueTime::default();
+        assert_eq!(queue.millis(), 0);
+        let start = Instant::now() - Duration::from_millis(50);
+        let result = queue.measure(start, || {
+            assert!(queue.millis() >= 50);
+            Err::<(), _>("timeout")
+        });
+        assert_eq!(result, Err("timeout"));
+        assert!(queue.millis() >= 50);
+        assert_eq!(
+            queue.millis(),
+            queue.elapsed.get().unwrap().as_millis() as u64
+        );
+    }
 
     #[test]
     fn default_deadline_leaves_the_tool_time_to_report_fallback() {
@@ -182,7 +267,15 @@ mod tests {
             timeout: Duration::ZERO,
         };
         let run = |s: &ScoringSettings, stop: bool| {
-            score(s, "", &["example"], "question", &|| stop).unwrap_err()
+            score(
+                s,
+                "",
+                &["example"],
+                "question",
+                &|| stop,
+                &QueueTime::default(),
+            )
+            .unwrap_err()
         };
         assert_eq!(run(&settings, true), "cancelled");
         assert_eq!(run(&settings, false), "timeout");

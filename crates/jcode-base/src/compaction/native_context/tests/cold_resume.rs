@@ -6,14 +6,23 @@ fn cold_fixture(
     id: &str,
     artifact: bool,
 ) -> (Session, CompactionManager, Option<std::path::PathBuf>) {
-    use sha2::Digest as _;
+    cold_fixture_with_lines(id, artifact, 0)
+}
+
+fn cold_fixture_with_lines(
+    id: &str,
+    artifact: bool,
+    padding: usize,
+) -> (Session, CompactionManager, Option<std::path::PathBuf>) {
     let mut session = Session::create_with_id(format!("session_native_context_{id}"), None, None);
     session.add_message(
         Role::User,
         Message::user("Keep src/current.rs and preserve the active decision.").content,
     );
+    use sha2::Digest as _;
     let old = format!(
-        "orchidcluster validation key PINK-42\n{}",
+        "orchidcluster validation key PINK-42{}\n{}",
+        "z".repeat(padding),
         "different old sample state for the orchid cluster\n".repeat(150)
     );
     let artifact_path = if artifact {
@@ -43,7 +52,8 @@ fn cold_fixture(
         "green",
         "bash",
         &format!(
-            "forestcache validation key GREEN-15\n{}",
+            "forestcache validation key GREEN-15{}\n{}",
+            "g".repeat(padding),
             "separate old sample state for the forest cache\n".repeat(150)
         ),
         false,
@@ -339,5 +349,38 @@ fn cold_resume_requires_causal_input_budget_and_live_permission() {
         !Session::load(session.id())
             .unwrap()
             .has_cold_resume_projection()
+    );
+}
+
+#[test]
+fn oversize_trial_keeps_first_excerpt_and_open_status_counts_it() {
+    let _home = TestHome::new();
+    let (mut s, mut m, _) = cold_fixture_with_lines("trial_budget", false, 295);
+    let draft = cold_goal(&m, &mut s, "Find PINK-42 and GREEN-15");
+    let pick = |key: &str| {
+        draft
+            .candidates
+            .iter()
+            .position(|item| item.text.contains(key))
+            .unwrap()
+    };
+    let ranked = [pick("PINK-42"), pick("GREEN-15")];
+    let chosen = m
+        .apply_cold_resume(&mut s, draft, COLD_DOMAIN, 20_000, &ranked, || true)
+        .unwrap();
+    assert_eq!(chosen.len(), 1);
+    assert!(wire_receipt(&m, &s).contains("PINK-42"));
+    let overlay = m.cold_resume_tokens(&s, FORMAT);
+    assert!(overlay > 0);
+    s.add_message(
+        Role::Assistant,
+        vec![use_tool("now", "context", json!({"action":"status"}))],
+    );
+    let block = m.native_context_blocks(&s)[0];
+    assert!(m.native_context_block_in_last_request(&s, block));
+    let raw = m.native_context_usage(&s, 0).0;
+    assert_eq!(
+        m.native_context_usage(&s, block.before_tokens).0,
+        raw - block.before_tokens + overlay
     );
 }

@@ -125,7 +125,11 @@ impl Binding {
             && (self.current)()
     }
 
-    async fn neural(&self, items: Vec<&str>) -> Result<context_selection::Scores, &'static str> {
+    async fn neural(
+        &self,
+        items: Vec<&str>,
+        queue: Arc<context_selection::QueueTime>,
+    ) -> Result<context_selection::Scores, &'static str> {
         if !(self.current)() {
             return Err("cancelled");
         }
@@ -137,9 +141,14 @@ impl Binding {
         let flag = Arc::clone(&cancelled.0);
         let scored = tokio::task::spawn_blocking(move || {
             let slices: Vec<_> = work.iter().map(String::as_str).collect();
-            context_selection::score(&settings, "", &slices, goal.text(), &|| {
-                flag.load(Ordering::Acquire) || !current()
-            })
+            context_selection::score(
+                &settings,
+                "",
+                &slices,
+                goal.text(),
+                &|| flag.load(Ordering::Acquire) || !current(),
+                &queue,
+            )
         })
         .await;
         scored.map_err(|_| "scorer_join")?
@@ -178,7 +187,9 @@ impl Binding {
         let mut scores = None;
         if matches!(mode, NativeRanking::Neural | NativeRanking::Hybrid) {
             let begin = Instant::now();
-            let result = self.neural(items).await;
+            let queue = Arc::new(context_selection::QueueTime::default());
+            let result = self.neural(items, Arc::clone(&queue)).await;
+            pending.measurement.queue_ms = queue.millis();
             pending.measurement.scoring_ns = nanos(begin);
             match result {
                 Ok(s) => {

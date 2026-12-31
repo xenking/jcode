@@ -242,6 +242,7 @@ pub(super) fn submit(
     items: &[&str],
     question: &str,
     stopped: &(dyn Fn() -> bool + Sync),
+    queue: &super::QueueTime,
 ) -> Answer {
     let deadline = started + settings.timeout();
     let (give, handoff) = mpsc::sync_channel(1);
@@ -256,7 +257,7 @@ pub(super) fn submit(
             mpsc::TrySendError::Full(_) => "queue_full",
             mpsc::TrySendError::Disconnected(_) => "engine_unavailable",
         })?;
-    wait(receive, deadline, stopped)?;
+    queue.measure(started, || wait(receive, deadline, stopped))?;
     if stopped() {
         return Err("cancelled");
     }

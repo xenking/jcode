@@ -691,14 +691,13 @@ pub(super) async fn run(
         ctx,
         settings.revision(),
         settings.timeout(),
-        move |windows, query, stopped| {
-            context_selection::score(&settings, RANKING_CONTEXT, windows, query, stopped).map(
-                |scored| RankedPassages {
+        move |windows, query, stopped, queue| {
+            context_selection::score(&settings, RANKING_CONTEXT, windows, query, stopped, queue)
+                .map(|scored| RankedPassages {
                     scores: scored.scores,
                     queue_ms: scored.queue_ms,
                     question_trimmed: scored.question_trimmed,
-                },
-            )
+                })
         },
     )
     .await
@@ -712,7 +711,12 @@ async fn run_with_score(
     ctx: ToolContext,
     revision: String,
     timeout: Duration,
-    score: impl FnOnce(&[&str], &str, &Stopped<'_>) -> Result<RankedPassages, &'static str>
+    score: impl FnOnce(
+        &[&str],
+        &str,
+        &Stopped<'_>,
+        &context_selection::QueueTime,
+    ) -> Result<RankedPassages, &'static str>
     + Send
     + 'static,
 ) -> Result<ToolOutput> {
@@ -777,6 +781,7 @@ async fn run_with_score(
     };
     recheck()?;
 
+    let queue = Arc::new(context_selection::QueueTime::default());
     let ranked = if corpus.windows.is_empty() {
         RankedSearch::Exact(None)
     } else if request
@@ -794,6 +799,7 @@ async fn run_with_score(
             Arc::clone(&cancel.0),
             ctx.graceful_shutdown_signal.clone(),
         );
+        let worker_queue = Arc::clone(&queue);
         let mut scoring = tokio::task::spawn_blocking(move || {
             let should_stop = || {
                 stopped.load(Ordering::Relaxed)
@@ -804,7 +810,7 @@ async fn run_with_score(
                 return Err("cancelled_or_timeout");
             }
             let windows: Vec<_> = corpus.windows.iter().map(|hit| hit.text.as_str()).collect();
-            score(&windows, &query.query, &should_stop)
+            score(&windows, &query.query, &should_stop, &worker_queue)
         });
         match tokio::time::timeout_at(deadline, &mut scoring).await {
             Ok(Ok(Ok(result)))
@@ -830,7 +836,9 @@ async fn run_with_score(
     let candidates = corpus.windows.len() + corpus.exact.len();
     let effective = ranked.mode().name();
     let fallback_reason = ranked.fallback();
-    let queue_ms = ranked.scored().map_or(0, |scored| scored.queue_ms);
+    let queue_ms = ranked
+        .scored()
+        .map_or_else(|| queue.millis(), |scored| scored.queue_ms);
     let (output, incomplete) = {
         let (call, recheck) = (Arc::clone(&call), recheck.clone());
         tokio::task::spawn_blocking(move || {

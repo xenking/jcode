@@ -12,7 +12,7 @@ use crate::compaction::{CompactionProjection, CompactionReplayFormat, Message};
 #[derive(Default)]
 pub(in crate::compaction) struct NativeContextRuntime {
     pub(super) history: Mutex<History>,
-    projection: Vec<ProjectedFold>,
+    pub(super) projection: Vec<ProjectedFold>,
     pub(super) cold_resume: Option<super::cold_resume::ColdProjection>,
     owner: Option<ProjectionOwner>,
     refreshed: bool,
@@ -393,7 +393,12 @@ impl CompactionManager {
             self.family,
             &(self.compacted_count.min(session.message_count())..session.message_count()),
         );
-        let history = active.saturating_sub(omitted);
+        let overlay = if omitted == 0 {
+            0
+        } else {
+            self.last_request_cold_tokens(session)
+        };
+        let history = active.saturating_sub(omitted).saturating_add(overlay);
         (
             history,
             self.anchored_token_count(self.token_estimate().saturating_add(history)),

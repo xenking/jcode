@@ -93,9 +93,11 @@ impl ContextRuntime {
 }
 
 fn restricted_session(session: &Session) -> bool {
-    let sid = session.id();
-    !session.owns_native_context_sources()
-        || crate::tool::remote_exec::reserved_worker_scope(sid)
+    !session.owns_native_context_sources() || restricted_scope(session.id())
+}
+
+fn restricted_scope(sid: &str) -> bool {
+    crate::tool::remote_exec::reserved_worker_scope(sid)
         || crate::tool::remote_exec::sandbox::managed(sid)
         || crate::tool::sdk::config(sid).is_some()
         || !matches!(
@@ -223,7 +225,14 @@ impl Agent {
             .flatten();
         let name = Registry::resolve_tool_name_for_session(self.session.id(), &call.name);
         let goal = crate::context_selection::CallIntent::capture(name, &call.input, latest, task);
-        let session = self.session.clone();
+        // The result can outlive the call. Keep the immutable scope and lease
+        // identity, not a snapshot of every message and provider cache.
+        if !self.session.owns_native_context_sources() {
+            return None;
+        }
+        let sid = self.session.id().to_owned();
+        let epoch = self.session.migration_epoch();
+        let ephemeral = self.session.is_ephemeral();
         let provider = self.provider.clone();
         let route = (provider.name().to_owned(), provider.model());
         let signal = ctx.graceful_shutdown_signal.clone();
@@ -233,9 +242,9 @@ impl Agent {
                 && provider.name() == route.0
                 && provider.model() == route.1
                 && !provider.owns_agent_loop()
-                && !restricted_session(&session)
-                && session.migration_lease_block().is_none()
-                && permits(session.id(), READER)
+                && !restricted_scope(&sid)
+                && (ephemeral || crate::storage::session_lease_block(&sid, epoch).is_none())
+                && permits(&sid, READER)
         });
         Some((goal, active))
     }

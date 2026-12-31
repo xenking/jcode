@@ -95,7 +95,7 @@ async fn injected(
         ctx,
         "fixture-model-1".into(),
         Duration::from_secs(5),
-        move |windows, question, _| {
+        move |windows, question, _, _| {
             assert!(!windows.iter().any(|window| window.contains(question)));
             Ok(scores(windows, literal_distinct_signals))
         },
@@ -396,7 +396,7 @@ async fn semantic_timeout_returns_a_marked_literal_fallback() -> Result<()> {
         ctx,
         "local-1".into(),
         Duration::from_millis(10),
-        |_, _, stopped| {
+        |_, _, stopped, _| {
             for _ in 0..250 {
                 if stopped() {
                     return Err("timeout");
@@ -440,7 +440,7 @@ async fn semantic_search_revalidates_artifact_and_authority_after_scoring() -> R
             ctx,
             "fixture".into(),
             Duration::from_secs(8),
-            move |windows, _, _| {
+            move |windows, _, _, _| {
                 if entered.send(()).is_err() || resume.recv_timeout(Duration::from_secs(4)).is_err()
                 {
                     return Err("fixture coordination failed");

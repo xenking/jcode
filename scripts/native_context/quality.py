@@ -414,6 +414,15 @@ class View:
     unknown_after: int | None = None
 
 
+# Match jcode_tool_types::strip_ansi_escape_sequences. Work per source
+# line so a malformed sequence cannot shift later source coordinates.
+_TERMINAL = re.compile(
+    r"(?:\x1b\[|\x9b)[^@-~]*(?:[@-~]|$)"
+    r"|(?:\x1b[]PX^_]|[\x90\x98\x9d-\x9f])(?:[^\x07\x1b]|\x1b(?!\\))*(?:\x07|\x1b\\|$)"
+    r"|\x1b[ -/]*[0-~]?|[\x80-\x9f]"
+)
+
+
 def view(record, raw, raw_sha, raw_size):
     hashes = record.get("line_hashes")
     shown_sha, shown_size = record.get("shown_sha256"), record.get("shown_bytes")
@@ -430,6 +439,8 @@ def view(record, raw, raw_sha, raw_size):
     if not digest:
         counts["opaque_changed_view"] += 1
         return View(positions, possible, candidate_ranks, file_numbers, counts, unknown_after=1)
+    if "\x1b" in raw or re.search(r"[\x80-\x9f]", raw):
+        original_hashes = [sha(_TERMINAL.sub("", text)) for text in lines(raw)]
     indexed = defaultdict(list)
     for i, fingerprint in enumerate(original_hashes, 1):
         indexed[fingerprint].append(i)

@@ -274,12 +274,14 @@ impl Pending {
         let (attention, method, reason, queue_ms) = if !needs_history(&lexical, &self.goal.text) {
             (None, "stock", Some("no_history_signal"), 0)
         } else {
+            let queue = crate::context_selection::QueueTime::default();
             match score(
                 &self.settings,
                 "Historical tool output from completed work. Prefer evidence relevant to the current question.",
                 &items,
                 &self.goal.text,
                 &stopped,
+                &queue,
             ) {
                 Ok(scored) => (
                     Some(scored.scores),
@@ -288,8 +290,8 @@ impl Pending {
                     scored.queue_ms,
                 ),
                 Err("cancelled") => return None,
-                Err("timeout") => (None, "stock", Some("timeout"), 0),
-                Err(reason) => (None, "lexical", Some(reason), 0),
+                Err("timeout") => (None, "stock", Some("timeout"), queue.millis()),
+                Err(reason) => (None, "lexical", Some(reason), queue.millis()),
             }
         };
         if stopped() {

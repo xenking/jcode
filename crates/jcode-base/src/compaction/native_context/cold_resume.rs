@@ -580,12 +580,9 @@ impl CompactionManager {
             // Count bytes conservatively, including provenance and delimiters.
             excerpt.tokens = excerpt.text.len();
         }
-        (projected
-            .iter()
-            .map(|excerpt| excerpt.tokens)
-            .sum::<usize>()
-            <= MAX_RESUME_TOKENS)
-            .then_some(projected)
+        // The selector skips an over-budget trial and keeps its earlier
+        // choices. Restore checks the same cap before accepting a manifest.
+        Some(projected)
     }
 
     pub(super) fn project_cold_resume(
@@ -633,6 +630,30 @@ impl CompactionManager {
                 is_error: *is_error,
             }]
             .into();
+        }
+    }
+
+    /// An in-flight status call is an open group, so the next request's
+    /// eligibility check cannot describe the last request.
+    pub(super) fn last_request_cold_tokens(&self, session: &Session) -> usize {
+        let Some(cached) = self.native_context.cold_resume.as_ref() else {
+            return 0;
+        };
+        let blocks = self.native_context_blocks(session);
+        let folds: Vec<_> = self
+            .native_context
+            .projection
+            .iter()
+            .filter(|fold| {
+                blocks.iter().any(|block| {
+                    block.id == fold.id && self.native_context_block_in_last_request(session, block)
+                })
+            })
+            .collect();
+        if self.cold_projection_authorized(session, cached, &folds) {
+            cached.excerpts.iter().map(|excerpt| excerpt.tokens).sum()
+        } else {
+            0
         }
     }
 

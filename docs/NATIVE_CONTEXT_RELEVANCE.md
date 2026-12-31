@@ -149,6 +149,14 @@ export JCODE_CONTEXT_SCORER_DIR="$MODEL"
 export JCODE_CONTEXT_SCORER_DEVICE=metal
 ```
 
+For a persistent local installation, place the same verified files in
+`models/context/qwen3-1.7b-base-ea980cb0` under the active absolute `JCODE_HOME`
+(default `~/.jcode`). The server checks this directory when
+`JCODE_CONTEXT_SCORER_DIR` is unset. An explicit absolute path takes precedence.
+An empty or relative override disables checkpoint lookup. The Metal build
+selects Metal on macOS by default. Installing weights alone does not enable
+ranking, search or cold resume.
+
 Choose `cpu` for the CPU build. The optional runtime loads only local
 safetensors, configuration and tokenizer files. It verifies their digests and
 runs a partial forward pass in Rust. It never generates tokens or contacts a
