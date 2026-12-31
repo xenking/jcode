@@ -87,6 +87,16 @@ fn take_tag(text: &str) -> Option<(&str, &str)> {
         .split_once(']')
 }
 
+fn wire_suffix_change(mut tail: &str) -> Option<&str> {
+    while let Some((tag, rest)) = take_tag(tail) {
+        if tag == "wire suffix changed" {
+            return Some(tag);
+        }
+        tail = rest;
+    }
+    None
+}
+
 /// Parse the amount for severity and the summary from the same notice. Only
 /// consecutive tags after the reason are evidence, never text in the detail.
 fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
@@ -102,6 +112,7 @@ fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
         "provider_switch" => "provider switch",
         reason => reason,
     };
+    let suffix = wire_suffix_change(tail);
     let (prefix, socket, tail) = crate::kv_cache_monitor::notice_tags(tail);
     let missed = kv_cache_missed_token_text(tail);
     let hit = tail.split_once(" cached / ").and_then(|(before, after)| {
@@ -144,6 +155,7 @@ fn kv_cache_footer_parts(body: &str) -> (Option<&str>, Option<String>) {
         parts.push(reason);
     }
     parts.extend(prefix);
+    parts.extend(suffix);
     if socket.is_none() {
         parts.extend(hit.as_deref());
     }
