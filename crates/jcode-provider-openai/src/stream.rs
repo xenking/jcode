@@ -703,45 +703,6 @@ fn parse_openai_response_event_inner(
     None
 }
 
-// Keep this explicitly allowlisted. Never log the response body: it can contain
-// user text, tool arguments, encrypted reasoning, and provider-private fields.
-fn cache_response_evidence(response: &Value) -> Value {
-    let identifier = |field: &str| {
-        response.get(field).and_then(Value::as_str).filter(|value| {
-            !value.is_empty()
-                && value.len() <= 128
-                && value
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-._/".contains(&c))
-        })
-    };
-    let usage = response.get("usage");
-    let diagnostic = response.get("prompt_cache_diagnostics");
-    let allowed_diagnostic = |field: &str, allowed: &[&str]| {
-        diagnostic
-            .and_then(|value| value.get(field))
-            .and_then(Value::as_str)
-            .filter(|value| allowed.contains(value))
-            .map(str::to_owned)
-    };
-    serde_json::json!({
-        "response_id_hash": response.get("id").and_then(Value::as_str)
-            .map(|id| jcode_provider_core::fingerprint::stable_hash_json(&Value::String(id.to_owned()))),
-        "model": identifier("model"),
-        "service_tier": identifier("service_tier"),
-        "input_tokens": usage.and_then(|value| value.get("input_tokens")).and_then(Value::as_u64),
-        "cached_tokens": usage.and_then(|value| extract_input_token_detail(value, "cached_tokens")),
-        "cache_write_tokens": usage.and_then(|value| extract_input_token_detail(value, "cache_write_tokens")),
-        "diagnostic_type": allowed_diagnostic("type", &["cache_hit", "cache_miss", "comparison_response_not_found", "unavailable"]),
-        "diagnostic_reason": allowed_diagnostic("reason", &[
-            "model_changed", "prompt_cache_key_changed", "service_tier_changed", "tools_changed",
-            "text_format_changed", "reasoning_effort_changed", "verbosity_changed", "context_compacted", "input_changed",
-        ]),
-        "comparison_reusable_tokens": diagnostic.and_then(|value| value.get("comparison_reusable_tokens")).and_then(Value::as_u64),
-        "cache_missed_tokens": diagnostic.and_then(|value| value.get("cache_missed_tokens")).and_then(Value::as_u64),
-    })
-}
-
 fn extract_service_tier(response: &Value) -> Option<StreamEvent> {
     let tier = response.get("service_tier")?.as_str()?.trim();
     (!tier.is_empty()).then(|| StreamEvent::ServiceTier {
@@ -1147,7 +1108,7 @@ impl OpenAIResponsesStream {
 
 #[path = "stream_usage.rs"]
 mod usage;
-use usage::extract_input_token_detail;
+use usage::cache_response_evidence;
 pub use usage::{extract_long_cache_writes, extract_usage_from_response};
 
 fn append_usage(response: &Value, pending: &mut VecDeque<StreamEvent>) {
