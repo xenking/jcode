@@ -3,7 +3,7 @@
 
 use super::*;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 
@@ -76,10 +76,6 @@ fn pty_child() {
 }
 
 #[test]
-#[allow(
-    clippy::multiple_unsafe_ops_per_block,
-    reason = "the pre_exec hook is one child-only setup step"
-)]
 fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     run_theme_pty("fragmented");
 }
@@ -90,33 +86,8 @@ fn buffered_theme_reply_sets_first_frame_and_preserves_paste() {
 }
 
 fn run_theme_pty(scenario: &str) {
-    let mut master = -1;
-    let mut slave = -1;
-    // libc declares openpty's termios and winsize parameters as `*mut` on
-    // macOS and `*const` on Linux. Mutable pointers satisfy both.
-    let mut size = libc::winsize {
-        ws_row: 24,
-        ws_col: 80,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    assert_eq!(
-        // SAFETY: openpty initializes both descriptors, with no name or termios.
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &raw mut size,
-            )
-        },
-        0
-    );
-    // SAFETY: these descriptors are newly allocated and exclusively owned.
-    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
-    // SAFETY: as above.
-    let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+    let (master, slave) = jcode_sys::openpty(24, 80).unwrap();
+    let mut master = std::fs::File::from(master);
     let home = tempfile::tempdir().unwrap();
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
@@ -133,16 +104,15 @@ fn run_theme_pty(scenario: &str) {
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
-    // SAFETY: child-only controlling-terminal setup immediately before exec.
-    // No allocation, locks, or runtime activity occurs in this closure.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::login_tty(libc::STDIN_FILENO) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    let configure_tty = || {
+        // SAFETY: the child has the PTY slave on stdin at this point.
+        if unsafe { libc::login_tty(libc::STDIN_FILENO) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: child-only terminal setup runs without allocation or locks before exec.
+    unsafe { command.pre_exec(configure_tty) };
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut output = Vec::new();
