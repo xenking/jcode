@@ -112,7 +112,7 @@ fn evaluate(job: &Job, cache: &mut Option<Loaded>) -> Answer {
         };
         let profile = crate::perf::profile();
         if profile.total_memory_mb.is_some_and(|n| n < 12_288)
-            || profile.available_memory_mb.is_some_and(|n| n < 10240)
+            || crate::perf::current_available_memory_mb().is_some_and(|n| n < 10240)
         {
             return Err("memory_limit");
         }

@@ -101,11 +101,19 @@ def run(binary, arm, scorer):
                          + "[tools]\n" + trials.SCORER_FOREGROUND
                          + f'\n[agents]\nswarm_model = "{route}"\nswarm_model_allowlist = ["{route}"]\n')
 
+        # Both globs include the same fixture. Their second alternative is a
+        # real captured goal, unlike the free-form intent (ignored by design).
+        goals = (50, 97)
+        def worker_grep(call, goal):
+            key, tool, args = grep(call, goal)
+            args["glob"] = "{lease.rs,marker_%03d}" % goal
+            return key, tool, args
+
         def answer(request):
             if any(m["role"] == "user" and MARKER in m["content"] for m in request["messages"]):
                 if result(request, CALLS[0]) is not None:
                     return "WORKER_DONE"
-                return [grep(CALLS[0], 1), grep(CALLS[1], 97)]
+                return [worker_grep(call, goal) for call, goal in zip(CALLS, goals)]
             if result(request, "wirelab_spawn") is not None:
                 return "COORDINATOR_DONE"
             return [("wirelab_spawn", "swarm", dict(
@@ -122,7 +130,14 @@ def run(binary, arm, scorer):
                                                               for call in CALLS)), None)
                 wire = wait(final_wire, "worker did not send both grep results to the provider")
                 worker = wait(lambda: saved_worker(root, sid), "daemon did not persist the assigned task worker")
-                observations = [observe(wire, arm, call, goal) for call, goal in zip(CALLS, (1, 97))]
+                observations = [observe(wire, arm, call, goal, worker_grep)
+                                for call, goal in zip(CALLS, goals)]
+                if arm.rank == "L":
+                    from witness_grep import observed_lines
+                    for current, goal, other in zip(observations, goals, reversed(goals)):
+                        visible = observed_lines(current["result"])
+                        require(goal in visible and other not in visible,
+                                "parallel lexical calls failed to isolate their captured goals")
                 originals = [original(root, worker, observation["result"]) for observation in observations]
                 require(len({digest(body) for body, _ in originals}) == 1, "parallel calls changed the original")
                 handles = {handle for _, handle in originals}

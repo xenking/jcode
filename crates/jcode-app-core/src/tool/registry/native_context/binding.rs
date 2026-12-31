@@ -137,6 +137,7 @@ impl Binding {
         let goal = self.goal.clone();
         let current = self.current.clone();
         let settings = ScoringSettings::from_environment();
+        let timeout = settings.timeout();
         let cancelled = Cancel(Arc::new(AtomicBool::new(false)));
         let flag = Arc::clone(&cancelled.0);
         let scored = tokio::task::spawn_blocking(move || {
@@ -149,9 +150,11 @@ impl Binding {
                 &|| flag.load(Ordering::Acquire) || !current(),
                 &queue,
             )
-        })
-        .await;
-        scored.map_err(|_| "scorer_join")?
+        });
+        // The outer wait includes blocking-pool admission. The Bash owner's
+        // signal covers its actual remaining foreground time and manual
+        // handoff. Dropping Cancel also stops an already submitted job.
+        wait_for_ranking(timeout, async { scored.await.map_err(|_| "scorer_join")? }).await
     }
 
     pub(super) async fn select(
@@ -304,6 +307,43 @@ impl Binding {
         }
         decision.record();
     }
+}
+
+async fn wait_for_ranking<T>(
+    timeout: std::time::Duration,
+    future: impl std::future::Future<Output = Result<T, &'static str>>,
+) -> Result<T, &'static str> {
+    let handoff = crate::tool::BASH_HANDOFF
+        .try_with(|bash| bash.request.clone())
+        .ok();
+    let requested = async {
+        match handoff {
+            Some(signal) => signal.notified().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = requested => Err("bash_handoff"),
+        answer = tokio::time::timeout(timeout, future) => answer.unwrap_or(Err("timeout")),
+    }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn native_context_ranking_yields_to_bash_handoff() {
+    let bash = crate::tool::BashHandoff::for_tool("bash").unwrap();
+    let signal = bash.request.clone();
+    let result = crate::tool::BASH_HANDOFF
+        .scope(bash, async {
+            wait_for_ranking::<()>(std::time::Duration::from_secs(1), async {
+                signal.fire();
+                std::future::pending().await
+            })
+            .await
+        })
+        .await;
+    assert_eq!(result, Err("bash_handoff"));
 }
 
 fn nanos(start: Instant) -> u64 {

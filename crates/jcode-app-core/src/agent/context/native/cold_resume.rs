@@ -181,6 +181,13 @@ impl Agent {
         let limit = manager.cold_resume_request_limit(&mut self.session, now, ttl);
         let candidate_count = ranked.draft.candidates.len();
         if ranked.selected.is_empty() {
+            // A confirmed holdout supersedes an older goal in this domain.
+            // Timeouts are inconclusive and leave the warm projection intact.
+            if ranked.reason != Some("timeout")
+                && manager.refresh_cold_resume(&mut self.session, None)
+            {
+                self.reset_context_projection_continuation(manager);
+            }
             if Decision::enabled() {
                 ranked.record_holdout(self.session.id());
             }

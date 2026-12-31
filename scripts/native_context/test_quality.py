@@ -33,6 +33,18 @@ def result(key, value):
 
 
 class DisplayTests(unittest.TestCase):
+    def test_patch_evidence_is_scoped_to_each_file(self):
+        import quality
+        def entries(patch):
+            call = quality.Call(1, "apply_patch", {"patch_text": patch})
+            return {path: strings for _, path, _, _, strings in quality.values(call)}
+        self.assertEqual(entries("*** Begin Patch\n*** Update File: x.rs\n*** Move to: y.rs\n"
+                                 "@@\n-old\n+new\n*** Add File: z.rs\n+other\n*** End Patch"),
+                         {"x.rs": ("old", "new"), "y.rs": ("old", "new"), "z.rs": ("other",)})
+        self.assertEqual(entries("--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n"
+                                 "--- /dev/null\n+++ b/y.rs\n@@ -0,0 +1 @@\n+c"),
+                         {"x.rs": ("a", "b"), "y.rs": ("c",)})
+
     def test_ansi_correspondence_preserves_original_identity(self):
         import quality
         plain = "src/lib.rs:42:fn lost_lease() {}"

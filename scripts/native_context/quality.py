@@ -39,7 +39,7 @@ SYMBOL = re.compile(
 )
 TEXT_FIELDS = {
     "read": (), "edit": ("old_string", "new_string"), "write": ("content",),
-    "apply_patch": ("patch",), "multi_edit": (), "bash": ("command",),
+    "multi_edit": (), "bash": ("command",),
     "bg": ("command",), "agentgrep": ("query",), "grep": ("pattern",),
     "search": ("query",), "codemode": ("code",), "exec": ("code",),
 }
@@ -314,8 +314,47 @@ def requested_range(args):
     return (lo, hi) if lo <= hi else None
 
 
+def patch_values(patch):
+    """Keep edit evidence scoped to a file, including moves and unified diffs."""
+    if not isinstance(patch, str):
+        return []
+    lines = patch.splitlines()
+    native = any(line.strip() == "*** Begin Patch" for line in lines)
+    entries, paths, body = [], [], []
+
+    def flush():
+        for path in dict.fromkeys(paths):
+            if path and path != "/dev/null":
+                entries.append(("apply_patch", path, None, None, tuple(body)))
+
+    def unified_path(header, prefix):
+        name = header[4:].split("\t", 1)[0].strip()
+        return path_value(name.removeprefix(prefix))
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if native and (match := re.fullmatch(r"\*\*\* (?:Add|Delete|Update) File: (.+)", line)):
+            flush()
+            paths, body = [path_value(match[1].strip())], []
+        elif native and line.startswith("*** Move to: "):
+            paths.append(path_value(line.removeprefix("*** Move to: ").strip()))
+        elif not native and line.startswith("--- ") and i < len(lines) and lines[i].startswith("+++ "):
+            flush()
+            paths = [unified_path(line, "a/"), unified_path(lines[i], "b/")]
+            body = []
+            i += 1
+        elif line.startswith(("+", "-", " ")) and paths:
+            body.append(line[1:])
+    flush()
+    return entries
+
+
 def values(call):
     args = call.args
+    if call.name == "apply_patch":
+        return patch_values(args.get("patch_text"))
     fields = TEXT_FIELDS.get(call.name, ())
     texts = [args.get(key) for key in fields]
     if call.name in EDITS and isinstance(args.get("edits"), list):

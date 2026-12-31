@@ -71,12 +71,12 @@ def surface(body, arm):
                 context_action_modes=modes, tools=trials.names(body))
 
 
-def observe(wire, arm, call, goal):
+def observe(wire, arm, call, goal, expected_grep=grep):
     body = wire["body"]
     invocations = [entry["function"] for message in body["messages"] for entry in message.get("tool_calls", [])
                    if entry.get("id") == call]
     require(len(invocations) == 1 and invocations[0]["name"] == "agentgrep"
-            and json.loads(invocations[0]["arguments"]) == grep(call, goal)[2],
+            and json.loads(invocations[0]["arguments"]) == expected_grep(call, goal)[2],
             "serialized grep invocation changed")
     projection = result(body, call)
     require(projection, "missing agentgrep result on serialized wire")
