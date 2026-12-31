@@ -507,12 +507,7 @@ fn read(session: &str, request: Request) -> Result<Value> {
     }
     #[cfg(not(unix))]
     {
-        let verified = snapshot::open(file, session, &request.handle, size)?;
-        let mut snapshot = verified
-            .lock()
-            .map_err(|_| anyhow::anyhow!("snapshot unavailable"))?;
-        snapshot.rewind()?;
-        read_selection(&mut *snapshot, size, request.select)
+        snapshot::page(file, &request.handle, request.select, size)
     }
 }
 
