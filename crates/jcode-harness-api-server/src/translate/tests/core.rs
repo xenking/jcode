@@ -20,7 +20,7 @@ pub(crate) struct ScopedJcodeHome {
 
 impl ScopedJcodeHome {
     pub(crate) fn new(label: &str) -> Self {
-        let guard = jcode_home_test_lock();
+        let guard = jcode_base::storage::lock_test_env();
         let previous = jcode_env::var_os("JCODE_HOME");
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)

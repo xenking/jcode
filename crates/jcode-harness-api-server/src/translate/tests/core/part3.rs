@@ -1680,7 +1680,7 @@ fn untitled_indexed_sessions_are_named_after_their_first_prompt_once() {
 
 #[test]
 fn todo_state_is_served_from_the_session_home_and_acked() {
-    let _lock = crate::translate::jcode_home_test_lock();
+    let _lock = jcode_base::storage::lock_test_env();
     let home = std::env::temp_dir().join(format!("bridge-todo-state-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join("todos")).unwrap();

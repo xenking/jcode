@@ -468,7 +468,7 @@ fn old_schema_is_rebuilt_and_failed_asks_are_not_answers() {
 
 #[tokio::test]
 async fn startup_warm_indexes_sessions_without_a_query() {
-    let _lock = crate::translate::jcode_home_test_lock();
+    let _lock = jcode_base::storage::lock_test_env();
     let dir = test_dir("startup-warm");
     write_session(
         &dir,

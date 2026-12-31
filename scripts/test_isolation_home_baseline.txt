@@ -3,9 +3,6 @@ crates/jcode-app-core/src/session_launch.rs
 crates/jcode-base/src/auth/lifecycle/lifecycle_tests/ranking.rs
 crates/jcode-base/src/provider/tests/catalog_memo.rs
 crates/jcode-base/tests/memory_decisions_http.rs
-crates/jcode-harness-api-server/src/lib.rs
-crates/jcode-harness-api-server/src/translate/tests/core.rs
-crates/jcode-harness-api-server/src/translate/tests/core/part3.rs
 crates/jcode-sdk/src/launch.rs
 crates/jcode-sdk/src/ssh_integration_tests.rs
 crates/jcode-sdk/tests/runtime_fallback.rs
