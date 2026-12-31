@@ -393,15 +393,31 @@ fn attention(
 ) -> Result<Tensor, Error> {
     let count = query.dim(2)?;
     if query.device().is_metal() && (count == 1 || count > 8) {
-        return Ok(ops::sdpa(
-            query,
-            key,
-            value,
+        // Candle 0.9.2 uses the end of the whole query tile to bound
+        // the causal KV loop, even when that tile extends past K/V.
+        const QUERY_TILE: usize = 32;
+        const KV_TILE: usize = 16;
+        let query_end = count.next_multiple_of(QUERY_TILE);
+        let key_end = (offset + count).next_multiple_of(KV_TILE);
+        let pad = if count > 8 && offset + query_end > key_end {
+            query_end - count
+        } else {
+            0
+        };
+        // Put padding queries in the cached prefix first. Any right padding
+        // extends Q, K, and V together to preserve causal positions.
+        let left = pad.min(offset);
+        let right = pad - left;
+        let output = ops::sdpa(
+            &query.pad_with_zeros(2, left, right)?,
+            &key.pad_with_zeros(2, 0, right)?,
+            &value.pad_with_zeros(2, 0, right)?,
             None,
             count > 1,
             scale() as f32,
             1.0,
-        )?);
+        )?;
+        return Ok(output.narrow(2, left, count)?);
     }
 
     // Where fused SDPA is unavailable, keep only a slab of logits. The KV
