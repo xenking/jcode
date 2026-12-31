@@ -11,7 +11,7 @@
 //! The file is read-modify-written without a lock. A lost update costs at most
 //! one extra attempt, which is cheaper than a lock held across a login.
 
-use super::protocol::McpConfig;
+use super::protocol::{McpConfig, McpServerConfig, fingerprint_config};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,8 @@ pub struct FailureRecord {
     pub message: String,
     /// The server needs `jcode mcp login`; retrying cannot succeed until then.
     pub needs_login: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_fingerprint: Option<String>,
 }
 
 impl FailureRecord {
@@ -107,13 +109,37 @@ pub fn backoff(name: &str) -> Option<FailureRecord> {
         .filter(|record| !record.retry_in().is_zero())
 }
 
+pub(super) fn connection_backoff(name: &str, config: &McpServerConfig) -> Option<FailureRecord> {
+    backoff(name).filter(|failure| {
+        failure
+            .config_fingerprint
+            .as_ref()
+            .is_some_and(|stamp| stamp == &fingerprint_config(config))
+    })
+}
+
+pub(super) fn record_connection_failure(
+    name: &str,
+    config: &McpServerConfig,
+    message: &str,
+) -> FailureRecord {
+    record(name, Some(fingerprint_config(config)), message)
+}
+
 /// Record a failed attempt; WARN only when the server newly fails or changes
 /// between "needs login" and "broken".
 pub fn record_failure(name: &str, message: &str) -> FailureRecord {
+    record(name, None, message)
+}
+
+fn record(name: &str, config_fingerprint: Option<String>, message: &str) -> FailureRecord {
     let mut records = load();
-    let previous = records.get(name);
+    let previous = records
+        .get(name)
+        .filter(|failure| failure.config_fingerprint == config_fingerprint);
     let record = FailureRecord {
-        failures: previous.map_or(0, |p| p.failures) + 1,
+        config_fingerprint,
+        failures: previous.map_or(0, |p| p.failures).saturating_add(1),
         last_failed_unix: now_unix(),
         message: message.to_string(),
         needs_login: is_login_error(message),
@@ -229,6 +255,24 @@ mod tests {
         record_success(name);
         assert!(backoff(name).is_none());
         assert!(status_line(name).is_none());
+    }
+
+    #[test]
+    fn reconfiguring_a_server_restarts_its_retry_window() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let mut config: McpServerConfig =
+            serde_json::from_value(serde_json::json!({"command":"first"})).unwrap();
+        record_connection_failure("local", &config, "offline");
+        assert!(connection_backoff("local", &config).is_some());
+        config.command = "second".into();
+        assert!(connection_backoff("local", &config).is_none());
+        assert_eq!(
+            record_connection_failure("local", &config, "offline").failures,
+            1
+        );
+        assert!(connection_backoff("local", &config).is_some());
     }
 
     #[test]

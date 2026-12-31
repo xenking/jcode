@@ -369,7 +369,7 @@ impl SharedMcpPool {
         name: String,
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
-        if let Some(record) = self.recent_failure(&name).await {
+        if let Some(record) = self.recent_failure(&name, &config).await {
             return Err(format!(
                 "{} (retry suppressed for ~{}s after recent failure)",
                 record.message,
@@ -415,7 +415,7 @@ impl SharedMcpPool {
                             self.config_dir.as_deref(),
                             error,
                         );
-                        failure_ledger::record_failure(&name, &message);
+                        failure_ledger::record_connection_failure(&name, &config, &message);
                         Err(message)
                     }
                 };
@@ -445,7 +445,11 @@ impl SharedMcpPool {
         }
     }
 
-    async fn recent_failure(&self, name: &str) -> Option<failure_ledger::FailureRecord> {
+    async fn recent_failure(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+    ) -> Option<failure_ledger::FailureRecord> {
         if self
             .handles
             .read()
@@ -455,7 +459,7 @@ impl SharedMcpPool {
         {
             return None;
         }
-        failure_ledger::backoff(name)
+        failure_ledger::connection_backoff(name, config)
     }
 }
 

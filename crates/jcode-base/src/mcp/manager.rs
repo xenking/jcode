@@ -384,7 +384,7 @@ impl McpManager {
             return Ok(());
         }
 
-        if let Some(record) = failure_ledger::backoff(name) {
+        if let Some(record) = failure_ledger::connection_backoff(name, config) {
             anyhow::bail!(
                 "{} (retry suppressed for ~{}s after recent failure)",
                 record.message,
@@ -447,7 +447,7 @@ impl McpManager {
                     self.project_dir.as_deref(),
                     &error,
                 );
-                failure_ledger::record_failure(name, &message);
+                failure_ledger::record_connection_failure(name, config, &message);
                 Err(message)
             }
         };
