@@ -1,4 +1,3 @@
-use super::build_queue::BuildRunner;
 use crate::storage;
 use anyhow::Result;
 use std::path::PathBuf;
@@ -21,25 +20,25 @@ impl Drop for BuildLockGuard {
     }
 }
 
-impl BuildRunner {
-    pub(super) fn build_lock_path(worktree_scope: &str) -> Result<PathBuf> {
+impl BuildLockGuard {
+    pub(super) fn path_for_scope(worktree_scope: &str) -> Result<PathBuf> {
         let dir = storage::jcode_dir()?.join("selfdev-build-locks");
         storage::ensure_dir(&dir)?;
         Ok(dir.join(format!("{}.lock", worktree_scope)))
     }
 
     #[cfg(unix)]
-    pub(super) fn try_acquire_build_lock(worktree_scope: &str) -> Result<Option<BuildLockGuard>> {
+    pub(super) fn try_acquire(worktree_scope: &str) -> Result<Option<Self>> {
         use std::fs::OpenOptions;
 
-        let path = Self::build_lock_path(worktree_scope)?;
+        let path = Self::path_for_scope(worktree_scope)?;
         let file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
             .open(&path)?;
         if jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
-            Ok(Some(BuildLockGuard {
+            Ok(Some(Self {
                 file: Some(file),
                 path,
             }))
@@ -49,12 +48,12 @@ impl BuildRunner {
     }
 
     #[cfg(not(unix))]
-    pub(super) fn try_acquire_build_lock(worktree_scope: &str) -> Result<Option<BuildLockGuard>> {
+    pub(super) fn try_acquire(worktree_scope: &str) -> Result<Option<Self>> {
         use std::fs::OpenOptions;
 
-        let path = Self::build_lock_path(worktree_scope)?;
+        let path = Self::path_for_scope(worktree_scope)?;
         match OpenOptions::new().create_new(true).write(true).open(&path) {
-            Ok(file) => Ok(Some(BuildLockGuard {
+            Ok(file) => Ok(Some(Self {
                 file: Some(file),
                 path,
             })),

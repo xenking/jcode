@@ -170,7 +170,7 @@ export -f cargo
             };
 
             if my_index == 0
-                && let Some(lock) = Self::try_acquire_build_lock(worktree_scope)?
+                && let Some(lock) = BuildLockGuard::try_acquire(worktree_scope)?
             {
                 return Ok(lock);
             }
