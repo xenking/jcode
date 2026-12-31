@@ -437,6 +437,7 @@ mod session_mcp;
 pub(crate) use session_mcp::SessionMcpLease;
 #[path = "registry/validation.rs"]
 mod validation;
+pub(crate) use validation::normalize_optional_nulls;
 
 enum Dispatch<'a> {
     Direct,

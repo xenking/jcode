@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -479,19 +479,28 @@ fn project(value: &Value, fields: Option<&[String]>) -> Value {
     }
 }
 
+#[cfg(unix)]
+#[path = "result_artifact/verification.rs"]
+mod verification;
+
 fn read(session: &str, request: Request) -> Result<Value> {
-    let mut file = crate::session::open_result_artifact(session, &request.handle)
+    let file = crate::session::open_result_artifact(session, &request.handle)
         .context("result not available in this session")?;
     let size = file.metadata()?.len();
     if size <= NATIVE_CONTEXT_MAX_BYTES as u64 {
-        let mut bytes = Vec::with_capacity(size as usize);
-        (&mut file).take(size + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 == size
-                && format!("result:{:x}", Sha256::digest(&bytes)) == request.handle,
-            "invalid result artifact content"
-        );
-        return read_selection(Cursor::new(bytes), size, request.select);
+        #[cfg(unix)]
+        return verification::page(file, &request.handle, request.select, size);
+        #[cfg(not(unix))]
+        {
+            let mut bytes = Vec::with_capacity(size as usize);
+            file.take(size + 1).read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() as u64 == size
+                    && format!("result:{:x}", Sha256::digest(&bytes)) == request.handle,
+                "invalid result artifact content"
+            );
+            return read_selection(std::io::Cursor::new(bytes), size, request.select);
+        }
     }
     read_selection(file, size, request.select)
 }

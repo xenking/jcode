@@ -1061,3 +1061,43 @@ fn manual_status_suppresses_nudges_and_exec_requires_confirmed_ledger() {
     session.add_message(Role::User, Message::user("Next").content);
     assert!(manager.native_stage_hint(&session).is_none());
 }
+
+#[test]
+fn receipt_handles_are_separate_from_diagnostics() {
+    let handle = format!("result:{}", "a".repeat(64));
+    let unrelated = format!("result:{}", "b".repeat(64));
+    for text in [
+        format!(
+            "Context digest (10000 bytes): {handle}. Use read_result.\ntest result: FAILED. {unrelated}"
+        ),
+        format!("Result stored (10000 bytes): {handle}\ntest result: ok."),
+        format!(
+            "Result stored (10000 bytes). Use read_result.\n{}",
+            json!({"handle":handle,"preview":unrelated})
+        ),
+        format!("[elided tool_result bash ~800 tokens; use read_result {handle}]"),
+        format!("test result: ok.\n[Original: use read_result {handle}]"),
+    ] {
+        assert_eq!(result_handles(&text).unwrap(), vec![handle.as_str()]);
+    }
+    assert!(result_handles("Context digest (50 bytes): result:bad. Use read_result.").is_err());
+    assert!(result_handles("test result: ok.").unwrap().is_empty());
+}
+#[test]
+fn only_matching_standalone_live_folds_can_be_acknowledged() {
+    let mut s = Session::create_with_id("fold_carriers".into(), None, None);
+    let arg = json!({"action":"fold","candidate":"c","topic":"t","summary":"s","evidence":["e"],"offset":null});
+    let call = use_tool("f", "context", arg.clone());
+    assert!(!matches_fold_carrier(&s, "f", &arg));
+    s.add_message(Role::Assistant, vec![call.clone()]);
+    assert!(matches_fold_carrier(&s, "f", &arg));
+    assert!(!matches_fold_carrier(&s, "other", &arg));
+    let mut wrong = arg.clone();
+    wrong["topic"] = json!("other");
+    assert!(!matches_fold_carrier(&s, "f", &wrong));
+    s.add_message(
+        Role::Assistant,
+        vec![call, use_tool("p", "read", json!({}))],
+    );
+    assert!(!matches_fold_carrier(&s, "f", &arg));
+}

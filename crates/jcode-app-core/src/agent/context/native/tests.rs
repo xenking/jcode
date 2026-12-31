@@ -594,3 +594,94 @@ fn independent_fold_revalidates_protected_evidence_and_suffix() -> Result<()> {
     assert!(run(&s, &original_fold).is_err());
     Ok(())
 }
+
+#[test]
+fn strict_context_binding_normalizes_only_nullable_optional_arguments() {
+    let tool = ContextTool {
+        surface: Surface::Stages,
+        call: None,
+    };
+    let args = json!({"action":"status","offset":null,"cursor":null,"query":null,"topic":null});
+    let mut request = ToolCall {
+        name: NAME.into(),
+        input: args,
+        ..Default::default()
+    };
+    assert_eq!(
+        tool.normalized_request(&request).input,
+        json!({"action":"status"})
+    );
+    request.input = json!({"action":null,"unknown":null,"limit":5});
+    assert_eq!(tool.normalized_request(&request).input, request.input);
+}
+
+#[test]
+fn fold_hit_restores_its_own_text_and_missing_first_artifact_preserves_next_source() -> Result<()> {
+    let _home = AuthTestSandbox::new()?;
+    let mut s = session();
+    let mut manager = CompactionManager::new();
+    let text = format!(
+        "Context digest (16000 bytes): result:{}. Use read_result.\n{}",
+        "a".repeat(64),
+        "missing evidence\n".repeat(300)
+    );
+    pair(&mut s, "bash", "missing", &text);
+    pair(&mut s, "read", "valid", &"surviving fact ".repeat(500));
+    pair(&mut s, "read", "recent", "reviewed");
+    pair(&mut s, "read", "last", "pending");
+    let offer = manager
+        .native_context_offers(&s)
+        .into_iter()
+        .next()
+        .unwrap();
+    let summary = "Summary contains only one unique-fact. Check live files.";
+    let topic =
+        "Résumé of the completed review using a long bounded heading to test the byte cursor";
+    let input = json!({"action":"fold","candidate":offer.candidate,"topic":topic,
+        "summary":summary,"evidence":offer.sources});
+    s.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            name: NAME.into(),
+            id: "f".into(),
+            input,
+            thought_signature: None,
+        }],
+    );
+    let receipt = manager
+        .prepare_native_fold(&s, &offer.candidate, topic, summary, &offer.sources, |_| {
+            true
+        })
+        .map_err(anyhow::Error::msg)?;
+    s.add_message(
+        Role::User,
+        Message::tool_result("f", &receipt.text(), false).content,
+    );
+    manager.refresh_native_context(&mut s, true, true, |_| true)?;
+    let run = |input: Value| -> Result<Value> {
+        Ok(serde_json::from_str(&navigation::run(
+            &s,
+            &manager,
+            Surface::Stages,
+            true,
+            &input,
+        )?)?)
+    };
+    let search = run(json!({"action":"search","query":"unique-fact"}))?;
+    let hit = &search["matches"][0];
+    assert_eq!(hit["kind"], "fold");
+    let page = run(json!({"action":"restore","source":hit["source"],"offset":hit["offset"]}))?;
+    assert!(
+        page["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(hit["excerpt"].as_str().unwrap())
+    );
+    let block = manager.native_context_blocks(&s)[0];
+    let page = run(json!({"action":"restore","source":block.id}))?;
+    assert_eq!(page["unavailable_sources"], json!([event_ref(&s, 1)]));
+    assert_eq!(page["source"], json!(event_ref(&s, 3)));
+    assert!(page["text"].as_str().unwrap().starts_with("surviving fact"));
+    assert_eq!(page["incomplete"], true);
+    Ok(())
+}

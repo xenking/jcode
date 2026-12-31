@@ -341,7 +341,11 @@ fn collect_candidates(
                     content,
                     ..
                 } => {
-                    if content.starts_with(SHAKE_PLACEHOLDER_PREFIX) {
+                    // A digest is already a recovery receipt. Wrapping it in
+                    // another one would hide the original from migration checks.
+                    if content.starts_with(SHAKE_PLACEHOLDER_PREFIX)
+                        || content.starts_with("Context digest (")
+                    {
                         continue;
                     }
                     if is_protected(tool_calls.get(tool_use_id.as_str()), config.protected_tools) {
