@@ -4708,6 +4708,7 @@ dependencies = [
  "jcode-todo-policy",
  "jcode-transport",
  "libc",
+ "memchr",
  "rusqlite",
  "rustix 1.1.3",
  "serde",

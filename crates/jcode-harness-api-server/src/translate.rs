@@ -949,6 +949,7 @@ impl BridgeState {
     /// field with the same name. The head can end in the middle of a value.
     fn head_top_level_value<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\"");
+        memchr::memmem::find(bytes, needle.as_bytes())?;
         let mut depth = 0usize;
         let mut string = false;
         let mut escaped = false;
@@ -985,6 +986,7 @@ impl BridgeState {
     /// can find outer fields without loading a long middle transcript.
     fn tail_top_level_value<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\"");
+        memchr::memmem::find(bytes, needle.as_bytes())?;
         let mut depth = 0usize;
         let mut string = false;
         for i in (0..bytes.len()).rev() {
@@ -1048,12 +1050,12 @@ impl BridgeState {
     /// The bytes after the first or last `"field":` anywhere in the window.
     fn metadata_value<'a>(bytes: &'a [u8], field: &str, last: bool) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\":");
-        let mut hits = bytes
-            .windows(needle.len())
-            .enumerate()
-            .filter_map(|(at, window)| (window == needle.as_bytes()).then_some(at + needle.len()));
-        let start = if last { hits.next_back() } else { hits.next() };
-        Some(&bytes[start?..])
+        let offset = if last {
+            memchr::memmem::rfind(bytes, needle.as_bytes())
+        } else {
+            memchr::memmem::find(bytes, needle.as_bytes())
+        }?;
+        Some(&bytes[offset + needle.len()..])
     }
 
     fn resolve_working_dir(session_id: &str) -> Option<String> {

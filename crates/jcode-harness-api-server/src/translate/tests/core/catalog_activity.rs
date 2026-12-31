@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn bounded_catalog_fields_preserve_first_last_and_partial_utf8() {
+    let window = b"\xa9\",\"title\":\"first\",\"absent\":false,\"title\":\"last\",\"text\":\"\xf0";
+    let value = |last| BridgeState::metadata_string(window, "title", last);
+    assert_eq!(value(false).as_deref(), Some("first"));
+    assert_eq!(value(true).as_deref(), Some("last"));
+    assert_eq!(BridgeState::metadata_value(window, "hidden", true), None);
+    assert_eq!(
+        BridgeState::metadata_value(b"\"title\":", "title", false),
+        Some(&[][..])
+    );
+    assert_eq!(BridgeState::metadata_value(b"\"tit", "title", true), None);
+}
+
+#[test]
 fn resolve_sessions_wire_shape() {
     let request = jcode_harness_api::ApiRequest::ResolveSessions {
         session_ids: vec!["old".into(), "current".into()],
