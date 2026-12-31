@@ -406,10 +406,7 @@ impl CompactionManager {
         session: &mut Session,
         format: CompactionReplayFormat,
     ) -> Option<usize> {
-        if self.is_compacting()
-            || format.accepts_native_summary()
-            || !self.has_native_context_projection()
-        {
+        if format.accepts_native_summary() || !self.has_native_context_projection() {
             return None;
         }
         let estimate = self.token_estimate_for_session(session, format);
@@ -418,8 +415,8 @@ impl CompactionManager {
     }
 
     /// A verified replay may need a background summary but still have ample
-    /// room for this request. A pending summary may change the checkpoint
-    /// during replay construction, so it cannot authorize this shortcut.
+    /// room for this request. Callers must keep this checkpoint stable
+    /// through replay construction, even if a summary finishes meanwhile.
     pub fn native_context_below_critical(
         &self,
         session: &mut Session,

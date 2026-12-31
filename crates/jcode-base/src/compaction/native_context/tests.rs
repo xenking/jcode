@@ -1152,3 +1152,26 @@ fn namespaced_fold_charges_retained_assistant_text() {
             .is_err_and(|reason| reason.contains("savings"))
     );
 }
+
+#[tokio::test]
+async fn pending_summary_cannot_displace_a_checked_replay() {
+    let _home = TestHome::new();
+    let mut session = fixture("pending");
+    let mut manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let receipt = proposal(&manager, &session, &offer);
+    carrier(&mut session, "fold", &offer);
+    result(&mut session, "fold", &receipt.text(), false);
+    manager
+        .refresh_native_context(&mut session, true, true, |_| true)
+        .unwrap();
+    manager.pending_task = Some(tokio::spawn(async { Err(anyhow::anyhow!("unavailable")) }));
+    assert!(manager.native_context_below_critical(&mut session, FORMAT));
+    tokio::task::yield_now().await;
+    let replay = manager.messages_at_checked_checkpoint(&mut session, true, FORMAT);
+    assert!(!tool_ids(&replay.messages).contains(&"old-build"));
+    assert!(manager.is_compacting());
+    manager.check_and_apply_compaction_with(session.provider_messages());
+    assert!(!manager.is_compacting());
+    assert!(manager.native_context_below_critical(&mut session, FORMAT));
+}
