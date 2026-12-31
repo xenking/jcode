@@ -411,9 +411,9 @@ fn confirmed_body_refusal(headers_match: bool, observed: bool, body: &str) -> bo
 }
 
 #[test]
-fn preflight_body_refusal_requires_exact_first_post_receipt() {
+fn preflight_body_refusal_requires_exact_first_post_receipt() -> Result<()> {
     use reqwest::header::*;
-    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let gateway = "https://runtime.example.invalid";
     let _gateway = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_URL", gateway);
     let _base = jcode_env::EnvVarGuard::set("JCODE_API_BASE", "https://runtime.example.invalid/v1");
@@ -465,6 +465,7 @@ fn preflight_body_refusal_requires_exact_first_post_receipt() {
     assert!(!body_refusal_headers(gateway, initial, status, &headers));
     headers.remove(CONTENT_LENGTH);
     assert!(!body_refusal_headers(gateway, initial, status, &headers));
+    Ok(())
 }
 
 const STALE_REVISION: &str = "session revision changed; reopen to sync the original chat";

@@ -347,7 +347,10 @@ impl RoutingState {
         self.accounts
             .get(&identity(route))
             .copied()
-            .unwrap_or_default()
+            .unwrap_or(AccountHealth {
+                quota: None,
+                cooldown: None,
+            })
             .admission(
                 route.quota_after_recovery(now, recovered),
                 route.unavailable_until_unix_ms,
