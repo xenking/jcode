@@ -619,19 +619,23 @@ async fn socket_reload_ask_workflow(mode: &str) {
         tokio::time::timeout(
             Duration::from_secs(2),
             until(&mut reader, |event| {
-                matches!(event, ServerEvent::Ack { id: 56 })
-            }),
-        )
-        .await
-        .expect("cancel must be acknowledged during ask");
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            until(&mut reader, |event| {
+                assert!(
+                    !matches!(event, ServerEvent::Ack { id: 56 }),
+                    "cancel acknowledged before the turn stopped"
+                );
                 matches!(event, ServerEvent::Done { id: 2 })
             }),
         )
         .await
         .expect("turn must stop during ask");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            until(&mut reader, |event| {
+                matches!(event, ServerEvent::Ack { id: 56 })
+            }),
+        )
+        .await
+        .expect("cancel must be acknowledged during ask");
         drop(writer);
         drop(reader);
         sessions.clear_for_test().await;
