@@ -247,8 +247,12 @@ impl Session {
         }
     }
 
-    pub fn persistent_budgets(&self) -> &jcode_message_types::PersistentBudgets {
-        &self.persistent_budgets
+    pub fn persistent_minutes(&self) -> u16 {
+        self.persistent_budgets.current()
+    }
+
+    pub fn persistent_budget_snapshot(&self) -> jcode_message_types::PersistentBudgets {
+        self.persistent_budgets.clone()
     }
 
     pub fn set_persistent_minutes(&mut self, minutes: u16) -> anyhow::Result<()> {

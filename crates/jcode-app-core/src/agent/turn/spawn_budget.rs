@@ -139,7 +139,7 @@ impl<'turn> WorkerBudget<'turn> {
         self.replay_verdicts = budgeted.then_some(verdicts);
         WorkerRequest {
             pinned: session.is_swarm_worker(),
-            persistent_budgets: session.persistent_budgets().clone(),
+            persistent_budgets: session.persistent_budget_snapshot(),
             replay_gate: budgeted.then_some(gate),
         }
     }

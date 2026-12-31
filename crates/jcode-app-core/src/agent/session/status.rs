@@ -296,7 +296,7 @@ impl Agent {
             );
             self.session.set_persistent_minutes(minutes)?;
         }
-        Ok(supported.then(|| self.session.persistent_budgets().current()))
+        Ok(supported.then(|| self.session.persistent_minutes()))
     }
 
     pub fn provider_model(&self) -> String {
