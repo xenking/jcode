@@ -6,7 +6,10 @@ use logical_lines::{map_display_lines_to_logical_lines, semantic_swarm_line_text
 mod assistant_aux;
 #[path = "ui_prepare/live_rows.rs"]
 mod live_rows;
-use assistant_aux::*;
+use assistant_aux::assistant_aux_data;
+#[cfg(test)]
+pub(super) use assistant_aux::diagnostic_aux_profile;
+pub(super) use assistant_aux::{clear_assistant_aux_cache, debug_assistant_aux_memory_profile};
 
 use super::*;
 use crate::tui::ui::{self, WrappedLineMap};
@@ -49,52 +52,6 @@ fn assistant_aux_cache() -> &'static std::sync::Mutex<AssistantAuxCacheState> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<AssistantAuxCacheState>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(AssistantAuxCacheState::default()))
-}
-
-pub(super) fn diagnostic_aux_profile<'a>(
-    values: impl Iterator<Item = (usize, usize, &'a Vec<String>)>,
-    order_entries_count: usize,
-) -> serde_json::Value {
-    let mut seen = std::collections::HashSet::new();
-    let mut entries_count = 0;
-    let mut bytes = 0;
-    for (pointer, inline_bytes, lines) in values {
-        entries_count += 1;
-        if seen.insert(pointer) {
-            bytes += 2 * std::mem::size_of::<usize>()
-                + inline_bytes
-                + (lines.iter().map(|value| value.capacity()).sum::<usize>()
-                    + lines.capacity() * std::mem::size_of::<String>());
-        }
-    }
-    serde_json::json!({"entries_count": entries_count, "unique_values_count": seen.len(),
-        "order_entries_count": order_entries_count, "unique_prepared_bytes": bytes})
-}
-/// Release the logical selection rows along with the other render caches.
-/// Drop potentially large markdown strings after releasing the mutex.
-pub(super) fn clear_assistant_aux_cache() {
-    let _old = std::mem::take(
-        &mut *assistant_aux_cache()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()),
-    );
-}
-
-/// Diagnostic-only snapshot of unique auxiliary payload allocations.
-pub(super) fn debug_assistant_aux_memory_profile() -> serde_json::Value {
-    let cache = assistant_aux_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    diagnostic_aux_profile(
-        cache.entries.values().map(|value| {
-            (
-                Arc::as_ptr(value) as usize,
-                std::mem::size_of::<AssistantAuxData>(),
-                &value.logical_plain_lines,
-            )
-        }),
-        cache.order.len(),
-    )
 }
 
 fn content_prefers_display_as_logical_lines(content: &str) -> bool {
