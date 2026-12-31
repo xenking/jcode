@@ -2,7 +2,7 @@
 use super::{Tool, ToolContext, ToolOutput};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use jcode_sdk::desktop_control::{DesktopAction, DesktopResponse, OpenDestination};
+use jcode_sdk_core::desktop_control::{DesktopAction, DesktopResponse, OpenDestination};
 use serde_json::{Value, json};
 
 pub struct DesktopTool;
@@ -126,7 +126,9 @@ fn parse_action(mut input: Value) -> Result<DesktopAction> {
         .map_err(|error| anyhow::anyhow!("invalid desktop {action} arguments: {error}"))
 }
 
-fn submit_target(action: &DesktopAction) -> Option<&jcode_sdk::desktop_control::DesktopTarget> {
+fn submit_target(
+    action: &DesktopAction,
+) -> Option<&jcode_sdk_core::desktop_control::DesktopTarget> {
     match action {
         DesktopAction::Send { target, .. } => Some(target),
         DesktopAction::Click {
@@ -143,7 +145,8 @@ fn submit_target(action: &DesktopAction) -> Option<&jcode_sdk::desktop_control::
 
 #[cfg(unix)]
 fn execute_local(action: DesktopAction, source: &str) -> Result<Value> {
-    let paths = jcode_sdk::desktop_control::endpoints().context("discovering Desktop endpoints")?;
+    let paths =
+        jcode_sdk_core::desktop_control::endpoints().context("discovering Desktop endpoints")?;
     execute_with_paths(action, paths, source)
 }
 
@@ -154,7 +157,7 @@ fn execute_with_paths(
     source: &str,
 ) -> Result<Value> {
     let request = |path: &std::path::Path, action, timeout| {
-        jcode_sdk::desktop_control::request_from_session(path, action, timeout, source)
+        jcode_sdk_core::desktop_control::request_from_session(path, action, timeout, source)
     };
     use std::time::Duration;
     let mut windows = Vec::new();
@@ -243,7 +246,9 @@ fn execute_local(_action: DesktopAction, _source: &str) -> Result<Value> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use jcode_sdk::desktop_control::{DesktopRequest, DesktopTarget, WaitCondition, condition_met};
+    use jcode_sdk_core::desktop_control::{
+        DesktopRequest, DesktopTarget, WaitCondition, condition_met,
+    };
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 

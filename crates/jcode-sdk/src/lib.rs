@@ -168,13 +168,12 @@
 
 mod auth;
 mod bounded_history;
-pub mod bundle_bridge;
+pub use jcode_sdk_core::{bundle_bridge, desktop_control};
 mod client;
 /// Jcode Cloud account sign-in and managed host connection (feature `cloud`).
 #[cfg(feature = "cloud")]
 pub mod cloud;
 pub mod collections;
-pub mod desktop_control;
 pub mod desktop_state;
 mod diagnostics;
 mod errors;

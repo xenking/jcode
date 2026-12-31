@@ -4289,6 +4289,7 @@ dependencies = [
  "jcode-routing-policy",
  "jcode-schema-dialect",
  "jcode-sdk",
+ "jcode-sdk-core",
  "jcode-selfdev-types",
  "jcode-serverless",
  "jcode-session-types",
@@ -5289,6 +5290,7 @@ dependencies = [
  "jcode-harness-api-server",
  "jcode-logging",
  "jcode-provider-metadata",
+ "jcode-sdk-core",
  "jcode-session-types",
  "jcode-sys",
  "jcode-todo-policy",
@@ -5310,6 +5312,22 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "jcode-sdk-core"
+version = "0.1.0"
+dependencies = [
+ "jcode-build-support",
+ "jcode-env",
+ "jcode-harness-api",
+ "jcode-sys",
+ "jcode-transport",
+ "libc",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
 ]
 
 [[package]]

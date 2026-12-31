@@ -85,3 +85,78 @@ impl Transport for UnixTransport {
         Ok((Box::new(BufReader::new(self.0)), Box::new(writer)))
     }
 }
+
+#[cfg(unix)]
+pub(super) fn verified_owner(
+    peer: Option<u32>,
+    bridge: Option<&crate::api::ServingIdentity>,
+    capabilities: &[String],
+) -> Option<(u32, u64)> {
+    use jcode_harness_api::desktop_control::LOCAL_SESSION_DAEMON_PREFIX;
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    let bridge = bridge?;
+    if bridge.pid != peer?
+        || jcode_build_support::runtime_generation::validate_serving_identity(bridge).is_err()
+    {
+        return None;
+    }
+    let mut claims = capabilities
+        .iter()
+        .filter_map(|cap| cap.strip_prefix(LOCAL_SESSION_DAEMON_PREFIX));
+    let value = claims.next()?;
+    let (pid, generation) = value.split_once(':')?;
+    let (Ok(pid), Ok(generation)) = (pid.parse::<NonZeroU32>(), generation.parse::<NonZeroU64>())
+    else {
+        return None;
+    };
+    (claims.next().is_none() && format!("{pid}:{generation}") == value)
+        .then_some((pid.get(), generation.get()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_session_daemon_requires_one_claim_and_a_verified_bridge() {
+        let bridge = crate::api::ServingIdentity {
+            pid: 19,
+            generation: 2,
+            binary_path: "/test/bridge".into(),
+            git_hash: "abc123".into(),
+            version_label: None,
+            reload_id: None,
+        };
+        let caps = ["local_session_daemon_v1=42:7".to_string()];
+        assert_eq!(
+            verified_owner(Some(19), Some(&bridge), &caps),
+            Some((42, 7))
+        );
+        assert!(verified_owner(None, Some(&bridge), &caps).is_none());
+        assert!(verified_owner(Some(42), Some(&bridge), &caps).is_none());
+        assert!(verified_owner(Some(19), None, &caps).is_none());
+        let invalid = crate::api::ServingIdentity {
+            generation: 0,
+            ..bridge.clone()
+        };
+        assert!(verified_owner(Some(19), Some(&invalid), &caps).is_none());
+        assert!(verified_owner(Some(19), Some(&bridge), &[]).is_none());
+        let dup = [caps[0].clone(), caps[0].clone()];
+        assert!(verified_owner(Some(19), Some(&bridge), &dup).is_none());
+        for value in [
+            "0:7",
+            "42:0",
+            "42",
+            "42:7:9",
+            "+42:7",
+            "1: 7",
+            "4294967296:1",
+            "1:18446744073709551616",
+            "42:07",
+        ] {
+            let malformed = [format!("local_session_daemon_v1={value}")];
+            assert!(verified_owner(Some(19), Some(&bridge), &malformed).is_none());
+        }
+    }
+}

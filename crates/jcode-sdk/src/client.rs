@@ -602,11 +602,8 @@ impl JcodeClient {
             } => {
                 #[cfg(unix)]
                 {
-                    client.local_session_daemon = crate::desktop_control::verified_owner(
-                        peer,
-                        runtime_identity.as_ref(),
-                        &capabilities,
-                    );
+                    client.local_session_daemon =
+                        transport::verified_owner(peer, runtime_identity.as_ref(), &capabilities);
                 }
                 client.server = server;
                 client.runtime_identity = runtime_identity;

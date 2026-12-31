@@ -1,0 +1,25 @@
+[package]
+name = "jcode-sdk-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared SDK errors, Desktop control client and bundle bridge probes"
+
+[dependencies]
+jcode-build-support = { path = "../jcode-build-support" }
+jcode-harness-api = { path = "../jcode-harness-api" }
+jcode-transport = { path = "../jcode-transport" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
+libc = "0.2"
+socket2 = "0.6"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

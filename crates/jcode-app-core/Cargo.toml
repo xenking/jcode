@@ -63,7 +63,7 @@ jcode-federation-types = { path = "../jcode-federation-types" }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 blake3 = { version = "1.8", optional = true }
 pulldown-cmark = { version = "0.12", optional = true }
-jcode-sdk = { path = "../jcode-sdk" }
+jcode-sdk-core = { path = "../jcode-sdk-core" }
 jcode-productivity-core = { path = "../jcode-productivity-core" }
 jcode-import-core = { path = "../jcode-import-core" }
 
@@ -145,6 +145,7 @@ pdf = ["dep:jcode-pdf"]
 test-support = ["jcode-base/test-support"]
 
 [dev-dependencies]
+jcode-sdk = { path = "../jcode-sdk" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }  # Builds screenshot-sized fixtures.
 jcode-harness-api-server = { path = "../jcode-harness-api-server" }
 jcode-provider-anthropic-runtime = { path = "../jcode-provider-anthropic-runtime", default-features = false, features = ["test-support"] }

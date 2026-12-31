@@ -2,7 +2,7 @@ use super::{ToolContext, ToolOutput};
 use crate::protocol::{ApprovalChoice, AskKind, AskOption, AskQuestion, AskResponse, ToolApproval};
 use crate::tool::interactive::{self, AskRequest};
 use anyhow::{Context, Result, ensure};
-use jcode_sdk::desktop_control::{
+use jcode_sdk_core::desktop_control::{
     ComputerConsent, ComputerConsentDecision, ComputerUseFrame, DESKTOP_CONTROL_VERSION,
     DesktopAction, DesktopRequest, DesktopResponse, DesktopTarget, endpoints, request,
 };
