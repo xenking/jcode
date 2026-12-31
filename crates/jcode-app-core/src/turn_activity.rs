@@ -696,7 +696,7 @@ impl ActivityRegistry {
         session.participants.insert(token, participant);
         if started {
             session.desktop_active = true;
-            ActivityEdge::publish(&mut state.activity, None, Some(session_id));
+            state.publish_activity(None, Some(session_id));
         }
         self.changed.notify_waiters();
         AdmissionGuard {
@@ -800,7 +800,7 @@ impl ActivityRegistry {
             dest.started = [dest.started, source.started].into_iter().flatten().min();
             state.next();
             if source.desktop_active {
-                ActivityEdge::publish(&mut state.activity, Some(old), Some(new));
+                state.publish_activity(Some(old), Some(new));
             }
         }
         self.changed.notify_waiters();
@@ -1044,7 +1044,7 @@ impl AdmissionGuard {
                 if session.participants.is_empty() {
                     session.started = None;
                     if std::mem::take(&mut session.desktop_active) {
-                        ActivityEdge::publish(&mut state.activity, Some(id), None);
+                        state.publish_activity(Some(id), None);
                     }
                 }
             }

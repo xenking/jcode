@@ -114,7 +114,10 @@ impl ActivityStream {
             self.watch = None;
             return self.event(id, Vec::new());
         }
-        let watch = crate::turn_activity::global().watch_activity(ids.into_iter().collect());
+        let watch = crate::turn_activity::ActivityWatch::subscribe(
+            crate::turn_activity::global(),
+            ids.into_iter().collect(),
+        );
         let active = watch.active();
         self.watch = Some(watch);
         self.event(id, active)
@@ -447,7 +450,10 @@ mod tests {
     #[tokio::test]
     async fn activity_watch_recovers_the_filtered_snapshot_on_lag() {
         let registry = crate::turn_activity::ActivityRegistry::default();
-        let mut watch = registry.watch_activity(["a".to_owned(), "b".to_owned()].into());
+        let mut watch = crate::turn_activity::ActivityWatch::subscribe(
+            &registry,
+            ["a".to_owned(), "b".to_owned()].into(),
+        );
         let _hidden = registry.executing("other");
         for _ in 0..512 {
             drop(registry.executing("b"));

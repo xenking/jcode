@@ -1,4 +1,4 @@
-use super::ActivityRegistry;
+use super::{ActivityRegistry, State};
 use std::collections::BTreeSet;
 use tokio::sync::broadcast;
 
@@ -32,7 +32,7 @@ impl ActivityWatch {
                     stopped || started
                 }
                 Err(_) => {
-                    let current = self.registry.watch_activity(self.ids.clone());
+                    let current = Self::subscribe(&self.registry, self.ids.clone());
                     let changed = self.active != current.active;
                     *self = current;
                     changed
@@ -45,45 +45,42 @@ impl ActivityWatch {
     }
 }
 
-impl ActivityEdge {
-    pub(super) fn publish(
-        watch: &mut Option<broadcast::WeakSender<Self>>,
-        stopped: Option<&str>,
-        started: Option<&str>,
-    ) {
-        let Some(tx) = watch.as_ref().and_then(|watch| watch.upgrade()) else {
-            *watch = None;
+impl State {
+    pub(super) fn publish_activity(&mut self, stopped: Option<&str>, started: Option<&str>) {
+        let Some(tx) = self.activity.as_ref().and_then(|watch| watch.upgrade()) else {
+            self.activity = None;
             return;
         };
-        let edge = Self {
+        let edge = ActivityEdge {
             stopped: stopped.map(str::to_owned),
             started: started.map(str::to_owned),
         };
         if tx.send(edge).is_err() {
-            *watch = None;
+            self.activity = None;
         }
+    }
+
+    fn activity_sender(&mut self) -> broadcast::Sender<ActivityEdge> {
+        if let Some(sender) = self.activity.as_ref().and_then(|watch| watch.upgrade()) {
+            return sender;
+        }
+        let (sender, _) = broadcast::channel(512);
+        self.activity = Some(sender.downgrade());
+        sender
     }
 }
 
-impl ActivityRegistry {
-    pub(crate) fn watch_activity(&self, ids: BTreeSet<String>) -> ActivityWatch {
-        let mut state = self.lock();
-        let sender = state
-            .activity
-            .as_ref()
-            .and_then(|watch| watch.upgrade())
-            .unwrap_or_else(|| {
-                let (sender, _) = broadcast::channel(512);
-                state.activity = Some(sender.downgrade());
-                sender
-            });
+impl ActivityWatch {
+    pub(crate) fn subscribe(registry: &ActivityRegistry, ids: BTreeSet<String>) -> Self {
+        let mut state = registry.lock();
+        let sender = state.activity_sender();
         let active = ids
             .iter()
             .filter(|id| state.sessions.get(*id).is_some_and(|s| s.desktop_active))
             .cloned()
             .collect();
-        ActivityWatch {
-            registry: self.clone(),
+        Self {
+            registry: registry.clone(),
             ids,
             active,
             edges: sender.subscribe(),
@@ -101,11 +98,12 @@ mod tests {
 
     #[test]
     fn publishing_discards_a_channel_after_the_last_receiver_disconnects() {
-        let (sender, receiver) = broadcast::channel(1);
-        let mut watch = Some(sender.downgrade());
+        let mut state = State::default();
+        let sender = state.activity_sender();
+        let receiver = sender.subscribe();
         drop(receiver);
-        ActivityEdge::publish(&mut watch, None, Some("started"));
-        assert!(watch.is_none());
+        state.publish_activity(None, Some("started"));
+        assert!(state.activity.is_none());
     }
 
     #[tokio::test]
@@ -113,7 +111,7 @@ mod tests {
         let registry = ActivityRegistry::default();
         let id = "watch_queue";
         let reserve = |kind| registry.insert(&mut registry.lock(), id, kind);
-        let subscribe = || registry.watch_activity([id.to_owned()].into());
+        let subscribe = || ActivityWatch::subscribe(&registry, [id.to_owned()].into());
         let limit = Duration::from_secs(1);
         let probe = reserve(Participant::Admission);
         let mut watch = subscribe();
