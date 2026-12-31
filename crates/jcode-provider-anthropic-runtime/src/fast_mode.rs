@@ -257,9 +257,13 @@ impl AnthropicProvider {
                 self.oauth_refresh_label()
                     .unwrap_or_else(|| "default".into()),
             )),
-            ResolvedCredential::ApiKey if self.first_party_fast_api() => Some(Credential::ApiKey(
-                Self::fast_api_identity(&self.direct_api_key().ok()?),
-            )),
+            ResolvedCredential::ApiKey if self.first_party_fast_api() => {
+                let Ok(key) = self.direct_api_key() else {
+                    jcode_base::logging::debug("Anthropic fast mode requires a readable API key");
+                    return None;
+                };
+                Some(Credential::ApiKey(Self::fast_api_identity(&key)))
+            }
             _ => None,
         }
     }

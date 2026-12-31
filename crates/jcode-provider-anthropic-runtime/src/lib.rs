@@ -612,7 +612,7 @@ impl AnthropicProvider {
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async {
-                    let _ = jcode_base::usage::get().await;
+                    jcode_base::usage::get().await;
                 });
             }
             Err(error) => {
@@ -787,6 +787,18 @@ impl AnthropicProvider {
         }
 
         self.get_oauth_access_token().await
+    }
+
+    fn oauth_account_identities() -> Option<Vec<auth::claude::AnthropicAccount>> {
+        match auth::claude::list_accounts() {
+            Ok(accounts) => Some(accounts),
+            Err(error) => {
+                jcode_base::logging::warn(&format!(
+                    "Cannot read Anthropic OAuth account identities: {error:#}"
+                ));
+                None
+            }
+        }
     }
 
     fn load_oauth_credentials(&self) -> Result<auth::claude::ClaudeCredentials> {
@@ -1174,10 +1186,14 @@ impl Provider for AnthropicProvider {
         }
         // Requests reload the effective credential on every turn. The
         // cached identity still describes the last response for display.
-        let loaded = self.load_oauth_credentials().ok()?;
+        let Ok(loaded) = self.load_oauth_credentials() else {
+            jcode_base::logging::debug(
+                "No readable OAuth credentials for Anthropic account matching",
+            );
+            return None;
+        };
         let (access, refresh) = (&loaded.access_token, &loaded.refresh_token);
-        let mut matches = auth::claude::list_accounts()
-            .ok()?
+        let mut matches = Self::oauth_account_identities()?
             .into_iter()
             .filter(|account| {
                 (!access.is_empty() && *access == account.access)
@@ -1204,15 +1220,7 @@ impl Provider for AnthropicProvider {
                 return None;
             }
         };
-        let accounts = match auth::claude::list_accounts() {
-            Ok(accounts) => accounts,
-            Err(error) => {
-                jcode_base::logging::warn(&format!(
-                    "Cannot read Anthropic OAuth account identities: {error:#}"
-                ));
-                return None;
-            }
-        };
+        let accounts = Self::oauth_account_identities()?;
         let Some(cached) = cached.as_ref() else {
             // Binding an account clears the token cache until the next request.
             // The explicit binding still names the exact account that will
