@@ -254,6 +254,23 @@ impl State {
         self.next_token
     }
 
+    fn release_participant(&mut self, token: u64) {
+        for (id, session) in &mut self.sessions {
+            if session.participants.remove(&token).is_none() {
+                continue;
+            }
+            if session.participants.is_empty() {
+                session.started = None;
+                if std::mem::take(&mut session.desktop_active) {
+                    let id = id.clone();
+                    self.publish_activity(Some(&id), None);
+                }
+            }
+            self.next();
+            break;
+        }
+    }
+
     fn start_hold(
         &mut self,
         sessions: Option<BTreeSet<String>>,
@@ -1037,21 +1054,7 @@ impl AdmissionGuard {
         let Some(token) = self.token.take() else {
             return;
         };
-        let mut changed = false;
-        for (id, session) in &mut state.sessions {
-            if session.participants.remove(&token).is_some() {
-                changed = true;
-                if session.participants.is_empty() {
-                    session.started = None;
-                    if std::mem::take(&mut session.desktop_active) {
-                        state.publish_activity(Some(id), None);
-                    }
-                }
-            }
-        }
-        if changed {
-            state.next();
-        }
+        state.release_participant(token);
         self.registry.changed.notify_waiters();
     }
 }
