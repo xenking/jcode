@@ -189,11 +189,15 @@ impl ClientConnection {
         {
             Ok(check) => check,
             Err(message) => {
-                let _ = self.client_event_tx.send(ServerEvent::Error {
-                    id: request.id(),
-                    message: message.into(),
-                    retry_after_secs: None,
-                });
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    ServerEvent::Error {
+                        id: request.id(),
+                        message: message.into(),
+                        retry_after_secs: None,
+                    },
+                    "client_lifecycle: Error",
+                );
                 return Ok(Outcome::SkipEpilogue);
             }
         };
@@ -329,11 +333,15 @@ impl ClientConnection {
                 if pending_check.is_some()
                     && let Some(Err(error)) = &start_reservation
                 {
-                    let _ = self.client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: error.to_string(),
-                        retry_after_secs: None,
-                    });
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: error.to_string(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: Error",
+                    );
                     return Ok(Outcome::SkipEpilogue);
                 }
                 if pending_check.is_none()
@@ -596,11 +604,15 @@ impl ClientConnection {
                     match crate::turn_activity::global().admit_turn(&self.client_session_id) {
                         Ok(reservation) => Some(reservation),
                         Err(error) => {
-                            let _ = self.client_event_tx.send(ServerEvent::Error {
-                                id,
-                                message: error.to_string(),
-                                retry_after_secs: None,
-                            });
+                            send_client_event_best_effort(
+                                &self.client_event_tx,
+                                ServerEvent::Error {
+                                    id,
+                                    message: error.to_string(),
+                                    retry_after_secs: None,
+                                },
+                                "client_lifecycle: Error",
+                            );
                             return Ok(Outcome::SkipEpilogue);
                         }
                     }
@@ -709,11 +721,15 @@ impl ClientConnection {
                         }
                     }
                 } else if pending_check.is_some() {
-                    let _ = self.client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: crate::serverless_client::UNVERIFIED.into(),
-                        retry_after_secs: None,
-                    });
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: crate::serverless_client::UNVERIFIED.into(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: Error",
+                    );
                 } else {
                     queue_soft_interrupt(
                         id,

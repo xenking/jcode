@@ -640,13 +640,16 @@ impl ModelCatalogRetry {
 #[path = "specs/client_lifecycle_catalog_retry_tests.rs"]
 mod model_catalog_retry_tests;
 
+#[path = "client_cancellation.rs"]
+mod client_cancellation;
+use client_cancellation::{cancel_processing_message, confirm_detached_stop, turn_scope};
 #[path = "client_processing.rs"]
 mod client_processing;
 use client_processing::{
-    append_context_message, cancel_processing_message, cancel_soft_interrupts_by_id,
-    clear_soft_interrupts, confirm_detached_stop, held_for_update_notice, move_tool_to_background,
-    queue_soft_interrupt, reconcile_processing_completions, record_available_models,
-    record_processing_completion, start_next_queued_prompt, start_processing_message, turn_scope,
+    append_context_message, cancel_soft_interrupts_by_id, clear_soft_interrupts,
+    held_for_update_notice, move_tool_to_background, queue_soft_interrupt,
+    reconcile_processing_completions, record_available_models, record_processing_completion,
+    start_next_queued_prompt, start_processing_message,
 };
 
 /// Process a message and stream events (mpsc channel - per-client)
