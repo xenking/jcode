@@ -404,13 +404,9 @@ async fn websocket_reuses_chain_for_final_answer_after_whitespace_only_output() 
     let provider = prefix_test_provider().await;
     let result = tokio::time::timeout(Duration::from_secs(5), async {
         let mut messages = vec![ChatMessage::user(&"stable history ".repeat(128))];
-        let mut response = provider
-            .complete(&messages, &[], "prefix fixture", None)
-            .await
-            .unwrap();
-        while let Some(event) = response.next().await {
-            event.expect("tool call completion");
-        }
+        let (text, tool_input) =
+            prefix_test_stream(&provider, &messages, &[], PrefixTurn::Initial).await;
+        assert!(text.is_empty());
         for (role, content) in [
             (
                 Role::Assistant,
@@ -437,23 +433,15 @@ async fn websocket_reuses_chain_for_final_answer_after_whitespace_only_output() 
                 tool_duration_ms: None,
             });
         }
-        let mut response = provider
-            .complete(&messages, &[], "prefix fixture", None)
-            .await
-            .unwrap();
-        let mut text = String::new();
-        while let Some(event) = response.next().await {
-            if let StreamEvent::TextDelta(delta) = event.expect("blank completion") {
-                text.push_str(&delta);
-            }
-        }
+        let (text, blank_input) =
+            prefix_test_stream(&provider, &messages, &[], PrefixTurn::Append(&tool_input)).await;
         assert_eq!(text, " \n\t");
         messages.push(ChatMessage::user(prompt));
         prefix_test_complete(
             &provider,
             &messages,
             "resp_public_answer",
-            PrefixTurn::Initial,
+            PrefixTurn::Append(&blank_input),
         )
         .await;
     })
