@@ -1002,6 +1002,7 @@ async fn daemon_restart_restores_and_delivers_pending_prompt_once() {
 #[cfg(unix)]
 #[tokio::test]
 async fn skill_suggestion_runs_once_without_pinning_over_socket() {
+    use super::desktop_capabilities::{send, until};
     use crate::skill::advice::{self, TodoView};
     use serde_json::json;
 
@@ -1041,29 +1042,6 @@ async fn skill_suggestion_runs_once_without_pinning_over_socket() {
         .unwrap()
         .into_split();
     let mut reader = BufReader::new(reader);
-    async fn send(writer: &mut crate::transport::WriteHalf, value: serde_json::Value) {
-        writer
-            .write_all(format!("{value}\n").as_bytes())
-            .await
-            .unwrap();
-    }
-    async fn until(
-        reader: &mut BufReader<crate::transport::ReadHalf>,
-        predicate: impl Fn(&ServerEvent) -> bool,
-    ) -> ServerEvent {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let mut line = String::new();
-                assert!(reader.read_line(&mut line).await.unwrap() > 0);
-                let event = serde_json::from_str(&line).unwrap();
-                if predicate(&event) {
-                    return event;
-                }
-            }
-        })
-        .await
-        .expect("daemon event timeout")
-    }
     send(
         &mut writer,
         json!({"type":"subscribe", "id":1, "working_dir":home._home.path()}),
@@ -1101,9 +1079,16 @@ async fn skill_suggestion_runs_once_without_pinning_over_socket() {
             )
             .unwrap();
         let suggestion = advice::snapshot(&session_id, &todos).suggestion.unwrap();
+        let saw_done = std::cell::Cell::new(false);
         for id in [request_id, request_id + 1] {
             send(&mut writer, json!({"type":"runtime_command", "id":id, "command":"skill_suggestion", "args":["accept",suggestion.id]})).await;
-            let reply = until(&mut reader, |e| matches!(e, ServerEvent::RuntimeCommandResult { id: reply, .. } | ServerEvent::Error { id: reply, .. } if *reply == id)).await;
+            let reply = until(&mut reader, |e| {
+                if matches!(e, ServerEvent::Done { id: 0 }) {
+                    assert!(!busy && !saw_done.get(), "unexpected completion for /{name}");
+                    saw_done.set(true);
+                }
+                matches!(e, ServerEvent::RuntimeCommandResult { id: reply, .. } | ServerEvent::Error { id: reply, .. } if *reply == id)
+            }).await;
             let accepted = matches!(&reply, ServerEvent::RuntimeCommandResult { data, .. } if data["changed"] == (id == request_id));
             assert!(
                 accepted,
@@ -1127,7 +1112,9 @@ async fn skill_suggestion_runs_once_without_pinning_over_socket() {
         })
         .await
         .unwrap();
-        until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+        if !saw_done.get() {
+            until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+        }
     }
     let request = json!({"type":"queue_prompt", "id":9, "client_id":"typed-run",
         "content":"/skill:typed-skill inspect this [#paste 1]", "mode":"queue",
