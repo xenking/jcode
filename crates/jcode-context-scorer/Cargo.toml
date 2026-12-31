@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-metal = ["dep:jcode-context-metal"]
+metal = ["dep:jcode-context-metal", "jcode-context-metal/metal"]
 
 [dependencies]
 candle-nn = { version = "0.9.2", default-features = false }

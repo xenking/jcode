@@ -331,10 +331,24 @@ def patch_values(patch):
         name = header[4:].split("\t", 1)[0].strip()
         return path_value(name.removeprefix(prefix))
 
-    i = 0
+    i = old = new = 0
     while i < len(lines):
         line = lines[i]
         i += 1
+        if not native and (old or new):
+            if line.startswith("\\ "):
+                continue
+            if line.startswith((" ", "+", "-")):
+                old -= int(line[0] != "+")
+                new -= int(line[0] != "-")
+                if old < 0 or new < 0:
+                    return []
+                body.append(line[1:])
+                continue
+            return []
+        if not native and (hunk := re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)):
+            old, new = (int(n or "1") for n in hunk.groups())
+            continue
         if native and (match := re.fullmatch(r"\*\*\* (?:Add|Delete|Update) File: (.+)", line)):
             flush()
             paths, body = [path_value(match[1].strip())], []
@@ -347,6 +361,8 @@ def patch_values(patch):
             i += 1
         elif line.startswith(("+", "-", " ")) and paths:
             body.append(line[1:])
+    if old or new:
+        return []
     flush()
     return entries
 
@@ -414,6 +430,8 @@ def references(source, future, texts, prior, original_sha, initial):
         location = f"{row.path}:{row.number}" if row.path and row.number else row.path
         for name, path, bounds, _, strings in entries:
             same = same_path(path, row.path)
+            if name == "apply_patch" and path and row.path and not same:
+                continue
             if same and bounds and (row.number is None or bounds[0] <= row.number <= bounds[1]):
                 matches["file_range_references"] += 1
                 relevant.add(index)

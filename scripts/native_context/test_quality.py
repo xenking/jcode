@@ -33,6 +33,17 @@ def result(key, value):
 
 
 class DisplayTests(unittest.TestCase):
+    def test_patch_references_require_the_right_file_and_respect_hunks(self):
+        import quality
+        patch = "--- a/b.rs\n+++ b/b.rs\n@@ -1,2 +1,2 @@\n--- old\n+++ new\n fn setup() {}"
+        call = quality.Call(1, "apply_patch", {"patch_text": patch})
+        self.assertEqual(quality.values(call), [
+            ("apply_patch", "b.rs", None, None, ("-- old", "++ new", "fn setup() {}"))])
+        rows = [quality.Line("fn setup() {}", name, 2) for name in ("a.rs", "b.rs")]
+        relevant, counts = quality.references(rows, [call], [], [], "", quality.Call(0, "read", {}))
+        self.assertEqual(relevant, {2})
+        self.assertEqual(counts["edit_references"], 1)
+
     def test_patch_evidence_is_scoped_to_each_file(self):
         import quality
         def entries(patch):
