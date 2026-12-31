@@ -46,7 +46,11 @@ impl Views {
         {
             return None;
         }
-        self.0.lock().ok()?.insert(
+        let Ok(mut views) = self.0.lock() else {
+            crate::logging::warn("Cannot attach a mobile view to a poisoned registry");
+            return None;
+        };
+        views.insert(
             connection.into(),
             View {
                 session: session.into(),
@@ -155,7 +159,10 @@ impl DaemonSessions {
             .context("session registry busy")?;
         let owner = agents.get(id).context("session closed")?.try_lock()?;
         let queue = owner.soft_interrupt_queue();
-        let queued = queue.try_lock().ok().context("session queue busy")?;
+        let queued = queue
+            .try_lock()
+            .map_err(|error| anyhow::anyhow!("{error}"))
+            .context("session queue busy")?;
         ensure!(
             owner.session_id() == id
                 && !owner.session_lease_blocked()
@@ -170,7 +177,7 @@ impl DaemonSessions {
             .mobile_views
             .0
             .try_lock()
-            .ok()
+            .map_err(|error| anyhow::anyhow!("{error}"))
             .context("computer views changing")?;
         let group = targets(&views, id, member, &owner.server_turn_observer())
             .context("no idle computer views")?;

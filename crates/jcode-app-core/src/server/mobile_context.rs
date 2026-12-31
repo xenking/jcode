@@ -43,14 +43,10 @@ fn sources(host: &DaemonSessions, sessions: &[LiveSession]) -> Vec<Source> {
             let agent = owner.try_lock();
             let (provider, receipts) = match host.sessions.mobile_observer(id) {
                 Some((provider, receipts)) => (Some(provider), Some(receipts)),
-                None => (
-                    agent
-                        .as_ref()
-                        .ok()
-                        .map(|a| a.provider_handle())
-                        .or_else(|| SessionControlHandle::provider_for_session(id)),
-                    None,
-                ),
+                None => match &agent {
+                    Ok(agent) => (Some(agent.provider_handle()), None),
+                    Err(_) => (SessionControlHandle::provider_for_session(id), None),
+                },
             };
             let cwd = match agent {
                 Ok(agent) => agent.working_dir().map(PathBuf::from),

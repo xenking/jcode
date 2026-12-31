@@ -46,7 +46,9 @@ const SESSION_CHANGED: &str = "Not sent. The session changed. Check this chat on
 // Legacy command IDs still receive the same delivery and completion. Never
 // reinterpret a different spelling or arbitrary queue metadata as a receipt.
 fn mobile_command_id(value: &str) -> Option<uuid::Uuid> {
-    let id = uuid::Uuid::try_parse(value).ok()?;
+    let Ok(id) = uuid::Uuid::try_parse(value) else {
+        return None;
+    };
     (id.get_variant() == uuid::Variant::RFC4122
         && id.get_version() == Some(uuid::Version::Random)
         && id.to_string() == value)
@@ -54,9 +56,10 @@ fn mobile_command_id(value: &str) -> Option<uuid::Uuid> {
 }
 
 #[test]
-fn only_exact_lowercase_v4_mobile_command_ids_are_receipts() {
+fn only_exact_lowercase_v4_mobile_command_ids_are_receipts() -> Result<()> {
     let id = "3d39d64e-8db0-474b-8883-2c563d09624d";
-    assert_eq!(mobile_command_id(id).unwrap().to_string(), id);
+    let parsed = mobile_command_id(id).context("canonical command ID rejected")?;
+    assert_eq!(parsed.to_string(), id);
     for invalid in [
         "cmd-1",
         "3D39D64E-8DB0-474B-8883-2C563D09624D",
@@ -67,6 +70,7 @@ fn only_exact_lowercase_v4_mobile_command_ids_are_receipts() {
     ] {
         assert!(mobile_command_id(invalid).is_none());
     }
+    Ok(())
 }
 
 fn can_control_idle_session(member: &SwarmMember, session_id: &str) -> bool {
