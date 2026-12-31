@@ -46,7 +46,7 @@ pub(super) fn sections(
             route.as_deref().unwrap_or(&provider),
             None,
             width.into(),
-            false,
+            true,
             None,
         ));
     }
