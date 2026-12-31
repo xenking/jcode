@@ -7,6 +7,7 @@ use crate::gateway::{
     mobile, respond,
     turns::{self, StoredTurn},
 };
+use anyhow::Context;
 use jcode_harness_api::{HistoryMessage, HistoryTool};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -181,7 +182,7 @@ pub(super) fn other_owner(ctx: &TenantContext, id: &str) -> Result<bool> {
     }
 }
 
-fn snapshot(
+pub(super) fn snapshot(
     ctx: &TenantContext,
     id: &str,
     active: &TurnCancellations,
@@ -191,6 +192,20 @@ fn snapshot(
 ) -> Result<Vec<u8>> {
     let tenant = ctx.tenant_id().as_key();
     let mut saved = turns::load_transcript(ctx, id)?;
+    let local = active.active_turn_id(tenant, id);
+    let leased = local.is_none() && pending_turn(&cp).is_some() && other_owner(ctx, id)?;
+    if let Some(turn) = pending_turn(&cp)
+        && local.is_none()
+        && !leased
+    {
+        let latest = checkpoint(ctx, id)?.context("missing turn checkpoint")?;
+        if pending_turn(&latest) != Some(turn) {
+            let seal = latest.continuity.as_ref().context("missing turn seal")?;
+            ensure!(seal.turn_id == turn, "turn transitioning");
+            cp = latest;
+            saved = turns::load_transcript(ctx, id)?;
+        }
+    }
     let revision = revision(&saved)?;
     let mut reply = json!({"tenant_id":tenant,"session_id":id});
     if let Some(rev) = revision {
@@ -199,7 +214,6 @@ fn snapshot(
     if matches!(cp.provider.as_str(), "anthropic" | "openai") {
         reply["provider"] = cp.provider.as_str().into();
     }
-    let local = active.active_turn_id(tenant, id);
     let pending = pending_turn(&cp);
     // Registration can briefly precede checkpoint publication or outlive the
     // commit. Never show the previous attempt as the newly registered turn.
@@ -209,7 +223,7 @@ fn snapshot(
             "turn transitioning"
         );
         Some(token.as_str())
-    } else if pending.is_some() && other_owner(ctx, id)? {
+    } else if leased {
         // Resumed handoffs clear in_flight to prevent boot replay. Their
         // executor still owns the session lease for the pending turn.
         ensure!(pending != revision, "turn transitioning");
