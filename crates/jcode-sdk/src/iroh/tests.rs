@@ -91,6 +91,9 @@ fn concurrent_clients_share_one_connection_per_peer_and_release_their_endpoint()
     drop(separate);
     assert!(alive.upgrade().is_none());
     on_runtime("stop test peers", async move {
+        tokio::time::timeout(Duration::from_secs(2), second_peer.closed())
+            .await
+            .expect("the last endpoint owner must notify the peer");
         a.close().await;
         b.close().await;
         Ok(())

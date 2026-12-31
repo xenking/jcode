@@ -90,6 +90,17 @@ pub struct IrohEndpoint {
     peers: tokio::sync::Mutex<HashMap<iroh::EndpointId, PeerSlot>>,
 }
 
+impl Drop for IrohEndpoint {
+    fn drop(&mut self) {
+        // Dropping the last iroh handle aborts the socket before the peer can
+        // retire its subscriptions. Drain it on the SDK runtime, off the UI.
+        if let Ok(rt) = runtime() {
+            let endpoint = self.bound.clone();
+            rt.spawn(async move { endpoint.close().await });
+        }
+    }
+}
+
 impl IrohEndpoint {
     /// Bind on the SDK runtime. Call from a blocking thread.
     pub fn bind(builder: Builder) -> Result<Arc<Self>> {
