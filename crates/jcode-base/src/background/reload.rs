@@ -9,6 +9,72 @@ mod tests;
 const RELOAD_TASK_GRACE: Duration = Duration::from_secs(10);
 
 impl BackgroundTaskManager {
+    /// True when a non-detached `Running` status file provably belongs to a
+    /// process image that no longer exists, so no future can ever finalize it.
+    ///
+    /// Rules, deliberately conservative because the task dir is shared by
+    /// every jcode process on the machine:
+    /// - Terminal, detached, or pid-bearing files are never orphans here
+    ///   (detached reconciliation is `finalize_detached_status_if_needed`).
+    /// - Files owned by this exact process image are never orphans: the
+    ///   initial status file is written before the task lands in the live
+    ///   map, so "Running + not in map + my instance" can simply mean the
+    ///   task is still bootstrapping.
+    /// - Files owned by this PID but a different instance token are orphans:
+    ///   an exec-based reload replaced the process image, so the owning
+    ///   future is gone even though the PID matches.
+    /// - Files owned by another PID are orphans only once that process is
+    ///   dead.
+    /// - Files without owner metadata (written by older builds) are left
+    ///   alone; only the explicit startup sweep in
+    ///   [`Self::reconcile_orphaned_tasks`] handles those.
+    pub(super) fn status_is_reconcilable_orphan(status: &TaskStatusFile) -> bool {
+        if status.status != BackgroundTaskStatus::Running || status.detached || status.pid.is_some()
+        {
+            return false;
+        }
+        let Some(owner_pid) = status.owner_pid else {
+            return false;
+        };
+        if status.owner_instance.as_deref() == Some(model::process_instance_token()) {
+            return false;
+        }
+        if owner_pid == std::process::id() {
+            return true;
+        }
+        !crate::platform::is_process_running(owner_pid)
+    }
+
+    /// Startup/reload sweep: mark orphaned non-detached `Running` status
+    /// files as `Failed` with a "server reloaded" note.
+    ///
+    /// Only owner-tagged files are considered, using the liveness rules of
+    /// [`Self::status_is_reconcilable_orphan`]. Files without owner metadata
+    /// (written by older builds, or by processes that legitimately still run
+    /// them) are left untouched: the task dir is shared machine-wide, so
+    /// without owner metadata there is no safe way to distinguish a phantom
+    /// from another live process's task. Returns how many files were
+    /// reconciled.
+    pub async fn reconcile_orphaned_tasks(&self) -> usize {
+        let mut reconciled = 0;
+        for id in self.indexed_running(None, false).await {
+            let path = self.status_path_for(&id);
+            let Some(status) = self.read_status_file(&path).await else {
+                continue;
+            };
+            if Self::status_is_reconcilable_orphan(&status)
+                && self
+                    .finalize_orphaned_status_if_needed(status, &path)
+                    .await
+                    .status
+                    != BackgroundTaskStatus::Running
+            {
+                reconciled += 1;
+            }
+        }
+        reconciled
+    }
+
     /// Abort every live in-process task before an exec-based server reload.
     ///
     /// `exec` replaces the process image without running destructors, so

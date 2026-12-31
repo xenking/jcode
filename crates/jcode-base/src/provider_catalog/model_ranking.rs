@@ -15,6 +15,43 @@ pub(crate) fn local_model_requires_selection(profile_id: &str, model: &str) -> b
                 .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("cloud")))
 }
 
+pub fn newest_released_model_for_openai_compatible_profile(profile_id: &str) -> Option<String> {
+    newest_eligible_profile_model(profile_id, None)
+}
+
+/// Custom endpoints own their defaults. A Muse subscription must never
+/// silently opt into a Contributor model with a different content-use policy.
+pub fn profile_uses_catalog_default(profile_id: &str) -> bool {
+    openai_compatible_profile_by_id(profile_id).is_some_and(|profile| {
+        profile.id != OPENAI_COMPAT_PROFILE.id && profile.id != "muse-subscription"
+    })
+}
+
+/// Only configured defaults belong in the runtime's explicit model slot.
+/// Built-in profiles resolve a provisional default from their own catalog.
+pub fn profile_model_pin(profile: &ResolvedOpenAiCompatibleProfile) -> Option<String> {
+    if profile_uses_catalog_default(&profile.id) {
+        None
+    } else {
+        profile.default_model.clone()
+    }
+}
+
+/// Intersect the endpoint's snapshot with the usable routes *before* ranking.
+/// Otherwise an unavailable winner hides the next release and callers fall
+/// back to the first (often oldest) row.
+pub(crate) fn newest_eligible_profile_model(
+    profile_id: &str,
+    candidates: Option<&[&str]>,
+) -> Option<String> {
+    if !profile_uses_catalog_default(profile_id) {
+        return None;
+    }
+    let profile = openai_compatible_profile_by_id(profile_id)?;
+    let resolved = resolve_openai_compatible_profile_endpoint(profile, None);
+    newest_released_model_for_resolved_openai_compatible_profile(profile_id, &resolved, candidates)
+}
+
 pub(super) fn newest_released_model_for_resolved_openai_compatible_profile(
     profile_id: &str,
     resolved: &ResolvedOpenAiCompatibleProfile,
