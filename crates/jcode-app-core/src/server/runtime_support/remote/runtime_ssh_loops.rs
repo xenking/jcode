@@ -237,10 +237,10 @@ fn followup_policy_snapshot(session_id: &str) -> Result<SessionFollowupPolicy> {
     let state = match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str::<LoopState>(&text)
             .or_else(|primary_error| {
-                std::fs::read_to_string(path.with_extension("bak"))
-                    .ok()
-                    .and_then(|backup| serde_json::from_str(&backup).ok())
-                    .ok_or(primary_error)
+                let Ok(backup) = std::fs::read_to_string(path.with_extension("bak")) else {
+                    return Err(primary_error);
+                };
+                serde_json::from_str(&backup).map_err(|_| primary_error)
             })
             .context("Cannot read persisted remote loop state")?
             .validated_version()?,
@@ -688,18 +688,22 @@ pub(super) fn maybe_flag_sync_wait(
         return Ok(());
     };
     let pct = sample.percent().unwrap_or(0);
-    let _ = event_tx.send(ServerEvent::Notification {
-        from_session: "runtime".into(),
-        from_name: Some("sync wait".into()),
-        notification_type: crate::protocol::NotificationType::Message {
-            scope: Some("runtime".into()),
-            channel: None,
-            tldr: None,
+    crate::server::client_writer::send_client_event_best_effort(
+        event_tx,
+        ServerEvent::Notification {
+            from_session: "runtime".into(),
+            from_name: Some("sync wait".into()),
+            notification_type: crate::protocol::NotificationType::Message {
+                scope: Some("runtime".into()),
+                channel: None,
+                tldr: None,
+            },
+            message: format!(
+                "⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."
+            ),
         },
-        message: format!(
-            "⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."
-        ),
-    });
+        "sync wait notification",
+    );
     agent.queue_soft_interrupt(
         note,
         Vec::new(),
