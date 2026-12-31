@@ -530,131 +530,6 @@ struct Counts {
     action_forecast: Option<ContextActionForecast>,
 }
 
-#[cfg(test)]
-mod wire_accounting_tests {
-    use super::*;
-
-    fn fixture() -> (Vec<Message>, ToolDefinition) {
-        let tool = ToolDefinition::new(
-            "mcp__fixture__lookup",
-            "x".repeat(400),
-            serde_json::json!({"type":"object","properties":{}}),
-        )
-        .deferred();
-        let call = Message {
-            role: Role::Assistant,
-            content: vec![ContentBlock::ToolUse {
-                id: "call_1".into(),
-                name: "mcp".into(),
-                input: serde_json::json!({}),
-                thought_signature: None,
-            }]
-            .into(),
-            timestamp: None,
-            tool_duration_ms: None,
-        };
-        let mut result = Message::tool_result("call_1", "found", false);
-        let mut blocks = result.content.to_vec();
-        blocks.push(ContentBlock::ToolReference {
-            tool_use_id: "call_1".into(),
-            tool_name: tool.name.clone(),
-        });
-        crate::provider::openai_request::freeze_deferred_tools(
-            &mut blocks,
-            std::slice::from_ref(&tool),
-        );
-        result.content = blocks.into();
-        (vec![call, result], tool)
-    }
-
-    #[test]
-    fn frozen_wire_schema_is_counted_once_with_or_without_catalog() {
-        let (messages, original) = fixture();
-        let mut updated = original.clone();
-        updated.description = "new and different".into();
-        let mut input = crate::provider::openai_request::build_responses_input(&messages);
-        crate::provider::openai_request::insert_additional_tools(
-            &mut input,
-            &messages,
-            &[updated.clone()],
-        );
-        let definitions = input
-            .iter()
-            .find(|item| item["type"] == "additional_tools")
-            .unwrap()["tools"]
-            .as_array()
-            .unwrap();
-        assert_eq!(definitions.len(), 1);
-        assert_eq!(definitions[0]["description"], original.description);
-        let expected = TokenFamily::OpenAi.tokens_for_bytes(definitions[0].to_string().len());
-        for catalog in [vec![updated], vec![]] {
-            let mut counts = Counts {
-                family: TokenFamily::OpenAi,
-                openai_wire: true,
-                ..Counts::default()
-            };
-            counts.tools(&catalog, &[], true, &messages, |_| false);
-            assert_eq!(counts.dynamic_tokens, Some(expected));
-        }
-    }
-
-    #[test]
-    fn snapshot_is_not_counted_as_conversation() {
-        let (messages, tool) = fixture();
-        let mut without_snapshot = messages.clone();
-        let mut blocks = without_snapshot[1].content.to_vec();
-        blocks.retain(|block| !matches!(block, ContentBlock::ProviderNative { .. }));
-        without_snapshot[1].content = blocks.into();
-        let session = Session::create(None, None);
-        let measure = |messages| {
-            let projection = CompactionProjection {
-                messages,
-                snapcompact_message_index: None,
-            };
-            let mut counts = Counts {
-                family: TokenFamily::OpenAi,
-                openai_wire: true,
-                ..Counts::default()
-            };
-            counts.messages(&session, &projection, true);
-            counts.tools(
-                std::slice::from_ref(&tool),
-                &[],
-                true,
-                &projection.messages,
-                |_| false,
-            );
-            (counts.conversation_tokens, counts.dynamic_tokens)
-        };
-        assert_eq!(measure(messages), measure(without_snapshot));
-    }
-
-    #[test]
-    fn only_serialized_references_are_charged() {
-        let (messages, tool) = fixture();
-        let estimate = |messages: &[Message]| {
-            let mut counts = Counts {
-                family: TokenFamily::OpenAi,
-                openai_wire: true,
-                ..Counts::default()
-            };
-            counts.tools(std::slice::from_ref(&tool), &[], true, messages, |_| false);
-            counts.dynamic_tokens.unwrap()
-        };
-        let expected = estimate(&messages);
-        assert!(expected > 0);
-        let mut duplicates = messages.clone();
-        duplicates.extend(messages.clone());
-        assert_eq!(estimate(&duplicates), expected);
-        let mut orphan = messages.clone();
-        orphan.remove(0);
-        let mut blocks = orphan[0].content.to_vec();
-        blocks.retain(|block| !matches!(block, ContentBlock::ToolResult { .. }));
-        orphan[0].content = blocks.into();
-        assert_eq!(estimate(&orphan), 0);
-    }
-}
-
 fn openai_replay_metadata(block: &ContentBlock) -> bool {
     matches!(block, ContentBlock::ToolReference { .. })
         || matches!(block, ContentBlock::ProviderNative { provider, item }
@@ -1125,5 +1000,130 @@ impl Agent {
         Self::shape_context_reminders(session, &mut projection.messages);
         projection.messages = Self::bounded_outbound_images(projection.messages);
         projection
+    }
+}
+
+#[cfg(test)]
+mod wire_accounting_tests {
+    use super::*;
+
+    fn fixture() -> (Vec<Message>, ToolDefinition) {
+        let tool = ToolDefinition::new(
+            "mcp__fixture__lookup",
+            "x".repeat(400),
+            serde_json::json!({"type":"object","properties":{}}),
+        )
+        .deferred();
+        let call = Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "mcp".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        };
+        let mut result = Message::tool_result("call_1", "found", false);
+        let mut blocks = result.content.to_vec();
+        blocks.push(ContentBlock::ToolReference {
+            tool_use_id: "call_1".into(),
+            tool_name: tool.name.clone(),
+        });
+        crate::provider::openai_request::freeze_deferred_tools(
+            &mut blocks,
+            std::slice::from_ref(&tool),
+        );
+        result.content = blocks.into();
+        (vec![call, result], tool)
+    }
+
+    #[test]
+    fn frozen_wire_schema_is_counted_once_with_or_without_catalog() {
+        let (messages, original) = fixture();
+        let mut updated = original.clone();
+        updated.description = "new and different".into();
+        let mut input = crate::provider::openai_request::build_responses_input(&messages);
+        crate::provider::openai_request::insert_additional_tools(
+            &mut input,
+            &messages,
+            &[updated.clone()],
+        );
+        let definitions = input
+            .iter()
+            .find(|item| item["type"] == "additional_tools")
+            .unwrap()["tools"]
+            .as_array()
+            .unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0]["description"], original.description);
+        let expected = TokenFamily::OpenAi.tokens_for_bytes(definitions[0].to_string().len());
+        for catalog in [vec![updated], vec![]] {
+            let mut counts = Counts {
+                family: TokenFamily::OpenAi,
+                openai_wire: true,
+                ..Counts::default()
+            };
+            counts.tools(&catalog, &[], true, &messages, |_| false);
+            assert_eq!(counts.dynamic_tokens, Some(expected));
+        }
+    }
+
+    #[test]
+    fn snapshot_is_not_counted_as_conversation() {
+        let (messages, tool) = fixture();
+        let mut without_snapshot = messages.clone();
+        let mut blocks = without_snapshot[1].content.to_vec();
+        blocks.retain(|block| !matches!(block, ContentBlock::ProviderNative { .. }));
+        without_snapshot[1].content = blocks.into();
+        let session = Session::create(None, None);
+        let measure = |messages| {
+            let projection = CompactionProjection {
+                messages,
+                snapcompact_message_index: None,
+            };
+            let mut counts = Counts {
+                family: TokenFamily::OpenAi,
+                openai_wire: true,
+                ..Counts::default()
+            };
+            counts.messages(&session, &projection, true);
+            counts.tools(
+                std::slice::from_ref(&tool),
+                &[],
+                true,
+                &projection.messages,
+                |_| false,
+            );
+            (counts.conversation_tokens, counts.dynamic_tokens)
+        };
+        assert_eq!(measure(messages), measure(without_snapshot));
+    }
+
+    #[test]
+    fn only_serialized_references_are_charged() {
+        let (messages, tool) = fixture();
+        let estimate = |messages: &[Message]| {
+            let mut counts = Counts {
+                family: TokenFamily::OpenAi,
+                openai_wire: true,
+                ..Counts::default()
+            };
+            counts.tools(std::slice::from_ref(&tool), &[], true, messages, |_| false);
+            counts.dynamic_tokens.unwrap()
+        };
+        let expected = estimate(&messages);
+        assert!(expected > 0);
+        let mut duplicates = messages.clone();
+        duplicates.extend(messages.clone());
+        assert_eq!(estimate(&duplicates), expected);
+        let mut orphan = messages.clone();
+        orphan.remove(0);
+        let mut blocks = orphan[0].content.to_vec();
+        blocks.retain(|block| !matches!(block, ContentBlock::ToolResult { .. }));
+        orphan[0].content = blocks.into();
+        assert_eq!(estimate(&orphan), 0);
     }
 }
