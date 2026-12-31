@@ -274,6 +274,23 @@ pub struct BridgeState {
 }
 
 impl BridgeState {
+    pub(super) fn jcode_home() -> Option<std::path::PathBuf> {
+        jcode_env::var_os("JCODE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
+            })
+    }
+
+    pub(super) fn confirmed_attachment(&self, session_id: &str) -> bool {
+        self.pending_attach_id.is_none()
+            && self.session_id.as_deref() == Some(session_id)
+            && !self
+                .pending_simple
+                .iter()
+                .any(|(_, _, kind)| matches!(kind, SimpleKind::Detach))
+    }
+
     pub fn with_crash_on_disconnect(crash_on_disconnect: bool) -> Self {
         Self {
             crash_on_disconnect,
