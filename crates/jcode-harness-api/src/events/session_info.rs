@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+/// Cumulative changed lines, not the net diff. A replacement adds and removes
+/// a line. Covers built-in write/edit/multiedit/patch/apply_patch only, not shell,
+/// MCP or external changes. Repeated edits count again. Forks do not inherit
+/// exact counters. Legacy transcript estimates may be incomplete or truncated.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionEditStats {
+    pub added: u64,
+    pub removed: u64,
+    #[serde(default)]
+    pub approximate: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {
     /// A non-headless user client is connected in the source daemon right now.
@@ -9,7 +21,7 @@ pub struct SessionInfo {
     pub user_connected: bool,
     /// Cumulative built-in file-tool changes. Absent when unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edit_stats: Option<crate::SessionEditStats>,
+    pub edit_stats: Option<SessionEditStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::SessionCatalogContext>,
     pub session_id: String,

@@ -90,7 +90,31 @@ impl PersistentBudget {
     }
 }
 
-impl crate::ModelRouteInfo {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelRouteInfo {
+    pub model: String,
+    pub provider: String,
+    pub api_method: String,
+    pub available: bool,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_options: Vec<crate::SpeedOption>,
+    /// Explicit effort values for this route, separate from the provider default.
+    /// Missing means unknown. An empty list means no explicit choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
+    /// Tracked turns and prior picker selections, when supplied by the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::ModelUsage>,
+    /// The account the route runs on (`provider:label`), when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The account's resolved icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl ModelRouteInfo {
     /// Draft-only defaults. Check PERSISTENT_BUDGET_CAPABILITY first. An attached
     /// session's current value comes from RuntimeCommand::PersistentBudget.
     pub fn persistent_budget(&self) -> Option<PersistentBudget> {
@@ -118,7 +142,7 @@ impl crate::ModelRouteInfo {
 mod tests {
     #[test]
     fn persistent_budget_draft_requires_an_advertised_chatgpt_route() {
-        let mut route: crate::ModelRouteInfo = serde_json::from_value(serde_json::json!({
+        let mut route: super::ModelRouteInfo = serde_json::from_value(serde_json::json!({
             "provider":"OpenAI","api_method":"openai-oauth@account",
             "model":"gpt-6.3-astra","available":true,"detail":"",
             "reasoning_efforts":["high", "persistent"]

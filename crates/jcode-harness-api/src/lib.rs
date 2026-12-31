@@ -24,18 +24,23 @@ mod events;
 pub mod inline_html;
 mod memory_activity;
 pub use edit_stats::{
-    SessionEditStats, enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats,
-    record_session_edit,
+    enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats, record_session_edit,
 };
 pub use memory_activity::{
     MemoryActivitySnapshot, MemoryPipeline, MemoryState, MemoryStepResult, MemoryStepStatus,
 };
 mod requests;
+mod transcription;
+pub use transcription::{
+    MAX_TRANSCRIBE_STREAM_SAMPLES, TRANSCRIBE_STREAM_CAPABILITY, TranscribeOp, TranscribeStream,
+    TranscriptStream,
+};
 mod runtime_commands;
 pub use jcode_protocol::SessionFollowupPolicy;
 pub use jcode_protocol::{MAX_PROMPT_PREVIEWS, PromptPreview};
 pub use runtime_commands::{
-    PERSISTENT_BUDGET_CAPABILITY, PersistentBudget, RuntimeCommand, RuntimeCommandOutput,
+    ModelRouteInfo, PERSISTENT_BUDGET_CAPABILITY, PersistentBudget, RuntimeCommand,
+    RuntimeCommandOutput,
 };
 mod search;
 pub use search::{

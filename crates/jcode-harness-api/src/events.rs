@@ -1,6 +1,7 @@
 //! Server-to-client events: replies and streaming.
 
 use crate::search::SessionSearchHit;
+use crate::{ModelRouteInfo, TranscriptStream};
 pub use jcode_message_types::{CacheKeepaliveHit, CacheKeepaliveUsage};
 use serde::{Deserialize, Serialize};
 
@@ -1163,40 +1164,10 @@ mod error_code;
 pub use error_code::ErrorCode;
 
 mod session_info;
-pub use session_info::SessionInfo;
-
-mod transcription;
-pub use transcription::{
-    MAX_TRANSCRIBE_STREAM_SAMPLES, TRANSCRIBE_STREAM_CAPABILITY, TranscribeOp, TranscribeStream,
-    TranscriptStream,
-};
+pub use session_info::{SessionEditStats, SessionInfo};
 
 mod swarm;
 pub use swarm::*;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ModelRouteInfo {
-    pub model: String,
-    pub provider: String,
-    pub api_method: String,
-    pub available: bool,
-    pub detail: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub speed_options: Vec<crate::SpeedOption>,
-    /// Explicit effort values for this route, separate from the provider default.
-    /// Missing means unknown. An empty list means no explicit choices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_efforts: Option<Vec<String>>,
-    /// Tracked turns and prior picker selections, when supplied by the runtime.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<crate::ModelUsage>,
-    /// The account the route runs on (`provider:label`), when it names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    /// The account's resolved icon.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-}
 
 mod history;
 pub use history::{CacheWriteTtls, HistoryMessage, HistoryTool, ResponseStats, UsagePricingStatus};
