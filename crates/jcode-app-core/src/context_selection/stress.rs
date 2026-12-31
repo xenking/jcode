@@ -104,7 +104,7 @@ mod native {
             &items,
             question,
             stopped,
-            &super::QueueTime::default(),
+            &crate::context_selection::QueueTime::default(),
         );
         Observation {
             elapsed: start.elapsed(),
