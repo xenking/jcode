@@ -1,6 +1,7 @@
 //! A credential's egress decides which socket its OpenAI requests use.
 
 use super::*;
+use jcode_base::auth::{codex, test_sandbox::AuthTestSandbox};
 use jcode_base::egress::fixture::{Proxy, Upstream, install_config};
 use jcode_base::egress::transport;
 use tokio::net::TcpListener;
@@ -40,16 +41,6 @@ async fn dead_proxy_url() -> String {
     format!("http://{}", listener.local_addr().unwrap())
 }
 
-fn provider(refresh_token: &str) -> OpenAIProvider {
-    OpenAIProvider::new(CodexCredentials {
-        access_token: "fixture-key".into(),
-        refresh_token: refresh_token.into(),
-        id_token: None,
-        account_id: None,
-        expires_at: None,
-    })
-}
-
 /// Whether a request could be started, after draining the stream.
 async fn send(provider: &OpenAIProvider) -> bool {
     match provider
@@ -74,10 +65,10 @@ fn served(upstream: &Upstream) -> usize {
 
 /// The store assigns the label, so the policy names the stored one.
 fn account(requested: &str) -> String {
-    jcode_base::auth::codex::upsert_account(jcode_base::auth::codex::OpenAiAccount {
+    codex::upsert_account(codex::OpenAiAccount {
         label: requested.into(),
-        access_token: "fixture-key".into(),
-        refresh_token: "fixture-refresh".into(),
+        access_token: format!("fixture-access-{requested}"),
+        refresh_token: format!("fixture-refresh-{requested}"),
         id_token: None,
         account_id: None,
         expires_at: None,
@@ -86,8 +77,20 @@ fn account(requested: &str) -> String {
     .unwrap()
 }
 
-fn activate(label: &str) {
-    jcode_base::auth::codex::set_active_account(label).unwrap();
+struct ActiveAccount(Option<String>);
+
+impl ActiveAccount {
+    fn select(label: &str) -> Self {
+        let previous = codex::get_active_account_override();
+        codex::set_active_account(label).unwrap();
+        Self(previous)
+    }
+}
+
+impl Drop for ActiveAccount {
+    fn drop(&mut self) {
+        codex::set_active_account_override(self.0.take());
+    }
 }
 
 fn posts(proxy: &Proxy) -> usize {
@@ -100,15 +103,14 @@ fn posts(proxy: &Proxy) -> usize {
 
 #[tokio::test]
 async fn oauth_inference_follows_the_active_accounts_egress() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = Env::set(&[("JCODE_HOME", home.path().to_str().unwrap())]);
+    let _sandbox = AuthTestSandbox::new().unwrap();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let proxy = Proxy::start().await;
     let dead = dead_proxy_url().await;
     let upstream = Upstream::start_as("text/event-stream", COMPLETED).await;
     let _env = Env::set(&[
         ("JCODE_TEST_OPENAI_OAUTH_BASE", &upstream.url),
+        ("JCODE_RUNTIME_PROVIDER", "openai-oauth"),
         ("JCODE_OPENAI_TRANSPORT", "https"),
     ]);
     let (work, solo, strict, soft) = (
@@ -129,7 +131,8 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
             (&format!("openai:{soft}"), "gone-optional"),
         ],
     );
-    let provider = provider("fixture-refresh");
+    let _work = ActiveAccount::select(&work);
+    let provider = OpenAIProvider::new(codex::load_oauth_credentials().unwrap());
 
     let mut mark = (0, 0);
     let mut moved = || {
@@ -139,7 +142,7 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
         delta
     };
 
-    activate(&work);
+    assert_eq!(provider.serving_oauth_account_label().as_ref(), Some(&work));
     assert!(send(&provider).await);
     assert!(
         proxy.saw(&format!("POST {}/responses ", upstream.url)),
@@ -153,18 +156,33 @@ async fn oauth_inference_follows_the_active_accounts_egress() {
         "every request came via the proxy"
     );
 
-    activate(&solo);
+    let _solo = ActiveAccount::select(&solo);
+    assert_eq!(provider.serving_oauth_account_label().as_ref(), Some(&work));
+    assert!(send(&provider).await);
+    let (through_proxy, at_endpoint) = moved();
+    assert!(through_proxy >= 1);
+    assert_eq!(at_endpoint, through_proxy);
+
+    provider.reload_credentials();
+    assert_eq!(provider.serving_oauth_account_label().as_ref(), Some(&solo));
     assert!(send(&provider).await);
     let (through_proxy, at_endpoint) = moved();
     assert_eq!(through_proxy, 0);
     assert!(at_endpoint >= 1);
 
     // (c) A required proxy that is down sends nothing at all.
-    activate(&strict);
+    let _strict = ActiveAccount::select(&strict);
+    provider.reload_credentials();
+    assert_eq!(
+        provider.serving_oauth_account_label().as_ref(),
+        Some(&strict)
+    );
     assert!(!send(&provider).await);
     assert_eq!(moved(), (0, 0));
 
-    activate(&soft);
+    let _soft = ActiveAccount::select(&soft);
+    provider.reload_credentials();
+    assert_eq!(provider.serving_oauth_account_label().as_ref(), Some(&soft));
     assert!(send(&provider).await);
     let (through_proxy, at_endpoint) = moved();
     assert_eq!(through_proxy, 0);
@@ -229,7 +247,7 @@ async fn websocket_tunnels_through_the_account_proxy() {
 
 #[tokio::test]
 async fn api_key_inference_uses_the_bare_provider_entry() {
-    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _sandbox = AuthTestSandbox::new().unwrap();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let proxy = Proxy::start().await;
     let dead = dead_proxy_url().await;
@@ -242,7 +260,7 @@ async fn api_key_inference_uses_the_bare_provider_entry() {
     ]);
     // An OAuth login is active, but it is not the credential in use.
     let login = account("login");
-    activate(&login);
+    let _login = ActiveAccount::select(&login);
     install_config(
         &[
             ("corp", proxy.url.as_str(), true),
@@ -250,7 +268,7 @@ async fn api_key_inference_uses_the_bare_provider_entry() {
         ],
         &[("openai", "corp"), (&format!("openai:{login}"), "gone")],
     );
-    let provider = provider("");
+    let provider = OpenAIProvider::new(codex::load_api_key_credentials().unwrap());
     assert_eq!(provider.credential_mode(), OpenAICredentialMode::ApiKey);
 
     assert!(send(&provider).await);
