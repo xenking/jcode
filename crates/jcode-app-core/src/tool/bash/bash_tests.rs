@@ -777,11 +777,20 @@ async fn test_reload_persistable_bash_continues_in_background() {
 async fn test_reload_persistable_bash_timeout_promotes_to_background() {
     let tool = BashTool::new();
     let signal = jcode_agent_runtime::InterruptSignal::new();
-    let ctx = make_agent_ctx(signal);
+    // Keep the command alive until we have observed its promotion even on
+    // a busy runner. Dropping the temporary directory also releases it.
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("hold");
+    std::fs::write(&gate, []).unwrap();
+    let mut ctx = make_agent_ctx(signal);
+    ctx.working_dir = Some(dir.path().to_owned());
 
     let result = tool
         .execute(
-            json!({"command": "sleep 0.4; echo timeout_promote_ok", "timeout": 100}),
+            json!({
+                "command": "while test -f hold; do sleep 0.02; done; echo timeout_promote_ok",
+                "timeout": 100
+            }),
             ctx,
         )
         .await
@@ -822,6 +831,7 @@ async fn test_reload_persistable_bash_timeout_promotes_to_background() {
         .await
         .expect("status should exist");
     assert_eq!(initial_status.status, BackgroundTaskStatus::Running);
+    std::fs::remove_file(gate).unwrap();
 
     let mut final_status = None;
     for _ in 0..40 {

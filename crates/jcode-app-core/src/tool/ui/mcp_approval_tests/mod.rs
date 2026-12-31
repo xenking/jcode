@@ -887,7 +887,7 @@ fn every_option_line_fits_an_80_column_terminal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn always_allow_tool_is_saved_and_the_next_call_is_not_asked() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
@@ -925,7 +925,7 @@ async fn always_allow_tool_is_saved_and_the_next_call_is_not_asked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn always_allow_server_covers_every_tool_and_revoke_restores_the_gate() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
@@ -953,7 +953,7 @@ async fn always_allow_server_covers_every_tool_and_revoke_restores_the_gate() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn allow_once_saves_nothing() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
@@ -969,7 +969,7 @@ async fn allow_once_saves_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_gated_tool_allowed_for_the_session_stops_asking_in_that_session_only() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let Some(f) = Fixture::on_disk(json!("server"), &[]).await else {
@@ -1011,7 +1011,7 @@ async fn a_server_gated_tool_allowed_for_the_session_stops_asking_in_that_sessio
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forged_always_answer_on_a_server_gated_card_saves_and_runs_nothing() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let Some(f) = Fixture::on_disk(json!("server"), &[]).await else {
@@ -1030,7 +1030,7 @@ async fn a_forged_always_answer_on_a_server_gated_card_saves_and_runs_nothing() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_always_answer_that_cannot_be_saved_does_not_run_the_call_or_touch_the_file() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {

@@ -257,7 +257,7 @@ async fn reply_attachments_follow_the_selected_comment_and_other_once() {
     use crate::protocol::ReplyTarget::*;
     use crate::tool::{Tool, ToolContext, ToolExecutionMode, read::ReadTool};
     use serde_json::json;
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let home = crate::storage::jcode_dir().unwrap();
@@ -394,7 +394,7 @@ async fn reply_attachments_follow_the_selected_comment_and_other_once() {
 #[tokio::test]
 async fn reply_attachments_survive_deferred_and_client_opened_forms_without_inline_data() {
     use crate::protocol::{AskRecord, ReplyTarget};
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let session = "reply-forms";

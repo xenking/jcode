@@ -517,7 +517,7 @@ async fn checkpointed_wait_receives_the_original_answer_once() {
 
 #[tokio::test]
 async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let session = crate::id::new_id("session");
@@ -1011,7 +1011,7 @@ fn stop_marker(session: &str) {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let session = crate::id::new_id("session");
@@ -1042,7 +1042,7 @@ async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn an_unreadable_binding_rejects_bound_consent_routing() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let session = crate::id::new_id("session");
@@ -1071,7 +1071,7 @@ async fn an_unreadable_binding_rejects_bound_consent_routing() {
 
 #[tokio::test]
 async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let (parent, worker) = ("stopped-parent-live", "stopped-parent-worker");
@@ -1089,7 +1089,7 @@ async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
 
 #[tokio::test]
 async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_bring_them_back() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let (parent, worker) = ("stop-then-restart-parent", "stop-then-restart-worker");
@@ -1116,7 +1116,7 @@ async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_
 
 #[tokio::test]
 async fn an_open_card_of_a_session_stopped_before_restart_is_not_restored() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
     let (stopped, live) = ("restart-open-stopped", "restart-open-live");

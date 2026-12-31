@@ -6,7 +6,7 @@ use crate::session::Session;
 use chrono::Utc;
 #[test]
 fn capture_current_snapshot_includes_active_sessions_only() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
 
@@ -30,7 +30,7 @@ fn capture_current_snapshot_includes_active_sessions_only() {
 
 #[test]
 fn save_and_load_snapshot_round_trip() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
 
@@ -48,7 +48,7 @@ fn save_and_load_snapshot_round_trip() {
 
 #[test]
 fn set_auto_restore_updates_saved_snapshot() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
 
@@ -64,7 +64,7 @@ fn set_auto_restore_updates_saved_snapshot() {
 
 #[test]
 fn clear_snapshot_removes_saved_file() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
 
@@ -79,7 +79,7 @@ fn clear_snapshot_removes_saved_file() {
 
 #[test]
 fn arm_auto_restore_from_recent_crashes_captures_dead_active_sessions() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
 
@@ -124,7 +124,7 @@ fn arm_auto_restore_from_recent_crashes_captures_dead_active_sessions() {
 
 #[test]
 fn arm_auto_restore_from_recent_crashes_ignores_old_crashes() {
-    if crate::test_home::ran_in_child() {
+    if crate::isolated_test::ran_in_child() {
         return;
     }
 

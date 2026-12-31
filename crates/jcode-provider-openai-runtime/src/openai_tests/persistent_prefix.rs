@@ -225,7 +225,9 @@ async fn prefix_test_stream(
     let mut connections = Vec::new();
     let mut resets = Vec::new();
     while let Some(event) = events.next().await {
-        match event.expect("valid completion event") {
+        match event.unwrap_or_else(|error| {
+            panic!("prefix completion failed ({connections:?}, resets {resets:?}): {error:#}")
+        }) {
             StreamEvent::CacheObservation(CacheObservation::Input(input)) => {
                 assert!(wire.replace(input).is_none(), "duplicate wire input");
             }
@@ -917,9 +919,12 @@ async fn persistent_prefix_compacted_astra_notifications_keep_tool_chain() {
 }
 
 async fn prefix_append_only_case(model: &str) {
+    // Both models must reuse exactly one socket across all four turns.
+    // Keep the process-wide catalog, routing and transport state private.
     let _lock = jcode_base::storage::lock_test_env();
-    let home = tempfile::TempDir::new().unwrap();
-    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    if jcode_base::isolated_test::ran_in_child() {
+        return;
+    }
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

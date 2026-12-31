@@ -2,7 +2,7 @@
 /// setters, but concurrent readers can still see deliberately corrupt data or
 /// contribute unrelated sessions to tests that enumerate the whole home.
 #[track_caller]
-pub(crate) fn ran_in_child() -> bool {
+pub fn ran_in_child() -> bool {
     const CASE: &str = "JCODE_ISOLATED_HOME_CASE";
     let thread = std::thread::current();
     let name = thread.name().expect("libtest case name");

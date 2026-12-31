@@ -61,8 +61,6 @@ pub mod server_endpoint;
 #[cfg(test)]
 mod test_history;
 #[cfg(test)]
-mod test_home;
-#[cfg(test)]
 mod test_tokens;
 mod wake_store;
 pub use jcode_base::external_auth;
