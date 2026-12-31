@@ -1312,26 +1312,17 @@ impl Agent {
                         }
                     }
                 }
-                if starts_background
-                    && folded_fits
-                    && manager.reactive_compaction_threshold_tokens().is_none()
-                    && !manager.prefix_rewritten_since_response()
-                    && manager.expired_cache_response(now, ttl).is_none()
-                {
-                    manager.maybe_start_compaction_with(
-                        self.session.provider_messages(),
-                        self.provider.clone(),
-                    );
-                }
-                let projected_soft_limit = starts_background
-                    && !folded_fits
-                    && manager.native_context_below_critical(&mut self.session, replay_format);
-                if projected_soft_limit {
-                    manager.maybe_start_compaction_with(
-                        self.session.provider_messages(),
-                        self.provider.clone(),
-                    );
-                } else if starts_background && !folded_fits {
+                // Do not let a fast background summary invalidate the projection
+                // between the occupancy check and checkpoint materialization.
+                let start_after_replay = starts_background
+                    && if folded_fits {
+                        manager.reactive_compaction_threshold_tokens().is_none()
+                            && !manager.prefix_rewritten_since_response()
+                            && manager.expired_cache_response(now, ttl).is_none()
+                    } else {
+                        manager.native_context_below_critical(&mut self.session, replay_format)
+                    };
+                if starts_background && !folded_fits && !start_after_replay {
                     let all_messages = self.session.provider_messages();
                     let action = manager.ensure_context_fits(all_messages, self.provider.clone());
                     match action {
@@ -1350,21 +1341,11 @@ impl Agent {
                 // A stock reduction can cover a range, alter its sources
                 // or make a deferred proposal eligible at this rebuild.
                 if !folded_fits
+                    && !start_after_replay
                     && (manager.prefix_rewritten_since_response()
                         || manager.has_native_context_projection())
                 {
                     self.refresh_context_projection(&mut manager);
-                    // A revoked or reduced projection can expose critical history
-                    // after the soft threshold started a background summary.
-                    if projected_soft_limit
-                        && !manager.native_context_below_critical(&mut self.session, replay_format)
-                    {
-                        manager.ensure_context_fits(
-                            self.session.provider_messages(),
-                            self.provider.clone(),
-                        );
-                        self.refresh_context_projection(&mut manager);
-                    }
                 }
                 let replay = manager.messages_for_api_session(
                     &mut self.session,
@@ -1432,6 +1413,12 @@ impl Agent {
                         &model,
                         event_tx,
                     )?;
+                }
+                if start_after_replay {
+                    manager.maybe_start_compaction_with(
+                        self.session.provider_messages(),
+                        self.provider.clone(),
+                    );
                 }
                 return Ok((messages, event));
             }
