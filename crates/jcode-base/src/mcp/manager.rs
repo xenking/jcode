@@ -185,16 +185,10 @@ impl McpManager {
     /// Create a new manager in owned in-process mode (used by tests and local harnesses).
     pub fn new() -> Self {
         let project_dir = std::env::current_dir().ok();
+        let config = McpConfig::load_for_dir(project_dir.as_deref());
         Self {
-            attachment: Default::default(),
-            pool: None,
-            pool_handles: RwLock::new(HashMap::new()),
-            owned_clients: RwLock::new(HashMap::new()),
-            connecting: Arc::new(Mutex::new(HashMap::new())),
-            lazy_catalog_observer: None,
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
-            session_id: "owned".to_string(),
             project_dir,
+            ..Self::with_config(config)
         }
     }
 
@@ -267,6 +261,18 @@ impl McpManager {
     /// Install a non-owning registry callback for proxy-initiated connections.
     pub fn on_lazy_connect(&mut self, observer: LazyCatalogObserver) {
         self.lazy_catalog_observer = Some(observer);
+    }
+
+    /// Bind the registry observer before publishing the manager. Proxies must
+    /// not keep the session's manager alive after its owner disconnects.
+    pub fn into_observed(
+        mut self,
+        observer: impl FnOnce(Weak<RwLock<Self>>) -> LazyCatalogObserver,
+    ) -> Arc<RwLock<Self>> {
+        Arc::new_cyclic(|manager| {
+            self.on_lazy_connect(observer(manager.clone()));
+            RwLock::new(self)
+        })
     }
 
     /// Connect to all configured servers.

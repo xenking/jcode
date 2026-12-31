@@ -288,29 +288,16 @@ impl Registry {
     ) {
         use crate::mcp::McpManager;
         use std::sync::Arc;
-        use tokio::sync::RwLock;
 
-        let mcp_manager = if let Some(pool) = shared_pool {
+        let manager = if let Some(pool) = shared_pool {
             let sid = session_id.clone().unwrap_or_else(|| "unknown".to_string());
-            Arc::new(RwLock::new(McpManager::with_shared_pool_for_dir(
-                pool,
-                sid,
-                working_dir,
-            )))
+            McpManager::with_shared_pool_for_dir(pool, sid, working_dir)
         } else {
-            Arc::new(RwLock::new(McpManager::new()))
+            McpManager::new()
         };
-        self.mcp_manager.set(&mcp_manager);
-
-        // A deferred helper may have added or removed tools since the last
-        // probe. Reconcile on its first real connection, without making the
-        // registry or its proxies keep their own manager alive.
         let registry = self.downgrade();
-        let manager = Arc::downgrade(&mcp_manager);
-        mcp_manager
-            .write()
-            .await
-            .on_lazy_connect(Box::new(move |name, defs| {
+        let mcp_manager = manager.into_observed(|manager| {
+            Box::new(move |name, defs| {
                 let registry = registry.upgrade();
                 let manager = manager.upgrade();
                 Box::pin(async move {
@@ -319,7 +306,9 @@ impl Registry {
                         registry.refresh_mcp_tools(tools, &[name]).await;
                     }
                 })
-            }));
+            })
+        });
+        self.mcp_manager.set(&mcp_manager);
 
         // Register MCP management tool immediately (with registry for dynamic tool registration)
         let mcp_tool =
