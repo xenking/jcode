@@ -314,25 +314,6 @@ pub(super) fn build_merge_prompt() -> String {
     )
 }
 
-pub(super) fn build_merge_remote_release_prompt() -> String {
-    format!(
-        "Merge the current branch and then cut a remote release from the destination branch. Execute these two phases in order. \
-        Phase 1 (merge only, no push or release): {} \
-        Gate: proceed to Phase 2 only after Phase 1 successfully merges the source and all post-merge validation passes, \
-        HEAD is attached to the selected destination, the worktree is clean, and the recorded source commit is an ancestor of HEAD. \
-        If Phase 1 stops for any reason (including already being on the destination branch), has conflicts, fails validation, \
-        or needs clarification, stop the entire workflow without pushing, tagging, or releasing. \
-        The no-push rule and nothing-pushed report above apply to Phase 1 only. \
-        Phase 2 (remote release): stay on the verified destination branch and release its merged HEAD, never the original feature branch. \
-        Do not auto-commit any unexpected work that appears between phases. Stop if the destination branch or HEAD changes unexpectedly. \
-        Stop on any push failure before creating a tag or triggering a release. {} \
-        Finally report the merge source and destination, validation results, release version, push result, and remote release status. \
-        Distinguish a triggered remote workflow from a completed publication.",
-        build_merge_prompt(),
-        build_remote_release_prompt(),
-    )
-}
-
 pub(super) fn build_commit_prompt() -> String {
     "Make interactive, logical commits for the current uncommitted work. Inspect the git state first, including unstaged and staged changes. Group related changes into small coherent commits, staging only the files or hunks that belong together. Preserve unrelated user or agent work, do not discard changes, and do not amend existing commits unless clearly necessary. For each commit, use a concise conventional-style message when possible. Validate as appropriate for the changed files before committing, and report the commits created plus any remaining uncommitted changes.".to_string()
 }
