@@ -42,10 +42,11 @@ pub(super) struct ReceiptFile {
 }
 
 impl Receipt {
-    pub(super) fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = serde_json::to_vec_pretty(self).expect("a receipt always serializes");
+    pub(super) fn to_bytes(&self) -> std::io::Result<Vec<u8>> {
+        let mut bytes =
+            serde_json::to_vec_pretty(self).map_err(|_| std::io::ErrorKind::InvalidData)?;
         bytes.push(b'\n');
-        bytes
+        Ok(bytes)
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -104,19 +105,16 @@ fn parse_skill(wire: InstallRigSkill, scope: Scope) -> Result<InstallRequest, St
     for file in files {
         let content = base64::engine::general_purpose::STANDARD
             .decode(&file.content_base64)
-            .map_err(|_| format!("{}: content_base64 is not base64", file.path))?;
+            .map_err(|_| "content_base64 is not base64")?;
         decoded_total += content.len();
         if decoded_total > MAX_DECODED_BYTES {
             return Err(format!("skill content exceeds {MAX_DECODED_BYTES} bytes"));
         }
         if !is_sha256_hex(&file.sha256) {
-            return Err(format!(
-                "{}: sha256 must be 64 lowercase hex digits",
-                file.path
-            ));
+            return Err("sha256 must be 64 lowercase hex digits".into());
         }
         if sha256_hex(&content) != file.sha256 {
-            return Err(format!("{}: content does not match its sha256", file.path));
+            return Err("content does not match its sha256".into());
         }
         receipt_files.push(ReceiptFile {
             path: file.path,
@@ -138,6 +136,10 @@ fn parse_skill(wire: InstallRigSkill, scope: Scope) -> Result<InstallRequest, St
 
 fn is_portable(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+pub(super) fn valid_component(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.bytes().all(is_portable)
 }
 
 pub(super) fn check_name(name: &str) -> Result<(), String> {
@@ -173,28 +175,26 @@ fn check_layout<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> 
         let components: Vec<&str> = path.split('/').collect();
         let valid = path.len() <= MAX_PATH_BYTES
             && components.len() <= MAX_PATH_DEPTH
-            && components.iter().all(|component| {
-                !component.is_empty()
-                    && !component.starts_with('.')
-                    && component.bytes().all(is_portable)
-            });
+            && components
+                .iter()
+                .all(|component| valid_component(component));
         if !valid {
-            return Err(format!(
-                "{path:?} must be a relative path of [A-Za-z0-9._-] components, none starting with a dot"
-            ));
+            return Err(
+                "skill paths must be relative with [A-Za-z0-9._-] components, none starting with a dot".into()
+            );
         }
         if path == SKILL_MANIFEST {
             manifests += 1;
         }
         if !files.insert(path.to_ascii_lowercase()) {
-            return Err(format!("{path:?} collides with another file"));
+            return Err("skill path collides with another file".into());
         }
         for end in 1..components.len() {
             let path = components[..end].join("/");
             if let Some(previous) = dirs.insert(path.to_ascii_lowercase(), path.clone())
                 && previous != path
             {
-                return Err(format!("{path:?} collides with another directory"));
+                return Err("skill path collides with another directory".into());
             }
         }
     }
@@ -203,8 +203,8 @@ fn check_layout<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> 
             "a skill needs exactly one top-level {SKILL_MANIFEST}"
         ));
     }
-    if let Some(clash) = files.iter().find(|path| dirs.contains_key(*path)) {
-        return Err(format!("{clash:?} is both a file and a directory"));
+    if files.iter().any(|path| dirs.contains_key(path)) {
+        return Err("skill path is both a file and a directory".into());
     }
     Ok(())
 }

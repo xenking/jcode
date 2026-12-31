@@ -73,7 +73,8 @@ pub(in crate::remote::rig_skill) fn prune(
             result.unchanged.push(name);
             continue;
         }
-        let entry = tree::c_name(&name);
+        let entry =
+            tree::c_name(&name).map_err(|error| internal("validate managed skill name", error))?;
         let Some(tree) = &tree else {
             result.skipped_modified.push(name);
             continue;
@@ -85,14 +86,16 @@ pub(in crate::remote::rig_skill) fn prune(
         let Some(receipt) = managed.get(&request.scope, &name) else {
             continue;
         };
-        let manifest = Manifest::from_receipt(receipt.clone());
+        let manifest = Manifest::from_receipt(receipt.clone())
+            .map_err(|error| internal("prepare managed skill manifest", error))?;
         recheck()?;
         tree.recheck(root, tree::PROJECTED)?;
         if !manifest.matches_at(tree.skills(), &entry, &dir) {
             result.skipped_modified.push(name);
             continue;
         }
-        let tomb = stage_name(".rig-skill-prune-");
+        let tomb = stage_name(".rig-skill-prune-")
+            .map_err(|error| internal("prepare prune stage", error))?;
         renameat_noreplace(tree.skills(), &entry, tree.base(), &tomb)
             .map_err(|error| internal("detach stale skill", error))?;
         if !manifest.matches_at(tree.base(), &tomb, &dir) {

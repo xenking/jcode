@@ -2,7 +2,7 @@
 
 use crate::remote::rig_skill::{
     Refusal,
-    projection::InstallRequest,
+    projection::{InstallRequest, valid_component},
     root::{CREATE_FLAGS, DIR_FLAGS, READ_FLAGS, Root},
 };
 use jcode_sys::{dup, fchmod, geteuid, mkdirat, openat};
@@ -91,9 +91,9 @@ fn child(parent: impl AsFd, name: &CStr, create: bool) -> Result<Option<File>, R
                 .metadata()
                 .map_err(|error| internal("inspect skills parent", error))?;
             if meta.uid() != geteuid() || meta.mode() & 0o7022 != 0 {
-                return Err(Refusal::Denied(format!(
-                    "unsafe permissions on skills parent {name:?}"
-                )));
+                return Err(Refusal::Denied(
+                    "skills parent has invalid ownership or permissions".into(),
+                ));
             }
             Ok(Some(dir))
         }
@@ -164,13 +164,9 @@ pub(super) fn write_stage(
     for (file, bytes) in request.receipt.files.iter().zip(&request.contents) {
         let mut parent = dup(&dir)?;
         let mut components = file.path.split('/');
-        let leaf = c_name(
-            components
-                .next_back()
-                .expect("validated skill path has a filename"),
-        );
+        let leaf = c_name(components.next_back().ok_or(io::ErrorKind::InvalidInput)?)?;
         for component in components {
-            let name = c_name(component);
+            let name = c_name(component)?;
             match mkdirat(&parent, &name, 0o755) {
                 Ok(()) => parent.sync_all()?,
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -181,7 +177,7 @@ pub(super) fn write_stage(
         }
         write_file(&parent, &leaf, bytes)?;
     }
-    write_file(&dir, receipt_name, &request.receipt.to_bytes())?;
+    write_file(&dir, receipt_name, &request.receipt.to_bytes()?)?;
     fchmod(&dir, 0o755)?;
     dir.sync_all()
 }
@@ -194,8 +190,11 @@ fn write_file(parent: &File, name: &CStr, bytes: &[u8]) -> io::Result<()> {
     parent.sync_all()
 }
 
-pub(super) fn c_name(name: &str) -> CString {
-    CString::new(name).expect("validated skill paths and names contain no NUL")
+pub(super) fn c_name(name: &str) -> io::Result<CString> {
+    if !valid_component(name) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    CString::new(name).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
 
 pub(super) fn internal(action: &str, error: io::Error) -> Refusal {

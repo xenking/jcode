@@ -357,6 +357,13 @@ fn rejects_unsafe_receipts_and_never_touches_the_link_target() {
     assert_eq!(call(&access, &install)["ev"], "error");
     assert!(!f.skill("tool").exists());
     assert_eq!(read(&receipt), "bad JSON");
+
+    let malformed = r#"{"private-marker":true}"#;
+    fs::write(&receipt, malformed).unwrap();
+    let refused = call(&access, &f.prune(None, &[]));
+    assert_eq!(refused["code"], "internal");
+    assert!(!refused.to_string().contains("private-marker"));
+    assert_eq!(read(&receipt), malformed);
 }
 
 #[test]

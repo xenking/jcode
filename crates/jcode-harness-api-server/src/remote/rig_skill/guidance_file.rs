@@ -1,6 +1,6 @@
 //! Descriptor-relative publication of a checked guidance merge.
 
-use super::root::{CREATE_FLAGS, READ_FLAGS, Root, stage_name};
+use super::root::{CREATE_FLAGS, READ_FLAGS, Root, report_cleanup, stage_name};
 use super::{Refusal, guidance::MergeRequest};
 use jcode_sys::{fchmod, geteuid, openat, renameat, renameat_noreplace, unlinkat};
 use std::{
@@ -107,7 +107,7 @@ struct Stage<'a> {
 
 impl<'a> Stage<'a> {
     fn write(dir: &'a Root, output: &[u8], mode: u32) -> Result<Self, Refusal> {
-        let name = stage_name(".rig-agents-stage-");
+        let name = stage_name(".rig-agents-stage-").map_err(filesystem)?;
         let mut file = openat(dir, &name, CREATE_FLAGS, 0o600).map_err(filesystem)?;
         let stage = Self {
             dir,
@@ -143,7 +143,7 @@ impl<'a> Stage<'a> {
 impl Drop for Stage<'_> {
     fn drop(&mut self) {
         if !self.published {
-            let _ = unlinkat(self.dir, &self.name, 0);
+            report_cleanup(unlinkat(self.dir, &self.name, 0));
         }
     }
 }

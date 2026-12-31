@@ -4,7 +4,7 @@ use super::{
     Refusal,
     managed::ManagedSkills,
     projection::sha256_hex,
-    root::{CREATE_FLAGS, READ_FLAGS, Root, stage_name},
+    root::{CREATE_FLAGS, READ_FLAGS, Root, report_cleanup, stage_name},
     scope::Scope,
 };
 use jcode_sys::{fchmod, geteuid, openat, renameat, renameat_noreplace, unlinkat};
@@ -72,8 +72,9 @@ pub(super) fn run(
     }
     // Open the private journal stage before touching the projection. A failed
     // mutation never produces a completed entry.
-    let name = stage_name(".openrig-receipts-stage-");
+    let name = stage_name(".openrig-receipts-stage-").map_err(filesystem)?;
     let file = openat(root, &name, CREATE_FLAGS, 0o600).map_err(filesystem)?;
+    let mut published = false;
     let result = (|| {
         fchmod(&file, 0o600).map_err(filesystem)?;
         let (result, managed_changed) = mutate(&mut ledger.managed)?;
@@ -91,9 +92,13 @@ pub(super) fn run(
             return Ok(result);
         }
         write(root, file, &name, before, &ledger)?;
+        published = true;
+        root.sync_all().map_err(filesystem)?;
         Ok(result)
     })();
-    let _ = unlinkat(root, &name, 0);
+    if !published {
+        report_cleanup(unlinkat(root, &name, 0));
+    }
     result
 }
 
@@ -180,12 +185,14 @@ fn write(
     } else {
         renameat_noreplace(root, stage, root, TARGET)
     }
-    .map_err(filesystem)?;
-    root.sync_all().map_err(filesystem)
+    .map_err(filesystem)
 }
 
 fn invalid_data(error: serde_json::Error) -> Refusal {
-    filesystem(io::Error::new(io::ErrorKind::InvalidData, error))
+    Refusal::Internal(format!(
+        "invalid operation receipt data ({:?})",
+        error.classify()
+    ))
 }
 
 fn filesystem(error: io::Error) -> Refusal {
