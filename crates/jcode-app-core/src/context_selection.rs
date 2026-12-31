@@ -60,7 +60,13 @@ impl ScoringSettings {
         };
         Self {
             directory: Self::model_directory(jcode_env::var_os("JCODE_CONTEXT_SCORER_DIR"), || {
-                crate::storage::jcode_dir().ok()
+                match crate::storage::jcode_dir() {
+                    Ok(root) => Some(root),
+                    Err(_) => {
+                        crate::logging::debug("Context scorer home unavailable");
+                        None
+                    }
+                }
             }),
             device,
             timeout: Duration::from_millis(timeout),
@@ -117,9 +123,9 @@ pub(crate) struct QueueTime {
 impl QueueTime {
     #[cfg(any(feature = "context-scorer", test))]
     fn measure<T>(&self, start: Instant, wait: impl FnOnce() -> T) -> T {
-        let _ = self.entered.set(start);
+        self.entered.get_or_init(|| start);
         let result = wait();
-        let _ = self.elapsed.set(start.elapsed());
+        self.elapsed.get_or_init(|| start.elapsed());
         result
     }
 

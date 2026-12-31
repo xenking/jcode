@@ -313,13 +313,11 @@ async fn wait_for_ranking<T>(
     timeout: std::time::Duration,
     future: impl std::future::Future<Output = Result<T, &'static str>>,
 ) -> Result<T, &'static str> {
-    let handoff = crate::tool::BASH_HANDOFF
-        .try_with(|bash| bash.request.clone())
-        .ok();
+    let handoff = crate::tool::BASH_HANDOFF.try_with(|bash| bash.request.clone());
     let requested = async {
         match handoff {
-            Some(signal) => signal.notified().await,
-            None => std::future::pending().await,
+            Ok(signal) => signal.notified().await,
+            Err(_) => std::future::pending().await,
         }
     };
     tokio::select! {
