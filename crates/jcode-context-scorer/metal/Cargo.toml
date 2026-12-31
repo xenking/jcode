@@ -1,0 +1,17 @@
+[package]
+name = "jcode-context-metal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+metal = ["dep:candle-nn"]
+
+[lib]
+path = "lib.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+candle-nn = { version = "0.9.2", default-features = false, optional = true, features = ["metal"] }
+
+[lints]
+workspace = true

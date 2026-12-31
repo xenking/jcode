@@ -60,7 +60,7 @@ fn receipt_handle(text: &str) -> &str {
 
 async fn registry() -> Registry {
     let mut registry = Registry::empty();
-    registry.native_context_reader = Some(TokenFamily::OpenAi);
+    registry.native_context_reader = Some(TokenFamily::OpenAi.into());
     registry
         .register("read_result".into(), Arc::clone(&result_artifact::READER))
         .await;
@@ -904,3 +904,6 @@ fn bash_search_digests_reject_diagnostics_mixed_output_and_shell_pipelines() {
         );
     }
 }
+
+#[path = "native_context/binding_tests.rs"]
+mod binding_tests;

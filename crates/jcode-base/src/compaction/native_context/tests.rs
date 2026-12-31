@@ -1062,6 +1062,8 @@ fn manual_status_suppresses_nudges_and_exec_requires_confirmed_ledger() {
     assert!(manager.native_stage_hint(&session).is_none());
 }
 
+mod cold_resume;
+
 #[test]
 fn receipt_handles_are_separate_from_diagnostics() {
     let handle = format!("result:{}", "a".repeat(64));

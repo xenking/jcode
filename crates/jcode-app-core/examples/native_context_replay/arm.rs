@@ -216,3 +216,38 @@ pub(super) fn boundary(
     metrics.fold_ns += start.elapsed().as_nanos();
     Ok(manager.has_native_context_projection())
 }
+
+pub(super) use jcode_app_core::context_selection::CallIntent;
+
+pub(super) async fn bind_selection(
+    registry: &mut Registry,
+    ctx: &jcode_app_core::tool::ToolContext,
+    goal: CallIntent,
+) {
+    let lock = registry.compaction();
+    let manager = lock.read().await;
+    // Only a registry authorized by setup has the native reader.
+    registry.bind_native_context_selection(&manager, ctx, goal, std::sync::Arc::new(|| true), true);
+}
+
+pub(super) fn measurement(
+    registry: &Registry,
+    counters: &mut super::relevance::Selection,
+) -> Option<serde_json::Value> {
+    let evidence = registry.take_last_selection()?;
+    let d = &evidence.decision;
+    let m = &evidence.work;
+    counters.rank_eligible += 1;
+    counters.rank_items += m.items;
+    counters.rank_lexical += usize::from(d.effective == "lexical");
+    counters.rank_neural += usize::from(d.effective == "neural");
+    counters.rank_hybrid += usize::from(d.effective == "hybrid");
+    counters.rank_applied += usize::from(matches!(
+        d.effective.as_str(),
+        "lexical" | "neural" | "hybrid"
+    ));
+    counters.rank_fallback += usize::from(d.fallback_reason.is_some());
+    counters.queue_ns += u128::from(m.queue_ms) * 1_000_000;
+    counters.scoring_ns += u128::from(m.scoring_ns);
+    Some(json!({"decision":d,"work":m}))
+}

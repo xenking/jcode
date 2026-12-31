@@ -14,8 +14,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+#[path = "native/cold_resume.rs"]
+mod cold_resume;
 #[path = "native/navigation.rs"]
 mod navigation;
+#[path = "native/semantic.rs"]
+mod semantic;
 #[path = "native/sources.rs"]
 mod sources;
 
@@ -29,6 +33,7 @@ pub(super) struct ContextRuntime {
     config: Option<Box<CompactionConfig>>,
     locked: Option<Surface>,
     sources: sources::Sources,
+    cold_goal: Option<cold_resume::UserGoal>,
     pub(super) projected: bool,
 }
 
@@ -40,6 +45,21 @@ pub(super) enum Surface {
 }
 
 impl ContextRuntime {
+    fn semantic(&self, agent: &Agent) -> bool {
+        self.config.as_ref().is_some_and(|config| {
+            if config.models.is_empty() && config.providers.is_empty() {
+                return config.native_semantic_search;
+            }
+            config
+                .resolve(Some(agent.provider.name()), Some(&agent.provider.model()))
+                .native_semantic_search
+        }) && self.mode(agent).navigation()
+    }
+
+    fn ranking_settings(&self, _agent: &Agent) -> crate::context_selection::ScoringSettings {
+        crate::context_selection::ScoringSettings::from_environment()
+    }
+
     pub(super) fn new(config: &CompactionConfig) -> Self {
         let enabled = config.native_context.navigation()
             || config
@@ -73,9 +93,11 @@ impl ContextRuntime {
 }
 
 fn restricted_session(session: &Session) -> bool {
-    let sid = session.id();
-    !session.owns_native_context_sources()
-        || crate::tool::remote_exec::reserved_worker_scope(sid)
+    !session.owns_native_context_sources() || restricted_scope(session.id())
+}
+
+fn restricted_scope(sid: &str) -> bool {
+    crate::tool::remote_exec::reserved_worker_scope(sid)
         || crate::tool::remote_exec::sandbox::managed(sid)
         || crate::tool::sdk::config(sid).is_some()
         || !matches!(
@@ -124,6 +146,7 @@ impl Agent {
             tools.push(
                 ContextTool {
                     surface,
+                    semantic: self.context_runtime.semantic(self),
                     call: None,
                 }
                 .to_definition(),
@@ -140,8 +163,12 @@ impl Agent {
             return;
         }
         let surface = self.context_surface();
-        if self.tool_lock.is_locked() && self.context_runtime.locked != surface {
-            self.invalidate_session_tools();
+        if self.tool_lock.is_locked() {
+            let semantic_changed = surface.is_some()
+                && self.advertised_semantic_search() != self.context_runtime.semantic(self);
+            if self.context_runtime.locked != surface || semantic_changed {
+                self.invalidate_session_tools();
+            }
         }
         self.context_runtime.locked = surface;
     }
@@ -160,6 +187,66 @@ impl Agent {
             })
             && self.validate_tool_allowed(name).is_ok()
             && permits(self.session.id(), name)
+    }
+
+    fn advertised_semantic_search(&self) -> bool {
+        self.tool_lock
+            .request_snapshot()
+            .is_some_and(|definitions| {
+                definitions.iter().any(|definition| {
+                    definition.name == NAME
+                        && !definition.defer_loading
+                        && definition.input_schema["properties"].get("mode").is_some()
+                })
+            })
+    }
+
+    fn selection_for_call(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+    ) -> Option<(
+        crate::context_selection::CallIntent,
+        Arc<dyn Fn() -> bool + Send + Sync>,
+    )> {
+        use crate::session::last_user_prompt;
+        let observer = self.server_turn_observer();
+        let identity = observer.snapshot().1?;
+        let messages = self.session.iter_messages();
+        let latest = last_user_prompt(messages.as_slice());
+        let task = self
+            .is_swarm_worker()
+            .then(|| {
+                messages
+                    .as_slice()
+                    .iter()
+                    .find_map(|row| last_user_prompt(std::slice::from_ref(row)))
+            })
+            .flatten();
+        let name = Registry::resolve_tool_name_for_session(self.session.id(), &call.name);
+        let goal = crate::context_selection::CallIntent::capture(name, &call.input, latest, task);
+        // The result can outlive the call. Keep the immutable scope and lease
+        // identity, not a snapshot of every message and provider cache.
+        if !self.session.owns_native_context_sources() {
+            return None;
+        }
+        let sid = self.session.id().to_owned();
+        let epoch = self.session.migration_epoch();
+        let ephemeral = self.session.is_ephemeral();
+        let provider = self.provider.clone();
+        let route = (provider.name().to_owned(), provider.model());
+        let signal = ctx.graceful_shutdown_signal.clone();
+        let active = Arc::new(move || {
+            observer.snapshot().1.as_ref() == Some(&identity)
+                && signal.as_ref().is_none_or(|s| !s.is_set())
+                && provider.name() == route.0
+                && provider.model() == route.1
+                && !provider.owns_agent_loop()
+                && !restricted_scope(&sid)
+                && (ephemeral || crate::storage::session_lease_block(&sid, epoch).is_none())
+                && permits(&sid, READER)
+        });
+        Some((goal, active))
     }
 
     pub(super) async fn registry_for_call(&self, call: &ToolCall, ctx: &ToolContext) -> Registry {
@@ -182,6 +269,12 @@ impl Agent {
         let manager = compaction.read().await;
         if digest {
             registry.bind_native_context_reader(&manager);
+            if manager.effective_config().native_ranking != crate::config::NativeRanking::Off
+                && ctx.tool_call_id == call.id
+                && let Some((goal, active)) = self.selection_for_call(call, ctx)
+            {
+                registry.bind_native_context_selection(&manager, ctx, goal, active, false);
+            }
             return registry;
         }
         let observer = self.server_turn_observer();
@@ -197,10 +290,14 @@ impl Agent {
         };
         let cold = self.native_context_cold(&manager);
         drop(manager);
+        let semantic = self.advertised_semantic_search() && self.context_runtime.semantic(self);
         let bound = BoundCall {
+            semantic: (semantic && semantic::requested(&call.input))
+                .then(|| self.context_runtime.ranking_settings(self)),
             session: self.session.clone(),
             request: ContextTool {
                 surface,
+                semantic,
                 call: None,
             }
             .normalized_request(call),
@@ -213,6 +310,7 @@ impl Agent {
         registry
             .bind_context_call(Arc::new(ContextTool {
                 surface,
+                semantic,
                 call: Some(Arc::new(bound)),
             }))
             .await;
@@ -261,12 +359,12 @@ impl Agent {
             && !manager.has_native_context_projection()
             && !self.session.has_native_context_blocks()
         {
+            if self.session.has_cold_resume_projection() {
+                manager.refresh_cold_resume(&mut self.session, None);
+            }
             return;
         }
-        let allowed = self.context_surface() == Some(Surface::Stages)
-            && self.advertised_context_tool(NAME)
-            && self.advertised_context_tool(READER)
-            && self.session.migration_lease_block().is_none();
+        let allowed = self.context_projection_allowed();
         let cold = allowed
             && !manager.is_compacting()
             && !crate::tool::interactive::has_pending(self.session.id())
@@ -286,23 +384,24 @@ impl Agent {
                 false
             }
         };
+        let domain = self
+            .cold_resume_enabled(manager)
+            .then(|| self.cold_resume_domain())
+            .flatten();
+        let cold_overlay_changed = manager.refresh_cold_resume(&mut self.session, domain);
         let projected = manager.has_native_context_projection();
         if allowed {
             jcode_base::compaction::native_proof::observe_offers(manager, &self.session, cold);
         }
-        if changed || self.context_runtime.projected != projected {
-            manager.clear_observed_input_tokens();
-            self.provider.reset_request_continuation();
-            self.provider_session_id = None;
-            self.session.forget_provider_session();
-            self.cache_tracker.reset();
-            self.kv_cache_monitor.reset_for_compaction();
+        if changed || cold_overlay_changed || self.context_runtime.projected != projected {
+            self.reset_context_projection_continuation(manager);
         }
         self.context_runtime.projected = projected;
     }
 }
 
 struct BoundCall {
+    semantic: Option<crate::context_selection::ScoringSettings>,
     session: Session,
     request: ToolCall,
     message_id: String,
@@ -335,6 +434,7 @@ impl BoundCall {
 
 struct ContextTool {
     surface: Surface,
+    semantic: bool,
     call: Option<Arc<BoundCall>>,
 }
 
@@ -375,6 +475,13 @@ impl Tool for ContextTool {
             "limit":{"type":"integer","minimum":1},
             "cursor":{"type":"string","description":"Next search page"}
         }});
+        if self.semantic {
+            schema["properties"]["query"]["description"] = json!("Text or meaning to find");
+            schema["properties"]["mode"] = json!({
+                "type":"string","enum":["exact","semantic"],
+                "description":"Search only. exact by default. Use semantic for paraphrases. Bounded local scan, up to 8 excerpts per page."
+            });
+        }
         if self.surface == Surface::Stages {
             let properties = &mut schema["properties"];
             properties["action"]["enum"] = json!(["status", "search", "restore", "fold"]);
@@ -394,6 +501,13 @@ impl Tool for ContextTool {
         );
         let surface = self.surface;
         call.authorize(&ctx, &input)?;
+        if semantic::requested(&input) {
+            ensure!(
+                self.semantic,
+                "semantic context search is unavailable on this route"
+            );
+            return semantic::run(call, input, ctx).await;
+        }
         if input.get("action").and_then(Value::as_str) == Some("fold") {
             ensure!(
                 crate::compaction::native_context::matches_fold_carrier(

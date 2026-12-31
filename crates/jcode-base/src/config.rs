@@ -13,10 +13,11 @@ pub use jcode_config_types::{
     KeybindingsConfig, LabelledApiKeyConfig, LatexRenderingMode, LaunchHotkeyEntry,
     LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, ModelPromptConfig, ModelPromptMode,
     NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
-    NativeContextMode, NativeScrollbarConfig, NotificationsConfig, PowerConfig, ProviderConfig,
-    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
-    SessionPickerResumeAction, SkillSuggestionsConfig, SwarmSpawnMode, TerminalConfig,
-    TodoHeaderMode, UpdateChannel, WebSearchConfig, WebSearchEngine, WorkerModelSlot,
+    NativeContextMode, NativeRanking, NativeScrollbarConfig, NotificationsConfig, PowerConfig,
+    ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig,
+    SessionConfig, SessionPickerResumeAction, SkillSuggestionsConfig, SwarmSpawnMode,
+    TerminalConfig, TodoHeaderMode, UpdateChannel, WebSearchConfig, WebSearchEngine,
+    WorkerModelSlot,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -25,11 +26,8 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-const CONFIG_CACHE_CHECK_INTERVAL: Duration = if cfg!(test) {
-    Duration::ZERO
-} else {
-    Duration::from_millis(500)
-};
+const CONFIG_CACHE_CHECK_INTERVAL: Duration =
+    Duration::from_millis(if cfg!(test) { 0 } else { 500 });
 
 #[cfg(test)]
 #[test]

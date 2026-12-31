@@ -9,6 +9,8 @@ mod arm;
 mod artifacts;
 #[path = "native_context_replay/dispatch.rs"]
 mod dispatch;
+#[path = "native_context_replay/relevance.rs"]
+mod relevance;
 
 use jcode_base::compaction::{CompactionManager, CompactionReplayFormat, message_token_estimate};
 use jcode_base::session::{Session, StoredMessage, StoredReplayEventKind};
@@ -128,6 +130,8 @@ struct Report<'a> {
 
 #[derive(Serialize)]
 struct Fingerprint<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent_sha256: Option<String>,
     alias: &'a str,
     request: usize,
     source_prefix_messages: usize,
@@ -168,7 +172,21 @@ async fn run() -> Result<(), &'static str> {
     ) {
         return Err("disposable replay home contains a todo directory");
     }
-    let mut fingerprints = open_fingerprints()?;
+    let mut fingerprints = open_evidence("NATIVE_CONTEXT_REPLAY_FINGERPRINTS")?;
+    let schema = match jcode_env::var_os("NATIVE_CONTEXT_REPLAY_VERSION").as_deref() {
+        None => 8,
+        Some(value) if value == "8" => 8,
+        Some(value) if value == "9" => 9,
+        _ => return Err("unsupported replay version"),
+    };
+    let mut selections = if schema == 9 {
+        let Some(file) = open_evidence("NATIVE_CONTEXT_REPLAY_SELECTIONS")? else {
+            return Err("missing selection evidence path");
+        };
+        Some(file)
+    } else {
+        None
+    };
     let mut output = BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|_| "cannot read manifest")?;
@@ -178,6 +196,7 @@ async fn run() -> Result<(), &'static str> {
         }
         let started = Instant::now();
         let mut metrics = Metrics::default();
+        metrics.dispatch.selection = (schema == 9).then(relevance::Selection::default);
         match load(&home.join("staged"), &sample.file, &mut metrics) {
             Some(source) => {
                 let replay_started = Instant::now();
@@ -195,11 +214,18 @@ async fn run() -> Result<(), &'static str> {
             None => metrics.fail("snapshot_unavailable"),
         }
         metrics.dispatch.finish();
+        if let (Some(writer), Some(selection)) = (&mut selections, &mut metrics.dispatch.selection)
+        {
+            for mut record in selection.records.drain(..) {
+                record["alias"] = serde_json::Value::String(sample.alias.clone());
+                write_row(writer, &record).map_err(|_| "cannot write selection evidence")?;
+            }
+        }
         metrics.elapsed_ns = started.elapsed().as_nanos();
         write_row(
             &mut output,
             &Report {
-                schema: 8,
+                schema,
                 scope: "logical_history_at_saved_response_boundaries",
                 sample: &sample,
                 metrics,
@@ -207,6 +233,9 @@ async fn run() -> Result<(), &'static str> {
         )
         .map_err(|_| "cannot write report")?;
         output.flush().map_err(|_| "cannot flush report")?;
+    }
+    if let Some(writer) = &mut selections {
+        writer.flush().map_err(|_| "cannot flush selections")?;
     }
     if let Some(writer) = &mut fingerprints {
         writer.flush().map_err(|_| "cannot flush fingerprints")?;
@@ -232,7 +261,7 @@ impl Sample {
 }
 
 fn private_home() -> Option<PathBuf> {
-    let configured = PathBuf::from(std::env::var_os("JCODE_HOME")?);
+    let configured = PathBuf::from(jcode_env::var_os("JCODE_HOME")?);
     let Ok(home) = configured.canonicalize() else {
         return None;
     };
@@ -256,9 +285,8 @@ fn private_directory(_path: &Path) -> bool {
     false
 }
 
-fn open_fingerprints() -> Result<Option<BufWriter<File>>, &'static str> {
-    let Some(path) = std::env::var_os("NATIVE_CONTEXT_REPLAY_FINGERPRINTS").map(PathBuf::from)
-    else {
+fn open_evidence(key: &str) -> Result<Option<BufWriter<File>>, &'static str> {
+    let Some(path) = jcode_env::var_os(key).map(PathBuf::from) else {
         return Ok(None);
     };
     if !path.is_absolute() || !path.parent().is_some_and(private_directory) {
@@ -470,6 +498,9 @@ async fn replay(
                 uncertain_prefix || checkpoint_uncertain,
             )?;
         }
+        if let Some(selection) = &mut metrics.dispatch.selection {
+            selection.capture(&prefix, row);
+        }
         let row = dispatch
             .replay_row(
                 row,
@@ -594,6 +625,11 @@ fn emit_boundary(
         write_row(
             writer,
             &Fingerprint {
+                intent_sha256: metrics
+                    .dispatch
+                    .selection
+                    .as_ref()
+                    .map(relevance::Selection::fingerprint),
                 alias,
                 request: metrics.requests,
                 source_prefix_messages: metrics.source_messages,

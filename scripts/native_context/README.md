@@ -32,7 +32,7 @@ The snapshot starts at 30 days and expands to 90 when there are fewer than 20 ro
 
 ## Build the two implementations
 
-Use a clean detached base. Build the unmodified A executable first. The control example is then staged without any product changes. Only its `arm.rs` differs from the candidate measurement adapter. A0, B, C and D are runtime configurations of the same candidate binary. Use the same compiler, profile and features for every build. For independent build checks, repeat the candidate command with a fresh target directory per mode. Use a single verified candidate hash within the paired measurement.
+Use a clean detached base. Build the unmodified A executable first. The control example is then staged without any product changes. It replaces `arm.rs` with a neutral adapter and copies the same pre-call intent extractor into the example. A0, B, C and D are runtime configurations of the same candidate binary. Use the same compiler, profile and features for every build. For independent build checks, repeat the candidate command with a fresh target directory per mode. Use a single verified candidate hash within the paired measurement.
 
 ```bash
 git worktree add --detach "$OUT/base" "$BASE_SHA"
@@ -143,3 +143,97 @@ The runner selects the direct Haiku 5.5 route with explicit effort `none` and `J
 - Timing p95 uses nearest rank. Five samples therefore report their maximum. Timings separate load, projection, instrumentation and dispatch. Dispatch samples include the in-memory stub and any artifact write. Digest samples include selection and persistence. Process CPU and peak RSS are from `wait4`. The 95% bootstrap intervals resample paired task trees with seed 30122026 and 2,000 resamples. Repeated calls, workers and repeated timing cycles are not independent tasks. Missing telemetry stays unknown.
 
 Run `python3 -m unittest discover -s scripts/native_context` and `justrust test -p jcode-app-core --example native_context_replay` to validate the controls and synthetic fixtures.
+
+## Run or resume the v9 relevance comparison
+
+Use the captured manifest and the staged v9 control probe above. A v8 probe
+cannot supply pre-dispatch goal fingerprints. Build the optional candidate in
+a fresh directory. Follow the [local checkpoint procedure](../../docs/NATIVE_CONTEXT_RELEVANCE.md)
+and set `MODEL` to its absolute path. The following example uses Metal.
+For CPU use `context-scorer` and `--scorer-device cpu`.
+
+```bash
+justrust build --locked --target-dir "$OUT/target-neural" --profile selfdev \
+  --features context-metal -p jcode --bin jcode -p jcode-app-core --example native_context_replay
+NEURAL="$OUT/target-neural/selfdev/jcode"
+NEURAL_PROBE="$OUT/target-neural/selfdev/examples/native_context_replay"
+MATRIX="$OUT/matrix-v9"
+python3 "$S/matrix.py" --plan --manifest "$MANIFEST" --out "$MATRIX" \
+  --base-probe "$BASE_PROBE" --probe "$NEURAL_PROBE" --scorer-dir "$MODEL" --scorer-device metal
+python3 "$S/matrix.py" --run --out "$MATRIX"
+python3 "$S/matrix.py" --report --out "$MATRIX" --final
+python3 "$S/quality.py" --manifest "$MANIFEST" --matrix "$MATRIX" --out "$OUT/quality-v9"
+```
+
+The single `--run` command also resumes an interrupted plan. It verifies
+completed runs and keeps incomplete evidence. A campaign lock prevents
+overlapping writers. There are 28 assignments per cycle. The default plan
+covers all trees once, then a timing panel with a warmup and five measured
+rotations. Use `--run --split all` or `--run --split timing` to separate
+batches. Reserve the machine for timing. The manifest, probe paths and hashes,
+method files, scorer inputs and slot order belong to the plan. Start in a
+fresh directory after changing them. Withhold `--final` for a progress report.
+
+The first four arms are A, A0, B and B-S. Under C vary ranking (off, L, Q or H)
+and S independently. Under D also vary K. Compare A and A0 once more without
+the optional scorer dependency.
+
+```bash
+python3 "$S/matrix.py" --plan --split all --off-control --manifest "$MANIFEST" \
+  --out "$OUT/plain-v9" --base-probe "$BASE_PROBE" --probe "$PROBE"
+python3 "$S/matrix.py" --run --out "$OUT/plain-v9"
+python3 "$S/matrix.py" --report --out "$OUT/plain-v9" --final
+```
+
+Keep `plan.json`, its seal, `matrix.json`, `coverage.csv`, `paired_results.csv`,
+`tree_results.csv`, `exclusions.csv` and `quality.json` together. The analyzer
+verifies its primary slots. It uses later references only as weak evaluation
+labels. Missing originals, missing intent and incompletely mapped rows remain
+unknown. A historical repeated command may have been planned before any result
+was visible. Fixed replay cannot establish a causal increase in repetitions,
+an accepted task or a new S/K invocation. Assess those separately.
+
+## Exercise ranking, semantic search and cold resume
+
+Use the same verified binaries. These tests send synthetic material to loopback
+providers only. Allow one heavy scorer workload at a time. The wire lab
+checks search goals at positions 1, 50, 97, 100 and a missing identifier,
+including worker, restart, restoration and foreign-session controls.
+The Metal example below enables genuine local weights. Wire lab v2 requires
+the exact file header, line coordinate and entire fixture row. It checks
+the fixture count and all original rows after retrieval. See
+`missed_positions` in `wirelab.json` for quality losses even when a neural
+or hybrid run passed the wire checks. The missing goal is a synthetic
+negative control. An omission on a general search page cannot establish
+that an identifier is absent in the workspace.
+
+```bash
+python3 "$S/wirelab.py" --base-binary "$BASE" --binary "$NEURAL" \
+  --out "$OUT/wirelab" --scorer "$MODEL"
+python3 "$S/witness_grep.py" --binary "$NEURAL" --out "$OUT/late-97" \
+  --ranking hybrid --goal 97 --misleading-intent --scorer "$MODEL" --require-trace
+python3 "$S/witness_semantic.py" --binary "$NEURAL" --out "$OUT/semantic" --scorer "$MODEL"
+python3 "$S/resumelab.py" --binary "$NEURAL" --out "$OUT/resume" \
+  --scorer-dir "$MODEL" --device metal --cold-repeats 5
+```
+
+Use `--only cold --cold-arm D-H-S-K` with a new directory for another K arm.
+Report exact lookup alongside semantic recall, MRR, missing-source outcomes and
+citation checks. A passing integrity check can coexist with zero retrieval
+recall. A scripted restore does not measure whether a model would choose it.
+The cold tests deliberately expire the persisted cache clock of a disposable
+clone. They check two distinct answers, warm and disabled controls, timeout,
+topic change, protected rows, restart stability and unchanged canonical history.
+Report this induced boundary separately from naturally observed misses.
+
+For parity, timing and resource accounting follow the
+[scorer guide](../../crates/jcode-context-scorer/README.md). To exercise
+concurrent admission, cancellation and isolated warm answers on synthetic
+inputs, run
+
+```bash
+export JCODE_CONTEXT_SCORER_DIR="$MODEL" JCODE_CONTEXT_SCORER_DEVICE=metal
+export JCODE_CONTEXT_SCORER_TIMEOUT_MS=60000
+justrust test --locked -p jcode-app-core --features context-metal --lib \
+  context_selection_stress_native -- --ignored --nocapture --test-threads=1
+```

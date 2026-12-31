@@ -1,5 +1,8 @@
 # Native context for long sessions
 
+For optional result ranking, semantic lookup, cold resume and the local
+decision log, see [Choosing evidence](NATIVE_CONTEXT_RELEVANCE.md).
+
 This opt-in experiment changes how the model sees completed tool calls. The session keeps the original order, tool call IDs, error flags and receipts. The experimental layer never runs an old command to reconstruct its output. See the [private benchmark guide](../scripts/native_context/README.md) for the measurement contract.
 
 ## Select a mode

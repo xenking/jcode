@@ -158,6 +158,14 @@ fn describe(handle: impl Into<Value>, text: &str, shape: Option<&Value>) -> Valu
     descriptor
 }
 
+pub(super) fn stock_preview_bytes(original: &str, budget: usize) -> usize {
+    if original.len() <= budget {
+        original.len()
+    } else {
+        render(&describe(SAMPLE_HANDLE, original, None), budget).len()
+    }
+}
+
 pub(super) fn plain_preview_is_larger(
     original: &str,
     budget: usize,

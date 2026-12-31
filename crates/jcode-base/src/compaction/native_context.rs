@@ -2,6 +2,8 @@
 //! checkpoint keep their original positions. The canonical call is the only
 //! copy of the summary.
 
+mod cold_resume;
+pub use cold_resume::{ColdResumeApplied, ColdResumeCandidate, ColdResumeDraft};
 mod history;
 mod projection;
 pub(super) use projection::NativeContextRuntime;
@@ -29,6 +31,14 @@ const STAGE_MIN_TOKENS: usize = 4096;
 const STAGE_HINT: &str = "<system-reminder>Earlier completed tool groups may be folded. If this stage is settled, use context status and fold one useful range. Keep current decisions and cite evidence. Skip if uncertain.</system-reminder>";
 
 impl FoldBlock {
+    /// Summaries are visible only after their canonical receipt is in view.
+    pub fn summary_before<'a>(&self, session: &'a Session, cutoff: usize) -> Option<&'a str> {
+        if self.carrier.checked_add(1)? >= cutoff {
+            return None;
+        }
+        self.summary(session)
+    }
+
     pub fn summary<'a>(&self, session: &'a Session) -> Option<&'a str> {
         let ledger = session.native_context_ledger()?.owns(session);
         let (id, input) = input_at(session, self.carrier)?;
@@ -464,6 +474,7 @@ impl FoldLedger {
             session_id: session.id().to_owned(),
             migration_epoch: session.migration_epoch(),
             blocks: Vec::new(),
+            cold_resume: None,
         }
     }
 

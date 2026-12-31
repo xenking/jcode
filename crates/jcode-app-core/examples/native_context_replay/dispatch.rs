@@ -27,6 +27,8 @@ const ELIGIBLE_BYTES: usize = 1024;
 
 #[derive(Default, Serialize)]
 pub(super) struct Counters {
+    #[serde(flatten)]
+    pub(super) selection: Option<super::relevance::Selection>,
     #[serde(skip)]
     inputs: Sha256,
     pub input_sha256: String,
@@ -429,10 +431,15 @@ impl Dispatch {
         counters.tool_raw_bytes += raw_bytes;
         let started = Instant::now();
         let registry = if name == "read_result" {
-            &self.recorded_reader
+            &mut self.recorded_reader
         } else {
-            &self.registry
+            &mut self.registry
         };
+        if let Some(selection) = &mut counters.selection
+            && let Some(intent) = selection.take(tool_call_id)
+        {
+            super::arm::bind_selection(registry, &context, intent).await;
+        }
         let result = registry.execute(name, call.hints, context).await;
         let write_ns = started.elapsed().as_nanos();
         counters.write_ns += write_ns;
@@ -450,6 +457,17 @@ impl Dispatch {
                 return None;
             }
         };
+        if let Some(selection) = &mut counters.selection {
+            let measurement = super::arm::measurement(registry, selection);
+            selection.result(
+                tool_call_id,
+                name,
+                raw_bytes,
+                &format!("{digest:x}"),
+                &output.output,
+                measurement,
+            );
+        }
         counters.tool_guarded_bytes += output.output.len();
         counters.tool_output_mismatches += usize::from(output.output != content);
         let handle = format!("result:{digest:x}");

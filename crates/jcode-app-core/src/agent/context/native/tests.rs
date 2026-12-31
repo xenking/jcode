@@ -168,12 +168,29 @@ fn navigation_schema_excludes_fold_and_direct_request_is_rejected() -> Result<()
     let s = session();
     let tool = ContextTool {
         surface: Surface::Sources,
+        semantic: false,
         call: None,
     };
     assert_eq!(
         tool.parameters_schema()["properties"]["action"]["enum"],
         json!(["status", "search", "restore"])
     );
+    let plain = tool.parameters_schema();
+    assert!(plain["properties"].get("mode").is_none());
+    let enabled = ContextTool {
+        semantic: true,
+        ..tool
+    }
+    .parameters_schema();
+    assert_eq!(
+        enabled["properties"]["mode"]["enum"],
+        json!(["exact", "semantic"])
+    );
+    assert_eq!(
+        enabled["properties"]["action"],
+        plain["properties"]["action"]
+    );
+
     assert!(query(&s,json!({"action":"fold","candidate":"arbitrary","topic":"x","summary":"claim","evidence":[]})).is_err());
     assert_eq!(
         query(&s, json!({"action":"status"}))?["candidates"],
@@ -212,6 +229,7 @@ async fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Resu
         execution_mode: ToolExecutionMode::AgentTurn,
     };
     let call = BoundCall {
+        semantic: None,
         request: ToolCall {
             name: NAME.into(),
             id: "id".into(),
@@ -266,6 +284,7 @@ async fn binding_dies_with_turn_or_revocation_and_rejects_nested_calls() -> Resu
     changed
         .bind_context_call(Arc::new(ContextTool {
             surface: Surface::Sources,
+            semantic: false,
             call: None,
         }))
         .await;
@@ -286,6 +305,7 @@ async fn native_navigation_needs_the_original_readers_and_an_unclaimed_name() ->
         assert_eq!(live.try_native_readers(), Some(true));
         let replacement = Arc::new(ContextTool {
             surface: Surface::Sources,
+            semantic: false,
             call: None,
         });
         registry.register(name.to_owned(), replacement).await;
@@ -430,7 +450,9 @@ async fn independent_restore_rechecks_permissions_and_migration_epoch() -> Resul
     };
     let bind = |session: Session| ContextTool {
         surface: Surface::Sources,
+        semantic: false,
         call: Some(Arc::new(BoundCall {
+            semantic: None,
             request: ToolCall {
                 name: NAME.into(),
                 id: ctx.tool_call_id.clone(),
@@ -599,9 +621,10 @@ fn independent_fold_revalidates_protected_evidence_and_suffix() -> Result<()> {
 fn strict_context_binding_normalizes_only_nullable_optional_arguments() {
     let tool = ContextTool {
         surface: Surface::Stages,
+        semantic: true,
         call: None,
     };
-    let args = json!({"action":"status","offset":null,"cursor":null,"query":null,"topic":null});
+    let args = json!({"action":"status","offset":null,"mode":null,"cursor":null,"query":null,"topic":null});
     let mut request = ToolCall {
         name: NAME.into(),
         input: args,

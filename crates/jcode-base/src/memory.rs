@@ -1579,6 +1579,7 @@ pub(crate) const MAX_JEV_RECALL_CANDIDATES: usize = 72;
 #[path = "memory/ranking.rs"]
 mod ranking;
 use ranking::{bm25_rank, prefilter_for_jev};
+pub use ranking::{lexical_evidence, lexical_scores};
 impl Default for MemoryManager {
     fn default() -> Self {
         Self::new()

@@ -11,6 +11,31 @@ pub(crate) struct FoldLedger {
     pub(crate) session_id: String,
     pub(crate) migration_epoch: u64,
     pub(crate) blocks: Vec<FoldBlock>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_cold_resume"
+    )]
+    pub(crate) cold_resume: Option<ColdResumeManifest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ColdResumeManifest {
+    pub(crate) version: u8,
+    pub(crate) domain: [u8; 32],
+    pub(crate) checkpoint: usize,
+    pub(crate) end: usize,
+    pub(crate) prefix: [u8; 32],
+    pub(crate) excerpts: Vec<ColdResumeExcerpt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ColdResumeExcerpt {
+    pub(crate) fold: String,
+    pub(crate) result: usize,
+    pub(crate) artifact: Option<String>,
+    pub(crate) first_line: usize,
+    pub(crate) last_line: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,6 +82,23 @@ impl FoldLedger {
     }
 }
 
+fn deserialize_cold_resume<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ColdResumeManifest>, D::Error> {
+    let Some(value) = Option::<serde_json::Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    match serde_json::from_value(value) {
+        Ok(manifest) => Ok(Some(manifest)),
+        Err(_) => {
+            crate::logging::warn(
+                "Ignoring unreadable cold resume manifest and retaining context folds",
+            );
+            Ok(None)
+        }
+    }
+}
+
 pub(super) fn new_revision() -> u64 {
     static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
     NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
@@ -97,6 +139,12 @@ impl Session {
         self.native_context
             .as_ref()
             .is_some_and(|ledger| !ledger.blocks.is_empty())
+    }
+
+    pub fn has_cold_resume_projection(&self) -> bool {
+        self.native_context
+            .as_ref()
+            .is_some_and(|ledger| ledger.cold_resume.is_some())
     }
 
     pub(crate) fn native_context_ledger(&self) -> Option<&FoldLedger> {

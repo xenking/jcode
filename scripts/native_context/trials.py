@@ -41,6 +41,11 @@ disable_base_tools = true
 codemode = false
 """
 
+# The product hands off a slow tool at 3 s. The ranking witnesses require the
+# actual result in the next turn. Give every arm the same isolated foreground
+# budget, larger than the explicit scorer deadline, including the controls.
+SCORER_FOREGROUND = "auto_background_timeout_ms = 65000\n"
+
 
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -122,7 +127,8 @@ def names(request):
 
 def fake(binary, root, env, prompt, sid, tools):
     p = subprocess.run(argv(binary, env, tools, sid), input=prompt, cwd=root / "work", env=env,
-                       timeout=50, capture_output=True, text=True)
+                       timeout=90 if "JCODE_CONTEXT_SCORER_TIMEOUT_MS" in env else 50,
+                       capture_output=True, text=True)
     rows = [json.loads(line) for line in p.stdout.splitlines() if line.startswith("{")]
     require(p.returncode == 0 and rows and rows[-1]["type"] == "done", f"fixture_failed_{p.returncode}")
     return rows
