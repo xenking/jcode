@@ -103,7 +103,7 @@ def run(binary, arm, scorer):
 
         # Both globs include the same fixture. Their second alternative is a
         # real captured goal, unlike the free-form intent (ignored by design).
-        goals = (50, 97)
+        goals = (50, 73)
         def worker_grep(call, goal):
             key, tool, args = grep(call, goal)
             args["glob"] = "{lease.rs,marker_%03d}" % goal
