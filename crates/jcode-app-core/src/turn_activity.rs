@@ -90,53 +90,6 @@ pub struct ActivitySnapshot {
     pub sessions: Vec<SessionActivity>,
 }
 
-impl ActivitySnapshot {
-    pub fn busy_sessions(&self) -> Vec<String> {
-        self.sessions
-            .iter()
-            .filter(|session| session.is_busy())
-            .map(|session| session.session_id.clone())
-            .collect()
-    }
-
-    /// Reload drain waits for computation, not a user answer that can be
-    /// durably checkpointed. Idle upgrades must use `busy_sessions` instead.
-    pub fn drain_sessions(&self) -> Vec<String> {
-        self.drain_blockers(RolloutExemption::default())
-            .map(|session| session.session_id.clone())
-            .collect()
-    }
-
-    pub fn drain_blockers<'a, 'e>(
-        &'a self,
-        exempt: RolloutExemption<'e>,
-    ) -> impl Iterator<Item = &'a SessionActivity> + use<'a, 'e> {
-        self.checkpoint_blockers()
-            .filter(move |session| !exempt.exempts(session))
-    }
-
-    pub(crate) fn checkpoint_blockers(&self) -> impl Iterator<Item = &SessionActivity> {
-        self.sessions
-            .iter()
-            .filter(|s| s.is_busy() && !s.is_checkpointable())
-    }
-
-    pub fn session(&self, session_id: &str) -> Option<&SessionActivity> {
-        self.sessions.iter().find(|s| s.session_id == session_id)
-    }
-
-    /// Capture includes the initiator. Only the wait policy excludes it.
-    pub fn recovery_sessions(&self, initiator: Option<&str>) -> Vec<String> {
-        let mut sessions = self.busy_sessions();
-        if let Some(initiator) = initiator {
-            sessions.push(initiator.to_owned());
-        }
-        sessions.sort();
-        sessions.dedup();
-        sessions
-    }
-}
-
 #[derive(Clone, Debug)]
 enum Participant {
     Admission,
