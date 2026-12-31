@@ -179,7 +179,7 @@ async fn listen(root: &std::path::Path, upstream: Option<SocketAddr>) -> SocketA
         account_verifier: Some(Arc::new(|account| {
             Box::pin(async move {
                 anyhow::ensure!(account == "account-fixture");
-                Ok(TenantId::remote("fixture")?)
+                TenantId::remote("fixture")
             })
         })),
         ..Default::default()

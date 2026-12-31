@@ -38,8 +38,7 @@ impl LiveProgress {
     pub(super) fn preserve_failure(&self, error: anyhow::Error) -> anyhow::Error {
         use super::continuity::Outcome;
         use jcode_provider_core::recovery::HOSTED_UNKNOWN;
-        if self.lost_receipt.get().is_some() && Outcome::failure(&error) != Outcome::UnknownOutcome
-        {
+        if self.lost_receipt.get().is_some() && Outcome::failure(&error) != Outcome::Unknown {
             return anyhow::anyhow!(
                 "{HOSTED_UNKNOWN} The turn stopped after a receipt was lost. Check the conversation and workspace. Do not repeat the operation."
             );
@@ -225,7 +224,7 @@ impl LiveTurnProgress {
         let progress = Arc::downgrade(&current_progress()?);
         Some(move |error: &anyhow::Error| {
             use super::continuity::Outcome;
-            if Outcome::failure(error) == Outcome::UnknownOutcome
+            if Outcome::failure(error) == Outcome::Unknown
                 && let Some(progress) = progress.upgrade()
             {
                 progress.lost_receipt.get_or_init(|| ());

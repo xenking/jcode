@@ -132,8 +132,7 @@ fn legacy_worker_rejections_do_not_supersede_unknown_or_cancelled_dispatch() {
                     format!("{detail} {}", stop.marker()),
                 ] {
                     assert_eq!(
-                        Outcome::failure(&anyhow::Error::msg(raw.clone()))
-                            == Outcome::UnknownOutcome,
+                        Outcome::failure(&anyhow::Error::msg(raw.clone())) == Outcome::Unknown,
                         stop == TurnStop::Unknown,
                     );
                     let (status, error) = execution_failure(anyhow::Error::msg(raw), committed);
@@ -764,7 +763,7 @@ fn explicit_stop_beats_escaped_rejection_and_any_billing_hint() {
                 COPILOT_INTEGRATOR.replace("vscode-chat", &format!("private-id {marker} 429")),
             ] {
                 assert_eq!(
-                    Outcome::failure(&anyhow::Error::msg(raw.clone())) == Outcome::UnknownOutcome,
+                    Outcome::failure(&anyhow::Error::msg(raw.clone())) == Outcome::Unknown,
                     expected == TurnStop::Unknown,
                 );
                 let (status, err) = execution_failure(anyhow::Error::msg(raw), committed);

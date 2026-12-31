@@ -261,7 +261,7 @@ pub(super) fn snapshot(
         reply["state"] = "blocked".into();
         reply["reason"] = reason.into();
         if let Some(seal) = &cp.continuity
-            && matches!(seal.outcome, Outcome::Failed | Outcome::UnknownOutcome)
+            && matches!(seal.outcome, Outcome::Failed | Outcome::Unknown)
         {
             reply["failed_turn_id"] = seal.turn_id.as_str().into();
         }

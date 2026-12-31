@@ -82,43 +82,6 @@ impl DiffDisplayMode {
     }
 }
 
-#[cfg(test)]
-mod diff_display_mode_tests {
-    use super::DiffDisplayMode;
-
-    #[test]
-    fn diff_mode_cycle_keeps_inline_and_file_modes() {
-        use DiffDisplayMode::*;
-        let mut mode = Off;
-        for expected in [Inline, FullInline, File, Off, Inline] {
-            mode = mode.cycle();
-            assert_eq!(mode, expected);
-        }
-        for mode in [Off, Inline, FullInline, File] {
-            assert_eq!(mode.has_side_pane(), mode == File);
-            assert_eq!(mode.is_inline(), matches!(mode, Inline | FullInline));
-            assert_eq!(mode.is_full_inline(), mode == FullInline);
-            assert_eq!(mode.is_file(), mode == File);
-        }
-    }
-
-    #[test]
-    fn diff_mode_remaining_values_round_trip() {
-        for mode in [
-            DiffDisplayMode::Off,
-            DiffDisplayMode::Inline,
-            DiffDisplayMode::FullInline,
-            DiffDisplayMode::File,
-        ] {
-            let encoded = serde_json::to_string(&mode).unwrap();
-            assert_eq!(
-                serde_json::from_str::<DiffDisplayMode>(&encoded).unwrap(),
-                mode
-            );
-        }
-    }
-}
-
 /// How to display mermaid diagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -234,6 +197,43 @@ impl ReasoningDisplayMode {
             "full" | "all" | "true" | "1" | "yes" | "on" => Some(Self::Full),
             "current" | "live" | "ephemeral" | "collapse" => Some(Self::Current),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod diff_display_mode_tests {
+    use super::DiffDisplayMode;
+
+    #[test]
+    fn diff_mode_cycle_keeps_inline_and_file_modes() {
+        use DiffDisplayMode::*;
+        let mut mode = Off;
+        for expected in [Inline, FullInline, File, Off, Inline] {
+            mode = mode.cycle();
+            assert_eq!(mode, expected);
+        }
+        for mode in [Off, Inline, FullInline, File] {
+            assert_eq!(mode.has_side_pane(), mode == File);
+            assert_eq!(mode.is_inline(), matches!(mode, Inline | FullInline));
+            assert_eq!(mode.is_full_inline(), mode == FullInline);
+            assert_eq!(mode.is_file(), mode == File);
+        }
+    }
+
+    #[test]
+    fn diff_mode_remaining_values_round_trip() {
+        for mode in [
+            DiffDisplayMode::Off,
+            DiffDisplayMode::Inline,
+            DiffDisplayMode::FullInline,
+            DiffDisplayMode::File,
+        ] {
+            let encoded = serde_json::to_string(&mode).unwrap();
+            assert_eq!(
+                serde_json::from_str::<DiffDisplayMode>(&encoded).unwrap(),
+                mode
+            );
         }
     }
 }
