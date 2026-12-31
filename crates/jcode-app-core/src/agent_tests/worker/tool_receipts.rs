@@ -464,6 +464,12 @@ async fn duplicate_or_failed_stream_cannot_erase_a_receipt() {
 #[tokio::test]
 async fn native_callback_and_user_interleave_reset_auto_poke_but_notifications_do_not() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        check_auto_poke_progress(streaming).await;
+    }
+}
+
+async fn check_auto_poke_progress(streaming: bool) {
     let (sender, mut results) = tokio_mpsc::channel(1);
     let (mut agent, tx, log) = setup_with(Some(sender), true).await;
     agent.start_auto_poke_tracking(true);
@@ -480,7 +486,12 @@ async fn native_callback_and_user_interleave_reset_auto_poke_but_notifications_d
         tx.send(Ok(event)).await.unwrap();
     }
     drop(tx);
-    agent.run_turn(false).await.unwrap();
+    if streaming {
+        let (events, _rx) = tokio_mpsc::unbounded_channel();
+        agent.run_turn_streaming_mpsc(events).await.unwrap();
+    } else {
+        agent.run_turn(false).await.unwrap();
+    }
     assert_eq!(results.try_recv().unwrap().request_id, "callback");
     assert_eq!(log.lock().unwrap().len(), 1);
     assert!(!agent.auto_poke_stopped());

@@ -145,6 +145,7 @@ impl Agent {
                     if sender.is_closed() {
                         return None;
                     }
+                    self.auto_poke_guard = Default::default();
                     crate::telemetry::record_tool_call();
                     Some(work.await)
                 } => output,
