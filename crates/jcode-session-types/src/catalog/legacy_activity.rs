@@ -68,7 +68,7 @@ impl<'de> Deserialize<'de> for MessageFacts {
                         facts.first_is_review.get_or_insert_with(|| {
                             role == "user"
                                 && super::review_launch(
-                                    message.id.as_deref().unwrap_or_default(),
+                                    message.id.as_deref().unwrap_or(""),
                                     message.author.as_ref(),
                                 )
                         });

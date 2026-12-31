@@ -248,6 +248,12 @@ async fn browser_callback_consumes_github_issuer_and_never_echoes_a_failed_retur
         let reply = submit(addr, &target, "", None).await;
         assert!(reply.starts_with(&format!("HTTP/1.1 {status}")));
         assert!(reply.contains("Content-Type: text/html"));
+        use base64::Engine;
+        use sha2::Digest;
+        let (_, style) = reply.split_once("<style>").unwrap();
+        let (css, _) = style.split_once("</style>").unwrap();
+        let digest = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(css));
+        assert!(reply.contains(&format!("style-src 'sha256-{digest}';")));
         assert!(reply.contains("Cache-Control: no-store"));
         assert!(reply.contains("Referrer-Policy: no-referrer"));
         assert!(reply.contains("Connect GitHub"));

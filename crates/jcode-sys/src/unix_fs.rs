@@ -167,44 +167,47 @@ pub fn renameat_noreplace(
 }
 
 /// Atomically exchange two directory entries without following either name.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub fn renameat_exchange(
     from_dir: impl AsFd,
     from: &CStr,
     to_dir: impl AsFd,
     to: &CStr,
 ) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    {
-        let (from_fd, to_fd) = (from_dir.as_fd().as_raw_fd(), to_dir.as_fd().as_raw_fd());
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        // SAFETY: live descriptors and NUL-terminated names.
-        let rc = unsafe {
-            libc::renameat2(
-                from_fd,
-                from.as_ptr(),
-                to_fd,
-                to.as_ptr(),
-                rename_flags::EXCHANGE,
-            )
-        };
-        #[cfg(target_os = "macos")]
-        // SAFETY: live descriptors and NUL-terminated names.
-        let rc = unsafe {
-            libc::renameatx_np(
-                from_fd,
-                from.as_ptr(),
-                to_fd,
-                to.as_ptr(),
-                libc::RENAME_SWAP,
-            )
-        };
-        check(rc).map(drop)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    {
-        let _ = (from_dir, from, to_dir, to);
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    let (from_fd, to_fd) = (from_dir.as_fd().as_raw_fd(), to_dir.as_fd().as_raw_fd());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: live descriptors and NUL-terminated names.
+    let rc = unsafe {
+        libc::renameat2(
+            from_fd,
+            from.as_ptr(),
+            to_fd,
+            to.as_ptr(),
+            rename_flags::EXCHANGE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    // SAFETY: live descriptors and NUL-terminated names.
+    let rc = unsafe {
+        libc::renameatx_np(
+            from_fd,
+            from.as_ptr(),
+            to_fd,
+            to.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    check(rc).map(drop)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+pub fn renameat_exchange(
+    _from_dir: impl AsFd,
+    _from: &CStr,
+    _to_dir: impl AsFd,
+    _to: &CStr,
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// List at most `limit` names in an open directory. An extra entry indicates
