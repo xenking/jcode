@@ -206,6 +206,10 @@ fn shared_transcript_content_preserves_legacy_json_arrays() -> anyhow::Result<()
 
 #[test]
 fn session_image_recovery_detaches_changed_body_and_invalidates_provider_cache() {
+    // Archiving writes through JCODE_HOME before the provider cache is invalidated.
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let mut session = fixture();
     session.add_message(
         Role::User,
