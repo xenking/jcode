@@ -1210,6 +1210,12 @@ impl Agent {
                 } else {
                     None
                 };
+                if manager.is_compacting()
+                    && (manager.has_native_context_projection()
+                        || self.session.has_native_context_blocks())
+                {
+                    manager.check_and_apply_compaction_with(self.session.provider_messages());
+                }
                 self.refresh_context_projection(&mut manager);
                 if let Some(pending) = self.prepare_cold_resume(&manager, now, ttl) {
                     drop(manager);
@@ -1347,7 +1353,13 @@ impl Agent {
                 {
                     self.refresh_context_projection(&mut manager);
                 }
-                let replay = manager.messages_for_api_session(
+                let build_replay = if folded_fits || start_after_replay {
+                    crate::compaction::CompactionManager::messages_at_checked_checkpoint
+                } else {
+                    crate::compaction::CompactionManager::messages_for_api_session
+                };
+                let replay = build_replay(
+                    &mut manager,
                     &mut self.session,
                     supports_archive,
                     replay_format,
@@ -1391,7 +1403,8 @@ impl Agent {
                     self.announce_active_skill();
                 }
                 if self.session.message_count() != message_count_before_mode_restore {
-                    let replay = manager.messages_for_api_session(
+                    let replay = build_replay(
+                        &mut manager,
                         &mut self.session,
                         supports_archive,
                         replay_format,

@@ -10,6 +10,18 @@ impl CompactionManager {
         supports_image_input: bool,
         format: CompactionReplayFormat,
     ) -> CompactionReplay {
+        self.check_and_apply_compaction_with(session.provider_messages());
+        self.messages_at_checked_checkpoint(session, supports_image_input, format)
+    }
+
+    /// Use only after polling the background task and authorizing a projection
+    /// against that checkpoint. Leave later completions for the next request.
+    pub fn messages_at_checked_checkpoint(
+        &mut self,
+        session: &mut crate::session::Session,
+        supports_image_input: bool,
+        format: CompactionReplayFormat,
+    ) -> CompactionReplay {
         let accepts_native = format.accepts_native_summary();
         let (mut checkpoint_changed, warn_missing_native_summary) =
             self.prepare_checkpoint(session.provider_messages(), accepts_native);
@@ -46,6 +58,7 @@ impl CompactionManager {
         supports_image_input: bool,
         format: CompactionReplayFormat,
     ) -> CompactionReplay {
+        self.check_and_apply_compaction_with(all_messages);
         let accepts_native = format.accepts_native_summary();
         let (mut checkpoint_changed, warn_missing_native_summary) =
             self.prepare_checkpoint(all_messages, accepts_native);
@@ -140,7 +153,6 @@ impl CompactionManager {
         all_messages: &[Message],
         accepts_native: bool,
     ) -> (bool, bool) {
-        self.check_and_apply_compaction_with(all_messages);
         let discarded = self.discard_oversized_openai_native_compaction();
         let mut checkpoint_changed = self.recover_native_text(all_messages, accepts_native);
         checkpoint_changed |= discarded || self.decisions_updated || self.last_compaction.is_some();

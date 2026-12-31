@@ -491,6 +491,10 @@ fn project(value: &Value, fields: Option<&[String]>) -> Value {
 #[path = "result_artifact/verification.rs"]
 mod verification;
 
+#[cfg(any(not(unix), test))]
+#[path = "result_artifact/snapshot.rs"]
+mod snapshot;
+
 fn read(session: &str, request: Request) -> Result<Value> {
     let file = crate::session::open_result_artifact(session, &request.handle)
         .context("result not available in this session")?;
@@ -503,11 +507,12 @@ fn read(session: &str, request: Request) -> Result<Value> {
     }
     #[cfg(not(unix))]
     {
-        let mut file = file;
-        let mut snapshot = tempfile::spooled_tempfile(NATIVE_CONTEXT_MAX_BYTES);
-        verify_contents(&mut file, &request.handle, size, &mut snapshot)?;
+        let verified = snapshot::open(file, session, &request.handle, size)?;
+        let mut snapshot = verified
+            .lock()
+            .map_err(|_| anyhow::anyhow!("snapshot unavailable"))?;
         snapshot.rewind()?;
-        read_selection(snapshot, size, request.select)
+        read_selection(&mut *snapshot, size, request.select)
     }
 }
 
