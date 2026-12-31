@@ -302,78 +302,63 @@ fn test_remote_current_fpt_live_model_uses_fpt_route_not_copilot_without_cache()
     });
 }
 
+fn seed_picker_anthropic_api_model(model: &str) -> EnvRestoreGuard {
+    let guard = EnvRestoreGuard::set("ANTHROPIC_API_KEY", "sk-ant-picker-fixture");
+    crate::auth::AuthStatus::invalidate_cache();
+    crate::provider::populate_anthropic_models_for_scope(
+        &crate::provider::anthropic_catalog_scope_for_route(false),
+        vec![model.into()],
+    );
+    guard
+}
+
 #[test]
 fn test_remote_fallback_claude_model_gets_api_key_route_without_oauth() {
-    // A newly released Claude model can reach the picker via the names-only
-    // catalog fallback (oversized route frames are downgraded to model names).
-    // With only ANTHROPIC_API_KEY configured, the fallback must synthesize a
-    // claude-api route; previously it only ever emitted claude-oauth routes.
     with_temp_jcode_home(|| {
-        crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
-        crate::auth::AuthStatus::invalidate_cache();
-
+        let model = "claude-fable-9-1";
+        let _api_key = seed_picker_anthropic_api_model(model);
         let mut app = create_test_app();
         app.is_remote = true;
-        app.remote_available_entries = vec!["claude-fable-5".to_string()];
+        app.remote_available_entries = vec![model.into(), "claude-sonnet-5-6".into()];
         app.remote_model_options.clear();
 
         let routes = app.build_remote_model_routes_fallback();
 
         assert!(
             routes.iter().any(|route| {
-                route.model == "claude-fable-5"
+                route.model == model
                     && route.provider == "Anthropic"
                     && route.api_method == "claude-api"
                     && route.available
             }),
-            "claude model with only an API key should get a claude-api fallback route, got {routes:?}"
+            "missing discovered API route: {routes:?}"
         );
-
-        crate::env::remove_var("ANTHROPIC_API_KEY");
-        crate::auth::AuthStatus::invalidate_cache();
+        assert!(
+            routes.iter().any(|route| {
+                route.model == "claude-sonnet-5-6"
+                    && route.api_method == "claude-api"
+                    && !route.available
+                    && route.detail == "not in API-key model catalog"
+            }),
+            "names alone cannot grant API access: {routes:?}"
+        );
+        assert!(
+            !routes
+                .iter()
+                .any(|route| route.api_method == "claude-oauth" && route.available)
+        );
     });
 }
 
 #[test]
 fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
-    struct AnthropicApiKeyGuard(Option<String>);
-
-    impl Drop for AnthropicApiKeyGuard {
-        fn drop(&mut self) {
-            if let Some(value) = self.0.take() {
-                crate::env::set_var("ANTHROPIC_API_KEY", value);
-            } else {
-                crate::env::remove_var("ANTHROPIC_API_KEY");
-            }
-            crate::auth::AuthStatus::invalidate_cache();
-        }
-    }
-
-    // A stale persisted catalog can carry an OAuth-only route for a newly
-    // released Claude model. When an Anthropic API key is configured, opening
-    // the picker must add the claude-api route instead of trusting the stale
-    // single-route cache forever.
     with_temp_jcode_home(|| {
-        let _api_key_guard = AnthropicApiKeyGuard(jcode_env::var("ANTHROPIC_API_KEY").ok());
-        crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
-        crate::auth::AuthStatus::invalidate_cache();
-
+        let model = "claude-fable-9-1";
+        let _api_key = seed_picker_anthropic_api_model(model);
         let mut app = create_test_app();
         app.is_remote = true;
-        app.remote_available_entries = vec!["claude-fable-5".to_string()];
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            speed_options: Vec::new(),
-            reasoning_efforts: None,
-            model: "claude-fable-5".to_string(),
-            provider: "Anthropic".to_string(),
-            api_method: "claude-oauth".to_string(),
-            available: true,
-            detail: String::new(),
-            usage: None,
-            cheapness: None,
-            account: None,
-            icon: None,
-        }];
+        app.remote_available_entries = vec![model.into()];
+        app.remote_model_options = vec![claude_oauth_route(model)];
 
         app.open_model_picker();
 
@@ -381,22 +366,17 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
             .inline_interactive_state
             .as_ref()
             .expect("model picker should be open");
-        let fable_entries = picker
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.name == "claude-fable-5" || entry.name.starts_with("claude-fable-5 (")
-            })
-            .collect::<Vec<_>>();
-        assert!(!fable_entries.is_empty(), "fable should be in the picker");
-        assert!(
-            fable_entries.iter().any(|entry| entry
-                .options
-                .iter()
-                .any(|option| option.api_method == "claude-api" && option.available)),
-            "stale oauth-only cached route should be augmented with claude-api, got {:?}",
-            fable_entries
-        );
+        for method in ["claude-oauth", "claude-api"] {
+            assert!(
+                picker.entries.iter().any(|entry| entry.name == model
+                    && entry
+                        .options
+                        .iter()
+                        .any(|option| option.api_method == method && option.available)),
+                "missing {method} route for {model}: {:?}",
+                picker.entries
+            );
+        }
     });
 }
 
@@ -468,6 +448,7 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
             "gpt-5.5".to_string(),
             "gpt-5.6-sol".to_string(),
             "deepseek/deepseek-v4-pro".to_string(),
+            "deepseek/deepseek-v4-flash".to_string(),
         ];
         app.remote_model_options = vec![
             crate::provider::ModelRoute {
@@ -522,24 +503,18 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
                 account: None,
                 icon: None,
             },
-            crate::provider::ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "deepseek/deepseek-v4-pro".to_string(),
-                provider: "auto".to_string(),
-                api_method: "openrouter".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            },
+            crate::provider::build_openrouter_auto_route("deepseek/deepseek-v4-pro", true, ""),
+            crate::provider::build_openrouter_auto_route("deepseek/deepseek-v4-flash", true, ""),
         ];
 
         app.open_model_picker();
 
         assert_eq!(app.remote_model_options.len(), 5);
+        assert!(
+            !app.remote_model_options
+                .iter()
+                .any(|route| route.model == "deepseek/deepseek-v4-pro")
+        );
         let jcode_routes = app
             .remote_model_options
             .iter()
@@ -562,7 +537,7 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
                 && route.api_method == "claude-oauth"
         }));
         assert!(app.remote_model_options.iter().any(|route| {
-            route.model == "deepseek/deepseek-v4-pro"
+            route.model == "deepseek/deepseek-v4-flash"
                 && route.provider == "auto"
                 && route.api_method == "openrouter"
         }));
@@ -577,15 +552,13 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
 }
 
 #[test]
-fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
+fn test_remote_hydrated_catalog_does_not_invent_jcode_routes_from_a_tier() {
     with_temp_jcode_home(|| {
-        let previous_key = jcode_env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
-        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
-        crate::env::set_var(
+        let _key = EnvRestoreGuard::set(
             crate::subscription_catalog::JCODE_API_KEY_ENV,
             "jcode_test_subscription_key",
         );
-        crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
+        let _tier = EnvRestoreGuard::set(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
         app.is_remote = true;
@@ -595,7 +568,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
             "claude-opus-4-8".to_string(),
             "gpt-5.5".to_string(),
             "gpt-5.6-sol".to_string(),
-            "deepseek/deepseek-v4-pro".to_string(),
+            "deepseek/deepseek-v4-flash".to_string(),
         ];
         app.remote_model_options = vec![
             crate::provider::ModelRoute {
@@ -611,97 +584,34 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
                 account: None,
                 icon: None,
             },
-            crate::provider::ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "gpt-5.5".to_string(),
-                provider: "OpenAI".to_string(),
-                api_method: "openai-oauth".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            },
-            crate::provider::ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "gpt-5.6-sol".to_string(),
-                provider: "OpenAI".to_string(),
-                api_method: "openai-oauth".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            },
-            crate::provider::ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "deepseek/deepseek-v4-pro".to_string(),
-                provider: "auto".to_string(),
-                api_method: "openrouter".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            },
+            openai_oauth_route("gpt-5.5"),
+            openai_oauth_route("gpt-5.6-sol"),
+            crate::provider::build_openrouter_auto_route("deepseek/deepseek-v4-flash", true, ""),
         ];
 
         app.open_model_picker();
 
-        match previous_key {
-            Some(value) => {
-                crate::env::set_var(crate::subscription_catalog::JCODE_API_KEY_ENV, value)
-            }
-            None => crate::env::remove_var(crate::subscription_catalog::JCODE_API_KEY_ENV),
-        }
-        match previous_tier {
-            Some(value) => crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, value),
-            None => crate::env::remove_var(crate::subscription_catalog::JCODE_TIER_ENV),
-        }
-
-        let jcode_routes = app
-            .remote_model_options
-            .iter()
-            .filter(|route| {
-                route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                    && route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD
-            })
-            .collect::<Vec<_>>();
-        let expected = crate::subscription_catalog::curated_models()
-            .iter()
-            .filter(|model| crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier))
-            .map(|model| model.id)
-            .collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(jcode_routes.len(), expected.len());
-        assert_eq!(
-            jcode_routes
-                .iter()
-                .map(|route| route.model.as_str())
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected
-        );
+        assert!(!app.remote_model_options.iter().any(|route| {
+            route.provider == crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
+                || route.api_method == crate::subscription_catalog::JCODE_ROUTE_API_METHOD
+        }));
         assert!(app.remote_model_options.iter().any(|route| {
             route.model == "claude-opus-4-8"
                 && route.provider == "Anthropic"
                 && route.api_method == "claude-api"
         }));
         assert!(app.remote_model_options.iter().any(|route| {
-            route.model == "deepseek/deepseek-v4-pro"
+            route.model == "deepseek/deepseek-v4-flash"
                 && route.provider == "auto"
                 && route.api_method == "openrouter"
         }));
-        assert!(app.remote_model_options.iter().all(|route| {
-            route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
-                || crate::subscription_catalog::find_curated_model(&route.model).is_some_and(
-                    |model| crate::subscription_catalog::JcodeTier::Plus.allows(model.min_tier),
-                )
-        }));
+        for model in ["gpt-5.5", "gpt-5.6-sol"] {
+            assert!(app.remote_model_options.iter().any(|route| {
+                route.model == model
+                    && route.provider == "OpenAI"
+                    && route.api_method == "openai-oauth"
+            }));
+        }
     });
 }
 
