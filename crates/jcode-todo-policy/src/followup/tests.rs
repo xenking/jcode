@@ -1018,7 +1018,6 @@ fn delivered_final_preserves_gate_breaker_and_disabled_policy() {
     assert_eq!(policy.decide_after_turn(&state, true), Decision::default());
 }
 
-#[path = "followup_tests/swarm.rs"]
 mod swarm;
 
 #[test]

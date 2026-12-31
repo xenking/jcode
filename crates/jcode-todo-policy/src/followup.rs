@@ -762,5 +762,4 @@ impl ConfidenceSummary {
 }
 
 #[cfg(test)]
-#[path = "followup_tests.rs"]
 mod tests;
