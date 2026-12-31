@@ -193,6 +193,8 @@ def join(attempt, session, turns, offers, key, originals, markers, source_unchan
 def summarize(turns, expected):
     all_rows = [row for t in turns for row in t["rows"]]
     calls = [c for t in turns for c in actions(t["rows"])]
+    starts = sum(row["type"] == "tool_start" for row in all_rows)
+    ends = [row for row in all_rows if row["type"] == "tool_done"]
     traffic = [event for t in turns for event in t["wire"] if event["event"] == "request"]
     replies = [r for r in all_rows if r["type"] == "done"]
     usage = [r.get("run_usage") or {} for r in replies]
@@ -215,7 +217,9 @@ def summarize(turns, expected):
     if not isinstance(answer, dict):
         answer = {}
     return dict(calls=len(traffic) or None, message_ends=sum(e["type"]=="message_end" for e in all_rows),
-        usage={k: count(k) for k in USAGE_FIELDS}, tool_calls=len(calls), tool_errors=sum(bool(c["error"]) for c in calls),
+        usage={k: count(k) for k in USAGE_FIELDS}, tool_calls=starts,
+        ambiguous_tools=not (starts == len(calls) == len(ends)),
+        tool_errors=sum(bool(row.get("error")) for row in ends),
         read_result=sum(c["name"]=="read_result" for c in calls),
         conversation_search=sum(c["name"]=="conversation_search" for c in calls),
         status_calls=ops.count("status"), searches=ops.count("search"), restores=ops.count("restore"),

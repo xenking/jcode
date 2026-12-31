@@ -1316,7 +1316,15 @@ impl Agent {
                         self.provider.clone(),
                     );
                 }
-                if starts_background && !folded_fits {
+                if starts_background
+                    && !folded_fits
+                    && manager.native_context_below_critical(&mut self.session, replay_format)
+                {
+                    manager.maybe_start_compaction_with(
+                        self.session.provider_messages(),
+                        self.provider.clone(),
+                    );
+                } else if starts_background && !folded_fits {
                     let all_messages = self.session.provider_messages();
                     let action = manager.ensure_context_fits(all_messages, self.provider.clone());
                     match action {

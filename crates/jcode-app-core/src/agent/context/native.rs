@@ -165,13 +165,11 @@ impl Agent {
     pub(super) async fn registry_for_call(&self, call: &ToolCall, ctx: &ToolContext) -> Registry {
         let mut registry = self.registry.clone();
         let mode = self.context_runtime.mode(self);
-        let digest = mode.digest()
-            && matches!(
-                Registry::resolve_tool_name_for_session(self.session.id(), &call.name),
-                "bash" | "bg" | "agentgrep" | "codemode" | "batch"
-            );
+        let resolved = Registry::resolve_tool_name_for_session(self.session.id(), &call.name);
+        let digest =
+            mode.digest() && matches!(resolved, "bash" | "bg" | "agentgrep" | "codemode" | "batch");
         if !mode.navigation()
-            || (!digest && call.name != NAME)
+            || (!digest && resolved != NAME)
             || !self.advertised_context_tool(READER)
             || ctx.session_id != self.session.id()
             || ctx.execution_mode != ToolExecutionMode::AgentTurn
@@ -187,7 +185,7 @@ impl Agent {
             return registry;
         }
         let observer = self.server_turn_observer();
-        if call.name != NAME
+        if resolved != NAME
             || !self.advertised_context_tool(NAME)
             || self.registry.try_native_readers() != Some(true)
         {
@@ -259,7 +257,10 @@ impl Agent {
     }
 
     pub(super) fn refresh_context_projection(&mut self, manager: &mut CompactionManager) {
-        if self.context_runtime.config.is_none() && !manager.has_native_context_projection() {
+        if self.context_runtime.config.is_none()
+            && !manager.has_native_context_projection()
+            && !self.session.has_native_context_blocks()
+        {
             return;
         }
         let allowed = self.context_surface() == Some(Surface::Stages)
@@ -341,6 +342,7 @@ impl ContextTool {
     fn normalized_request(&self, call: &ToolCall) -> ToolCall {
         // Bind the same input the registry dispatches on strict-schema routes.
         let mut request = call.clone();
+        request.name = NAME.into();
         crate::tool::normalize_optional_nulls(&mut request.input, &self.parameters_schema());
         request
     }

@@ -1,6 +1,6 @@
 //! Cache only the identity of verified immutable files, never their contents.
 //! Every page still opens the artifact through the session-scoped resolver.
-use super::{Digest, Read, Result, Seek, Selection, Sha256, Value, ensure, read_selection};
+use super::{Result, Selection, Value, ensure, read_selection};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
@@ -39,23 +39,11 @@ fn verify(file: &mut File, handle: &str, stamp: Stamp) -> Result<bool> {
     {
         return Ok(false);
     }
-    let mut digest = Sha256::new();
-    let mut input = file.take(stamp.size + 1);
-    let mut buffer = [0; 16 * 1024];
-    loop {
-        let n = input.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        digest.update(&buffer[..n]);
-    }
+    super::verify_contents(file, handle, stamp.size)?;
     ensure!(
-        input.limit() == 1
-            && format!("result:{:x}", digest.finalize()) == handle
-            && Stamp::of(file)? == stamp,
-        "invalid result artifact content"
+        Stamp::of(file)? == stamp,
+        "result changed during verification"
     );
-    file.rewind()?;
     if let Ok(mut cache) = VERIFIED.lock() {
         if cache.len() >= CAPACITY {
             cache.pop_front();
@@ -76,8 +64,9 @@ pub(super) fn page(mut file: File, handle: &str, select: Selection, size: u64) -
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Digest, Sha256};
     use super::*;
-    use std::io::Write;
+    use std::io::{Seek, Write};
 
     #[test]
     fn native_context_reuses_verification_but_rejects_replaced_bytes() -> Result<()> {
@@ -92,6 +81,10 @@ mod tests {
         file.rewind()?;
         let changed = Stamp::of(&file)?;
         assert!(verify(&mut file, &handle, changed).is_err());
+        file.set_len(super::super::NATIVE_CONTEXT_MAX_BYTES as u64 + 1)?;
+        file.rewind()?;
+        let grown = Stamp::of(&file)?;
+        assert!(verify(&mut file, &handle, grown).is_err());
         Ok(())
     }
 }

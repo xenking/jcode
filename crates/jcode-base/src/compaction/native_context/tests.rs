@@ -1101,3 +1101,54 @@ fn only_matching_standalone_live_folds_can_be_acknowledged() {
     );
     assert!(!matches_fold_carrier(&s, "f", &arg));
 }
+
+#[test]
+fn background_handoff_cannot_be_folded() {
+    let _home = TestHome::new();
+    for receipt in [
+        "Command continued in background due to reload.",
+        "Command exceeded the foreground timeout (30s)",
+    ] {
+        let mut session = fixture("handoff");
+        let index = session.message_count();
+        pair(&mut session, "detached", "bash", receipt, false);
+        let manager = CompactionManager::new();
+        let mut hist = manager.native_history();
+        hist.update(&session);
+        assert_eq!(
+            range_pair(&session, &hist, index, |_| true),
+            Err("unfinished background operation")
+        );
+    }
+}
+
+#[test]
+fn namespaced_fold_charges_retained_assistant_text() {
+    let _home = TestHome::new();
+    let mut session = fixture("verbose");
+    let manager = CompactionManager::new();
+    let offer = manager.native_context_offers(&session).remove(0);
+    let mut call = fold_call("verbose", &offer);
+    if let ContentBlock::ToolUse { name, .. } = &mut call {
+        *name = "functions.context".into();
+    }
+    let mut content = Message::assistant_text(&"unnecessary detail ".repeat(4000))
+        .content
+        .to_vec();
+    content.push(call);
+    let index = session.message_count();
+    session.add_message(Role::Assistant, content);
+    assert!(input_at(&session, index).is_some());
+    assert!(
+        manager
+            .prepare_native_fold(
+                &session,
+                &offer.candidate,
+                "Build",
+                SUMMARY,
+                &[offer.sources[1].clone()],
+                |_| true
+            )
+            .is_err_and(|reason| reason.contains("savings"))
+    );
+}

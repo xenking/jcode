@@ -63,6 +63,14 @@ def grade(data):
 
 
 class StagesTest(unittest.TestCase):
+    def test_overlap_preserves_errors_and_fails_closed(self):
+        rows = [dict(type=event, id=i, name="read", error=event == "tool_done")
+                for event in ("tool_start", "tool_done") for i in (1, 2)]
+        result = stage_grade.summarize([dict(rows=rows, wire=[], health=dict(elapsed_ns=1))],
+                                       dict(tag="ok", decision="yes", path="x"))
+        self.assertEqual((result["tool_calls"], result["tool_errors"]), (2, 2))
+        self.assertTrue(result["ambiguous_tools"])
+
     def test_paired_plans_and_no_hint_in_autonomous_prompt(self):
         rows = list(plan(Path(__file__), MODEL, False))
         self.assertEqual(len(rows), 4)
