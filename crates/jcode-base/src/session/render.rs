@@ -172,7 +172,9 @@ pub fn last_user_prompt(messages: &[super::StoredMessage]) -> Option<&str> {
         .find(|msg| response_stats::is_user_prompt(msg))?;
     // An attachment-only prompt must not fall back to the previous question.
     message.content.iter().find_map(|block| match block {
-        ContentBlock::Text { text, .. } if !is_attached_image_label_text(text) => {
+        ContentBlock::Text { text, .. }
+            if !is_attached_image_label_text(text) && !super::images::is_image_annotation(text) =>
+        {
             let text = text
                 .trim_end_matches(crate::prompt::SWARM_USER_MESSAGE_REMINDER)
                 .trim();
