@@ -435,6 +435,7 @@ pub(in super::super) async fn dispatch_due_remote_retry(
     if app
         .rate_limit_reset
         .is_none_or(|deadline| Instant::now() < deadline)
+        || app.held_network_deadline().is_some()
     {
         return false;
     }
@@ -477,16 +478,6 @@ pub(in super::super) async fn dispatch_due_remote_retry(
     }
     let pending = pending.clone();
     app.rate_limit_reset = None;
-    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
-        && !crate::network_retry::is_probably_online().await
-    {
-        app.schedule_pending_remote_network_wait("network probe still failing");
-        return true;
-    }
-    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
-        app.status = ProcessingStatus::Idle;
-        app.status_detail = None;
-    }
     let status = if pending.auto_retry {
         "✓ Retrying continuation..."
     } else {

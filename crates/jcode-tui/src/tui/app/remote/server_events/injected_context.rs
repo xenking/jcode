@@ -4,7 +4,7 @@ impl App {
     pub(super) fn handle_injected_context(
         &mut self,
         content: String,
-        display_role: Option<String>,
+        role: String,
         point: String,
         tools_skipped: Option<usize>,
     ) -> bool {
@@ -12,7 +12,7 @@ impl App {
             "REMOTE_INTERRUPT_EVENT_RECEIVED kind=soft_interrupt_injected session={:?} point={} display_role={:?} tools_skipped={:?} content_bytes={} content_chars={} pending_soft_interrupts={}",
             self.remote_session_id,
             point,
-            display_role,
+            role,
             tools_skipped,
             content.len(),
             content.chars().count(),
@@ -38,11 +38,14 @@ impl App {
             }
             self.push_turn_footer(duration);
         }
-        let injected_images = self.mark_soft_interrupt_injected(&content);
-        let legacy_todo = (display_role.is_none() && crate::todo::is_auto_poke_message(&content))
-            || (matches!(display_role.as_deref(), None | Some("system"))
-                && crate::todo::auto_poke_display_summary(&content).is_some());
-        let role = display_role.unwrap_or_else(|| "user".to_string());
+        let injected_images = if jcode_session_types::transcript::is_human(&role) {
+            self.mark_soft_interrupt_injected(&content)
+        } else {
+            Vec::new()
+        };
+        let legacy_todo = role == "system"
+            && (crate::todo::is_auto_poke_message(&content)
+                || crate::todo::auto_poke_display_summary(&content).is_some());
         let wake = jcode_session_types::WakeKinds::from_display_role(&role);
         if role == "background_task"
             || wake.is_some_and(|kinds| {
@@ -91,8 +94,9 @@ impl App {
                     .unwrap_or_else(|| DisplayMessage::system(content.clone()));
                 self.push_display_message(row);
             }
-        } else if let Some(swarm) =
-            super::super::super::remote_notifications::swarm_delivery_display_message(&content)
+        } else if role == "system"
+            && let Some(swarm) =
+                super::super::super::remote_notifications::swarm_delivery_display_message(&content)
         {
             if !self.swarm_notifications.consume_dm_receipt(&content) {
                 self.push_display_message(swarm);

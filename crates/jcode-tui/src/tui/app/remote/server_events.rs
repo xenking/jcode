@@ -1449,7 +1449,7 @@ fn handle_server_event_inner(
             ..
         } => {
             let role = soft_interrupt::display_role(display_role, &content, &client_ids);
-            app.handle_injected_context(content, Some(role), point, tools_skipped)
+            app.handle_injected_context(content, role, point, tools_skipped)
         }
         ServerEvent::MemoryInjected {
             count,
