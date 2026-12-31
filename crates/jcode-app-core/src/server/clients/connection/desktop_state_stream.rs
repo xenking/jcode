@@ -110,13 +110,13 @@ impl ActivityStream {
         {
             return reject(DesktopStateRejection::Invalid, "invalid activity watch");
         }
-        self.watch = (!ids.is_empty())
-            .then(|| crate::turn_activity::global().watch_activity(ids.into_iter().collect()));
-        let active = self
-            .watch
-            .as_ref()
-            .map(|watch| watch.active())
-            .unwrap_or_default();
+        if ids.is_empty() {
+            self.watch = None;
+            return self.event(id, Vec::new());
+        }
+        let watch = crate::turn_activity::global().watch_activity(ids.into_iter().collect());
+        let active = watch.active();
+        self.watch = Some(watch);
         self.event(id, active)
     }
 

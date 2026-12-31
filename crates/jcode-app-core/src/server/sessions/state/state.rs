@@ -672,8 +672,9 @@ impl TurnEventChannel {
                             .cloned();
                         if let Some(target) = target
                             && let Some(frame) = assistant_text.snapshot(&identity)
+                            && target.send(frame).is_err()
                         {
-                            let _ = target.send(frame);
+                            crate::logging::debug("Text snapshot receiver disconnected during delivery");
                         }
                         continue;
                     }

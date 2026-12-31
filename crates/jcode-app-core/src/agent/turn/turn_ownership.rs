@@ -47,8 +47,10 @@ impl TurnObserver {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .text_snapshots
             .clone();
-        if let Some(requests) = requests {
-            let _ = requests.send(connection_id.to_owned()).await;
+        if let Some(requests) = requests
+            && requests.send(connection_id.to_owned()).await.is_err()
+        {
+            crate::logging::debug("Turn ended before accepting a text snapshot request");
         }
     }
 

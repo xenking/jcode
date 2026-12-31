@@ -47,15 +47,20 @@ impl ActivityWatch {
 
 impl ActivityEdge {
     pub(super) fn publish(
-        watch: Option<&broadcast::WeakSender<Self>>,
+        watch: &mut Option<broadcast::WeakSender<Self>>,
         stopped: Option<&str>,
         started: Option<&str>,
     ) {
-        if let Some(tx) = watch.and_then(|watch| watch.upgrade()) {
-            let _ = tx.send(Self {
-                stopped: stopped.map(str::to_owned),
-                started: started.map(str::to_owned),
-            });
+        let Some(tx) = watch.as_ref().and_then(|watch| watch.upgrade()) else {
+            *watch = None;
+            return;
+        };
+        let edge = Self {
+            stopped: stopped.map(str::to_owned),
+            started: started.map(str::to_owned),
+        };
+        if tx.send(edge).is_err() {
+            *watch = None;
         }
     }
 }
@@ -93,6 +98,15 @@ mod tests {
     use crate::turn_activity::Participant;
     use std::time::Duration;
     use tokio::time::timeout;
+
+    #[test]
+    fn publishing_discards_a_channel_after_the_last_receiver_disconnects() {
+        let (sender, receiver) = broadcast::channel(1);
+        let mut watch = Some(sender.downgrade());
+        drop(receiver);
+        ActivityEdge::publish(&mut watch, None, Some("started"));
+        assert!(watch.is_none());
+    }
 
     #[tokio::test]
     async fn activity_watch_ignores_empty_dispatch_and_keeps_a_turn_through_ask_and_cleanup() {
