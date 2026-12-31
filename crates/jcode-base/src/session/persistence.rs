@@ -673,6 +673,28 @@ impl Session {
         self.save_inner(true, false)
     }
 
+    pub fn set_persistent_minutes(&mut self, minutes: u16) -> anyhow::Result<()> {
+        let after = self
+            .iter_messages()
+            .rev()
+            .find_map(|message| message.timestamp);
+        let next = self
+            .persistent_budgets
+            .changed_after(after, minutes)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Persistent duration must be between 1 and 1440 minutes")
+            })?;
+        if next == self.persistent_budgets {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.persistent_budgets, next);
+        if let Err(error) = self.save_prepared() {
+            self.persistent_budgets = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Commit an explicit context rewrite. A migrated transcript is an error,
     /// not the successful no-write used by routine turn saves.
     pub fn save_rewritten_context(&mut self) -> Result<()> {
