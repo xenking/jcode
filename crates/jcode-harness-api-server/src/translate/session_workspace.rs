@@ -74,14 +74,13 @@ impl OwnerWorkspace {
         self.0 = None;
     }
 
-    fn grants(&mut self, id: &str, cwd: &str) -> Option<&Grants> {
-        let home = BridgeState::jcode_home()?;
+    fn grants(&mut self, home: &Path, id: &str, cwd: &str) -> Option<&Grants> {
         let path = Path::new(cwd);
-        if path.starts_with(&home) || home.starts_with(path) {
+        if path.starts_with(home) || home.starts_with(path) {
             return None;
         }
         if self.0.is_none() {
-            let grant = |kind| Grant::bound(kind, &home, id.to_owned(), path.to_owned());
+            let grant = |kind| Grant::bound(kind, home, id.to_owned(), path.to_owned());
             let edit = available("editing", grant(Permission::Edit).map(Some));
             let git = available(
                 "Git",
@@ -201,7 +200,7 @@ impl BridgeState {
                 let Some(grants) = self
                     .session_dirs
                     .get(attached)
-                    .and_then(|cwd| owner.grants(attached, cwd))
+                    .and_then(|cwd| owner.grants(&Self::jcode_home()?, attached, cwd))
                 else {
                     return Self::error_reply(
                         id,
