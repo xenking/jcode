@@ -70,9 +70,8 @@ pub(super) fn prune(access: &RigSkillAccess, bytes: &[u8]) -> Result<Value, Refu
 }
 
 fn to_value(result: impl Serialize) -> Result<Value, Refusal> {
-    serde_json::to_value(result).map_err(|error| {
-        Refusal::Internal(format!("could not serialize operation result: {error}"))
-    })
+    serde_json::to_value(result)
+        .map_err(|_| Refusal::Internal("could not serialize operation result".into()))
 }
 
 struct Authorized<'a> {

@@ -50,7 +50,7 @@ fn access(grants: Vec<RigSkillGrant>) -> RigSkillAccess {
 
 fn reply(access: &RigSkillAccess, request: &Value) -> Value {
     let frame = serde_json::to_vec(request).unwrap();
-    let answer = mutation_request(&frame).unwrap().answer(access);
+    let answer = mutation_request(&frame).unwrap().answer(access).unwrap();
     serde_json::from_slice(&answer).unwrap()
 }
 
@@ -127,6 +127,19 @@ fn merge_refuses_edited_body_and_malformed_or_injected_markers() {
         refused(reply(&access, &update), "invalid_request");
         assert_eq!(read(&target), edited);
     }
+}
+
+#[test]
+fn invalid_utf8_in_the_integrity_line_refuses_the_merge_and_preserves_the_file() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    let bytes = b"<!-- BEGIN OPENRIG MANAGED GUIDANCE -->\n\xffprivate-marker\n";
+    fs::write(&target, bytes).unwrap();
+    let request = fixture.request(Value::Null, "new guidance\n");
+    let frame = reply(&access(vec![fixture.grant()]), &request);
+    assert!(!frame.to_string().contains("private-marker"));
+    refused(frame, "invalid_request");
+    assert_eq!(fs::read(&target).unwrap(), bytes.as_slice());
 }
 
 #[test]

@@ -64,7 +64,7 @@ fn marker_files() -> Vec<Value> {
 }
 
 fn reply(access: &RigSkillAccess, frame: Value) -> Value {
-    serde_json::from_slice(&answer(access, frame)).unwrap()
+    serde_json::from_slice(&answer(access, frame).unwrap()).unwrap()
 }
 
 fn assert_refused(reply: &Value, code: &str) {
@@ -90,10 +90,25 @@ fn untouched(fixture: &Fixture) -> bool {
 }
 
 #[test]
+fn invalid_receipts_produce_an_error_reply_without_echoing_values() {
+    for receipt in [
+        Value::Null,
+        json!("private-marker"),
+        json!(["private-marker"]),
+    ] {
+        let line = reply_line(7, INSTALLED_EVENT, Ok(receipt)).unwrap();
+        assert_eq!(line.last(), Some(&b'\n'));
+        let frame: Value = serde_json::from_slice(&line).unwrap();
+        assert_refused(&frame, "internal");
+        assert!(!frame.to_string().contains("private-marker"));
+    }
+}
+
+#[test]
 fn installs_files_with_a_receipt_and_answers_a_repeat_identically() {
     let fixture = Fixture::new();
     let access = fixture.access(PEER);
-    let first = answer(&access, request(&fixture.root, "probe", marker_files()));
+    let first = answer(&access, request(&fixture.root, "probe", marker_files())).unwrap();
     let installed: Value = serde_json::from_slice(&first).unwrap();
     assert_eq!(installed["ev"], INSTALLED_EVENT, "{installed}");
     assert_eq!(installed["reply_to"], 7);
@@ -114,7 +129,7 @@ fn installs_files_with_a_receipt_and_answers_a_repeat_identically() {
     );
     let receipt = std::fs::read(dir.join(".rig-skill-receipt.json")).unwrap();
 
-    let second = answer(&access, request(&fixture.root, "probe", marker_files()));
+    let second = answer(&access, request(&fixture.root, "probe", marker_files())).unwrap();
     assert_eq!(second, first, "a repeat must give the same receipt");
     assert_eq!(
         std::fs::read(dir.join(".rig-skill-receipt.json")).unwrap(),

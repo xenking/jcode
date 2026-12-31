@@ -68,8 +68,8 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, Refusal> {
-    let mut wire: InstallRigSkill = serde_json::from_value(frame)
-        .map_err(|error| Refusal::Invalid(format!("malformed request: {error}")))?;
+    let mut wire: InstallRigSkill =
+        serde_json::from_value(frame).map_err(|_| Refusal::Invalid("malformed request".into()))?;
     let scope = Scope::new(
         wire.rig_id.take(),
         std::mem::take(&mut wire.seat),

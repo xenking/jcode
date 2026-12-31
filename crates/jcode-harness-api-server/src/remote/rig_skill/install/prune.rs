@@ -26,7 +26,7 @@ pub(in crate::remote::rig_skill) struct Request {
 impl Request {
     pub(in crate::remote::rig_skill) fn parse(frame: &[u8]) -> Result<Self, Refusal> {
         let wire: PruneRigSkills = serde_json::from_slice(frame)
-            .map_err(|error| Refusal::Invalid(format!("malformed prune request: {error}")))?;
+            .map_err(|_| Refusal::Invalid("malformed prune request".into()))?;
         if wire.v != jcode_harness_api::API_VERSION_MAJOR
             || wire.req != super::super::PRUNE_REQUEST
             || !wire.target_cwd.is_absolute()
