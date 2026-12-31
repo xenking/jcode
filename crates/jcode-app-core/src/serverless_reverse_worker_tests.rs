@@ -1,7 +1,30 @@
 use super::*;
 
+async fn wait_for_worker(session: &str) {
+    let attached =
+        remote_exec::wait_for_env(session, None, std::time::Duration::from_millis(500)).await;
+    assert!(
+        matches!(attached, remote_exec::EnvWaitOutcome::Online(env) if env.active),
+        "reverse worker did not attach to {session}"
+    );
+    assert!(remote_exec::has_remote_worker(session));
+}
+
+fn check_worker_write(messages: &[Message]) {
+    for block in messages.iter().flat_map(|message| message.content.iter()) {
+        if let crate::message::ContentBlock::ToolResult {
+            tool_use_id,
+            is_error: Some(true),
+            content,
+        } = block
+        {
+            panic!("reverse worker failed {tool_use_id}: {content}");
+        }
+    }
+}
+
 /// Mock provider that on turn 1 invokes `write` to create `marker.txt`,
-/// and on turn 2 echoes the tool result back as the assistant's reply.
+/// and on turn 2 confirms completion after checking the tool result.
 #[derive(Default)]
 struct WriteToolProvider {
     calls: AtomicUsize,
@@ -41,6 +64,7 @@ impl Provider for WriteToolProvider {
                 }),
             ]
         } else {
+            check_worker_write(messages);
             let last_text = format!("done after {} messages", messages.len());
             vec![
                 Ok(StreamEvent::TextDelta(last_text)),
@@ -66,6 +90,8 @@ impl Provider for WriteToolProvider {
 
 #[tokio::test]
 async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _worker = jcode_env::EnvVarGuard::set(remote_exec::ENV_NAME_ENV, "reverse-test-worker");
     let storage_dir = tempfile::tempdir().unwrap();
     let local_workspace = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("reverse-worker-e2e-key"));
@@ -102,16 +128,7 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     });
 
     let scoped = scoped_session_id(&tenant, "s-reverse");
-    for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(
-        remote_exec::has_remote_worker(&scoped),
-        "reverse worker did not attach"
-    );
+    wait_for_worker(&scoped).await;
 
     let body = serde_json::json!({
         "prompt": "create marker.txt", "provider": "anthropic",
@@ -151,6 +168,7 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         .path();
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    assert_eq!(record["row"]["execution_env"], "reverse-test-worker");
     assert_eq!(record["row"]["execution_env_local"], true);
 
     remote_exec::unregister_session_worker(&scoped).await;
@@ -247,7 +265,7 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
     impl Provider for TenantTaggedWriteProvider {
         async fn complete(
             &self,
-            _messages: &[Message],
+            messages: &[Message],
             _tools: &[ToolDefinition],
             _system: &str,
             _resume_session_id: Option<&str>,
@@ -272,6 +290,7 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
                     }),
                 ]
             } else {
+                check_worker_write(messages);
                 vec![
                     Ok(StreamEvent::TextDelta(format!("ok-{}", self.tenant))),
                     Ok(StreamEvent::MessageEnd {
@@ -330,14 +349,7 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
 
     let scoped_a = scoped_session_id(&tenant_a, "s-shared");
     let scoped_b = scoped_session_id(&tenant_b, "s-shared");
-    for _ in 0..50 {
-        if remote_exec::has_remote_worker(&scoped_a) && remote_exec::has_remote_worker(&scoped_b) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(remote_exec::has_remote_worker(&scoped_a));
-    assert!(remote_exec::has_remote_worker(&scoped_b));
+    tokio::join!(wait_for_worker(&scoped_a), wait_for_worker(&scoped_b));
 
     async fn post_turn(addr: SocketAddr, grant: &str, body: &str) -> String {
         let mut sock = TcpStream::connect(addr).await.unwrap();
