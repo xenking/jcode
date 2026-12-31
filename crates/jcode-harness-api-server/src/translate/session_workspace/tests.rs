@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{cell::Cell, fs, os::unix::fs::symlink};
 
 mod controls;
+mod owner;
 
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
@@ -22,7 +23,7 @@ fn confirmed_session_checks_git_and_edit_grants_separately() {
         let git = root.join(".git");
         let file = root.join("source.rs");
         let mut caps = vec![];
-        BridgeState::workspace_capabilities(&mut caps);
+        BridgeState::default().workspace_capabilities(&mut caps);
         let git_ok = mode.contains("git");
         let edit_ok = mode.contains("edit");
         assert_eq!(caps.contains(&SESSION_GIT_HEAD.into()), git_ok);

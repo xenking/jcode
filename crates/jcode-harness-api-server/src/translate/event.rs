@@ -203,7 +203,7 @@ impl BridgeState {
                             self.text_message_id = None;
                             self.text_attempt.clear();
                         }
-                        self.session_id = Some(session_id.clone());
+                        self.confirm_session(session_id.clone());
                     }
                     let fresh_activity =
                         self.pending_activity_snapshots.remove(&id) == Some(self.activity_version);

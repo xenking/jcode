@@ -25,9 +25,8 @@ struct Controls {
     index: bool,
 }
 
-fn controls(grant: &Grant, git: &File) -> Result<Option<Controls>> {
-    let mode = jcode_env::var_os("JCODE_HARNESS_GIT_MODE");
-    let index = match mode.as_ref().and_then(|mode| mode.to_str()) {
+fn controls(grant: &Grant, git: &File, mode: Option<&str>) -> Result<Option<Controls>> {
+    let index = match mode {
         Some("view") => false,
         Some("index") => true,
         _ => return Ok(None),
@@ -49,9 +48,9 @@ fn line(dir: &File, name: &str) -> Result<String> {
 }
 
 impl Checkout {
-    pub(super) fn open(grant: Grant) -> Result<Self> {
+    pub(super) fn open(grant: Grant, mode: Option<&str>) -> Result<Self> {
         let git = grant.git_dir().context("Git directory unavailable")?;
-        let controls = match controls(&grant, &git) {
+        let controls = match controls(&grant, &git, mode) {
             Ok(controls) => controls,
             Err(_) => {
                 diag!("Git commands disabled for unsupported checkout");

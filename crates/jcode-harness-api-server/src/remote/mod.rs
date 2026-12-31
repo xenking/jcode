@@ -1,6 +1,6 @@
 //! The Harness API for an authenticated network peer.
 
-use super::{read_frame, run_bridge_stream};
+use super::{BridgeMode, read_frame, run_bridge_stream_in_mode, transcribe};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{io::Cursor, path::PathBuf, time::Duration};
@@ -65,10 +65,24 @@ where
     let hello = claim_remote_client(line);
     match rig_skills {
         Some(access) => rig_skill::run(hello, reader, write_half, legacy_socket, access).await,
-        None => {
-            run_bridge_stream(Cursor::new(hello).chain(reader), write_half, legacy_socket).await
-        }
+        None => run_owner_stream(Cursor::new(hello).chain(reader), write_half, legacy_socket).await,
     }
+}
+
+async fn run_owner_stream<R, W>(read: R, write: W, socket: PathBuf) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    run_bridge_stream_in_mode(
+        read,
+        write,
+        socket,
+        None,
+        transcribe::installed(),
+        BridgeMode::OwnerDevice,
+    )
+    .await
 }
 
 /// Stops a spawned bridge when the gate in front of it returns early.

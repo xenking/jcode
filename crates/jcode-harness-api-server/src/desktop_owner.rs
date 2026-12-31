@@ -120,6 +120,7 @@ mod tests {
             Some(format!("local_session_daemon_v1={pid}:7"))
         );
         for mode in [
+            BridgeMode::OwnerDevice,
             BridgeMode::Standard,
             BridgeMode::CleanupOnEof,
             BridgeMode::LiveHandoff,

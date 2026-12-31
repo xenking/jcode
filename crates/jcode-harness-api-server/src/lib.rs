@@ -358,6 +358,7 @@ pub async fn run_bridge_stdio_with_cleanup(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BridgeMode {
+    OwnerDevice,
     LocalSocket,
     Standard,
     CleanupOnEof,
@@ -443,6 +444,8 @@ where
 {
     let mode = if cleanup_on_eof {
         BridgeMode::CleanupOnEof
+    } else if jcode_env::var("JCODE_HARNESS_OWNER_STDIO").as_deref() == Ok("1") {
+        BridgeMode::OwnerDevice
     } else {
         BridgeMode::Standard
     };
@@ -573,8 +576,14 @@ where
         timing::ms(daemon_connected_at.elapsed()),
     ));
     let live_attach_supported = daemon_caps.iter().any(|cap| cap == "live_attach");
+    let mut state = translate::BridgeState::open(&daemon, &hello, client_name).with_transport(
+        mode,
+        daemon_client_name(&hello),
+        stored_result_supported,
+    );
+
     #[cfg(unix)]
-    translate::BridgeState::workspace_capabilities(&mut capabilities);
+    state.workspace_capabilities(&mut capabilities);
     for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]
         .into_iter()
         .chain(
@@ -602,12 +611,6 @@ where
     // 2. Dial the legacy daemon for this client.
     let (legacy_read, mut legacy_write) = legacy.into_split();
     let mut legacy_reader = BufReader::new(legacy_read);
-
-    let mut state = translate::BridgeState::open(&daemon, &hello, client_name).with_transport(
-        mode,
-        daemon_client_name(&hello),
-        stored_result_supported,
-    );
 
     let mut api_frame = Vec::new();
     let mut legacy_frame = Vec::new();

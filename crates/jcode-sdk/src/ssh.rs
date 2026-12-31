@@ -43,6 +43,8 @@ pub struct SshConnectOptions {
     pub supports_applets: bool,
     /// Opt in only with an isolated inline HTML renderer.
     pub supports_inline_html: bool,
+    /// Request owner workspace access for the attached chat on a trusted SSH host.
+    pub owner_workspaces: bool,
     pub request_timeout: Option<Duration>,
     /// Private key used exclusively for this connection (`IdentitiesOnly`).
     /// Managed hosts authorize a fresh key per connection, so agent and
@@ -69,6 +71,7 @@ impl Default for SshConnectOptions {
             supports_user_response: false,
             supports_applets: false,
             supports_inline_html: false,
+            owner_workspaces: false,
             request_timeout: defaults.request_timeout,
             identity_file: None,
             known_hosts_file: None,
@@ -186,8 +189,13 @@ impl SshConnectOptions {
         &self,
         control: Option<(&std::path::Path, ControlRole)>,
     ) -> Result<Command> {
+        let workspace = if self.owner_workspaces {
+            "export JCODE_HARNESS_OWNER_STDIO=1; "
+        } else {
+            ""
+        };
         let remote = format!(
-            "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec {} --no-update api --stdio",
+            "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; {workspace}exec {} --no-update api --stdio",
             shell_quote(&self.remote_binary)
         );
         self.command_for(control, &remote)
@@ -811,6 +819,21 @@ mod tests {
             connect_timeout: Duration::from_millis(150),
             request_timeout: None,
             ..SshConnectOptions::new("fake-host")
+        }
+    }
+
+    #[test]
+    fn workspace_access_is_explicit_on_ssh_commands() {
+        let mut peer = options();
+        for enabled in [false, true] {
+            peer.owner_workspaces = enabled;
+            let command = peer.command().unwrap();
+            let args = command.get_args().last().unwrap().to_string_lossy();
+            assert_eq!(
+                args.contains("export JCODE_HARNESS_OWNER_STDIO=1;"),
+                enabled
+            );
+            assert!(args.ends_with(" --no-update api --stdio"));
         }
     }
 

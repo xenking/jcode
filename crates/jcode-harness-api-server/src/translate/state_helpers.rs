@@ -1,6 +1,22 @@
 use super::*;
 
 impl BridgeState {
+    pub(super) fn jcode_home() -> Option<std::path::PathBuf> {
+        jcode_env::var_os("JCODE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
+            })
+    }
+
+    pub(super) fn confirm_session(&mut self, id: String) {
+        #[cfg(unix)]
+        if let Some(workspace) = self.owner_workspace.as_mut() {
+            workspace.reset();
+        }
+        self.session_id = Some(id);
+    }
+
     /// Seed a connection from what the daemon advertised and what the client
     /// said in its Hello.
     pub fn open(daemon: &DaemonCapabilities, hello: &Value, client_name: &str) -> Self {
@@ -48,6 +64,10 @@ impl BridgeState {
         client_name: Option<String>,
         stored_result_supported: bool,
     ) -> Self {
+        #[cfg(unix)]
+        {
+            self.owner_workspace = session_workspace::OwnerWorkspace::for_transport(mode);
+        }
         self.client_name = client_name;
         self.require_live = mode == crate::BridgeMode::LiveHandoff;
         self.stored_result_supported =

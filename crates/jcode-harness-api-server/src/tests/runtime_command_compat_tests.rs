@@ -365,6 +365,7 @@ async fn runtime_commands_distinguish_probe_failure_from_unsupported_runtime() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stored_result_is_not_advertised_on_remote_handoff_or_older_live_socket() {
     for mode in [
+        BridgeMode::OwnerDevice,
         BridgeMode::Standard,
         BridgeMode::CleanupOnEof,
         BridgeMode::LiveHandoff,

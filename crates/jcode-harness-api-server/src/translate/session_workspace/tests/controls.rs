@@ -5,7 +5,7 @@ use std::{path::Path, process::Command};
 const MODE: &str = "JCODE_TEST_GIT_CONTROLS";
 const FILE: &str = "--notes [1].txt";
 
-fn fixture(repo: &Path, temp: &Path) -> String {
+pub(super) fn fixture(repo: &Path, temp: &Path) -> String {
     let git = |args: &[&str]| {
         let out = Command::new("/usr/bin/git")
             .env_clear()
@@ -121,7 +121,7 @@ fn exercise(mode: &str) {
     let head = jcode_env::var("JCODE_TEST_GIT_HEAD").unwrap();
     let view = matches!(mode, "view" | "index");
     let mut caps = Vec::new();
-    BridgeState::workspace_capabilities(&mut caps);
+    BridgeState::default().workspace_capabilities(&mut caps);
     assert!(caps.contains(&SESSION_GIT_HEAD.into()));
     assert_eq!(caps.contains(&SESSION_GIT_VIEW.into()), view);
     assert_eq!(caps.contains(&SESSION_GIT_INDEX.into()), mode == "index");

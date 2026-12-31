@@ -7,7 +7,10 @@ mod tests;
 use super::{ApiEvent, BridgeState, ErrorCode, Outbound, ServerFrame, Value};
 use access::{Grant, Permission};
 use git::Checkout;
-use jcode_harness_api::{ApiRequest, SESSION_FILE_REPLACE};
+use jcode_harness_api::{
+    ApiRequest, SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_INDEX, SESSION_GIT_VIEW,
+};
+use std::path::Path;
 use std::sync::OnceLock;
 
 struct Grants {
@@ -15,25 +18,81 @@ struct Grants {
     edit: Option<Grant>,
 }
 
-fn configured() -> &'static Grants {
-    fn available<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
-        match result {
-            Ok(value) => value,
-            Err(error) => {
-                diag!("Workspace {name} disabled: {error}");
-                None
-            }
+fn available<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            diag!("Workspace {name} disabled: {error}");
+            None
         }
     }
+}
+
+fn configured() -> &'static Grants {
     static GRANTS: OnceLock<Grants> = OnceLock::new();
     GRANTS.get_or_init(|| Grants {
         git: available(
             "Git",
-            Grant::configured(Permission::Git)
-                .and_then(|grant| grant.map(Checkout::open).transpose()),
+            Grant::configured(Permission::Git).and_then(|grant| {
+                let mode = jcode_env::var_os("JCODE_HARNESS_GIT_MODE");
+                grant
+                    .map(|g| Checkout::open(g, mode.as_deref().and_then(|v| v.to_str())))
+                    .transpose()
+            }),
         ),
         edit: available("editing", Grant::configured(Permission::Edit)),
     })
+}
+
+pub(super) struct OwnerWorkspace(Option<Box<Grants>>);
+
+impl std::fmt::Debug for OwnerWorkspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnerWorkspace")
+    }
+}
+
+impl OwnerWorkspace {
+    pub(super) fn for_transport(mode: crate::BridgeMode) -> Option<Self> {
+        if mode != crate::BridgeMode::OwnerDevice
+            || [
+                "JCODE_HARNESS_EDIT_SESSION",
+                "JCODE_HARNESS_EDIT_ROOT",
+                "JCODE_HARNESS_GIT_SESSION",
+                "JCODE_HARNESS_GIT_ROOT",
+                "JCODE_HARNESS_GIT_MODE",
+            ]
+            .iter()
+            .any(|key| jcode_env::var_os(key).is_some())
+        {
+            return None;
+        }
+        Some(Self(None))
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    fn grants(&mut self, id: &str, cwd: &str) -> Option<&Grants> {
+        let home = BridgeState::jcode_home()?;
+        let path = Path::new(cwd);
+        if path.starts_with(&home) || home.starts_with(path) {
+            return None;
+        }
+        if self.0.is_none() {
+            let grant = |kind| Grant::bound(kind, &home, id.to_owned(), path.to_owned());
+            let edit = available("editing", grant(Permission::Edit).map(Some));
+            let git = available(
+                "Git",
+                grant(Permission::Git)
+                    .and_then(|g| Checkout::open(g, Some("index")))
+                    .map(Some),
+            );
+            self.0 = Some(Box::new(Grants { git, edit }));
+        }
+        self.0.as_deref()
+    }
 }
 
 impl Grants {
@@ -98,7 +157,19 @@ impl Grants {
 }
 
 impl BridgeState {
-    pub(crate) fn workspace_capabilities(caps: &mut Vec<String>) {
+    pub(crate) fn workspace_capabilities(&self, caps: &mut Vec<String>) {
+        if self.owner_workspace.is_some() {
+            caps.extend(
+                [
+                    SESSION_GIT_HEAD,
+                    SESSION_GIT_VIEW,
+                    SESSION_GIT_INDEX,
+                    SESSION_FILE_REPLACE,
+                ]
+                .map(String::from),
+            );
+            return;
+        }
         let grants = configured();
         if let Some(git) = &grants.git {
             git.capabilities(caps);
@@ -108,12 +179,12 @@ impl BridgeState {
         }
     }
 
-    pub(super) fn session_workspace_request(&self, id: u64, request: &Value) -> Vec<Outbound> {
+    pub(super) fn session_workspace_request(&mut self, id: u64, request: &Value) -> Vec<Outbound> {
         let Some(attached) = self
             .session_id
             .as_deref()
             .filter(|id| !id.is_empty() && Some(*id) == request["session_id"].as_str())
-            .filter(|_| self.pending_attach_id.is_none())
+            .filter(|id| self.confirmed_attachment(id))
         else {
             return Self::error_reply(
                 id,
@@ -124,7 +195,24 @@ impl BridgeState {
         let Ok(parsed) = serde_json::from_value::<ApiRequest>(request.clone()) else {
             return Self::error_reply(id, ErrorCode::InvalidRequest, "Invalid workspace request");
         };
-        match configured().handle(attached, parsed) {
+        let grants = match &mut self.owner_workspace {
+            None => configured(),
+            Some(owner) => {
+                let Some(grants) = self
+                    .session_dirs
+                    .get(attached)
+                    .and_then(|cwd| owner.grants(attached, cwd))
+                else {
+                    return Self::error_reply(
+                        id,
+                        ErrorCode::PermissionDenied,
+                        "Workspace unavailable for this attachment",
+                    );
+                };
+                grants
+            }
+        };
+        match grants.handle(attached, parsed) {
             Ok(event) => vec![Outbound::Reply(ServerFrame::reply(id, event))],
             Err((code, why)) => Self::error_reply(id, code, why),
         }

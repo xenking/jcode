@@ -117,6 +117,8 @@ static NEXT_TEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Per-connection translation state.
 #[derive(Debug, Default)]
 pub struct BridgeState {
+    #[cfg(unix)]
+    owner_workspace: Option<session_workspace::OwnerWorkspace>,
     turn_fence: turn_identity::TurnFence,
     turn_usage: usage::TurnUsage,
     /// Cleared before every redirect so EOF can never target a borrowed session.
@@ -1098,14 +1100,6 @@ impl BridgeState {
             return Err((ErrorCode::InvalidRequest, "invalid session_id".to_string()));
         }
         Self::jcode_home().ok_or_else(|| (ErrorCode::Internal, "no jcode home".to_string()))
-    }
-
-    fn jcode_home() -> Option<std::path::PathBuf> {
-        jcode_env::var_os("JCODE_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
-            })
     }
 
     fn recent_session_index_path() -> Option<std::path::PathBuf> {

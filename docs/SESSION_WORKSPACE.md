@@ -1,6 +1,14 @@
 # Optional workspace requests in Harness API 1.34
 
-Workspace operations start disabled. A Unix bridge operator may grant access to a specific, existing session and working directory. Use a dedicated bridge with trusted full-access clients. The grant applies to every full-access client attached to that session on that bridge. An inspection-only peer cannot use it. There is no per-device identity check in this extension.
+## Owner devices
+
+On Unix, a trusted owner device with full Iroh access may use Git and save files in the working directory of each confirmed chat. Zeron requests the same access on its SSH stdio command with `JCODE_HARNESS_OWNER_STDIO=1`. The SSH SDK option `owner_workspaces` defaults to false. Keep the variable out of login profiles. The server must support these requests.
+
+The server derives the directory from the attached session and verifies the on-disk record. The client supplies only a session ID and relative paths. Each attachment pins its own directory handles on first use, clears them on a new attachment and rejects operations during attach or detach. The handshake announces available operations. The session policy and checkout determine which can run. Inspection-only peers cannot use workspace requests. Generic bridges and the local socket have no automatic grants.
+
+## Explicitly scoped bridges
+
+Setting any Git or edit variable below, including `JCODE_HARNESS_GIT_MODE`, overrides automatic owner access for the bridge. Only the configured sessions and capabilities can then be used, even on owner devices. Incomplete pairs do not grant access. Use a dedicated bridge with trusted full-access clients.
 
 Set `JCODE_HOME` explicitly for the bridge. Configure only the rows you intend to enable before starting it.
 
@@ -9,7 +17,7 @@ Set `JCODE_HOME` explicitly for the bridge. Configure only the rows you intend t
 | `session_git_head_v1` | `JCODE_HARNESS_GIT_SESSION` | `JCODE_HARNESS_GIT_ROOT` |
 | `session_file_replace_v1` | `JCODE_HARNESS_EDIT_SESSION` | `JCODE_HARNESS_EDIT_ROOT` |
 
-Replace both values in a row with the session owner's approved ID and directory. Avoid global shell profiles. To revoke a grant, retire that bridge and start it without the relevant pair. The bridge pins directory handles at first handshake. A pending attachment, changed session record, symlink, renamed checkout or operation outside the granted directory fails closed. The session record must be an owned regular file up to 4 MiB. Its `id` and `working_dir` must match the grant. The edit directory and `JCODE_HOME` must be disjoint. Read-only sessions and sessions whose tool policy excludes both `edit` and `write` cannot receive file replacements.
+Replace both values in a row with the session owner's approved ID and directory. Avoid global shell profiles. To revoke a grant, retire that bridge and start it without the relevant pair. The bridge pins directory handles at first handshake. A pending attachment, changed session record, symlink, renamed checkout or operation outside the granted directory fails closed. The session record must be an owned regular file up to 32 MiB. Its `id` and `working_dir` must match the grant. The edit directory and `JCODE_HOME` must be disjoint. Read-only sessions and sessions whose tool policy excludes both `edit` and `write` cannot receive file replacements.
 
 ## Read HEAD
 

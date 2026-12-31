@@ -84,7 +84,7 @@ impl BridgeState {
     }
 }
 
-const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 256;
 

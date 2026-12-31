@@ -2,8 +2,8 @@
 //! transport identity, answers mutations itself against current daemon grants,
 //! and passes ordinary harness traffic through to the bridge.
 
-use super::AbortOnDrop;
-use crate::{read_frame_bytes, run_bridge_stream};
+use super::{AbortOnDrop, run_owner_stream};
+use crate::read_frame_bytes;
 use anyhow::{Context, Result};
 use jcode_harness_api::{
     API_VERSION_MAJOR, ApiEvent, ErrorCode, RIG_AGENTS_MERGE_CAPABILITY,
@@ -85,7 +85,7 @@ where
 {
     let (gate_end, bridge_end) = tokio::io::duplex(64 * 1024);
     let (bridge_read, bridge_write) = tokio::io::split(bridge_end);
-    let mut bridge = AbortOnDrop(tokio::spawn(run_bridge_stream(
+    let mut bridge = AbortOnDrop(tokio::spawn(run_owner_stream(
         bridge_read,
         bridge_write,
         legacy_socket,

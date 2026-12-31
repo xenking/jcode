@@ -1,10 +1,10 @@
-use super::super::session_record_in;
+use super::super::{file_references::MAX_RECORD_BYTES, session_record_in};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde::Deserialize;
 use std::{
     fs::File,
-    io::Read,
+    io::{BufReader, Read},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
@@ -67,7 +67,7 @@ pub(super) fn same_directory(left: &File, right: File) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn text(parent: &File, file: &Path, cap: u64) -> Result<String> {
+fn bounded_file(parent: &File, file: &Path, cap: u64) -> Result<(File, u64)> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let f = File::from(openat(parent, file, flags, Mode::empty())?);
     let info = f.metadata()?;
@@ -78,9 +78,14 @@ pub(super) fn text(parent: &File, file: &Path, cap: u64) -> Result<String> {
             && info.uid() == rustix::process::geteuid().as_raw(),
         "expected a bounded, owned regular file"
     );
+    Ok((f, info.len()))
+}
+
+pub(super) fn text(parent: &File, file: &Path, cap: u64) -> Result<String> {
+    let (f, size) = bounded_file(parent, file, cap)?;
     let mut value = String::new();
-    f.take(cap + 1).read_to_string(&mut value)?;
-    ensure!(value.len() as u64 == info.len(), "file changed during read");
+    f.take(size + 1).read_to_string(&mut value)?;
+    ensure!(value.len() as u64 == size, "file changed during read");
     Ok(value)
 }
 
@@ -100,8 +105,12 @@ impl Grant {
             jcode_env::var_os(format!("{prefix}_ROOT")).context("missing workspace root")?,
         );
         let home = PathBuf::from(jcode_env::var_os("JCODE_HOME").context("missing session home")?);
-        let record = session_record_in(&home, &id).context("invalid session ID")?;
-        if kind == Permission::Edit && (path.starts_with(&home) || home.starts_with(&path)) {
+        Self::bound(kind, &home, id, path).map(Some)
+    }
+
+    pub(super) fn bound(kind: Permission, home: &Path, id: String, path: PathBuf) -> Result<Self> {
+        let record = session_record_in(home, &id).context("invalid session ID")?;
+        if kind == Permission::Edit && (path.starts_with(home) || home.starts_with(&path)) {
             bail!("workspace overlaps session home");
         }
         let grant = Self {
@@ -114,7 +123,7 @@ impl Grant {
             record,
         };
         grant.check()?;
-        Ok(Some(grant))
+        Ok(grant)
     }
 
     pub(super) fn edit_root(&self, attached: &str) -> Result<File> {
@@ -165,9 +174,15 @@ impl Grant {
                 .file_name()
                 .context("missing session file name")?,
         );
-        let value =
-            text(&self.sessions, leaf, 4 * 1024 * 1024).context("session file unavailable")?;
-        let record: Record = serde_json::from_str(&value).context("malformed session record")?;
+        let (file, size) = bounded_file(&self.sessions, leaf, MAX_RECORD_BYTES)
+            .context("session file unavailable")?;
+        let mut reader = BufReader::new(file.take(size + 1));
+        let record: Record =
+            serde_json::from_reader(&mut reader).context("malformed session record")?;
+        ensure!(
+            reader.get_ref().limit() == 1,
+            "session file changed during read"
+        );
         ensure!(
             record.id == self.id && record.working_dir == self.path,
             "session workspace changed"
