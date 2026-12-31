@@ -965,14 +965,12 @@ Re-run with `--force` if you really want to stop the server.";
 }
 
 mod run_options;
-pub(super) use run_options::{
-    RunFormat, RunInput, RunOutput, RunPersistence, run_single_message_command,
-};
+pub(super) use run_options::{RunInput, RunPersistence, run_single_message_command};
 
 mod run_output;
+pub(super) use run_output::{RunFormat, RunOutput};
 #[cfg(test)]
-use run_output::run_report_provider_name;
-use run_output::run_single_message_with_agent;
+use run_output::{run_report_provider_name, run_single_message_with_agent};
 
 /// Whether headless `jcode run` should load MCP servers from `~/.jcode/mcp.json`.
 /// Enabled by default; set `JCODE_RUN_MCP=0` (or `false`/`off`/`no`) to skip MCP

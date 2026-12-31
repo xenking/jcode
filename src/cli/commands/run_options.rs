@@ -1,14 +1,8 @@
 use anyhow::{Context, Result, bail};
-use std::io::{IsTerminal, Read, Write};
-use std::path::Path;
+use std::io::{IsTerminal, Read};
 
-use crate::message::{ContentBlock, Role};
-use crate::session::StoredMessage;
-
-use super::{
-    RunPrompt, run_command_mcp_enabled, run_interrupt, run_single_message_with_agent,
-    wait_for_cold_cache_mcp_tools,
-};
+use super::run_output::{RunFormat, RunOutput, run_single_message_with_agent};
+use super::{RunPrompt, run_command_mcp_enabled, run_interrupt, wait_for_cold_cache_mcp_tools};
 
 /// Run a standalone, in-process agent, including its local continuation loop.
 ///
@@ -130,26 +124,6 @@ pub(super) fn resume_session_for_run(
     Ok(())
 }
 
-/// A failover offer is a machine-readable wire string; a one-shot run has no
-/// one to ask, so say what is blocked and how to proceed instead.
-pub(super) fn explain_run_error(error: anyhow::Error) -> anyhow::Error {
-    let text = format!("{error:#}");
-    let Some(prompt) = crate::provider::parse_failover_prompt_message(&text) else {
-        return error;
-    };
-    let reset = match crate::provider::usage_limit_details(&text).and_then(|details| details.reset)
-    {
-        Some(reset) => format!(", resets {reset}"),
-        None => String::new(),
-    };
-    anyhow::anyhow!(
-        "{} is unavailable ({}{reset}). The message was not delivered: jcode run never switches provider on its own. Pass -p/--provider or -m/--model (for example `jcode --resume <id> -p {} run ...`) to continue on another route.",
-        prompt.from_label,
-        prompt.reason,
-        prompt.to_provider,
-    )
-}
-
 pub(in crate::cli) enum RunInput {
     Argument(String),
     Stdin,
@@ -205,56 +179,6 @@ impl<'a> RunPersistence<'a> {
             resume.map_or(Self::Save, Self::Resume)
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::cli) enum RunFormat {
-    Plain,
-    Json,
-    Ndjson,
-}
-
-pub(in crate::cli) struct RunOutput<'a> {
-    pub(in crate::cli) format: RunFormat,
-    pub(in crate::cli) last_message: Option<&'a Path>,
-}
-
-pub(super) fn write_last_message(path: &Path, messages: &[StoredMessage]) -> Result<()> {
-    if let Some(answer) = jcode_session_types::assistant_text::shown_user_response(messages) {
-        return write_text(path, answer);
-    }
-    let text = messages
-        .iter()
-        .rev()
-        .filter(|message| message.role == Role::Assistant)
-        .find_map(|message| {
-            let text: String = message
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect();
-            (!text.is_empty()).then_some(text)
-        })
-        .unwrap_or_else(String::new);
-    write_text(path, &text)
-}
-
-fn write_text(path: &Path, text: &str) -> Result<()> {
-    let result = (|| -> Result<()> {
-        let directory = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-        temp.write_all(text.as_bytes())?;
-        temp.as_file().sync_all()?;
-        temp.persist(path)?;
-        Ok(())
-    })();
-    result.with_context(|| format!("Writing last message to {}", path.display()))
 }
 
 #[cfg(test)]

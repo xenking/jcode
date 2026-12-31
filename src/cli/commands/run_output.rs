@@ -1,4 +1,23 @@
+use anyhow::Context;
+use std::io::Write;
+use std::path::Path;
+
+use crate::message::{ContentBlock, Role};
+use crate::session::StoredMessage;
+
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::cli) enum RunFormat {
+    Plain,
+    Json,
+    Ndjson,
+}
+
+pub(in crate::cli) struct RunOutput<'a> {
+    pub(in crate::cli) format: RunFormat,
+    pub(in crate::cli) last_message: Option<&'a Path>,
+}
 
 /// Provider id for `jcode run --json`/`--ndjson` output.
 ///
@@ -68,17 +87,14 @@ pub(super) async fn run_single_message_with_agent(
                 }
             }
             if let Some(path) = output.last_message {
-                run_options::write_last_message(
-                    path,
-                    agent.iter_messages_from(start_index).as_slice(),
-                )?;
+                write_last_message(path, agent.iter_messages_from(start_index).as_slice())?;
             }
             Ok(())
         })
         .await
     }
     .await
-    .map_err(run_options::explain_run_error);
+    .map_err(explain_run_error);
 
     // `Agent::new` and session restore both register this process as the active
     // owner. Unlike the interactive lifecycle, `jcode run` has no later quit
@@ -88,6 +104,64 @@ pub(super) async fn run_single_message_with_agent(
     // (issue #988).
     agent.mark_closed();
     result
+}
+
+/// A failover offer is a machine-readable wire string; a one-shot run has no
+/// one to ask, so say what is blocked and how to proceed instead.
+fn explain_run_error(error: anyhow::Error) -> anyhow::Error {
+    let text = format!("{error:#}");
+    let Some(prompt) = crate::provider::parse_failover_prompt_message(&text) else {
+        return error;
+    };
+    let reset = match crate::provider::usage_limit_details(&text).and_then(|details| details.reset)
+    {
+        Some(reset) => format!(", resets {reset}"),
+        None => String::new(),
+    };
+    anyhow::anyhow!(
+        "{} is unavailable ({}{reset}). The message was not delivered: jcode run never switches provider on its own. Pass -p/--provider or -m/--model (for example `jcode --resume <id> -p {} run ...`) to continue on another route.",
+        prompt.from_label,
+        prompt.reason,
+        prompt.to_provider,
+    )
+}
+
+fn write_last_message(path: &Path, messages: &[StoredMessage]) -> Result<()> {
+    if let Some(answer) = jcode_session_types::assistant_text::shown_user_response(messages) {
+        return write_text(path, answer);
+    }
+    let text = messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == Role::Assistant)
+        .find_map(|message| {
+            let text: String = message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (!text.is_empty()).then_some(text)
+        })
+        .unwrap_or_else(String::new);
+    write_text(path, &text)
+}
+
+fn write_text(path: &Path, text: &str) -> Result<()> {
+    let result = (|| -> Result<()> {
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+        temp.write_all(text.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(())
+    })();
+    result.with_context(|| format!("Writing last message to {}", path.display()))
 }
 
 async fn run_single_message_command_plain_with_auto_poke(
