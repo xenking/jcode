@@ -495,22 +495,37 @@ fn read(session: &str, request: Request) -> Result<Value> {
     let file = crate::session::open_result_artifact(session, &request.handle)
         .context("result not available in this session")?;
     let size = file.metadata()?.len();
-    if size <= NATIVE_CONTEXT_MAX_BYTES as u64 {
-        #[cfg(unix)]
-        return verification::page(file, &request.handle, request.select, size);
-        #[cfg(not(unix))]
-        {
-            let mut bytes = Vec::with_capacity(size as usize);
-            file.take(size + 1).read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 == size
-                    && format!("result:{:x}", Sha256::digest(&bytes)) == request.handle,
-                "invalid result artifact content"
-            );
-            return read_selection(std::io::Cursor::new(bytes), size, request.select);
-        }
+    // Current size cannot tell us whether the original was digested.
+    // Stream into a fixed buffer and reuse the verified identity on Unix.
+    #[cfg(unix)]
+    {
+        verification::page(file, &request.handle, request.select, size)
     }
-    read_selection(file, size, request.select)
+    #[cfg(not(unix))]
+    {
+        let mut file = file;
+        verify_contents(&mut file, &request.handle, size)?;
+        read_selection(file, size, request.select)
+    }
+}
+
+fn verify_contents(file: &mut std::fs::File, handle: &str, size: u64) -> Result<()> {
+    let mut digest = Sha256::new();
+    let mut input = file.take(size.saturating_add(1));
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    ensure!(
+        input.limit() == 1 && format!("result:{:x}", digest.finalize()) == handle,
+        "invalid result artifact content"
+    );
+    file.rewind()?;
+    Ok(())
 }
 
 fn read_selection(mut file: impl Read + Seek, size: u64, select: Selection) -> Result<Value> {

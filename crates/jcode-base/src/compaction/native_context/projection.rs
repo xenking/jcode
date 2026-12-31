@@ -227,9 +227,14 @@ impl CompactionManager {
                 {
                     continue;
                 }
-                let Ok((expected, handles)) =
-                    self.candidate_receipt(session, &hist, &range, &input, &mut verified)
-                else {
+                let Ok((expected, handles)) = self.candidate_receipt(
+                    session,
+                    &hist,
+                    &range,
+                    &input,
+                    Some(carrier),
+                    &mut verified,
+                ) else {
                     continue;
                 };
                 if recorded != expected {
@@ -421,6 +426,20 @@ impl CompactionManager {
         let estimate = self.token_estimate_for_session(session, format);
         (estimate < self.token_estimate_with(session.provider_messages()))
             .then(|| self.anchored_token_count(estimate).max(estimate))
+    }
+
+    /// A verified replay may need a background summary but still have ample
+    /// room for this request. Pending compactions invalidate that guarantee.
+    pub fn native_context_below_critical(
+        &self,
+        session: &mut Session,
+        format: CompactionReplayFormat,
+    ) -> bool {
+        let hard = self.model_token_budget.max(self.token_budget).max(1);
+        self.native_context_occupancy(session, format)
+            .is_some_and(|occupied| {
+                (occupied as f32 / hard as f32) < crate::compaction::CRITICAL_THRESHOLD
+            })
     }
 
     /// Never compete with a verified reduction below the request targets.

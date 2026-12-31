@@ -143,7 +143,8 @@ def execute(binary, assignment, ident, out):
                   len(reqs) == metrics["calls"] == metrics["message_ends"] and
                   all(r["context_tool"] and r["fold_allowed"] == (assignment["arm"] == "D") for r in reqs))
     metrics["transport_valid"] = traffic_ok
-    accepted = (verified and not failure and not metrics["tool_errors"] and traffic_ok and
+    accepted = (verified and not failure and not metrics["tool_errors"] and
+                not metrics["ambiguous_tools"] and traffic_ok and
                 (metrics["status_calls"] == 1 and metrics["eligible_after_status"] and
                  metrics["tool_calls"] == 1 if is_pilot else metrics["answer_exact"]))
     status = "timeout" if failure == "timeout" else "accepted" if accepted else "failed"

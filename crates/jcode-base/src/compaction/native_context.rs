@@ -214,7 +214,7 @@ fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> 
     else {
         return None;
     };
-    if name != "context" {
+    if !matches!(name.as_str(), "context" | "functions.context") {
         return None;
     }
     let Ok(mut input) = FoldInput::deserialize(input) else {
@@ -356,6 +356,8 @@ fn range_pair(
         == Some(true)
         || text.lines().take(4).any(|line| {
             line.starts_with("Command started in background")
+                || line.starts_with("Command continued in background due to reload.")
+                || line.starts_with("Command exceeded the foreground timeout")
                 || line.starts_with("Command moved to background")
                 || line.starts_with("Bash moved to background")
                 || line.starts_with("Tool 'bash' was moved to background")
@@ -625,6 +627,7 @@ impl CompactionManager {
         };
         // Live execution has already saved the assistant row. Bind any text
         // it carries to the receipt through the fold ID.
+        let mut carrier = None;
         if let Some((_, mut carried)) = session
             .message_count()
             .checked_sub(1)
@@ -633,12 +636,13 @@ impl CompactionManager {
             let binding = carried.carrier_fingerprint.take();
             if carried == input {
                 input.carrier_fingerprint = binding;
+                carrier = session.message_count().checked_sub(1);
             }
         }
         let mut hist = self.native_history();
         hist.update(session);
         let range = self.candidate_range(session, &hist, &input)?;
-        self.candidate_receipt(session, &hist, &range, &input, available)
+        self.candidate_receipt(session, &hist, &range, &input, carrier, available)
             .map(|(receipt, _)| receipt)
             .map_err(str::to_owned)
     }
@@ -702,6 +706,7 @@ impl CompactionManager {
         hist: &History,
         range: &Range<usize>,
         input: &FoldInput<'_>,
+        carrier: Option<usize>,
         mut available: impl FnMut(&str) -> bool,
     ) -> Result<(FoldReceipt, Vec<String>), &'static str> {
         let handles = verified_handles(session, hist, range, &mut available)?;
@@ -726,9 +731,16 @@ impl CompactionManager {
             content: receipt.text(),
             is_error: None,
         };
-        // Include the full carrier, restore reserve and headroom for IDs and intent.
-        receipt.after_tokens = content_token_estimate(self.family, &[modeled_call, result])
-            .saturating_add(RESTORE_RESERVE + 48);
+        // Offline proposals use a floor with headroom for IDs and intent. Live
+        // folds and replay must also pay for all retained assistant text.
+        let floor = content_token_estimate(self.family, &[modeled_call]).saturating_add(48);
+        let retained = carrier
+            .and_then(|i| session.message_at(i))
+            .map_or(0, |row| content_token_estimate(self.family, &row.content));
+        receipt.after_tokens = floor
+            .max(retained)
+            .saturating_add(content_token_estimate(self.family, &[result]))
+            .saturating_add(RESTORE_RESERVE);
         if receipt.before_tokens.saturating_sub(receipt.after_tokens) < MIN_SAVINGS {
             return Err("fold savings do not cover carrier and restore cost");
         }

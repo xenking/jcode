@@ -634,6 +634,8 @@ fn strict_context_binding_normalizes_only_nullable_optional_arguments() {
         tool.normalized_request(&request).input,
         json!({"action":"status"})
     );
+    request.name = "functions.context".into();
+    assert_eq!(tool.normalized_request(&request).name, NAME);
     request.input = json!({"action":null,"unknown":null,"limit":5});
     assert_eq!(tool.normalized_request(&request).input, request.input);
 }
