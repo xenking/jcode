@@ -206,6 +206,7 @@ impl App {
     }
 }
 
+use terminal_reports::strip_osc_color_replies;
 pub(super) use terminal_reports::strip_terminal_control_sequences;
 
 /// Remove late OSC 10/11 color replies that the terminal delivered as keys.
@@ -226,88 +227,6 @@ fn scrub_osc_color_replies(app: &mut App) {
     };
     app.input = cleaned;
     app.cursor_pos = cursor;
-}
-
-/// Strip complete OSC color reply bodies from `input`, returning the cleaned
-/// text and the cursor remapped onto it, or `None` when nothing matched.
-///
-/// A body only matches once it is complete: `1N;rgb:` (or `rgba:`) followed by
-/// three (or four for `rgba`) `/`-separated hex components that all share the
-/// first component's width. Requiring equal widths keeps a half-arrived reply
-/// from matching early and leaving its tail behind. An adjacent `]` or `\` (surviving pieces of the OSC
-/// introducer and string terminator) is removed with it.
-fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)> {
-    let bytes = input.as_bytes();
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut search = 0usize;
-    while let Some(found) = input[search..].find(";rgb") {
-        let semi = search + found;
-        search = semi + 1;
-        // `1` then one digit before the `;`: OSC 10..=19 color reports.
-        if semi < 2 || bytes[semi - 2] != b'1' || !bytes[semi - 1].is_ascii_digit() {
-            continue;
-        }
-        let mut start = semi - 2;
-        let follows_reply = ranges.last().is_some_and(|&(_, end)| end == start);
-        if start > 0 && bytes[start - 1].is_ascii_digit() && !follows_reply {
-            continue;
-        }
-        let mut pos = semi + 4;
-        let mut wanted = 3;
-        if bytes.get(pos) == Some(&b'a') {
-            pos += 1;
-            wanted = 4;
-        }
-        if bytes.get(pos) != Some(&b':') {
-            continue;
-        }
-        pos += 1;
-        let hex_run = |from: usize| {
-            bytes[from..]
-                .iter()
-                .take_while(|byte| byte.is_ascii_hexdigit())
-                .count()
-        };
-        let width = hex_run(pos);
-        if !(1..=4).contains(&width) {
-            continue;
-        }
-        pos += width;
-        let mut components = 1;
-        while components < wanted && bytes.get(pos) == Some(&b'/') && hex_run(pos + 1) >= width {
-            pos += 1 + width;
-            components += 1;
-        }
-        if components < wanted {
-            continue;
-        }
-        if start > 0 && bytes[start - 1] == b']' {
-            start -= 1;
-        }
-        if bytes.get(pos) == Some(&b'\\') {
-            pos += 1;
-        }
-        ranges.push((start, pos));
-        search = pos;
-    }
-    if ranges.is_empty() {
-        return None;
-    }
-
-    let mut cleaned = String::with_capacity(input.len());
-    let mut new_cursor = cursor;
-    let mut last = 0usize;
-    for (start, end) in ranges {
-        cleaned.push_str(&input[last..start]);
-        if cursor >= end {
-            new_cursor -= end - start;
-        } else if cursor > start {
-            new_cursor -= cursor - start;
-        }
-        last = end;
-    }
-    cleaned.push_str(&input[last..]);
-    Some((cleaned, new_cursor))
 }
 
 pub(super) fn insert_input_text(app: &mut App, text: &str) {
@@ -1488,49 +1407,8 @@ fn paste_placeholder(content: &str) -> String {
 }
 
 #[cfg(test)]
-mod paste_attachment_tests {
-    #[test]
-    fn wire_preserves_same_sized_pastes_and_ignores_deleted_placeholders() {
-        use jcode_session_types::Attachment;
-        let pastes = vec![
-            "one\ntwo".into(),
-            "three\nfour".into(),
-            "stale\ntext\nignored".into(),
-        ];
-        let (content, attachments) = super::paste_attachment_payload(
-            "A [pasted 2 lines] B [pasted 2 lines]",
-            "expanded",
-            &pastes,
-            true,
-        );
-        assert_eq!(content, "A [Pasted text] B [Pasted text]");
-        assert_eq!(
-            attachments,
-            vec![
-                Attachment::PastedText {
-                    text: "one\ntwo".into(),
-                    anchor: None,
-                },
-                Attachment::PastedText {
-                    text: "three\nfour".into(),
-                    anchor: None,
-                }
-            ]
-        );
-    }
-
-    #[test]
-    fn older_daemon_receives_expanded_text() {
-        let (content, attachments) = super::paste_attachment_payload(
-            "[pasted 2 lines]",
-            "one\ntwo",
-            &["one\ntwo".into()],
-            false,
-        );
-        assert_eq!(content, "one\ntwo");
-        assert!(attachments.is_empty());
-    }
-}
+#[path = "input/tests/paste_attachment_tests.rs"]
+mod paste_attachment_tests;
 
 #[path = "input/submission.rs"]
 mod submission;

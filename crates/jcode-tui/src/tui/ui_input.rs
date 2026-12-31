@@ -227,16 +227,6 @@ pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiS
     frame.render_widget(Paragraph::new(lines), rect);
 }
 
-/// Extract the slash-command portion of the typed input that should be matched
-/// against suggestion command tokens for highlighting purposes.
-fn command_suggestion_needle(input: &str) -> Option<String> {
-    let trimmed = input.trim_start();
-    if !trimmed.starts_with('/') {
-        return None;
-    }
-    Some(trimmed.to_string())
-}
-
 /// Blend a palette color toward white to emphasize a matched character while
 /// keeping its original hue.
 pub(crate) fn brighten_command_color(color: Option<Color>) -> Color {

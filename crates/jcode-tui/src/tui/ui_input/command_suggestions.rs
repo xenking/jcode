@@ -18,6 +18,16 @@ fn display_name(command: &str) -> &str {
         .unwrap_or(command)
 }
 
+/// Extract the slash-command portion of the typed input that should be matched
+/// against suggestion command tokens for highlighting purposes.
+fn command_suggestion_needle(input: &str) -> Option<String> {
+    let trimmed = input.trim_start();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 /// The typed query as it applies to `display_name`.
 fn display_needle<'a>(command: &str, needle: &'a str) -> &'a str {
     if display_name(command).len() == command.len() {
