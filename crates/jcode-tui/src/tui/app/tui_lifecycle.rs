@@ -751,6 +751,7 @@ impl App {
         let mut session = Session::create(None, None);
         session.mark_active();
         session.initialize_provider(provider.as_ref());
+        session.normalize_placeholder_model();
         session.ensure_initial_session_context_message();
         let display = config().display.clone();
         let features = config().features.clone();
