@@ -46,7 +46,7 @@ pub(super) fn todo_confidence_color() -> Color {
 
 // Cache data only: time-sensitive blocker policy and width/style rendering
 // remain live on every draw. One bounded entry retains no transcript history.
-pub(super) const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 256 * 1024;
+pub(super) const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct TodoPayloadCache {
