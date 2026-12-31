@@ -236,6 +236,20 @@ fn input_at(session: &Session, carrier: usize) -> Option<(&str, FoldInput<'_>)> 
     Some((id, input))
 }
 
+/// Live requests must be recoverable by the same decoder used after restart.
+/// Offline replay can still create a proposal before the carrier is appended.
+pub fn matches_fold_carrier(session: &Session, call_id: &str, input: &serde_json::Value) -> bool {
+    let Some((id, mut saved)) = session
+        .message_count()
+        .checked_sub(1)
+        .and_then(|index| input_at(session, index))
+    else {
+        return false;
+    };
+    saved.carrier_fingerprint = None;
+    id == call_id && FoldInput::deserialize(input).is_ok_and(|request| request == saved)
+}
+
 fn receipt_at(session: &Session, carrier: usize, id: &str) -> Option<FoldReceipt> {
     let (text, error) = standalone_result(session.message_at(carrier + 1)?, id)?;
     if error {
@@ -249,31 +263,54 @@ fn result_handles(text: &str) -> Result<Vec<&str>, &'static str> {
     if text.contains("[Tool output truncated by jcode:") {
         return Err("original result unavailable");
     }
-    let has_receipt = text.contains("Context digest ")
+    // Only the envelope owns the handle. Preview lines can contain arbitrary
+    // diagnostics (notably "test result: FAILED") and even unrelated handles.
+    let first = text.lines().next().unwrap_or_default();
+    let invalid = "malformed result artifact reference";
+    let handle = if let Some(header) = first
+        .strip_prefix("Context digest (")
+        .or_else(|| first.strip_prefix("Result stored ("))
+    {
+        let (size, tail) = header.split_once(" bytes)").ok_or(invalid)?;
+        size.parse::<u64>().map_err(|_| invalid)?;
+        if tail == ". Use read_result." {
+            #[derive(Deserialize)]
+            struct Descriptor<'a> {
+                handle: &'a str,
+            }
+            let (_, body) = text.split_once('\n').ok_or(invalid)?;
+            serde_json::from_str::<Descriptor<'_>>(body)
+                .map_err(|_| invalid)?
+                .handle
+        } else {
+            let field = tail.strip_prefix(": ").ok_or(invalid)?;
+            field.strip_suffix(". Use read_result.").unwrap_or(field)
+        }
+    } else if let Some(rest) = text.strip_prefix("[elided tool_result ") {
+        rest.strip_suffix(']')
+            .and_then(|s| s.rsplit_once("; use read_result "))
+            .map(|(_, h)| h)
+            .ok_or(invalid)?
+    } else if let Some((_, field)) = text.rsplit_once("\n[Original: use read_result ") {
+        field.strip_suffix(']').ok_or(invalid)?
+    } else if text.contains("Context digest ")
         || text.contains("Result stored (")
         || text.contains("[elided tool_result ")
-        || text.contains("[Original: use read_result ");
-    if !has_receipt {
+        || text.contains("[Original: use read_result ")
+    {
+        return Err(invalid);
+    } else {
         return Ok(Vec::new());
+    };
+    let digest = handle.strip_prefix("result:").ok_or(invalid)?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid);
     }
-    let mut handles = Vec::new();
-    for (start, _) in text.match_indices("result:") {
-        let handle = text
-            .get(start..start + 71)
-            .filter(|handle| {
-                handle[7..]
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
-            .ok_or("malformed result artifact reference")?;
-        if !handles.contains(&handle) {
-            handles.push(handle);
-        }
-    }
-    if handles.is_empty() {
-        return Err("missing result artifact reference");
-    }
-    Ok(handles)
+    Ok(vec![handle])
 }
 
 fn range_pair(

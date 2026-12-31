@@ -288,7 +288,12 @@ impl Agent {
             semantic: (semantic && semantic::requested(&call.input))
                 .then(|| self.context_runtime.ranking_settings(self)),
             session: self.session.clone(),
-            request: call.clone(),
+            request: ContextTool {
+                surface,
+                semantic,
+                call: None,
+            }
+            .normalized_request(call),
             message_id: ctx.message_id.clone(),
             observer,
             identity,
@@ -423,6 +428,15 @@ struct ContextTool {
     call: Option<Arc<BoundCall>>,
 }
 
+impl ContextTool {
+    fn normalized_request(&self, call: &ToolCall) -> ToolCall {
+        // Bind the same input the registry dispatches on strict-schema routes.
+        let mut request = call.clone();
+        crate::tool::normalize_optional_nulls(&mut request.input, &self.parameters_schema());
+        request
+    }
+}
+
 #[async_trait]
 impl Tool for ContextTool {
     fn name(&self) -> &str {
@@ -482,6 +496,16 @@ impl Tool for ContextTool {
                 "semantic context search is unavailable on this route"
             );
             return semantic::run(call, input, ctx).await;
+        }
+        if input.get("action").and_then(Value::as_str) == Some("fold") {
+            ensure!(
+                crate::compaction::native_context::matches_fold_carrier(
+                    &call.session,
+                    &call.request.id,
+                    &input,
+                ),
+                "fold must be the sole tool call in a saved assistant message"
+            );
         }
         tokio::task::spawn_blocking(move || {
             call.authorize(&ctx, &input)?;

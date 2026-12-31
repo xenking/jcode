@@ -460,3 +460,21 @@ fn rescue_preset_reaches_into_the_tail() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn recoverable_shake_does_not_wrap_a_native_digest() {
+    let text = format!(
+        "Context digest (8192 bytes): result:{}. Use read_result.\n{}",
+        "a".repeat(64),
+        filler(1200)
+    );
+    let mut messages = tool_pair("d", "bash", &text).to_vec();
+    let before = json(&messages);
+    assert_eq!(
+        shake_recoverable(&mut messages, &ShakeConfig::rescue(), |_| Err::<String, _>(
+            "unexpected write"
+        )),
+        Ok(ShakeOutcome::NoChange)
+    );
+    assert_eq!(json(&messages), before);
+}

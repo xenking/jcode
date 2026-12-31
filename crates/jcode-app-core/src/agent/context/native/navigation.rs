@@ -439,34 +439,60 @@ fn restore(
         return restore_page(passage_source(session, id)?, id, vec![], offset, limit);
     }
     let mut sources = Vec::new();
+    let mut unavailable = Vec::new();
     let mut selected = id;
-    if let Some(block) = manager
+    let block_id = id.strip_suffix("#overview");
+    let source = if let Some(block) = manager
         .native_context_blocks(session)
         .into_iter()
-        .find(|b| b.id == id)
+        .find(|b| b.id == block_id.unwrap_or(id))
     {
-        for event in &block.sources {
-            let Some(index) = resolve_event(session, event) else {
-                bail!("stale block");
-            };
-            if let Some(row) = session.message_at(index).filter(|r| visible(session, r))
-                && row.content.iter().any(|b| {
-                    matches!(b, ContentBlock::ToolResult {tool_use_id, ..}
-                    if original_result(session,index,tool_use_id))
-                })
-            {
-                sources.push(event.as_str());
+        if block_id.is_some() {
+            Source {
+                text: Cow::Owned(format!(
+                    "{}\n{}",
+                    block.topic,
+                    block
+                        .summary(session)
+                        .context("inaccessible fold summary")?
+                )),
+                kind: "fold",
+                error: false,
             }
+        } else {
+            let mut first = None;
+            for event in &block.sources {
+                let index = resolve_event(session, event).context("stale block")?;
+                if let Some(row) = session.message_at(index).filter(|r| visible(session, r))
+                    && row.content.iter().any(|b| {
+                        matches!(b, ContentBlock::ToolResult {tool_use_id, ..}
+                        if original_result(session,index,tool_use_id))
+                    })
+                {
+                    match event_source(session, event) {
+                        Ok(source) => {
+                            sources.push(event.as_str());
+                            if first.is_none() {
+                                selected = event;
+                                first = Some(source);
+                            }
+                        }
+                        Err(_) => unavailable.push(event.as_str()),
+                    }
+                }
+            }
+            first.context("block has no accessible sources")?
         }
-        selected = *sources.first().context("block has no accessible sources")?;
+    } else {
+        ensure!(block_id.is_none(), "stale block");
+        event_source(session, selected)?
+    };
+    let mut page = restore_page(source, selected, sources, offset, limit)?;
+    if !unavailable.is_empty() {
+        page["incomplete"] = json!(true);
+        page["unavailable_sources"] = json!(unavailable);
     }
-    restore_page(
-        event_source(session, selected)?,
-        selected,
-        sources,
-        offset,
-        limit,
-    )
+    Ok(page)
 }
 
 fn restore_page(
@@ -573,7 +599,12 @@ fn search(
                     "next":format!("fold/{}", block.id), "unavailable":0, "incomplete": true}));
             }
             let text = format!("{}\n{}", block.topic, block.summary(session).unwrap_or(""));
-            if let Some(item) = excerpt(&text, query, || Some(block.id.clone()), "fold") {
+            if let Some(item) = excerpt(
+                &text,
+                query,
+                || Some(format!("{}#overview", block.id)),
+                "fold",
+            ) {
                 matches.push(item);
             }
         }
