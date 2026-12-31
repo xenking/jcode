@@ -280,3 +280,126 @@ fn token_usage_keeps_the_complete_ttl_split_separate_from_the_total() {
         json!({"five_minutes":0,"one_hour":42})
     );
 }
+
+#[test]
+fn token_usage_preserves_cache_creation_and_missing_counters() {
+    let mut state = BridgeState {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    for cache_creation_input in [None, Some(0), Some(42)] {
+        let mut legacy = json!({
+            "type": "tokens", "input": 10, "output": 5, "cache_read_input": 2
+        });
+        if let Some(tokens) = cache_creation_input {
+            legacy["cache_creation_input"] = json!(tokens);
+        }
+        let frames = state.legacy_event_to_api(&legacy);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            frames[0].event,
+            ApiEvent::TokenUsage {
+                session_id: "s1".into(),
+                input: 10,
+                output: 5,
+                prompt_tokens: None,
+                cache_read_input: Some(2),
+                cache_creation_input,
+                cache_write_ttls: None,
+                pricing: None,
+                effective_budget: None,
+            }
+        );
+    }
+}
+
+#[test]
+fn context_occupancy_is_forwarded_as_a_context_snapshot() {
+    let mut state = BridgeState::default();
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "context_occupancy", "session_id": "s1", "prompt_tokens": 183_000
+    }));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        frames[0].event,
+        ApiEvent::ContextOccupancy {
+            session_id: "s1".into(),
+            prompt_tokens: 183_000,
+        }
+    );
+}
+
+#[test]
+fn unattributable_context_occupancy_is_dropped() {
+    let mut state = BridgeState::default();
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "context_occupancy", "prompt_tokens": 183_000
+    }));
+    assert!(frames.is_empty(), "{frames:?}");
+}
+
+#[test]
+fn cache_keepalive_is_an_attach_safe_usage_snapshot() {
+    let mut state = BridgeState::default();
+    let usage = jcode_harness_api::CacheKeepaliveUsage {
+        attempted: 2,
+        warmed: 1,
+        cost_micros: 180_000,
+        unconfirmed_micros: 7_200_000,
+        last_hit: None,
+    };
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "cache_keepalive", "session_id": "observed", "usage": usage,
+    }));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        frames[0].event,
+        ApiEvent::CacheKeepalive {
+            session_id: "observed".into(),
+            usage
+        }
+    );
+    assert!(state.session_id.is_none());
+}
+
+#[test]
+fn kv_cache_miss_is_forwarded_with_session() {
+    let mut state = BridgeState {
+        session_id: Some("s1".into()),
+        ..Default::default()
+    };
+    let wire = serde_json::to_value(jcode_protocol_like_kv_miss()).unwrap();
+    let frames = state.legacy_event_to_api(&wire);
+    assert_eq!(
+        frames.iter().map(|f| f.event.clone()).collect::<Vec<_>>(),
+        vec![ApiEvent::KvCacheMiss {
+            session_id: "s1".into(),
+            reason: "prefix_changed".into(),
+            harness_caused: true,
+            missed_tokens: 46_000,
+            expected_tokens: 50_000,
+            read_tokens: 4_000,
+            documented_cause: None,
+            message: "KV cache miss: ~46K tokens resent".into(),
+        }]
+    );
+}
+
+#[test]
+fn request_usage_preserves_identity_and_absent_counters() {
+    let mut state = BridgeState::default();
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "request_usage", "session_id": "s1", "request_id": "call-2",
+        "provider": "openai", "model": "served-model", "input": 100,
+        "output": null, "cache_read_input": 0
+    }));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&frames[0].event).unwrap(),
+        json!({
+            "ev": "request_usage", "session_id": "s1", "request_id": "call-2",
+            "provider": "openai", "model": "served-model", "input": 100,
+            "output": null, "cache_read_input": 0
+        })
+    );
+}
