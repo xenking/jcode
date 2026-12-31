@@ -125,7 +125,7 @@ impl Validators {
 }
 
 // Remove null only from declared optional properties whose original schema rejects null.
-pub(super) fn normalize_optional_nulls(input: &mut Value, schema: &Value) {
+pub(crate) fn normalize_optional_nulls(input: &mut Value, schema: &Value) {
     let schema = selected_branch(input, schema);
     match input {
         Value::Object(fields) => {

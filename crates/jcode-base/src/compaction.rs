@@ -4,9 +4,8 @@
 //! User continues chatting while summary is generated. When ready, seamlessly
 //! swaps in the compacted context.
 //!
-//! The CompactionManager does NOT store its own copy of messages. Instead,
-//! callers pass `&[Message]` references when needed. The manager tracks how
-//! many messages from the front have been compacted via `compacted_count`.
+//! Callers lend messages to the compaction manager. Its `compacted_count`
+//! tracks how many messages in the prefix have been compacted.
 //!
 //! ## Compaction Modes
 //!
@@ -15,16 +14,20 @@
 //! - **Semantic**: compact based on embedding-detected topic shifts and
 //!   relevance scoring. Falls back to proactive if embeddings are unavailable.
 
+pub mod native_context;
+#[doc(hidden)]
+pub mod native_proof;
 mod replay;
 mod session_replay;
 mod snap_decisions;
 mod snap_index;
-pub use replay::{format_compaction_plan, native_compaction_transcript_summary};
+pub use replay::{
+    MISSING_NATIVE_SUMMARY, format_compaction_plan, native_compaction_transcript_summary,
+    openai_native_replay_route, oversized_native_summary,
+};
 use snap_index::build_snapcompact_index;
 
 use crate::message::{ContentBlock, Message, Role};
-
-pub const MISSING_NATIVE_SUMMARY: &str = "This provider cannot read the OpenAI compaction checkpoint, and no readable summary or original compacted history was available. Earlier context may be incomplete.";
 
 pub struct CompactionReplay {
     pub messages: Vec<Message>,
@@ -75,18 +78,6 @@ impl CompactionReplayFormat {
     }
 }
 
-pub fn openai_native_replay_route(provider: &str, model: &str) -> bool {
-    provider.eq_ignore_ascii_case("openai")
-        && model.trim() != jcode_provider_core::CHATGPT_WEB_MODEL
-}
-
-pub fn oversized_native_summary(encrypted_content_len: usize, readable: Option<String>) -> String {
-    let warning = openai_encrypted_content_fallback_summary(encrypted_content_len);
-    match readable {
-        Some(text) => format!("{warning}\n\n{text}"),
-        None => warning,
-    }
-}
 use crate::provider::Provider;
 use crate::provider::openai_request::{
     openai_encrypted_content_fallback_summary, openai_encrypted_content_is_sendable,
@@ -338,6 +329,7 @@ pub use image_history::compact_request_images;
 /// records `compacted_count` — the number of leading messages that have
 /// been summarized and should be skipped when building API payloads.
 pub struct CompactionManager {
+    native_context: native_context::NativeContextRuntime,
     /// Number of leading messages that have been compacted into the summary.
     /// When building API messages, skip the first `compacted_count` messages.
     compacted_count: usize,
@@ -631,6 +623,7 @@ impl CompactionManager {
         let cfg = crate::config::config().compaction.clone();
         let mode = cfg.effective_mode(None);
         Self {
+            native_context: native_context::NativeContextRuntime::default(),
             compacted_count: 0,
             active_summary: None,
             plan_context: None,

@@ -113,6 +113,8 @@ def prove(root, server):
         'PATH': os.defpath, 'HOME': registered_home,
         'JCODE_HOME': str(root / 'data'), 'JCODE_RUNTIME_DIR': str(root),
         'XDG_CONFIG_HOME': registered_home + '/.config', 'XDG_CACHE_HOME': registered_home + '/.cache',
+        'XDG_RUNTIME_DIR': str(root), 'JCODE_RUN_MCP': '0', 'JCODE_MEMORY_ENABLED': 'false',
+        'JCODE_MEMORY_SIDECAR_ENABLED': 'false', 'JCODE_HOOKS_DISABLED': '1',
         'TMPDIR': str(root), 'JCODE_TEST_SESSION': '1', 'JCODE_NO_MENUBAR': '1',
         'JCODE_NO_TELEMETRY': '1', 'JCODE_TELEMETRY': 'off', 'JCODE_NO_AUTO_UPDATE': '1',
         'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
@@ -125,7 +127,10 @@ openai_transport = 'https'
 openai_native_compaction_mode = 'auto'
 openai_native_compaction_threshold_tokens = 200000
 request_compression = 'off'
+[memory]
+enabled = false
 [compaction]
+snapcompact = false
 reactive_threshold = 0.8
 reactive_threshold_tokens = 400000
 ''')

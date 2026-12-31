@@ -89,6 +89,7 @@ pub(super) async fn run_stream_with_retries(
     direct_transport: DirectTransportConfig,
     retry_settings: reasoning_request::RetrySettings,
     mut fast: Option<fast_mode::Request>,
+    proof: Option<native_proof::Proof>,
 ) {
     let usage_label = if direct_transport.tenant {
         None
@@ -200,6 +201,7 @@ pub(super) async fn run_stream_with_retries(
             ),
             &mut response_accepted,
             usage_label.as_deref(),
+            proof.as_ref().map(|proof| (proof, attempt == 0)),
         );
         let Some(result) =
             jcode_provider_core::attempt_tracker::while_consumer_open(&tx, response).await

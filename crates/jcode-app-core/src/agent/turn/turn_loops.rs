@@ -231,37 +231,18 @@ impl Agent {
                 messages_with_memory.push(self.append_model_reminder(Self::TODO_NUDGE));
                 todo_nudge_sent = true;
             }
-            // Background features (memory recall) can hit a plan limit with no
-            // visible failure. Surface it once through the agent so every UI
-            // shows the upgrade prompt instead of silently degrading.
-            // Agents without memory (auth smoke tests, headless probes) leave
-            // the notice for a user-facing session.
-            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
-                .then(crate::subscription_notice::take)
-                .flatten()
-            {
-                crate::subscription_notice::show_upgrade_card(&notice, self.session.id());
-                messages_with_memory
-                    .push(self.append_model_reminder(&Self::plan_limit_reminder(&notice)));
-            }
+            messages_with_memory.extend(self.take_plan_limit_reminder());
             if messages_with_memory.len() > before_reminders {
                 self.persist_session_best_effort("turn reminders");
             }
-            self.record_client_cache_request(&messages_with_memory);
-
-            // Request-only messages follow every durable block. A reload nudge
-            // only makes this particular continuation valid on the wire.
-            messages_with_memory.extend(ephemeral_memory);
-            messages_with_memory.extend(guardrail_retry_prompt.take());
-            messages_with_memory
-                .extend(budget_notice.map(|notice| Message::user(&notice).into_request_only()));
-            messages_with_memory.extend(finish_request.map(|(_, message)| message));
-            if let Some(mut nudge) =
-                super::messages::trailing_assistant_nudge(&messages_with_memory)
-            {
-                nudge.timestamp = None;
-                messages_with_memory.push(nudge.into_request_only());
-            }
+            self.finalize_request_messages(
+                &mut messages_with_memory,
+                &tools,
+                ephemeral_memory,
+                &mut guardrail_retry_prompt,
+                budget_notice,
+                finish_request,
+            );
             let prompt_has_recent_tool_result =
                 Self::messages_end_with_tool_result(&messages_with_memory);
 
@@ -1553,7 +1534,7 @@ impl Agent {
                         .scope(
                             std::cell::RefCell::new(approvals.remove(&tc.id)),
                             super::tool_handoff::execute_with_background(
-                                self.registry.clone(),
+                                self.registry_for_call(&tc, &ctx).await,
                                 tc.name.clone(),
                                 tc.input.clone(),
                                 ctx,

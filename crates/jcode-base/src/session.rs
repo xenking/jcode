@@ -51,6 +51,7 @@ mod load_telemetry;
 mod maintenance;
 mod memory_profile;
 mod model;
+pub(crate) mod native_context;
 mod parallel_messages;
 pub use parallel_messages::enable_daemon_snapshot_sharing;
 mod persistence;
@@ -96,10 +97,11 @@ pub use render::{
     CACHE_COLD_DIVIDER_METHOD, OwnerPrompt, RenderedCompactedHistoryInfo, RenderedImage,
     RenderedImageAnchor, RenderedImageSource, RenderedMessage, RenderedVideoBudget,
     compaction_divider_content, has_rendered_images, is_attached_image_label_text,
-    is_owner_prompt_row, last_user_prompt, render_clean_history, render_images, render_messages,
-    render_messages_and_images, render_messages_and_images_with_compacted_history,
-    render_messages_and_images_with_ids, render_messages_and_media, summarize_message_tool_calls,
-    summarize_tool_calls, tool_result_for_display,
+    is_owner_prompt_row, last_user_prompt, open_result_artifact, render_clean_history,
+    render_images, render_messages, render_messages_and_images,
+    render_messages_and_images_with_compacted_history, render_messages_and_images_with_ids,
+    render_messages_and_media, summarize_message_tool_calls, summarize_tool_calls,
+    tool_result_for_display, verified_context_original,
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub use usage::stored_token_usage;
@@ -129,6 +131,10 @@ pub struct StoredSpeedSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     id: String,
+    #[serde(skip, default = "native_context::new_revision")]
+    native_context_revision: u64,
+    #[serde(skip)]
+    native_context_indexed_to: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Set before the first snapshot, never changed by journal updates.
     /// Even without visible messages the phone needs this session's metadata.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -185,6 +191,12 @@ pub struct Session {
     /// Shared with persistence metadata and session clones. Mutation must use
     /// Arc::make_mut so exported/redacted or forked views remain isolated.
     compaction: Option<std::sync::Arc<StoredCompactionState>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "native_context::deserialize_ledger"
+    )]
+    native_context: Option<std::sync::Arc<native_context::FoldLedger>>,
     /// Provider-specific session ID (e.g., Claude Code CLI session for resume)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_session_id: Option<String>,
@@ -381,6 +393,12 @@ struct SessionStartupStub {
     updated_at: DateTime<Utc>,
     #[serde(default)]
     compaction: Option<std::sync::Arc<StoredCompactionState>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "native_context::deserialize_ledger"
+    )]
+    native_context: Option<std::sync::Arc<native_context::FoldLedger>>,
     #[serde(default)]
     provider_session_id: Option<String>,
     #[serde(default)]
@@ -569,6 +587,7 @@ impl Session {
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
         session.compaction = stub.compaction;
+        session.native_context = stub.native_context;
         session.provider_session_id = stub.provider_session_id;
         session.provider_key = stub.provider_key;
         session.model = stub.model;
@@ -967,6 +986,7 @@ impl Session {
     }
 
     fn mark_messages_full_dirty(&mut self) {
+        self.native_context_revision = native_context::new_revision();
         self.persist_state.messages_mode = PersistVectorMode::Full;
         self.provider_messages_cache_mode = PersistVectorMode::Full;
     }
@@ -1025,6 +1045,9 @@ impl Session {
             unknown_spend: Default::default(),
             omitted_response_after: BTreeSet::new(),
             compaction: None,
+            native_context: None,
+            native_context_revision: native_context::new_revision(),
+            native_context_indexed_to: Default::default(),
             provider_session_id: None,
             provider_key: None,
             model: None,
@@ -1526,6 +1549,7 @@ impl Session {
             return;
         }
         message.author = author;
+        self.invalidate_native_context_tail();
         self.mark_memory_profile_dirty();
         let index = self.messages.len() - 1;
         if index < self.persist_state.messages_len {
@@ -1925,21 +1949,6 @@ impl Session {
 
     pub fn messages_for_provider(&mut self) -> Vec<Message> {
         self.provider_messages().to_vec()
-    }
-
-    /// Keep only the client's metadata stub after rendering local history or
-    /// saving authoritative metadata. The server owns the transcript. Release
-    /// the backing allocations too, since the stub will not refill them.
-    pub fn strip_transcript_for_remote_client(&mut self) {
-        self.messages = Vec::new();
-        self.compaction = None;
-        self.env_snapshots = Vec::new();
-        self.memory_injections = Vec::new();
-        self.replay_events = Vec::new();
-        self.rebuild_memory_profile_cache();
-        self.reset_provider_messages_cache();
-        self.reset_persist_state(true);
-        self.persist_state.transcript_stripped = true;
     }
 
     /// Remove all ToolUse content blocks from a specific message.

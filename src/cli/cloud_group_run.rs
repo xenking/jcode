@@ -92,6 +92,7 @@ pub(crate) fn run_migrate(
         .collect::<Result<Vec<_>>>()?;
     let mut repo_root: Option<PathBuf> = None;
     for sess in &sessions {
+        require_portable_context(sess)?;
         let working_dir = sess
             .working_dir()
             .context("group member has no working directory")?;
@@ -193,6 +194,7 @@ pub(crate) fn run_migrate(
             .iter()
             .map(|id| session::Session::load(id))
             .collect::<Result<Vec<_>>>()?;
+        sessions.iter().try_for_each(require_portable_context)?;
         let working_dir = repo_root.as_ref().context("group requires a repository")?;
         let repo = prepare_repo_snapshot(working_dir, &journal.group.coordinator, &stage)?
             .context("group requires a repository")?;

@@ -302,19 +302,15 @@ fn replay_journal_lines<T: DeserializeOwned>(
     Ok(stats)
 }
 
-impl Session {
-    /// Replace every stored inline image with a text note, after a provider
-    /// deterministically rejected an image (#1712). Persisted on next save.
-    pub fn strip_all_images(&mut self) -> usize {
-        let mut contents: Vec<_> = self.messages.iter_mut().map(|m| &mut m.content).collect();
-        let stripped = jcode_compaction_core::strip_all_images_in_contents(&mut contents);
-        if stripped > 0 {
-            self.mark_memory_profile_dirty();
-            self.mark_messages_full_dirty();
-        }
-        stripped
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveIntent {
+    Routine,
+    Prepared,
+    RewrittenContext,
+    NativeContextFold,
+}
 
+impl Session {
     fn pre_wipe_backup_path(path: &Path, timestamp: i64) -> PathBuf {
         let file_name = path
             .file_name()
@@ -371,7 +367,12 @@ impl Session {
         self.mark_memory_profile_dirty();
     }
 
-    fn checkpoint_snapshot(&mut self, snapshot_path: &Path, journal_path: &Path) -> Result<()> {
+    fn checkpoint_snapshot(
+        &mut self,
+        snapshot_path: &Path,
+        journal_path: &Path,
+        publish_fold: bool,
+    ) -> Result<()> {
         if self.is_ephemeral() {
             return Ok(());
         }
@@ -396,7 +397,11 @@ impl Session {
         if session_path(&self.id).is_ok_and(|path| path == snapshot_path) {
             super::images::image_blobs::cache(&self.messages);
         }
-        storage::write_json_fast(snapshot_path, self)?;
+        if publish_fold {
+            storage::write_json(snapshot_path, self)?;
+        } else {
+            storage::write_json_fast(snapshot_path, self)?;
+        }
         if journal_path.exists() {
             let _ = std::fs::remove_file(journal_path);
         }
@@ -649,7 +654,7 @@ impl Session {
     }
 
     pub fn save(&mut self) -> Result<()> {
-        self.save_inner(false, false)
+        self.save_inner(SaveIntent::Routine)
     }
 
     /// Write a full snapshot to an explicit path, collapsing its journal.
@@ -662,7 +667,7 @@ impl Session {
     pub fn save_snapshot_to(&mut self, snapshot_path: &Path) -> Result<()> {
         crate::storage::assert_not_real_home(snapshot_path);
         let journal_path = session_journal_path_from_snapshot(snapshot_path);
-        self.checkpoint_snapshot(snapshot_path, &journal_path)
+        self.checkpoint_snapshot(snapshot_path, &journal_path, false)
     }
 
     /// Persist the session even when it has no visible conversation message
@@ -670,13 +675,13 @@ impl Session {
     /// another (for example visible swarm spawns), where caller-configured
     /// state such as model, provider, or effort must survive until attach.
     pub fn save_prepared(&mut self) -> Result<()> {
-        self.save_inner(true, false)
+        self.save_inner(SaveIntent::Prepared)
     }
 
     /// Commit an explicit context rewrite. A migrated transcript is an error,
     /// not the successful no-write used by routine turn saves.
     pub fn save_rewritten_context(&mut self) -> Result<()> {
-        self.save_inner(true, true)
+        self.save_inner(SaveIntent::RewrittenContext)
     }
 
     /// Commit the current session before dropping its only in-memory owner.
@@ -728,7 +733,12 @@ impl Session {
         Ok(())
     }
 
-    fn save_inner(&mut self, force: bool, reject_lease: bool) -> Result<()> {
+    pub(super) fn save_native_context_ledger(&mut self) -> Result<()> {
+        self.save_inner(SaveIntent::NativeContextFold)
+    }
+
+    fn save_inner(&mut self, intent: SaveIntent) -> Result<()> {
+        let publishing_fold = intent == SaveIntent::NativeContextFold;
         if self.is_ephemeral() || self.externally_stored {
             return Ok(());
         }
@@ -754,7 +764,10 @@ impl Session {
             ));
         }
         if let Some(block) = lease {
-            if reject_lease {
+            if matches!(
+                intent,
+                SaveIntent::RewrittenContext | SaveIntent::NativeContextFold
+            ) {
                 bail!("Session {} not persisted: {}", self.id, block);
             }
             crate::logging::warn(&format!("Session {} not persisted: {}", self.id, block));
@@ -781,7 +794,7 @@ impl Session {
         // survive attachment before the first visible message.
         // Canary (self-dev) and debug markers are likewise explicit: the
         // selfdev tool and debug-socket clients read them back from disk.
-        if !force
+        if intent == SaveIntent::Routine
             && !self.persist_state.snapshot_exists
             && !self
                 .messages
@@ -814,7 +827,8 @@ impl Session {
                 .last_meta
                 .as_ref()
                 .is_some_and(|prev| metadata_requires_snapshot(prev, &current_meta));
-        let vectors_need_snapshot = !self.persist_state.snapshot_exists
+        let vectors_need_snapshot = publishing_fold
+            || !self.persist_state.snapshot_exists
             || self.persist_state.messages_mode == PersistVectorMode::Full
             || self.persist_state.env_snapshots_mode == PersistVectorMode::Full
             || self.persist_state.memory_injections_mode == PersistVectorMode::Full
@@ -875,7 +889,7 @@ impl Session {
             journal_bytes_after,
         ) = if metadata_needs_snapshot || vectors_need_snapshot {
             let checkpoint_start = Instant::now();
-            let result = self.checkpoint_snapshot(&path, &journal_path);
+            let result = self.checkpoint_snapshot(&path, &journal_path, publishing_fold);
             let checkpoint_ms = checkpoint_start.elapsed().as_millis();
             let journal_bytes_after = file_len_or_zero(&journal_path);
             (
@@ -905,6 +919,15 @@ impl Session {
                 entry_meta.compaction = None;
                 entry_meta.compaction_unchanged = true;
             }
+            if self.persist_state.transcript_stripped
+                || self
+                    .persist_state
+                    .last_meta
+                    .as_ref()
+                    .is_some_and(|prev| prev.native_context == entry_meta.native_context)
+            {
+                entry_meta.native_context = None;
+            }
             let entry = SessionJournalEntry {
                 meta: entry_meta,
                 append_messages: {
@@ -932,7 +955,7 @@ impl Session {
                     let journal_stat_ms = journal_stat_start.elapsed().as_millis();
                     if journal_bytes_after > MAX_SESSION_JOURNAL_BYTES {
                         let checkpoint_start = Instant::now();
-                        let result = self.checkpoint_snapshot(&path, &journal_path);
+                        let result = self.checkpoint_snapshot(&path, &journal_path, false);
                         let checkpoint_ms = checkpoint_start.elapsed().as_millis();
                         let journal_bytes_after = file_len_or_zero(&journal_path);
                         (
@@ -962,7 +985,7 @@ impl Session {
                         self.id, err
                     ));
                     let checkpoint_start = Instant::now();
-                    let result = self.checkpoint_snapshot(&path, &journal_path);
+                    let result = self.checkpoint_snapshot(&path, &journal_path, false);
                     let checkpoint_ms = checkpoint_start.elapsed().as_millis();
                     let journal_bytes_after = file_len_or_zero(&journal_path);
                     (
@@ -1077,7 +1100,7 @@ mod tests {
         session.persist_state.messages_len = 686;
 
         let error = session
-            .checkpoint_snapshot(&snapshot_path, &journal_path)
+            .checkpoint_snapshot(&snapshot_path, &journal_path, false)
             .unwrap_err();
         assert!(error.to_string().contains("refusing to replace"));
         assert_eq!(std::fs::read(&snapshot_path).unwrap(), original_snapshot);
@@ -1111,7 +1134,7 @@ mod tests {
         session.mark_reloaded();
 
         let error = session
-            .checkpoint_snapshot(&snapshot_path, &journal_path)
+            .checkpoint_snapshot(&snapshot_path, &journal_path, false)
             .unwrap_err();
         assert!(error.to_string().contains("transcript-less stub"));
         assert_eq!(std::fs::read(&snapshot_path).unwrap(), original_snapshot);
@@ -1138,7 +1161,7 @@ mod tests {
         session.persist_state.messages_len = 2;
 
         session
-            .checkpoint_snapshot(&snapshot_path, &journal_path)
+            .checkpoint_snapshot(&snapshot_path, &journal_path, false)
             .unwrap();
         assert!(!journal_path.exists());
         assert!(pre_wipe_backups(dir.path()).is_empty());
@@ -1160,7 +1183,7 @@ mod tests {
 
         assert!(
             session
-                .checkpoint_snapshot(&snapshot_path, &journal_path)
+                .checkpoint_snapshot(&snapshot_path, &journal_path, false)
                 .is_err()
         );
         assert_eq!(std::fs::read(&snapshot_path).unwrap(), original);

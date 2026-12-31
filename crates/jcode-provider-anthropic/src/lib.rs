@@ -585,6 +585,7 @@ pub enum ApiToolChoice {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ApiThinking {
+    Disabled,
     Adaptive {
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<&'static str>,

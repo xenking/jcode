@@ -20,6 +20,7 @@
 mod tenant_tests;
 
 mod fast_mode;
+mod native_proof;
 mod reasoning_request;
 mod tenant;
 mod usage_recording;
@@ -117,6 +118,17 @@ struct DirectTransportConfig {
     headers: std::result::Result<HeaderMap, String>,
     auth_mode: String,
     auth_header: String,
+}
+
+fn direct_oauth_fixture(#[allow(unused_variables)] transport: &DirectTransportConfig) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        transport.oauth_api_url.is_some()
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        false
+    }
 }
 
 impl DirectTransportConfig {
@@ -1546,6 +1558,20 @@ impl AnthropicProvider {
             .await;
         let fast = self.fast_request(&model, &token, is_oauth)?;
         let api_model = strip_1m_suffix(&model).to_string();
+        let mut proof = (native_proof::Proof::enabled()
+            && !direct_oauth_fixture(&self.direct_transport))
+        .then(|| {
+            native_proof::Proof::load(
+                is_oauth,
+                transport.is_proxied(),
+                self.direct_transport.tenant,
+                jcode_base::provider::request_compression_mode(),
+            )
+        })
+        .flatten();
+        let control = proof
+            .as_ref()
+            .and_then(|_| jcode_base::compaction::native_proof::control_for(messages));
 
         let server_tools = self.server_tools_for_request(
             // OAuth always targets api.anthropic.com, regardless of a gateway
@@ -1558,6 +1584,25 @@ impl AnthropicProvider {
         let api_tools = jcode_provider_anthropic::format_tools(&tools, is_oauth, cache_ttl_1h);
         let (thinking, output_config, temperature) =
             self.build_reasoning_request_parts(&model, is_oauth);
+        let dynamic = system_dynamic.unwrap_or_default();
+        let control_messages = control.as_ref().map(|messages| {
+            let (messages, output_config, _) = self.plan_effort_controls(
+                messages,
+                &model,
+                is_oauth,
+                &thinking,
+                output_config.clone(),
+            );
+            let (messages, _) = jcode_provider_anthropic::format_messages_for_request_with_boundary(
+                &messages,
+                is_oauth,
+                &api_tools,
+                !server_tools.is_empty(),
+                dynamic,
+                cache_ttl_1h,
+            );
+            (messages, output_config)
+        });
         let (messages, output_config, effort_record) =
             self.plan_effort_controls(messages, &model, is_oauth, &thinking, output_config);
         let (api_messages, cache_boundary) =
@@ -1566,7 +1611,7 @@ impl AnthropicProvider {
                 is_oauth,
                 &api_tools,
                 !server_tools.is_empty(),
-                system_dynamic.unwrap_or_default(),
+                dynamic,
                 cache_ttl_1h,
             );
 
@@ -1598,6 +1643,14 @@ impl AnthropicProvider {
             stream: true,
             effort_record,
         };
+
+        if let (Some(proof), Some((messages, output_config))) = (&mut proof, control_messages) {
+            proof.control = Some(ApiRequest {
+                messages,
+                output_config,
+                ..request.clone()
+            });
+        }
 
         log_anthropic_canonical_input(
             &model,
@@ -1652,6 +1705,7 @@ impl AnthropicProvider {
                 direct_transport,
                 retry_settings,
                 fast,
+                proof,
             )
             .await;
         };

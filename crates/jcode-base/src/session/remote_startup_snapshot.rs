@@ -113,6 +113,23 @@ pub(super) struct RemoteStartupSessionSnapshot {
 }
 
 impl Session {
+    /// Keep only the client's metadata stub after rendering local history or
+    /// saving authoritative metadata. The server owns the transcript. Release
+    /// the backing allocations too, since the stub will not refill them.
+    pub fn strip_transcript_for_remote_client(&mut self) {
+        self.messages = Vec::new();
+        self.compaction = None;
+        self.native_context = None;
+        self.native_context_revision = native_context::new_revision();
+        self.env_snapshots = Vec::new();
+        self.memory_injections = Vec::new();
+        self.replay_events = Vec::new();
+        self.rebuild_memory_profile_cache();
+        self.reset_provider_messages_cache();
+        self.reset_persist_state(true);
+        self.persist_state.transcript_stripped = true;
+    }
+
     pub(super) fn session_from_remote_startup_snapshot(
         snapshot: RemoteStartupSessionSnapshot,
     ) -> Self {

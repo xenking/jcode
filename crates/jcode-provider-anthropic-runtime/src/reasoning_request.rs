@@ -20,10 +20,33 @@ pub(super) fn request_parts(
     show_thinking: bool,
     effort: Option<&str>,
 ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
+    // Preserve existing payloads unless the operator also requests explicit
+    // disabling on a supported model. This does not depend on compaction.
+    let explicit_off = effort == Some("none")
+        && jcode_env::var("JCODE_ANTHROPIC_EXPLICIT_THINKING_OFF").as_deref() == Ok("1");
+    configured_parts(model, is_oauth, show_thinking, effort, explicit_off)
+}
+
+fn configured_parts(
+    model: &str,
+    is_oauth: bool,
+    show_thinking: bool,
+    effort: Option<&str>,
+    explicit_off: bool,
+) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
     let caps = jcode_provider_core::anthropic_reasoning_caps(model);
     let effort =
         effort.map(|level| jcode_base::prompt::swarm_root_reasoning_effort(level).unwrap_or(level));
     let effort = effective_effort(model, effort);
+    // Haiku 5.5 defaults to adaptive thinking when the key is omitted. Only
+    // override it for an explicit opt-out. Never strip previously signed data.
+    // https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off
+    if explicit_off
+        && effort == Some("none")
+        && AnthropicProvider::normalized_model_key(model) == "claude-haiku-5-5"
+    {
+        return (Some(ApiThinking::Disabled), None, is_oauth.then_some(1.0));
+    }
     let output = effort
         .filter(|level| caps.output_effort && *level != "none")
         .map(|level| {
@@ -66,7 +89,7 @@ impl AnthropicProvider {
     ) {
         let supported = !jcode_provider_core::worker_request_is_pinned()
             && (is_oauth || self.first_party_api())
-            && thinking.is_some()
+            && matches!(thinking, Some(ApiThinking::Adaptive { .. }))
             && jcode_provider_core::anthropic_per_message_effort(model);
         let plan = supported
             .then(|| {
@@ -173,6 +196,10 @@ pub(super) fn recover_rejected_reasoning(
     model: &str,
     is_oauth: bool,
 ) -> bool {
+    if matches!(request.thinking, Some(ApiThinking::Disabled)) {
+        // Omitting this field on retry would silently turn thinking back on.
+        return false;
+    }
     // A rejected effort or thinking shape also rules out per-message effort.
     let had_controls =
         jcode_provider_anthropic::effort_controls::strip_effort_controls(&mut request.messages);
@@ -306,6 +333,42 @@ mod tests {
                 assert!(!recover_rejected_reasoning(&mut request, model, oauth));
                 assert_eq!(serde_json::to_value(&request).unwrap(), wire);
             }
+        }
+    }
+
+    #[test]
+    fn haiku_explicit_opt_out_survives_retry_or_surfaces_rejection() {
+        for oauth in [false, true] {
+            let mut request = request();
+            let settings = settings(Some("none"));
+            let haiku = "claude-haiku-5-5";
+            assert!(
+                configured_parts(haiku, oauth, true, Some("none"), false)
+                    .0
+                    .is_none()
+            );
+            assert!(!matches!(
+                configured_parts(haiku, oauth, true, None, true).0,
+                Some(ApiThinking::Disabled)
+            ));
+            request.model = haiku.to_owned();
+            (request.thinking, request.output_config, request.temperature) =
+                configured_parts(haiku, oauth, true, Some("none"), true);
+            let wire = serde_json::to_value(&request).unwrap();
+            assert_eq!(wire["thinking"], json!({"type":"disabled"}));
+            assert!(!recover_rejected_reasoning(
+                &mut request,
+                "claude-haiku-5-5",
+                oauth
+            ));
+            assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+            settings.reshape(&mut request, "claude-sonnet-5-6", oauth);
+            assert!(matches!(
+                request.thinking,
+                Some(ApiThinking::Adaptive { .. })
+            ));
+            settings.reshape(&mut request, "claude-haiku-4-5", oauth);
+            assert!(request.thinking.is_none());
         }
     }
 
