@@ -1,4 +1,4 @@
-pub(super) use super::tool_receipts::ToolReceipts;
+pub(super) use super::tool_handoff::ToolReceipts;
 use super::{Agent, STREAM_KEEPALIVE_PONG_ID};
 use crate::logging;
 use crate::message::{
