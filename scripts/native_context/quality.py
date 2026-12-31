@@ -318,8 +318,8 @@ def patch_values(patch):
     """Keep edit evidence scoped to a file, including moves and unified diffs."""
     if not isinstance(patch, str):
         return []
-    lines = patch.splitlines()
-    native = any(line.strip() == "*** Begin Patch" for line in lines)
+    rows = lines(patch)
+    native = any(line.strip() == "*** Begin Patch" for line in rows)
     entries, paths, body = [], [], []
 
     def flush():
@@ -332,8 +332,8 @@ def patch_values(patch):
         return path_value(name.removeprefix(prefix))
 
     i = old = new = 0
-    while i < len(lines):
-        line = lines[i]
+    while i < len(rows):
+        line = rows[i]
         i += 1
         if not native and (old or new):
             if line.startswith("\\ "):
@@ -354,9 +354,9 @@ def patch_values(patch):
             paths, body = [path_value(match[1].strip())], []
         elif native and line.startswith("*** Move to: "):
             paths.append(path_value(line.removeprefix("*** Move to: ").strip()))
-        elif not native and line.startswith("--- ") and i < len(lines) and lines[i].startswith("+++ "):
+        elif not native and line.startswith("--- ") and i < len(rows) and rows[i].startswith("+++ "):
             flush()
-            paths = [unified_path(line, "a/"), unified_path(lines[i], "b/")]
+            paths = [unified_path(line, "a/"), unified_path(rows[i], "b/")]
             body = []
             i += 1
         elif line.startswith(("+", "-", " ")) and paths:

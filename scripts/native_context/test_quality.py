@@ -43,6 +43,8 @@ class DisplayTests(unittest.TestCase):
         relevant, counts = quality.references(rows, [call], [], [], "", quality.Call(0, "read", {}))
         self.assertEqual(relevant, {2})
         self.assertEqual(counts["edit_references"], 1)
+        call = quality.Call(2, "apply_patch", {"patch_text": "--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-foo\fbar\n+ok"})
+        self.assertEqual(quality.values(call)[0][-1], ("foo\fbar", "ok"))
 
     def test_patch_evidence_is_scoped_to_each_file(self):
         import quality
