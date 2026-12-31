@@ -52,8 +52,8 @@ pub(super) fn open(mut file: File, session: &str, handle: &str, size: u64) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::{Digest, Sha256};
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::io::{Seek, Write};
 
     #[test]

@@ -1210,7 +1210,7 @@ impl Agent {
                 } else {
                     None
                 };
-                if manager.is_compacting()
+                if (manager.is_compacting() || manager.has_pending_decisions())
                     && (manager.has_native_context_projection()
                         || self.session.has_native_context_blocks())
                 {
