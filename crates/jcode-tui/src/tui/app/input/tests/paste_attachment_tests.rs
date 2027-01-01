@@ -89,3 +89,18 @@ fn reloading_an_unnumbered_stash_keeps_each_paste_and_undo_cursor() {
     assert_eq!(stash.undo[1].0, stash.input);
     assert_eq!(stash.undo[1].1, old.rfind(' ').unwrap() + 3);
 }
+
+#[test]
+fn legacy_stash_keeps_the_last_surviving_equal_length_pastes() {
+    let old = "sent [pasted 2 lines] + [pasted 2 lines]";
+    let mut stash: super::ComposerDraft = serde_json::from_value(serde_json::json!({
+        "text": old, "cursor": old.len(), "pastes": ["deleted\none", "stay\ntwo", "stay\nthree"]
+    }))
+    .unwrap();
+    stash.number_pastes();
+    assert_eq!(stash.cursor_pos, stash.input.len());
+    assert_eq!(
+        super::expand_paste_placeholders_with(&stash.pasted_contents, &stash.input),
+        "sent stay\ntwo + stay\nthree"
+    );
+}

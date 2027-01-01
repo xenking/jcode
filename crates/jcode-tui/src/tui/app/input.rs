@@ -677,8 +677,9 @@ pub(super) struct ComposerDraft {
 }
 
 impl ComposerDraft {
-    // Older reload documents identify pastes by line count only. Number
-    // occurrences in original paste order, including partial undo snapshots.
+    // Old live drafts expanded equal-sized pastes right-to-left. A deleted
+    // marker left its payload behind, so align surviving markers to the last
+    // slots. Undo snapshots can predate later pastes and start at slot zero.
     pub(super) fn number_pastes(&mut self) {
         let mut slots = std::collections::HashMap::<String, Vec<usize>>::new();
         for (slot, paste) in self.pasted_contents.iter().enumerate() {
@@ -687,14 +688,15 @@ impl ComposerDraft {
                 .or_default()
                 .push(slot);
         }
-        let number = |text: &mut String, cursor: &mut usize| {
+        let number = |text: &mut String, cursor: &mut usize, live: bool| {
             for (marker, group) in &slots {
-                let hits = text
-                    .match_indices(marker)
+                let hits: Vec<_> = text
+                    .rmatch_indices(marker)
+                    .take(group.len())
                     .map(|(i, _)| i + marker.len() - 1)
-                    .zip(group)
-                    .collect::<Vec<_>>();
-                for (end, slot) in hits.into_iter().rev() {
+                    .collect();
+                let available = if live { group.len() } else { hits.len() };
+                for (end, slot) in hits.into_iter().zip(group[..available].iter().rev()) {
                     if *slot != 0 {
                         let suffix = format!(" #{}", slot + 1);
                         text.insert_str(end, &suffix);
@@ -705,9 +707,9 @@ impl ComposerDraft {
                 }
             }
         };
-        number(&mut self.input, &mut self.cursor_pos);
+        number(&mut self.input, &mut self.cursor_pos, true);
         for (text, cursor) in &mut self.undo {
-            number(text, cursor);
+            number(text, cursor, false);
         }
     }
 
