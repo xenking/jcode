@@ -1486,3 +1486,56 @@ async fn terminal_reconciliation_waits_for_terminal_enqueue_for_done_and_error()
         assert!(event_rx.try_recv().is_err(), "one terminal event only");
     }
 }
+
+#[test]
+fn steer_and_send_now_respect_holds_and_inflight_claims() {
+    use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Queue, Steer};
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedReloadRecoveryEnv::new();
+    let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let control = SessionControlHandle::cancel_only(
+        "steer_claim_test",
+        queue.clone(),
+        InterruptSignal::new(),
+    );
+    for (id, mode) in [("first", Queue), ("selected", Steer)] {
+        control
+            .enqueue_user_prompt(id.into(), id.into(), vec![], mode, None)
+            .unwrap();
+    }
+    assert!(queue.lock().unwrap()[1].urgent);
+    control
+        .set_user_prompt_mode("selected", AfterYield, false)
+        .unwrap();
+    assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
+    control
+        .set_user_prompt_editing("selected", "editor", true)
+        .unwrap();
+    let ids = ["selected".to_owned()];
+    assert!(control.interrupt_user_prompts(&ids).is_err());
+    assert!(
+        control
+            .set_user_prompt_mode("selected", Steer, false)
+            .is_err()
+    );
+    control
+        .set_user_prompt_editing("selected", "editor", false)
+        .unwrap();
+    control
+        .set_user_prompt_mode("selected", Steer, false)
+        .unwrap();
+    assert!(queue.lock().unwrap()[1].urgent);
+    assert_eq!(
+        control.interrupt_user_prompts(&ids).unwrap(),
+        (true, vec![])
+    );
+    let batch = control.take_user_prompt_batch(true).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].client_id.as_deref(), Some("selected"));
+    assert_eq!(
+        control.interrupt_user_prompts(&ids).unwrap(),
+        (false, vec![])
+    );
+    assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
+    assert_eq!(control.queued_user_prompts().unwrap()[0].client_id, "first");
+}

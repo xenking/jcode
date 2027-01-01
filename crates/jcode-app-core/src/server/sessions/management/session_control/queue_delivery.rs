@@ -92,7 +92,7 @@ impl SessionControlHandle {
                     system_reminder,
                     content,
                     images,
-                    urgent: after_stop,
+                    urgent: after_stop || mode == QueuedMessageMode::Steer,
                     source: SoftInterruptSource::User,
                     author,
                     mode: if after_stop {

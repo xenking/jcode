@@ -208,41 +208,6 @@ impl Agent {
             )
             .await;
         for tool_index in 0..tool_count {
-            if tool_index > 0 && self.has_urgent_interrupt() {
-                crate::telemetry::record_user_cancelled();
-                for skipped_tc in &tool_calls[tool_index..] {
-                    self.add_message(
-                        Role::User,
-                        vec![ContentBlock::ToolResult {
-                            tool_use_id: skipped_tc.id.clone(),
-                            content: "[Skipped: user interrupted]".to_string(),
-                            is_error: Some(true),
-                        }],
-                    );
-                }
-                let tools_remaining = tool_count - tool_index;
-                let injected = self.inject_soft_interrupts();
-                if !injected.is_empty() {
-                    for event in
-                        Self::build_soft_interrupt_events(injected, "C", Some(tools_remaining))
-                    {
-                        let _ = event_tx.send(event);
-                    }
-                    // Add note about skipped tools for the AI. The provider
-                    // still reads user text; the display role keeps clients
-                    // from presenting a harness notice as a person's prompt.
-                    self.add_message_with_display_role(
-                        Role::User,
-                        vec![ContentBlock::Text {
-                            text: jcode_session_types::interruption_notice_text(tools_remaining),
-                            cache_control: None,
-                        }],
-                        Some(crate::session::StoredDisplayRole::InterruptionNotice),
-                    );
-                }
-                self.persist_session_best_effort("streamed tool output");
-                break;
-            }
             if parallel_reads.is_empty()
                 && sdk_tool_results.is_empty()
                 && generated_image_contexts.is_empty()
@@ -270,6 +235,41 @@ impl Agent {
                     });
                 }
                 break;
+            }
+            // A model can propose another tool while the user is steering.
+            // Include the very first boundary, but never discard results from
+            // reads already launched in parallel or tools the SDK has run.
+            if parallel_reads.is_empty() && sdk_tool_results.is_empty() {
+                let unstarted = &tool_calls[tool_index..];
+                let injected = self.inject_before_tools(unstarted);
+                if !injected.is_empty() {
+                    for call in unstarted {
+                        let _ = event_tx.send(ServerEvent::ToolDone {
+                            memory: None,
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            output: "Skipped after steering".into(),
+                            error: None,
+                            codemode: None,
+                            ask: None,
+                        });
+                    }
+                    for event in
+                        Self::build_soft_interrupt_events(injected, "C", Some(unstarted.len()))
+                    {
+                        let _ = event_tx.send(event);
+                    }
+                    self.add_message_with_display_role(
+                        Role::User,
+                        vec![ContentBlock::Text {
+                            text: jcode_session_types::interruption_notice_text(unstarted.len()),
+                            cache_control: None,
+                        }],
+                        Some(crate::session::StoredDisplayRole::InterruptionNotice),
+                    );
+                    self.persist_session_best_effort("streamed tool output");
+                    break;
+                }
             }
             let tc = &tool_calls[tool_index];
 

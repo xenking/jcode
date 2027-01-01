@@ -593,3 +593,73 @@ async fn incomplete_duplicate_and_late_drafts_never_execute() {
         );
     }
 }
+
+#[tokio::test]
+async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effects() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (mut agent, provider, effects) = setup().await;
+    let queue = agent.soft_interrupt_queue();
+    let (events, mut rx) = tokio_mpsc::unbounded_channel();
+    for id in ["a", "b"] {
+        for event in [start(id), delta(id, "{}"), end(id)] {
+            provider.try_send(Ok(event)).unwrap();
+        }
+    }
+    let interleave = async {
+        while !matches!(next_tool_event(&mut rx).await, ServerEvent::ToolExec { .. }) {}
+        queue.lock().unwrap().push(SoftInterruptMessage {
+            content: "change course".into(),
+            images: vec![],
+            urgent: true,
+            source: SoftInterruptSource::User,
+            client_id: Some("steering-id".into()),
+            attachments: vec![],
+            system_reminder: None,
+            author: None,
+            active_skill: None,
+            editing_by: None,
+            mode: jcode_agent_runtime::QueuedMessageMode::Steer,
+        });
+        provider.try_send(Ok(finish())).unwrap();
+        drop(provider);
+    };
+    let (turn, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(agent.run_turn_streaming_mpsc(events), interleave)
+    })
+    .await
+    .unwrap();
+    turn.unwrap();
+    assert!(effects.lock().unwrap().is_empty());
+    assert!(queue.lock().unwrap().is_empty());
+    let mut closed = Vec::new();
+    let mut delivered = 0;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            ServerEvent::ToolDone { id, .. } => closed.push(id),
+            ServerEvent::SoftInterruptInjected {
+                client_ids,
+                tools_skipped,
+                ..
+            } => {
+                assert_eq!(closed, ["a", "b"]);
+                assert_eq!(client_ids, ["steering-id"]);
+                assert_eq!(tools_skipped, Some(2));
+                delivered += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(delivered, 1);
+    let mut results = Vec::new();
+    for message in agent.session.iter_messages() {
+        for block in &message.content {
+            if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                results.push(tool_use_id.to_owned());
+            }
+        }
+        if message.id.starts_with("queued:") {
+            assert_eq!(results, ["a", "b"]);
+        }
+    }
+    assert_eq!(results, ["a", "b"]);
+}

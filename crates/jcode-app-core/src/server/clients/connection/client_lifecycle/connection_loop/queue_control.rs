@@ -169,7 +169,9 @@ impl ClientConnection {
                     }
                 };
                 dispatch_if_idle = true;
-                explicit_send = crate::turn_activity::session_is_stopped(&self.client_session_id);
+                // Delaying a message must never resume a stopped session.
+                explicit_send = mode == jcode_agent_runtime::QueuedMessageMode::Steer
+                    && crate::turn_activity::session_is_stopped(&self.client_session_id);
                 let (mode, prioritize) = if explicit_send {
                     (jcode_agent_runtime::QueuedMessageMode::AfterYield, true)
                 } else {

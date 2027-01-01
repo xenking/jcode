@@ -558,9 +558,16 @@ impl SessionControlHandle {
                     && !message.mode.is_in_flight()
             })
             .ok_or_else(|| anyhow::anyhow!("queued prompt not found"))?;
+        let steer = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
+        anyhow::ensure!(
+            !(steer || prioritize) || queue[index].editing_by.is_none(),
+            "Resume the held prompt before sending"
+        );
         queue[index].mode = mode;
+        // Steer at the next tool boundary. Switching back to Delay must
+        // also revoke that priority, including on a subsequent Stop.
+        queue[index].urgent = prioritize || steer;
         if prioritize {
-            queue[index].urgent = true;
             let selected = queue.remove(index);
             queue.insert(0, selected);
         }
@@ -600,6 +607,10 @@ impl SessionControlHandle {
             if let Some(id) = item.client_id.as_deref()
                 && missing.remove(id)
             {
+                anyhow::ensure!(
+                    item.editing_by.is_none(),
+                    "Resume the held prompt before sending"
+                );
                 pending |= !item.mode.is_in_flight();
             }
         }
