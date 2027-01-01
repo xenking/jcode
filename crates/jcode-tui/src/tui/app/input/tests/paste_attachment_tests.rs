@@ -7,7 +7,7 @@ fn wire_preserves_same_sized_pastes_and_ignores_deleted_placeholders() {
         "stale\ntext\nignored".into(),
     ];
     let (content, attachments) = super::paste_attachment_payload(
-        "A [pasted 2 lines] B [pasted 2 lines]",
+        "A [pasted 2 lines] B [pasted 2 lines #2]",
         "expanded",
         &pastes,
         true,
@@ -25,6 +25,37 @@ fn wire_preserves_same_sized_pastes_and_ignores_deleted_placeholders() {
                 anchor: None,
             }
         ]
+    );
+}
+
+#[test]
+fn deleting_or_moving_equal_size_pastes_never_rebinds_their_content() {
+    use jcode_session_types::Attachment;
+    let pastes = vec![String::from("one\ntwo"), String::from("three\nfour")];
+    let first = "[pasted 2 lines]";
+    let second = "[pasted 2 lines #2]";
+    for (raw, kept) in [(first, 0), (second, 1)] {
+        let expanded = super::expand_paste_placeholders_with(&pastes, raw);
+        assert_eq!(expanded, pastes[kept]);
+        let (content, files) = super::paste_attachment_payload(raw, &expanded, &pastes, true);
+        assert_eq!(content, "[Pasted text]");
+        assert_eq!(
+            files,
+            vec![Attachment::PastedText {
+                text: pastes[kept].clone(),
+                anchor: None
+            }]
+        );
+    }
+    let raw = format!("{second} {first}");
+    let (_, files) = super::paste_attachment_payload(&raw, "", &pastes, true);
+    assert!(matches!(&files[0], Attachment::PastedText {text, ..} if text == &pastes[1]));
+    assert_eq!(
+        super::expand_paste_placeholders_with(
+            &[pastes[0].clone(), format!("note\n{first}")],
+            second
+        ),
+        format!("note\n{first}")
     );
 }
 

@@ -131,7 +131,7 @@ pub(in super::super) fn handle_text_paste(app: &mut App, text: String) {
         return;
     }
 
-    let placeholder = paste_placeholder(&text);
+    let placeholder = paste_placeholder(&text, app.pasted_contents.len());
     app.pasted_contents.push(text);
     insert_input_text(app, &placeholder);
 }
@@ -145,20 +145,8 @@ pub(super) fn expand_matching_paste(app: &mut App, text: &str) -> bool {
         return false;
     };
 
-    let placeholder = paste_placeholder(text);
-    // Placeholders only encode a line count. Skip placeholders belonging to
-    // newer stored pastes with the same shape so equal-length, different text
-    // cannot cause the wrong placeholder to expand.
-    let newer_same_placeholder_count = app.pasted_contents[content_index + 1..]
-        .iter()
-        .filter(|content| paste_placeholder(content) == placeholder)
-        .count();
-    let Some(placeholder_start) = app
-        .input
-        .rmatch_indices(placeholder.as_str())
-        .map(|(position, _)| position)
-        .nth(newer_same_placeholder_count)
-    else {
+    let placeholder = paste_placeholder(text, content_index);
+    let Some(placeholder_start) = app.input.rfind(&placeholder) else {
         return false;
     };
 
@@ -169,7 +157,11 @@ pub(super) fn expand_matching_paste(app: &mut App, text: &str) -> bool {
         text,
     );
     app.cursor_pos = placeholder_start + text.len();
-    app.pasted_contents.remove(content_index);
+    // Do not renumber later slots. A marker may have been moved or deleted.
+    app.pasted_contents[content_index] = String::new();
+    while app.pasted_contents.last().is_some_and(String::is_empty) {
+        app.pasted_contents.pop();
+    }
     app.reset_tab_completion();
     app.sync_model_picker_preview_from_input();
     true
@@ -402,15 +394,12 @@ pub(in super::super) fn paste_attachment_payload(
     }
     let mut content = raw.to_owned();
     let mut attachments = Vec::new();
-    for text in pastes.iter().rev() {
-        let placeholder = paste_placeholder(text);
-        if let Some(position) = content.rfind(&placeholder) {
-            content.replace_range(position..position + placeholder.len(), "[Pasted text]");
-            attachments.push(jcode_session_types::Attachment::PastedText {
-                text: text.clone(),
-                anchor: None,
-            });
-        }
+    for (range, text) in paste_spans(raw, pastes).into_iter().rev() {
+        content.replace_range(range, "[Pasted text]");
+        attachments.push(jcode_session_types::Attachment::PastedText {
+            text: text.to_owned(),
+            anchor: None,
+        });
     }
     attachments.reverse();
     if attachments.is_empty() {

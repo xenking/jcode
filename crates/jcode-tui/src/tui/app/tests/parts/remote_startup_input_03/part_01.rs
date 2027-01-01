@@ -342,7 +342,7 @@ fn test_paste_again_with_different_text_still_collapses() {
     app.handle_paste("a\nb\nc\nd\ne".to_string());
     app.handle_paste("f\ng\nh\ni\nj".to_string());
 
-    assert_eq!(app.input(), "[pasted 5 lines][pasted 5 lines]");
+    assert_eq!(app.input(), "[pasted 5 lines][pasted 5 lines #2]");
     assert_eq!(app.pasted_contents.len(), 2);
 }
 
@@ -358,14 +358,14 @@ fn test_paste_again_expands_matching_placeholder_not_newer_same_sized_paste() {
     app.handle_paste(second.clone());
     app.handle_paste(first.clone());
 
-    assert_eq!(app.input(), format!("{first} [pasted 5 lines]"));
+    assert_eq!(app.input(), format!("{first} [pasted 5 lines #2]"));
     assert_eq!(app.cursor_pos, first.len());
     let visible_input = app.input().to_string();
     assert_eq!(
         crate::tui::app::input::expand_paste_placeholders(&app, &visible_input),
         format!("{first} {second}")
     );
-    assert_eq!(app.pasted_contents, vec![second]);
+    assert_eq!(app.pasted_contents, vec![String::new(), second]);
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn test_paste_again_expands_only_most_recent_identical_placeholder() {
     let mut app = create_test_app();
     let big = "a\nb\nc\nd\ne".to_string();
 
-    app.set_input_for_test("[pasted 5 lines] [pasted 5 lines]");
+    app.set_input_for_test("[pasted 5 lines] [pasted 5 lines #2]");
     app.pasted_contents = vec![big.clone(), big.clone()];
     app.handle_paste(big.clone());
 
@@ -393,7 +393,7 @@ fn test_paste_again_does_not_expand_an_edited_placeholder() {
 
     assert_eq!(
         app.input(),
-        "[pasted 5 lines[pasted 5 lines]",
+        "[pasted 5 lines[pasted 5 lines #2]",
         "an edited placeholder must not be mistaken for the original"
     );
     assert_eq!(app.pasted_contents.len(), 2);

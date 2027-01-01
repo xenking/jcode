@@ -773,13 +773,29 @@ pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
 
 fn expand_paste_placeholders_with(pasted_contents: &[String], input: &str) -> String {
     let mut result = input.to_string();
-    for content in pasted_contents.iter().rev() {
-        let placeholder = paste_placeholder(content);
-        if let Some(pos) = result.rfind(&placeholder) {
-            result.replace_range(pos..pos + placeholder.len(), content);
-        }
+    for (range, content) in paste_spans(input, pasted_contents).into_iter().rev() {
+        result.replace_range(range, content);
     }
     result
+}
+
+// Locate each slot in the original input before replacing anything. A marker
+// inside a pasted file is literal text, never a reference to another paste.
+fn paste_spans<'a>(input: &str, pastes: &'a [String]) -> Vec<(std::ops::Range<usize>, &'a str)> {
+    let mut spans: Vec<_> = pastes
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, text)| {
+            if text.is_empty() {
+                return None;
+            }
+            let marker = paste_placeholder(text, slot);
+            let start = input.rfind(&marker)?;
+            Some((start..start + marker.len(), text.as_str()))
+        })
+        .collect();
+    spans.sort_unstable_by_key(|(range, _)| range.start);
+    spans
 }
 
 /// Run commands queued with Ctrl+Enter in a local (non-remote) session. Stops
@@ -1397,13 +1413,14 @@ impl App {
     }
 }
 
-fn paste_placeholder(content: &str) -> String {
-    let line_count = content.lines().count().max(1);
-    format!(
-        "[pasted {} line{}]",
-        line_count,
-        if line_count == 1 { "" } else { "s" }
-    )
+fn paste_placeholder(content: &str, slot: usize) -> String {
+    let count = content.lines().count().max(1);
+    let unit = if count == 1 { "line" } else { "lines" };
+    if slot == 0 {
+        format!("[pasted {count} {unit}]")
+    } else {
+        format!("[pasted {count} {unit} #{}]", slot + 1)
+    }
 }
 
 #[cfg(test)]
