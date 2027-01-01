@@ -61,7 +61,10 @@ pub use agents::{
     ModelPromptMode, NestingConfig, NestingLevel, RemoteEmbedding, SwarmSpawnMode, WorkerModelSlot,
 };
 pub use ambient::{AmbientConfig, NotificationsConfig, SafetyConfig};
-pub use compaction::{CompactionConfig, CompactionMode, CompactionOverride, CompactionSummary};
+pub use compaction::{
+    CompactionConfig, CompactionMode, CompactionOverride, CompactionSummary, NativeContextMode,
+    NativeRanking,
+};
 pub use display::{DisplayConfig, ResumeOpenElsewhere, ResumeTimeMode, TodoHeaderMode};
 pub use display_env::{AnimationPrefs, ColorEdit, ColorPrefs, DisplayPreference, RenderPrefs};
 pub use features::{

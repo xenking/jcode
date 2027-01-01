@@ -173,29 +173,18 @@ impl Agent {
                     ephemeral_memory = Some(message.into_request_only());
                 }
             }
-            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
-                .then(crate::subscription_notice::take)
-                .flatten()
-            {
-                crate::subscription_notice::show_upgrade_card(&notice, self.session.id());
-                let reminder = self.append_model_reminder(&Self::plan_limit_reminder(&notice));
+            if let Some(reminder) = self.take_plan_limit_reminder() {
                 self.persist_session_best_effort("plan-limit reminder");
                 messages_with_memory.push(reminder);
             }
-            self.record_client_cache_request(&messages_with_memory);
-
-            let durable_message_count = messages_with_memory.len();
-            messages_with_memory.extend(ephemeral_memory);
-            messages_with_memory.extend(guardrail_retry_prompt.take());
-            messages_with_memory
-                .extend(budget_notice.map(|notice| Message::user(&notice).into_request_only()));
-            messages_with_memory.extend(finish_request.map(|(_, message)| message));
-            if let Some(mut nudge) =
-                super::messages::trailing_assistant_nudge(&messages_with_memory)
-            {
-                nudge.timestamp = None;
-                messages_with_memory.push(nudge.into_request_only());
-            }
+            let durable_message_count = self.finalize_request_messages(
+                &mut messages_with_memory,
+                &tools,
+                ephemeral_memory,
+                &mut guardrail_retry_prompt,
+                budget_notice,
+                finish_request,
+            );
             let prompt_has_recent_tool_result =
                 Self::messages_end_with_tool_result(&messages_with_memory);
 

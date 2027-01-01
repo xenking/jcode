@@ -87,3 +87,7 @@ pub(super) fn bm25_rank(
     scored.truncate(limit);
     scored
 }
+
+#[path = "ranking/lexical.rs"]
+mod lexical;
+pub use lexical::{lexical_evidence, lexical_scores};

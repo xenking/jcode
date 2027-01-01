@@ -28,6 +28,7 @@ pub(super) async fn stream_response(
     compression_mode: jcode_provider_core::request_compression::CompressionMode,
     response_accepted: &mut bool,
     usage_label: Option<&str>,
+    proof: Option<(&native_proof::Proof, bool)>,
 ) -> Result<Option<fast_mode::ServedSpeed>> {
     use jcode_message_types::ConnectionPhase;
     let requested_model_base = strip_1m_suffix(&request.model).to_ascii_lowercase();
@@ -97,7 +98,7 @@ pub(super) async fn stream_response(
         // 4. ?beta=true query param (in URL above)
         let beta_header = anthropic_beta_header_with_thinking(
             oauth_beta_headers(model_name),
-            request.thinking.is_some(),
+            matches!(request.thinking, Some(ApiThinking::Adaptive { .. })),
         );
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
         let beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
@@ -118,8 +119,10 @@ pub(super) async fn stream_response(
         } else {
             "prompt-caching-2024-07-31"
         };
-        let beta_header =
-            anthropic_beta_header_with_thinking(beta_header, request.thinking.is_some());
+        let beta_header = anthropic_beta_header_with_thinking(
+            beta_header,
+            matches!(request.thinking, Some(ApiThinking::Adaptive { .. })),
+        );
         let beta_header = reasoning_request::with_binding_beta(&beta_header, &request.thinking);
         let beta_header = jcode_provider_anthropic::effort_controls::with_effort_control_beta(
             &beta_header,
@@ -162,6 +165,15 @@ pub(super) async fn stream_response(
         request,
         compression_mode,
     )?;
+    let proof = proof.and_then(|(proof, first_attempt)| {
+        (is_oauth
+            && !direct_transport.tenant
+            && url == API_URL_OAUTH
+            && compression_mode == jcode_provider_core::request_compression::CompressionMode::Off)
+            .then(|| proof.request(&req, request, first_attempt))
+            .flatten()
+            .map(|attempt| (proof, attempt))
+    });
     let response = jcode_provider_core::transport::send_with_initial_response_timeout(
         req,
         stream_idle_timeout,
@@ -269,7 +281,16 @@ pub(super) async fn stream_response(
                 touched_at = Some(std::time::SystemTime::now());
             }
             let events = process_sse_event(&event, &mut sse_state, is_oauth);
+            if event.event_type == "message_start"
+                && let Some((proof, attempt)) = proof
+                && let Some(model) = sse_state.served_model.as_deref()
+            {
+                proof.message_start(attempt, model);
+            }
             if event.event_type == "message_stop" {
+                if let Some((proof, attempt)) = proof {
+                    proof.message_stop(attempt);
+                }
                 if let (Some(replay), Some(touched_at)) = (replay, touched_at) {
                     replay.capture(request, &sse_state, touched_at, usage_label);
                 }

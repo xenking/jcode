@@ -5,6 +5,7 @@ Only the model is substituted: tests still use Jcode's HTTP client, tools,
 transcripts, daemons, SSH transport and TUI. Optional file gates let a test
 hold a real streamed turn while submitting /cloud, without timing sleeps.
 """
+import hashlib
 import json
 import shlex
 import os
@@ -212,6 +213,89 @@ def budget_response(messages, hold):
     return f"BUDGET_WAITING_{token}", None
 
 
+def native_context_response(prompt, messages, tools, ack):
+    marker = re.search(r"\[e2e:native-context:([a-z0-9_-]+)(?::([a-zA-Z0-9_:#-]+))?\]", prompt)
+    if not marker:
+        return None
+    action, argument = marker.groups()
+    replies = {m["tool_call_id"]: re.sub(r"^\[tool timing: [^\]]+\] ", "", text_of(m), count=1)
+               for m in messages if m.get("role") == "tool"}
+    names = {tool["function"]["name"] for tool in tools if "function" in tool}
+
+    def call(step, name, **args):
+        return "", [{"id": f"native_{step}", "type": "function", "function": {
+            "name": name, "arguments": json.dumps(dict(args, intent=f"Verify native context {step}")),
+        }}]
+
+    if action == "spawn" and "native_spawn" not in replies:
+        return call("spawn", "swarm", action="spawn", isolation="shared", spawn_mode="headless",
+                    profile="task", label="native-context-worker",
+                    prompt="[e2e:native-context:worker-build] Run the isolated synthetic build.")
+    if action in {"root-build", "worker-build"}:
+        role = action.split("-")[0]
+        if f"native_{action}" not in replies:
+            command = f"printf '%s\\n' executed >> native-{role}.count && cat native-{role}.log; exit 101"
+            return call(action, "bash", command=command)
+        action = f"{role}-original"
+    if action.startswith("dm-") and f"native_{action}" not in replies:
+        return call(action, "swarm", action="message", to_session=argument, delivery="wake",
+                    message=f"[e2e:native-context:worker-{action[3:]}]")
+    if action == "worker-lookup":
+        if "native_worker_search" not in replies:
+            return call("worker_search", "context", action="search", query="verification id build_abcdef_worker")
+        search = json.loads(replies["native_worker_search"])
+        if "native_worker_restore" not in replies and search.get("matches"):
+            hit = search["matches"][0]
+            return call("worker_restore", "context", action="restore",
+                        source=hit["source"], offset=hit["offset"], limit=4096)
+        if "native_worker_parent" not in replies:
+            return call("worker_parent", "context", action="search", query="verification id build_abcdef_root")
+    if re.fullmatch(r"(root|worker)-(original|again|last)", action):
+        role = action.split("-")[0]
+        original = replies.get(f"native_{role}-build", "")
+        handle = re.search(r"result:[a-f0-9]{64}", original)
+        if handle and "read_result" in names:
+            for offset in (0, 4096, 8192):
+                step = f"{action}_{offset}"
+                if f"native_{step}" not in replies:
+                    return call(step, "read_result", handle=handle[0],
+                                select={"kind": "bytes", "offset": offset, "limit": 4096})
+    if action == "seed" and f"native_seed_{argument}" not in replies:
+        return call(f"seed_{argument}", "read", file_path=f"native-source-{argument}.rs")
+    if action == "off-guard":
+        if "native_off_guard" not in replies:
+            return call("off_guard", "bash", command="cat native-off-guard.log")
+        handle = re.search(r"result:[a-f0-9]{64}", replies["native_off_guard"])
+        if handle and "native_off_guard_read" not in replies:
+            return call("off_guard_read", "read_result", handle=handle[0],
+                        select={"kind": "search", "query": "legacy_guard_middle_marker", "limit": 1})
+    if action in {"status", "fold", "fold-second", "applied", "applied-second"}:
+        step = f"{action}_status"
+        if f"native_{step}" not in replies:
+            return call(step, "context", action="status")
+    if action in {"fold", "fold-second", "fold-overlap"} and f"native_{action}" not in replies:
+        step = "fold" if action == "fold-overlap" else action
+        status = json.loads(replies[f"native_{step}_status"])
+        if candidates := status.get("candidates"):
+            candidate = candidates[0]
+            if action == "fold-second":
+                previous = json.loads(replies["native_fold_status"])["candidates"]
+                available = {offer["candidate"]: offer for offer in candidates}
+                candidate = next((available[offer["candidate"]] for offer in previous[1:]
+                                  if offer["candidate"] in available), None)
+                if candidate is None:
+                    return ack, None
+            summary = ("Reviewed the second isolated Rust source." if action == "fold-second"
+                       else "Reviewed the isolated Rust fixture sources.")
+            return call(action, "context", action="fold", candidate=candidate["candidate"],
+                        topic="Fixture sources reviewed", summary=summary, evidence=candidate["sources"][-1:])
+    if action in {"search", "search-second"} and f"native_{action}" not in replies:
+        return call(action, "context", action="search", query=f"fixture_source_marker_{argument}")
+    if (action.startswith("restore") or action == "foreign-source") and f"native_{action}" not in replies:
+        return call(action, "context", action="restore", source=argument, offset=0, limit=4096)
+    return ack, None
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -228,26 +312,39 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        req = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+        req = json.loads(raw or b"{}")
         msgs = req.get("messages", [])
-        with LOCK, open(LOG, "a") as log:
-            log.write(json.dumps({"label": LABEL, "messages": msgs, "agent": bool(req.get("tools")),
-                                  "model": req.get("model"), "reasoning_effort": req.get("reasoning_effort"),
-                                  "tools": req.get("tools", []),
-                                  "time": time.time()}) + "\n")
         flat = json.dumps(msgs)
+        record = {"label": LABEL, "messages": msgs, "agent": bool(req.get("tools")),
+                  "model": req.get("model"), "reasoning_effort": req.get("reasoning_effort"),
+                  "tools": req.get("tools", []), "time": time.time()}
+        if "[e2e:native-context:" in flat:
+            # Record the serialized body, excluding headers. Keep all request
+            # options in the equality check, including provider service fields.
+            record.update(wire_bytes=len(raw), wire_sha256=hashlib.sha256(raw).hexdigest(),
+                          wire_options={k: v for k, v in req.items()
+                                        if k not in {"messages","tools","model","reasoning_effort"}})
+        with LOCK, open(LOG, "a") as log:
+            log.write(json.dumps(record) + "\n")
         seen_notice = "moved from" in flat and "to cloud host" in flat
         text = f"[{LABEL}] ack. saw_cloud_notice={seen_notice}"
         if "[e2e:pad]" in json.dumps(msgs[-1:] if msgs else []):
             text += " " + " ".join(f"pad{i}" for i in range(6000))
         last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
         prompt = text_of(msgs[last_user]) if last_user >= 0 else ""
+        if (CONTROL and "Earlier completed tool groups may be folded." in prompt
+                and "[e2e:native-context:" in flat and "[e2e:native-context:" not in prompt):
+            # Ignore the invitation. The journey counts reminders even after restart.
+            prompt = next((text_of(m) for m in reversed(msgs[:last_user])
+                           if m.get("role") == "user" and "[e2e:native-context:" in text_of(m)), prompt)
+
         if (CONTROL and "[e2e:advisor-concern]" in prompt and msgs
                 and "You are the advisor" in text_of(msgs[0])):
             text = "CONCERN: [e2e] advisor probe concern"
         if ("You just received a direct swarm message" in prompt and last_user > 0
                 and any(marker in text_of(msgs[last_user - 1])
-                        for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:"))):
+                        for marker in ("[e2e:worker-step:", "[e2e:boundary-tools:", "[e2e:native-context:worker-"))):
             last_user -= 1
             prompt = text_of(msgs[last_user])
         if CONTROL and "fixture DM before" in prompt and "[e2e:image-share-" not in prompt:
@@ -264,12 +361,15 @@ class H(BaseHTTPRequestHandler):
                     last_user, prompt = previous_user, previous_prompt
         has_tool_result = any(m.get("role") == "tool" for m in msgs[last_user + 1:])
         tool_calls = None
+        native = native_context_response(prompt, msgs, req["tools"], text) if CONTROL and req.get("tools") else None
         if CONTROL and (next_turn := re.search(r"\[e2e:stream-next:([a-z0-9_]+)\]", prompt)):
             text = "STAGEC_" + next_turn.group(1)
         nested = nested_response(msgs, text_of, self.hold) if CONTROL and req.get("tools") else None
         if nested is False:
             return
-        if nested:
+        if native:
+            text, tool_calls = native
+        elif nested:
             text, tool_calls = nested
         elif CONTROL and req.get("tools") and "[e2e:image-share-" in prompt:
             if "[e2e:image-share-worker]" in prompt and not self.hold("image-share-worker"):

@@ -303,6 +303,11 @@ pub fn init_background() {
     });
 }
 
+#[cfg(feature = "context-scorer")]
+pub(crate) fn current_available_memory_mb() -> Option<u64> {
+    detect_memory().0
+}
+
 fn detect() -> SystemProfile {
     let is_ssh = jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok();
     let is_wsl = detect_wsl();

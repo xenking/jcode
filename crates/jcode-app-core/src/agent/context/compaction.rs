@@ -979,7 +979,13 @@ impl Agent {
                 manager.update_observed_input_tokens(0);
                 return;
             }
-            let estimate = manager.token_estimate_with(self.session.provider_messages());
+            let estimate = if manager.has_native_context_projection() {
+                let format =
+                    CompactionReplayFormat::for_route(self.provider.name(), &self.provider.model());
+                manager.token_estimate_for_session(&mut self.session, format)
+            } else {
+                manager.token_estimate_with(self.session.provider_messages())
+            };
             let accepted = manager.update_observed_input_tokens_with_estimate(observed, estimate);
             manager.push_token_snapshot(accepted);
         } else {

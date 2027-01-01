@@ -1,4 +1,5 @@
 use super::{ContentBlock, Message, Role};
+use crate::provider::openai_request::openai_encrypted_content_fallback_summary;
 use crate::session::{StoredDisplayRole, StoredMessage};
 use jcode_compaction_core::truncate_str_boundary;
 use std::{
@@ -6,10 +7,25 @@ use std::{
     fmt::Write,
 };
 
+pub const MISSING_NATIVE_SUMMARY: &str = "This provider cannot read the OpenAI compaction checkpoint, and no readable summary or original compacted history was available. Earlier context may be incomplete.";
+
 const RECENT_USER_TEXT_BYTES: usize = 12 * 1024;
 const PLAN_BYTES: usize = 4 * 1024;
 const PLAN_PREFIX: &str = "<system-reminder>\n## Plan status at the compaction checkpoint\n\nThis is the recorded todo state when history was compacted. Later todo results supersede it. Do not redo completed items or resume cancelled items.\n";
 const CURRENT_PLAN_PREFIX: &str = "<system-reminder>\n## Current todo plan\n\nThis is the current recorded todo state and supersedes the checkpoint. Do not redo completed items or resume cancelled items.\n";
+
+pub fn openai_native_replay_route(provider: &str, model: &str) -> bool {
+    provider.eq_ignore_ascii_case("openai")
+        && model.trim() != jcode_provider_core::CHATGPT_WEB_MODEL
+}
+
+pub fn oversized_native_summary(encrypted_content_len: usize, readable: Option<String>) -> String {
+    let warning = openai_encrypted_content_fallback_summary(encrypted_content_len);
+    match readable {
+        Some(text) => format!("{warning}\n\n{text}"),
+        None => warning,
+    }
+}
 
 pub fn format_compaction_plan(session_id: &str) -> anyhow::Result<String> {
     let todos = crate::todo::load_todos(session_id)?;

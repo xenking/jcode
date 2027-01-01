@@ -101,6 +101,8 @@ pub use tool_snapshot::enable_daemon_tool_sharing;
 mod tool_handoff;
 #[cfg(test)]
 pub(crate) use tool_handoff::execute_with_background_budget as execute_callback_tool_for_test;
+#[path = "agent/context/native.rs"]
+mod native_context;
 mod session_lease_check;
 #[path = "agent/tools/status_guidance.rs"]
 mod status_guidance;
@@ -299,6 +301,7 @@ pub struct Agent {
     _tool_policy_registration: crate::tool::SessionToolPolicyRegistration,
     /// The tool list the provider has seen, frozen for prompt-cache stability.
     tool_lock: tool_lock::ToolLock,
+    context_runtime: native_context::ContextRuntime,
     /// Provider-specific session ID for conversation resume (e.g., Claude Code CLI session)
     provider_session_id: Option<String>,
     /// The routing service has another account for this session, so a spent
@@ -541,6 +544,9 @@ impl Agent {
             base_tool_selection,
             _tool_policy_registration: tool_policy_registration,
             tool_lock: tool_lock::ToolLock::new(tool_config.mcp_tools),
+            context_runtime: native_context::ContextRuntime::new(
+                &crate::config::config().compaction,
+            ),
             rejected_mcp_tools: Default::default(),
             provider_session_id: None,
             routing_fail_fast_limits: false,
@@ -1204,7 +1210,24 @@ impl Agent {
                 } else {
                     None
                 };
+                if (manager.is_compacting() || manager.has_pending_decisions())
+                    && (manager.has_native_context_projection()
+                        || self.session.has_native_context_blocks())
+                {
+                    manager.check_and_apply_compaction_with(self.session.provider_messages());
+                }
+                self.refresh_context_projection(&mut manager);
+                if let Some(pending) = self.prepare_cold_resume(&manager, now, ttl) {
+                    drop(manager);
+                    let ranked = pending.rank().await;
+                    manager = compaction.write().await;
+                    self.refresh_context_projection(&mut manager);
+                    self.apply_cold_resume(&mut manager, ranked);
+                }
+                let mut folded_fits = manager.has_native_context_projection()
+                    && manager.native_context_fits(&mut self.session, replay_format, now, ttl);
                 if starts_background
+                    && !folded_fits
                     && route_switch.is_none()
                     && !self.cache_expiry_already_compacted(&manager, now, ttl)
                 {
@@ -1263,8 +1286,18 @@ impl Agent {
                     });
                     if let Some(target) = target {
                         self.wait_for_request_compaction(&mut manager).await?;
-                        let after =
-                            manager.effective_token_count_with(self.session.provider_messages());
+                        self.refresh_context_projection(&mut manager);
+                        let after = manager
+                            .native_context_occupancy(&mut self.session, replay_format)
+                            .unwrap_or_else(|| {
+                                manager.effective_token_count_with(self.session.provider_messages())
+                            });
+                        folded_fits = manager.native_context_fits(
+                            &mut self.session,
+                            replay_format,
+                            std::time::SystemTime::now(),
+                            ttl,
+                        );
                         anyhow::ensure!(
                             after < target,
                             "Cold-cache context is still ~{}K tokens (target <{}K); refusing to resend the oversized prompt: {}",
@@ -1285,7 +1318,17 @@ impl Agent {
                         }
                     }
                 }
-                if starts_background {
+                // Do not let a fast background summary invalidate the projection
+                // between the occupancy check and checkpoint materialization.
+                let start_after_replay = starts_background
+                    && if folded_fits {
+                        manager.reactive_compaction_threshold_tokens().is_none()
+                            && !manager.prefix_rewritten_since_response()
+                            && manager.expired_cache_response(now, ttl).is_none()
+                    } else {
+                        manager.native_context_below_critical(&mut self.session, replay_format)
+                    };
+                if starts_background && !folded_fits && !start_after_replay {
                     let all_messages = self.session.provider_messages();
                     let action = manager.ensure_context_fits(all_messages, self.provider.clone());
                     match action {
@@ -1301,7 +1344,22 @@ impl Agent {
                         crate::compaction::CompactionAction::None => {}
                     }
                 }
-                let replay = manager.messages_for_api_session(
+                // A stock reduction can cover a range, alter its sources
+                // or make a deferred proposal eligible at this rebuild.
+                if !folded_fits
+                    && !start_after_replay
+                    && (manager.prefix_rewritten_since_response()
+                        || manager.has_native_context_projection())
+                {
+                    self.refresh_context_projection(&mut manager);
+                }
+                let build_replay = if folded_fits || start_after_replay {
+                    crate::compaction::CompactionManager::messages_at_checked_checkpoint
+                } else {
+                    crate::compaction::CompactionManager::messages_for_api_session
+                };
+                let replay = build_replay(
+                    &mut manager,
                     &mut self.session,
                     supports_archive,
                     replay_format,
@@ -1345,7 +1403,8 @@ impl Agent {
                     self.announce_active_skill();
                 }
                 if self.session.message_count() != message_count_before_mode_restore {
-                    let replay = manager.messages_for_api_session(
+                    let replay = build_replay(
+                        &mut manager,
                         &mut self.session,
                         supports_archive,
                         replay_format,
@@ -1368,6 +1427,12 @@ impl Agent {
                         event_tx,
                     )?;
                 }
+                if start_after_replay {
+                    manager.maybe_start_compaction_with(
+                        self.session.provider_messages(),
+                        self.provider.clone(),
+                    );
+                }
                 return Ok((messages, event));
             }
         }
@@ -1385,26 +1450,28 @@ impl Agent {
             return;
         }
 
-        let fast_snapshot =
-            if !self.provider.uses_jcode_compaction() && self.session.compaction().is_none() {
-                let previous_count = self.cache_tracker.previous_message_count();
-                let prefix_hashes = self.session.provider_message_prefix_hashes();
-                let current_count = prefix_hashes.len();
-                let current_full_hash = prefix_hashes.last().copied();
-                let prefix_hash_at_previous_count =
-                    if previous_count == 0 || previous_count > current_count {
-                        None
-                    } else {
-                        Some(prefix_hashes[previous_count - 1])
-                    };
-                Some((
-                    current_count,
-                    prefix_hash_at_previous_count,
-                    current_full_hash,
-                ))
-            } else {
-                None
-            };
+        let fast_snapshot = if !self.context_runtime.projected
+            && !self.provider.uses_jcode_compaction()
+            && self.session.compaction().is_none()
+        {
+            let previous_count = self.cache_tracker.previous_message_count();
+            let prefix_hashes = self.session.provider_message_prefix_hashes();
+            let current_count = prefix_hashes.len();
+            let current_full_hash = prefix_hashes.last().copied();
+            let prefix_hash_at_previous_count =
+                if previous_count == 0 || previous_count > current_count {
+                    None
+                } else {
+                    Some(prefix_hashes[previous_count - 1])
+                };
+            Some((
+                current_count,
+                prefix_hash_at_previous_count,
+                current_full_hash,
+            ))
+        } else {
+            None
+        };
 
         let violation =
             if let Some((current_count, prefix_hash_at_previous_count, current_full_hash)) =

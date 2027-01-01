@@ -31,6 +31,7 @@ members = [
     "crates/jcode-compose",
     "crates/jcode-computer",
     "crates/jcode-config-types",
+    "crates/jcode-context-scorer",
     "crates/jcode-command-risk",
     "crates/jcode-core",
     "crates/jcode-env",
@@ -264,6 +265,8 @@ jemalloc-prof = [
 # Local embeddings and PDF extraction live in jcode-base / jcode-app-core;
 # these features just forward down the stack.
 embeddings = ["jcode-tui/embeddings"]
+context-scorer = ["jcode-tui/context-scorer"]
+context-metal = ["jcode-tui/context-metal"]
 # Live AWS Bedrock support (the AWS SDK stack) lives in jcode-provider-bedrock;
 # forwards down through jcode-tui -> jcode-app-core -> jcode-base.
 bedrock = ["jcode-tui/bedrock"]

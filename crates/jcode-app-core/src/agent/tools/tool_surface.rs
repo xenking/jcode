@@ -275,6 +275,7 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
+        self.add_context_definition(&mut tools);
         if (self.hosted_jarvis.is_some()
             || sdk
                 .as_ref()
@@ -479,6 +480,7 @@ impl Agent {
     pub(super) async fn tool_definitions(&mut self) -> ToolSnapshot {
         use crate::tool::Tool;
 
+        self.sync_context_surface();
         let mut tools = self.canonical_tool_definitions().await;
         self.add_inline_html(&mut tools);
         // After encrypted compaction, API resumes need a local clock because

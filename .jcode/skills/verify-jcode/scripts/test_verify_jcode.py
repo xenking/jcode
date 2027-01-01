@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Safety-contract tests for the verification helper. Real-app proof is separate."""
+import base64
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -11,11 +13,58 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import native_context_rollback as rollback
+
 SCRIPT = Path(__file__).with_name("verify-jcode")
 LOADER = importlib.machinery.SourceFileLoader("verify_jcode", str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 HELPER = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(HELPER)
+
+
+class NativeContextRollbackTests(unittest.TestCase):
+    def test_rollback_requires_fresh_pages_even_if_d_already_retrieved_original(self):
+        token = "a" * 32
+        sha = hashlib.sha256(rollback.root_original()).hexdigest()
+        prompt = f"[verify-rollback:{token}:result:{sha}]"
+        messages = [{"role": "tool", "tool_call_id": "native_root-original_0", "content": "old page"}]
+        for offset in range(0, len(rollback.root_original()), 4096):
+            _, [call] = rollback.rollback_response(prompt, messages, [], "ack")
+            self.assertEqual(call["function"]["name"], "read_result")
+            self.assertEqual(json.loads(call["function"]["arguments"])["select"]["offset"], offset)
+            self.assertEqual(json.loads(call["function"]["arguments"])["handle"], f"result:{sha}")
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": "fresh page"})
+        self.assertEqual(rollback.rollback_response(prompt, messages, [], "ack"), ("ack", None))
+
+    def test_rollback_requires_complete_canonical_reads_and_exact_artifact_bytes(self):
+        original = b"original bytes"
+        sha = hashlib.sha256(original).hexdigest()
+        canonical = {"native_seed_0": "full canonical source"}
+        call = {"id": "native_seed_0", "function": {"name": "read"}}
+        receipt = {"role": "tool", "tool_call_id": "native_seed_0", "content": canonical["native_seed_0"]}
+        historical = [{"role": "assistant", "tool_calls": [call]}, receipt]
+        page = {"role": "tool", "tool_call_id": "fresh", "content": json.dumps({
+            "offset": 0, "encoding": "base64", "bytes": len(original), "next_offset": None,
+            "data": base64.b64encode(original).decode(),
+        })}
+        first = {"tools": [], "messages": historical}
+        last = {"tools": [], "messages": historical + [page]}
+
+        def verify(records):
+            rollback.assert_wire(records, canonical, ["fresh"], sha, original, HELPER.require)
+
+        verify([first, last])
+        for bad in [
+            dict(first, tools=[{"function": {"name": "context"}}]),
+            dict(first, messages=historical[:1]),
+            dict(first, messages=historical[:1] + [dict(receipt, content="truncated")]),
+            dict(first, messages=historical + [receipt]),
+        ]:
+            with self.assertRaises(RuntimeError):
+                verify([bad, last])
+        corrupt_page = dict(page, content=page["content"].replace("b3Jp", "Y29y"))
+        with self.assertRaises(RuntimeError):
+            verify([first, dict(last, messages=historical + [corrupt_page])])
 
 
 class VerificationSafetyTests(unittest.TestCase):
@@ -27,20 +76,36 @@ class VerificationSafetyTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 HELPER.check_journey_request(records, "fresh")
 
-    def test_initial_prompt_must_not_race_the_first_run_picker(self):
-        picker = "Welcome to jcode\nHow would you like to begin?"
-        frames = ["1>", picker, "", picker, "1>"]
+    def test_wait_for_prompt_ignores_an_incomplete_frame_or_stale_onboarding(self):
+        frames = ["1>", "Welcome to jcode", " jcode · client\n /model to switch\n1>"]
         with patch.object(self.harness, "tmux", side_effect=frames) as tmux:
             self.harness.wait_for_prompt(None)
         self.assertEqual(tmux.call_count, len(frames))
-        self.assertEqual(tmux.call_args_list[2].args, ("send-keys", "-t", "verify", "Right", "Enter"))
+        self.assertTrue(all(call.args[0] == "capture-pane" for call in tmux.call_args_list))
 
-    def test_ready_requires_the_numbered_composer_after_skipping_setup(self):
-        self.assertTrue(HELPER.has_input_prompt(" /tmp/workspace\n1>\n Fake Model\n"))
-        self.assertTrue(HELPER.has_input_prompt("  12>  \n"))
-        for text in ("", "Ready to use", "1> sent text", "1…", "login> ", "reply 1>", "0>"):
-            with self.subTest(text=text):
-                self.assertFalse(HELPER.has_input_prompt(text))
+    def test_resumed_conversation_waits_for_ack(self):
+        with patch.object(self.harness, "tmux", side_effect=["Ready to use", HELPER.ACK]) as tmux:
+            self.harness.wait_for_prompt("fixture")
+        self.assertEqual(tmux.call_count, 2)
+
+    def test_only_the_verified_startup_version_is_dynamic(self):
+        text = "<system-reminder>\n# Session Context\nJcode version: v1.0 (abc)\n"
+        manifest = {"runtime": "/tmp/jv-case", "binary_version": "jcode v1.0 (abc)"}
+        proof = {"session": "session_fixture_root", "worker_session": "session_fixture_worker", "restarts": []}
+        rows = [{"role": "user", "content": text},
+                {"role": "tool", "content": text},
+                {"role": "user", "content": text.replace("abc", "xyz")}]
+        normalized = HELPER.native_context.normalized_wire(rows, manifest, proof)
+        self.assertIn("<verified build>", normalized[0]["content"])
+        self.assertEqual(normalized[1:], rows[1:])
+
+    def test_welcome_and_normal_startup_require_a_usable_prompt(self):
+        self.assertTrue(HELPER.startup_prompt("Ready to use"))
+        screen = " jcode · client · perf:reduced\n /model to switch · Fake Model\n1>  \n"
+        self.assertTrue(HELPER.startup_prompt(screen))
+        for marker in ("jcode · client", "/model to switch", "1>"):
+            self.assertFalse(HELPER.startup_prompt(screen.replace(marker, "")))
+        self.assertFalse(HELPER.startup_prompt(screen.replace("1>", "11>")))
 
     def test_terminal_journey_rejects_missing_duplicate_and_late_output(self):
         good = "STAGEA_fresh STAGEB_fresh"

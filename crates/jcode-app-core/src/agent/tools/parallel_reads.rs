@@ -99,7 +99,7 @@ impl Agent {
         }
         let mut pending = ParallelReads::default();
         for (call, ctx) in eligible {
-            let registry = self.registry.clone();
+            let registry = self.registry_for_call(call, &ctx).await;
             let name = call.name.clone();
             let input = call.input.clone();
             let (timing, receipt) = tokio::sync::oneshot::channel();

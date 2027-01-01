@@ -298,6 +298,7 @@ pub(super) fn export_group(coordinator: String, epoch: u64, transfer: String) ->
         let stage = stage.join("members").join(&transfer.session_id);
         std::fs::create_dir_all(&stage)?;
         let mut sess = session::Session::load(&transfer.session_id)?;
+        require_portable_context(&sess)?;
         sess.apply_lineage(crate::session::Lineage {
             migration_epoch: transfer.epoch,
             ..sess.lineage()
@@ -384,6 +385,7 @@ fn return_archive_sessions(
             let dir = stage.join("members").join(id);
             let file = dir.join("session.json");
             let mut sess: session::Session = read_json(&file)?;
+            require_portable_context(&sess)?;
             let todos = dir.join("todos.json");
             if sess.id() != *id
                 || sess.migration_epoch() != next_epoch(manifest.epoch)?

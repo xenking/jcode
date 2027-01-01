@@ -21,6 +21,8 @@ mod skill_receipt_tests;
 const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
 const RESULT_RECEIPT_PREFIX: &str = "Result stored (";
 const SKILL_UNAVAILABLE: &str = "Skill snapshot unavailable for this session.";
+const CONTEXT_DIGEST_PREFIX: &str = "Context digest (";
+const CONTEXT_ORIGINAL_UNAVAILABLE: &str = "Original tool output unavailable for this session.";
 
 #[derive(Deserialize)]
 struct Receipt {
@@ -42,6 +44,17 @@ pub fn tool_result_for_display<'a>(
     input: &Value,
     content: &'a str,
 ) -> Cow<'a, str> {
+    if native_context_tool(name)
+        && let Some(receipt) = context_digest_receipt(content)
+    {
+        return match receipt.load(session) {
+            Ok(text) => Cow::Owned(text),
+            Err(_) => Cow::Owned(format!(
+                "{CONTEXT_ORIGINAL_UNAVAILABLE}\n{}",
+                content.split_once('\n').map_or("", |(_, digest)| digest)
+            )),
+        };
+    }
     if is_skill_load(name, input)
         && let Some(receipt) = content.strip_prefix(RESULT_RECEIPT_PREFIX)
     {
@@ -77,6 +90,113 @@ fn is_skill_load(name: &str, input: &Value) -> bool {
         && input
             .get("action")
             .is_none_or(|action| action.as_str() == Some("load"))
+}
+
+fn native_context_tool(name: &str) -> bool {
+    matches!(
+        jcode_tool_types::resolve_tool_name(name.strip_prefix("functions.").unwrap_or(name)),
+        "bash" | "bg" | "agentgrep" | "batch" | "codemode"
+    )
+}
+
+fn context_digest_receipt(content: &str) -> Option<ArtifactReceipt<'_>> {
+    let line = content
+        .strip_prefix(CONTEXT_DIGEST_PREFIX)?
+        .lines()
+        .next()?;
+    let (size, handle) = line.split_once(" bytes): ")?;
+    let Ok(bytes) = size.parse::<u64>() else {
+        return None;
+    };
+    if !(1..=MAX_SNAPSHOT_BYTES).contains(&bytes) {
+        return None;
+    }
+    let handle = handle.strip_suffix(". Use read_result.")?;
+    let Ok(digest) = checked_digest(handle) else {
+        return None;
+    };
+    if digest.bytes().any(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(ArtifactReceipt { digest, bytes })
+}
+
+impl Session {
+    pub fn has_native_context_digests(&self) -> bool {
+        let results: HashSet<&str> = self
+            .iter_messages_from(0)
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } if !is_error.unwrap_or(false) && context_digest_receipt(content).is_some() => {
+                    Some(tool_use_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        !results.is_empty()
+            && self
+                .iter_messages_from(0)
+                .flat_map(|message| message.content.iter())
+                .any(|block| {
+                    matches!(block, ContentBlock::ToolUse { id, name, .. }
+                if results.contains(id.as_str()) && native_context_tool(name))
+                })
+    }
+}
+
+struct ArtifactReceipt<'a> {
+    digest: &'a str,
+    bytes: u64,
+}
+
+impl ArtifactReceipt<'_> {
+    fn load(&self, session: &str) -> Result<String> {
+        read_artifact(session, self.digest, self.bytes, Some(self.bytes))
+    }
+}
+
+pub fn open_result_artifact(session: &str, handle: &str) -> Result<fs::File> {
+    let digest = checked_digest(handle)?;
+    let directory = tool_result_dir(session)?;
+    let file = open_artifact_file(&directory, digest)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "result artifact is not a regular file"
+    );
+    Ok(file)
+}
+
+pub fn verified_context_original(session: &str, handle: &str, max_bytes: usize) -> Result<String> {
+    read_artifact(session, checked_digest(handle)?, max_bytes as u64, None)
+}
+
+fn checked_digest(handle: &str) -> Result<&str> {
+    handle
+        .strip_prefix("result:")
+        .filter(|digest| valid_digest(digest))
+        .context("invalid result handle")
+}
+
+fn read_artifact(session: &str, digest: &str, limit: u64, expected: Option<u64>) -> Result<String> {
+    let directory = tool_result_dir(session)?;
+    let file = open_artifact_file(&directory, digest)?;
+    let metadata = file.metadata()?;
+    let size = metadata.len();
+    ensure!(
+        metadata.is_file() && size <= limit && expected.is_none_or(|expected| expected == size),
+        "invalid artifact size or file type"
+    );
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == size && format!("{:x}", Sha256::digest(&bytes)) == digest,
+        "invalid artifact content"
+    );
+    Ok(String::from_utf8(bytes)?)
 }
 
 struct SkillReceipt<'a> {
@@ -145,23 +265,11 @@ pub(in crate::session) fn verified_result(
         valid_digest(digest) && (1..=MAX_SNAPSHOT_BYTES).contains(&size),
         "invalid result receipt"
     );
-    let file = open_result_artifact(&tool_result_dir(session)?, digest)?;
-    let metadata = file.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.len() == size,
-        "invalid result file"
-    );
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(size + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == size && format!("{:x}", Sha256::digest(&bytes)) == digest,
-        "invalid result content"
-    );
-    Ok(String::from_utf8(bytes)?)
+    read_artifact(session, digest, size, Some(size))
 }
 
 #[cfg(unix)]
-fn open_result_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
+fn open_artifact_file(directory: &Path, digest: &str) -> Result<fs::File> {
     use std::ffi::CString;
     use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 
@@ -191,7 +299,7 @@ fn open_result_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
 }
 
 #[cfg(not(unix))]
-fn open_result_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
+fn open_artifact_file(directory: &Path, digest: &str) -> Result<fs::File> {
     let root = directory
         .parent()
         .context("missing tool result directory parent")?;
@@ -200,7 +308,7 @@ fn open_result_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
         fs::symlink_metadata(root)?.is_dir()
             && fs::symlink_metadata(directory)?.is_dir()
             && fs::symlink_metadata(&path)?.is_file(),
-        "invalid skill snapshot path"
+        "invalid result artifact path"
     );
     Ok(fs::File::open(path)?)
 }
@@ -233,6 +341,7 @@ pub(in crate::session) fn link_inherited_snapshots(
     enum SnapshotKind {
         Todo,
         Skill,
+        NativeContext,
     }
     let mut calls = HashMap::new();
     let mut linked = HashSet::new();
@@ -248,6 +357,9 @@ pub(in crate::session) fn link_inherited_snapshots(
                 id, name, input, ..
             } if is_skill_load(name, input) => {
                 calls.insert(id.as_str(), SnapshotKind::Skill);
+            }
+            ContentBlock::ToolUse { id, name, .. } if native_context_tool(name) => {
+                calls.insert(id.as_str(), SnapshotKind::NativeContext);
             }
             ContentBlock::ToolResult {
                 tool_use_id,
@@ -266,6 +378,9 @@ pub(in crate::session) fn link_inherited_snapshots(
                     Some(SnapshotKind::Skill) => content
                         .strip_prefix(RESULT_RECEIPT_PREFIX)
                         .and_then(SkillReceipt::parse)
+                        .filter(|receipt| receipt.load(parent.id()).is_ok())
+                        .map(|receipt| Cow::Borrowed(receipt.digest)),
+                    Some(SnapshotKind::NativeContext) => context_digest_receipt(content)
                         .filter(|receipt| receipt.load(parent.id()).is_ok())
                         .map(|receipt| Cow::Borrowed(receipt.digest)),
                     None => None,

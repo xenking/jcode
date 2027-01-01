@@ -379,7 +379,7 @@ impl Agent {
                 (handle, Some(started))
             } else {
                 let run = tool_handoff::run_tool(
-                    self.registry.clone(),
+                    self.registry_for_call(tc, &ctx).await,
                     tc.name.clone(),
                     tc.input.clone(),
                     ctx,

@@ -16,6 +16,7 @@ impl Agent {
         system: &SplitSystemPrompt,
     ) -> Result<Option<StreamUsageRecorder>> {
         self.enforce_worker_request()?;
+        jcode_base::compaction::native_proof::verify_preflight(messages);
         let mut recorder = StreamUsageRecorder::new(
             &self.session,
             self.provider.as_ref(),

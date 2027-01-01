@@ -12,6 +12,56 @@ pub struct CompactionSummary {
     pub max_context_tokens: usize,
 }
 
+/// Opt-in, session-local history tools and result presentation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NativeContextMode {
+    #[default]
+    Off,
+    Links,
+    Digest,
+    Fold,
+}
+
+impl NativeContextMode {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+
+    pub fn navigation(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn digest(self) -> bool {
+        matches!(self, Self::Digest | Self::Fold)
+    }
+
+    pub fn fold(self) -> bool {
+        self == Self::Fold
+    }
+}
+
+/// How to select examples after the ordinary digest gate has accepted a result.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NativeRanking {
+    #[default]
+    Off,
+    Lexical,
+    Neural,
+    Hybrid,
+}
+
+impl NativeRanking {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+fn disabled(value: &bool) -> bool {
+    !*value
+}
+
 /// Compaction mode
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +98,14 @@ impl CompactionMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompactionConfig {
+    #[serde(skip_serializing_if = "NativeContextMode::is_off")]
+    pub native_context: NativeContextMode,
+    #[serde(skip_serializing_if = "NativeRanking::is_off")]
+    pub native_ranking: NativeRanking,
+    #[serde(skip_serializing_if = "disabled")]
+    pub native_semantic_search: bool,
+    #[serde(skip_serializing_if = "disabled")]
+    pub native_cold_resume: bool,
     /// Compaction mode: reactive (default), proactive, or semantic
     pub mode: CompactionMode,
 
@@ -170,6 +228,14 @@ pub struct CompactionConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CompactionOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_context: Option<NativeContextMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_ranking: Option<NativeRanking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_semantic_search: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_cold_resume: Option<bool>,
     pub mode: Option<CompactionMode>,
     pub reactive_threshold: Option<f32>,
     pub reactive_threshold_tokens: Option<usize>,
@@ -206,6 +272,10 @@ impl CompactionOverride {
             ($($f:ident),*) => { $( if let Some(v) = self.$f.clone() { cfg.$f = v; } )* };
         }
         merge!(
+            native_context,
+            native_ranking,
+            native_semantic_search,
+            native_cold_resume,
             mode,
             reactive_threshold,
             lookahead_turns,
@@ -336,6 +406,10 @@ impl CompactionConfig {
 impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
+            native_context: NativeContextMode::Off,
+            native_ranking: NativeRanking::Off,
+            native_semantic_search: false,
+            native_cold_resume: false,
             mode: CompactionMode::Reactive,
             reactive_threshold: 0.80,
             reactive_threshold_tokens: None,
@@ -374,6 +448,77 @@ impl Default for CompactionConfig {
 #[cfg(test)]
 mod compaction_override_tests {
     use super::*;
+
+    #[test]
+    fn ranking_search_and_cold_settings_resolve_independently() {
+        let default = CompactionConfig::default();
+        let encoded = toml::to_string(&default).unwrap();
+        assert!(!encoded.contains("native_"));
+        let config: CompactionConfig = toml::from_str(
+            r#"
+native_context = "fold"
+native_ranking = "lexical"
+[providers.alpha]
+native_ranking = "hybrid"
+native_semantic_search = true
+[models.small]
+native_ranking = "off"
+native_cold_resume = true
+[models.large]
+native_semantic_search = false
+native_ranking = "neural"
+"#,
+        )
+        .unwrap();
+        let plain = config.resolve(Some("other"), None);
+        assert_eq!(plain.native_ranking, NativeRanking::Lexical);
+        assert!(!plain.native_semantic_search && !plain.native_cold_resume);
+        let inherited = config.resolve(Some("alpha"), None);
+        assert_eq!(inherited.native_ranking, NativeRanking::Hybrid);
+        assert!(inherited.native_semantic_search && !inherited.native_cold_resume);
+        let small = config.resolve(Some("Alpha"), Some("SMALL"));
+        assert_eq!(small.native_ranking, NativeRanking::Off);
+        assert!(small.native_semantic_search && small.native_cold_resume);
+        let large = config.resolve(Some("alpha"), Some("large"));
+        assert_eq!(large.native_ranking, NativeRanking::Neural);
+        assert!(!large.native_semantic_search && !large.native_cold_resume);
+        assert!(toml::from_str::<CompactionConfig>("native_ranking='random'").is_err());
+    }
+
+    #[test]
+    fn native_context_is_opt_in_and_model_overrides_win() {
+        let empty: CompactionConfig = toml::from_str("").unwrap();
+        assert!(!empty.native_context.navigation());
+        assert!(
+            serde_json::to_value(&empty)
+                .unwrap()
+                .get("native_context")
+                .is_none()
+        );
+        let config: CompactionConfig = toml::from_str(
+            r#"
+native_context = "links"
+[providers.test]
+native_context = "digest"
+[models.delta]
+native_context = "fold"
+[models.legacy]
+native_context = "off"
+"#,
+        )
+        .unwrap();
+        let links = config.resolve(None, None).native_context;
+        assert!(links.navigation() && !links.digest() && !links.fold());
+        let digest = config.resolve(Some("Test"), Some("other")).native_context;
+        assert!(digest.navigation() && digest.digest() && !digest.fold());
+        let fold = config.resolve(Some("Test"), Some("delta")).native_context;
+        assert!(fold.navigation() && fold.digest() && fold.fold());
+        assert_eq!(
+            config.resolve(Some("test"), Some("legacy")).native_context,
+            NativeContextMode::Off
+        );
+        assert!(toml::from_str::<CompactionConfig>("native_context = 'yes'").is_err());
+    }
 
     #[test]
     fn snapcompact_defaults_on_and_model_override_wins() {

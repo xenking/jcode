@@ -221,6 +221,7 @@ fn cache_keepalive_replays_the_accepted_messages_request_without_generation() {
                 jcode_provider_core::request_compression::CompressionMode::Off,
                 &mut accepted,
                 None,
+                None,
             ),
         )
         .await

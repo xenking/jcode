@@ -29,7 +29,7 @@ pub use jcode_session_types::{
     RenderedMessage,
 };
 use std::collections::HashMap;
-pub use todo_receipt::tool_result_for_display;
+pub use todo_receipt::{open_result_artifact, tool_result_for_display, verified_context_original};
 mod user_setting_change;
 use user_setting_change::is_user_setting_change;
 

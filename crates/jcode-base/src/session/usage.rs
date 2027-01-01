@@ -80,6 +80,7 @@ impl Session {
         if let Some(last) = self.messages.last()
             && self.omitted_response_after.insert(last.id.clone())
         {
+            self.invalidate_native_context_tail();
             self.save()?;
         }
         Ok(())

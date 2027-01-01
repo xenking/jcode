@@ -760,6 +760,9 @@ impl Agent {
         }
         if starts_turn {
             self.begin_model_usage_turn(&input_id);
+            if !context_only && display_role.is_none() {
+                self.note_cold_resume_goal(input_index, &input_id, user_message);
+            }
         }
         if let Some(text) = warning {
             let blocks = vec![ContentBlock::Text {
