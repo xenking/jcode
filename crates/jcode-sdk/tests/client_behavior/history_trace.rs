@@ -294,6 +294,66 @@ fn history_snapshot_has_an_exact_reader_boundary_for_repeated_prompts() {
 }
 
 #[test]
+fn history_page_snapshot_stops_at_first_fragment_even_when_prompts_repeat() {
+    let prompt = || ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "again".into(),
+    };
+    let client = fake_harness(move |frame, writer| {
+        let ApiRequest::GetHistoryPage { before, .. } = &frame.request else {
+            panic!("expected a bounded request")
+        };
+        let record = r#"{"message":{"role":"user","content":"again"},"images":[]}"#;
+        let (start, text, cursor) = if before.is_none() {
+            (7, &record[7..], Some("head".into()))
+        } else {
+            assert_eq!(before.as_deref(), Some("head"));
+            (0, &record[..7], None)
+        };
+        push(prompt(), writer);
+        reply(
+            frame,
+            ApiEvent::HistoryPage {
+                session_id: "s".into(),
+                fragments: vec![json!({"index":1, "start":start,"total":record.len(),"text":text})],
+                before: cursor,
+            },
+            writer,
+        );
+    });
+    let stream = client.events(Some("s"));
+    let (page, preceding) = stream.history_page_snapshot(&client, "s").unwrap();
+    assert_eq!(page.messages[0].content, "again");
+    assert_eq!(preceding, vec![prompt()]);
+    assert_eq!(stream.next_timeout(Duration::from_secs(2)), Some(prompt()));
+    assert!(stream.next_timeout(Duration::ZERO).is_none());
+}
+
+#[test]
+fn session_catalog_requests_archives_only_for_the_restore_picker() {
+    let client = fake_harness(|frame, writer| {
+        let ApiRequest::ListSessions {
+            include_archived,
+            limit,
+        } = &frame.request
+        else {
+            panic!("expected a session listing")
+        };
+        assert_eq!(*include_archived, limit.is_none());
+        reply(
+            frame,
+            ApiEvent::Sessions {
+                sessions: vec![],
+                workers: Default::default(),
+            },
+            writer,
+        );
+    });
+    client.list_sessions_limited(10).unwrap();
+    client.list_sessions_with_options(true, None).unwrap();
+}
+
+#[test]
 fn failed_snapshot_does_not_consume_live_events_or_cross_connections() {
     let client = fake_harness(|frame, writer| {
         push(
@@ -318,6 +378,11 @@ fn failed_snapshot_does_not_consume_live_events_or_cross_connections() {
         matches!(stream.history_snapshot(&other, "s"), Err(e) if e.kind == jcode_sdk::ErrorKind::InvalidOption)
     );
     assert!(stream.history_snapshot(&client, "s").is_err());
+    assert!(stream.history_page_snapshot(&other, "s").is_err());
+    assert!(stream.history_page_snapshot(&client, "s").is_err());
+    assert!(
+        matches!(stream.next_timeout(Duration::ZERO), Some(ApiEvent::PeerUserMessage { content, .. }) if content == "keep")
+    );
     assert!(
         matches!(stream.next_timeout(Duration::ZERO), Some(ApiEvent::PeerUserMessage { content, .. }) if content == "keep")
     );

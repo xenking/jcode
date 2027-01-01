@@ -134,12 +134,7 @@ impl EventStream {
         client: &JcodeClient,
         session_id: &str,
     ) -> Result<HistorySnapshot> {
-        if !Arc::ptr_eq(&self.inner, &client.inner) {
-            return Err(Error::new(
-                ErrorKind::InvalidOption,
-                "history and events must use the same connection",
-            ));
-        }
+        self.require_same_client(client)?;
         let (reply, boundary) = client.request_ordered(
             ApiRequest::GetHistory {
                 session_id: session_id.to_owned(),
@@ -157,6 +152,39 @@ impl EventStream {
             }
             other => return Err(unexpected("history for the requested session", &other)),
         };
+        let preceding = self.take_through(boundary);
+        Ok(HistorySnapshot {
+            messages,
+            images,
+            preceding,
+        })
+    }
+
+    /// Read the newest bounded page and only events preceding its first reply.
+    /// While an oversized row is reassembled, newer events remain live. If any
+    /// fragment fails validation the stream is unchanged.
+    pub fn history_page_snapshot(
+        &self,
+        client: &JcodeClient,
+        session_id: &str,
+    ) -> Result<(crate::HistoryPage, Vec<ApiEvent>)> {
+        self.require_same_client(client)?;
+        let (page, boundary) =
+            crate::bounded_history::page(client, session_id, None, false, false, None)?;
+        Ok((page, self.take_through(boundary)))
+    }
+
+    fn require_same_client(&self, client: &JcodeClient) -> Result<()> {
+        if !Arc::ptr_eq(&self.inner, &client.inner) {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "history and events must use the same connection",
+            ));
+        }
+        Ok(())
+    }
+
+    fn take_through(&self, boundary: u64) -> Vec<ApiEvent> {
         let mut preceding = Vec::new();
         while let Some((order, event)) = self.lookahead.take().or_else(|| self.rx.try_recv().ok()) {
             if order > boundary {
@@ -165,11 +193,7 @@ impl EventStream {
             }
             preceding.push(event);
         }
-        Ok(HistorySnapshot {
-            messages,
-            images,
-            preceding,
-        })
+        preceding
     }
 }
 
@@ -649,6 +673,10 @@ impl JcodeClient {
 
     /// Send a raw request and wait for its reply frame.
     pub fn request(&self, request: ApiRequest) -> Result<ServerFrame> {
+        self.request_with_order(request).map(|(frame, _)| frame)
+    }
+
+    pub(crate) fn request_with_order(&self, request: ApiRequest) -> Result<(ServerFrame, u64)> {
         let timeout = match request {
             ApiRequest::GetHistory { .. } => self
                 .inner
@@ -660,7 +688,7 @@ impl JcodeClient {
                 .map(|t| t.max(Duration::from_secs(135))),
             _ => self.inner.request_timeout,
         };
-        self.request_with_timeout(request, timeout)
+        self.request_ordered(request, timeout)
     }
 
     fn request_with_timeout(
@@ -877,16 +905,7 @@ impl JcodeClient {
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
-        match self
-            .request_ok(ApiRequest::ListSessions {
-                include_archived: false,
-                limit: None,
-            })?
-            .event
-        {
-            ApiEvent::Sessions { sessions, .. } => Ok(sessions),
-            other => Err(unexpected("sessions", &other)),
-        }
+        self.list_sessions_with_options(false, None)
     }
 
     /// Search every stored session's titles and transcripts.
@@ -925,10 +944,19 @@ impl JcodeClient {
     /// Select up to `limit` persisted sessions, prioritizing bookmarks and
     /// then recency. Connected user sessions are included separately.
     pub fn list_sessions_limited(&self, limit: u32) -> Result<Vec<SessionInfo>> {
+        self.list_sessions_with_options(false, Some(limit))
+    }
+
+    /// Include reversible archives when presenting a restore picker.
+    pub fn list_sessions_with_options(
+        &self,
+        include_archived: bool,
+        limit: Option<u32>,
+    ) -> Result<Vec<SessionInfo>> {
         match self
             .request_ok(ApiRequest::ListSessions {
-                include_archived: false,
-                limit: Some(limit),
+                include_archived,
+                limit,
             })?
             .event
         {

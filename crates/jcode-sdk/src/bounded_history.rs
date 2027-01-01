@@ -85,7 +85,7 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        page(self, session_id, before, false, false, None)
+        page(self, session_id, before, false, false, None).map(|(page, _)| page)
     }
 
     /// Read the same authorized raw page, preserving optional history_trace_v1
@@ -96,7 +96,7 @@ impl JcodeClient {
         before: Option<String>,
     ) -> Result<TracedHistoryPage> {
         let mut traces = Vec::new();
-        let page = page(self, session_id, before, false, false, Some(&mut traces))?;
+        let (page, _) = page(self, session_id, before, false, false, Some(&mut traces))?;
         Ok(TracedHistoryPage { page, traces })
     }
 
@@ -108,7 +108,7 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        page(self, session_id, before, true, false, None)
+        page(self, session_id, before, true, false, None).map(|(page, _)| page)
     }
 
     pub fn get_clean_history_page(
@@ -116,7 +116,7 @@ impl JcodeClient {
         session_id: &str,
         before: Option<String>,
     ) -> Result<crate::HistoryPage> {
-        page(self, session_id, before, false, true, None)
+        page(self, session_id, before, false, true, None).map(|(page, _)| page)
     }
 
     /// Text-only owner prompt previews from ordinal `from`, at most `limit`
@@ -206,27 +206,29 @@ fn validated_trace(message: &HistoryMessage, value: serde_json::Value) -> Option
     Some(trace)
 }
 
-fn page(
+pub(crate) fn page(
     client: &JcodeClient,
     session_id: &str,
     before: Option<String>,
     compact_error_runs: bool,
     clean_chat: bool,
     mut traces: Option<&mut Vec<Option<HistoryTrace>>>,
-) -> Result<HistoryPage> {
+) -> Result<(HistoryPage, u64)> {
     let trace_enabled =
         !clean_chat && !compact_error_runs && client.supports(HISTORY_TRACE_CAPABILITY);
     let mut cursor = before;
+    let mut first_order = None;
     let mut rows: Vec<String> = Vec::new();
     let mut partial: Option<(usize, usize, usize, Vec<String>)> = None;
-    loop {
-        let frame = client.request(ApiRequest::GetHistoryPage {
+    let boundary = loop {
+        let (frame, order) = client.request_with_order(ApiRequest::GetHistoryPage {
             session_id: session_id.into(),
             before: cursor.clone(),
             limit: 128,
             compact_error_runs,
             clean_chat,
         })?;
+        let boundary = *first_order.get_or_insert(order);
         let (fragments, next) = match frame.event {
             ApiEvent::HistoryPage {
                 session_id: owner,
@@ -287,12 +289,12 @@ fn page(
         }
         cursor = next;
         if partial.is_none() {
-            break;
+            break boundary;
         }
         if cursor.is_none() {
             return Err(protocol("Truncated history record"));
         }
-    }
+    };
     rows.reverse();
     let mut messages = Vec::with_capacity(rows.len());
     let mut images = Vec::new();
@@ -325,12 +327,15 @@ fn page(
         }
         messages.push(record.message);
     }
-    Ok(HistoryPage {
-        messages,
-        images,
-        before: cursor,
-        prompt_offset,
-    })
+    Ok((
+        HistoryPage {
+            messages,
+            images,
+            before: cursor,
+            prompt_offset,
+        },
+        boundary,
+    ))
 }
 
 fn history_payload(client: &JcodeClient, session_id: &str, key: &str) -> Result<String> {
