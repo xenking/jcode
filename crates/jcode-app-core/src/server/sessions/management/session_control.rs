@@ -16,6 +16,16 @@ use super::state::*;
 #[path = "session_control/queue_delivery.rs"]
 mod queue_delivery;
 
+fn require_edit_owner(item: &SoftInterruptMessage, connection: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        item.editing_by
+            .as_deref()
+            .is_none_or(|owner| owner == connection),
+        "Another client is editing this message"
+    );
+    Ok(())
+}
+
 /// Handles created while the agent is locked still need its background-tool
 /// signal. Register it when building a full handle so cancel-only handles can
 /// find it by session ID without waiting for the turn to finish.
@@ -386,15 +396,8 @@ impl SessionControlHandle {
             !item.mode.is_in_flight(),
             "queued prompt was already claimed for delivery"
         );
-        if editing {
-            item.editing_by = Some(holder.to_owned());
-        } else if item
-            .editing_by
-            .as_deref()
-            .is_some_and(|owner| owner == holder)
-        {
-            item.editing_by = None;
-        }
+        require_edit_owner(item, holder)?;
+        item.editing_by = editing.then(|| holder.to_owned());
         drop(queue);
         Ok(())
     }
@@ -405,6 +408,7 @@ impl SessionControlHandle {
     pub(super) fn edit_user_prompt(
         &self,
         prompt_id: &str,
+        connection: &str,
         content: String,
         images: Vec<(String, String)>,
         attachments: Vec<jcode_session_types::Attachment>,
@@ -434,11 +438,13 @@ impl SessionControlHandle {
         if queue[index].mode.is_in_flight() {
             return Ok(Outcome::InFlight);
         }
+        require_edit_owner(&queue[index], connection)?;
         let previous_content = std::mem::replace(&mut queue[index].content, content);
         let previous_images = std::mem::replace(&mut queue[index].images, images);
         let previous_attachments = std::mem::replace(&mut queue[index].attachments, attachments);
-        queue[index].editing_by = None;
+        let previous_editor = queue[index].editing_by.take();
         if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
+            queue[index].editing_by = previous_editor;
             queue[index].content = previous_content;
             queue[index].images = previous_images;
             queue[index].attachments = previous_attachments;
@@ -464,6 +470,7 @@ impl SessionControlHandle {
     pub(super) fn remove_user_prompt(
         &self,
         prompt_id: &str,
+        connection: &str,
     ) -> anyhow::Result<crate::protocol::QueuedPromptRemovalOutcome> {
         use crate::protocol::QueuedPromptRemovalOutcome as Outcome;
         let mut queue = self
@@ -476,6 +483,7 @@ impl SessionControlHandle {
             if queue[index].mode.is_in_flight() {
                 return Ok(Outcome::InFlight);
             }
+            require_edit_owner(&queue[index], connection)?;
             let removed = queue.remove(index);
             if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
                 queue.insert(index, removed);
@@ -560,7 +568,7 @@ impl SessionControlHandle {
             .ok_or_else(|| anyhow::anyhow!("queued prompt not found"))?;
         let steer = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
         anyhow::ensure!(
-            !(steer || prioritize) || queue[index].editing_by.is_none(),
+            queue[index].editing_by.is_none(),
             "Resume the held prompt before sending"
         );
         queue[index].mode = mode;

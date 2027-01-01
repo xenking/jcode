@@ -218,7 +218,7 @@ impl ClientConnection {
             } => {
                 let result = self
                     .session_control
-                    .remove_user_prompt(&prompt_id)
+                    .remove_user_prompt(&prompt_id, &self.client_connection_id)
                     .map(|outcome| {
                         removal = Some((prompt_id, outcome));
                     });
@@ -270,7 +270,13 @@ impl ClientConnection {
                 dispatch_if_idle = true;
                 let result = self
                     .session_control
-                    .edit_user_prompt(&prompt_id, content, images, attachments)
+                    .edit_user_prompt(
+                        &prompt_id,
+                        &self.client_connection_id,
+                        content,
+                        images,
+                        attachments,
+                    )
                     .map(|outcome| edit_outcome = Some((prompt_id, outcome)));
                 (id, result)
             }

@@ -125,6 +125,35 @@ test("history trace retains raw row order, validates session, capability and ver
   }
 });
 
+test("subscription estimates stay precise, attributed and separate from metered costs", async (t) => {
+  const estimate = { request_id: "r", model: "sub", provider: "test", prompt_tokens: 25,
+    output_tokens: 0, api_equivalent_nanos: "9007199254740993" };
+  const variants = [{}, { metered_cost_nanos: "0" }, { request_id: undefined }, { output_tokens: undefined },
+    { api_equivalent_nanos: 42 }, { api_equivalent_nanos: "18446744073709551616" }, { api_equivalent_nanos: "-1" }];
+  const server = await startMockHarness({
+    capabilities: ["bounded_history_v1", "history_row_ids", "history_trace_v1"],
+    onRequest(request, send) {
+      const fragments = variants.map((extra, index) => {
+        const text = JSON.stringify({
+          message: { role: "assistant", id: "row-" + index, content: "ok" }, images: [],
+          trace: { version: 1, turn_row_id: "human", turn_ordinal: 1, attempts: [
+            { round: 1, attempt: 1, started_at_ms: 100, duration_ms: 50, usage: { ...estimate, ...extra } }
+          ] }
+        });
+        return { index, start: 0, total: Buffer.byteLength(text), text };
+      }).reverse();
+      send({ v: 1, reply_to: request.id, ev: "history_page", session_id: "s", fragments, before: null });
+    }
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const { page, traces } = await client.getHistoryPageWithTrace("s");
+  assert.equal(page.messages.length, variants.length);
+  assert.deepEqual(traces[0]?.attempts?.[0].usage, estimate);
+  assert.deepEqual(traces.slice(1), variants.slice(1).map(() => null));
+});
+
 test("raw history only carries measured tool starts on matching tool rows", async (t) => {
   const server = await startMockHarness({
     capabilities: ["bounded_history_v1", "history_row_ids", "history_trace_v1"],

@@ -67,15 +67,15 @@ fn queue_remove_and_reorder_are_atomic_against_claim() {
         Some("c")
     );
     assert_eq!(
-        control.remove_user_prompt("c").unwrap(),
+        control.remove_user_prompt("c", "conn-1").unwrap(),
         crate::protocol::QueuedPromptRemovalOutcome::InFlight
     );
     assert_eq!(
-        control.remove_user_prompt("a").unwrap(),
+        control.remove_user_prompt("a", "conn-1").unwrap(),
         crate::protocol::QueuedPromptRemovalOutcome::Removed
     );
     assert_eq!(
-        control.remove_user_prompt("missing").unwrap(),
+        control.remove_user_prompt("missing", "conn-1").unwrap(),
         crate::protocol::QueuedPromptRemovalOutcome::NotFound
     );
     assert_eq!(
@@ -132,13 +132,28 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].client_id, "b");
 
-    // Another connection cannot release someone else's hold.
+    // A second connection cannot take over the editor, release, mutate,
+    // or remove the message held by the first.
+    for editing in [true, false] {
+        assert!(
+            control
+                .set_user_prompt_editing("b", "conn-2", editing)
+                .is_err()
+        );
+    }
+    assert!(
+        control
+            .edit_user_prompt("b", "conn-2", "wrong".into(), vec![], vec![])
+            .is_err()
+    );
+    assert!(control.remove_user_prompt("b", "conn-2").is_err());
+    assert_eq!(control.queued_user_prompts().unwrap()[0].content, "text b");
     control.release_user_prompt_edits("conn-2");
     assert!(control.queued_user_prompts().unwrap()[0].editing);
 
     assert_eq!(
         control
-            .edit_user_prompt("b", "text b edited".into(), vec![], vec![])
+            .edit_user_prompt("b", "conn-1", "text b edited".into(), vec![], vec![])
             .unwrap(),
         QueuedPromptEditOutcome::Edited
     );
@@ -157,7 +172,7 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     assert!(control.take_next_user_prompt(false).unwrap().is_none());
     assert_eq!(
         control
-            .edit_user_prompt("b", "late".into(), vec![], vec![])
+            .edit_user_prompt("b", "conn-1", "late".into(), vec![], vec![])
             .unwrap(),
         QueuedPromptEditOutcome::InFlight
     );
@@ -190,7 +205,7 @@ fn remove_racing_turn_claim_has_exactly_one_winner() {
             let remove_gate = gate.clone();
             let remove = scope.spawn(move || {
                 remove_gate.wait();
-                remove_control.remove_user_prompt("p").unwrap()
+                remove_control.remove_user_prompt("p", "conn-1").unwrap()
             });
             let claim_control = control.clone();
             let claim_gate = gate.clone();
@@ -221,7 +236,7 @@ fn remove_does_not_hide_corrupt_delivery_history() {
     std::fs::write(path, b"not a session").unwrap();
     let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
     let control = SessionControlHandle::cancel_only(sid, queue, InterruptSignal::new());
-    assert!(control.remove_user_prompt("p").is_err());
+    assert!(control.remove_user_prompt("p", "conn-1").is_err());
 }
 
 #[test]

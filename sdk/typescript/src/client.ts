@@ -289,10 +289,14 @@ function historyUsage(value: HistoryUsage): HistoryUsage | null {
     result[key] = n;
   }
   if (result.prompt_tokens !== undefined && (result.cache_read_tokens ?? 0) > result.prompt_tokens) return null;
-  const nanos = value.metered_cost_nanos;
-  if (nanos !== undefined) {
-    if (typeof nanos !== "string" || !/^\d{1,20}$/.test(nanos) || BigInt(nanos) > 18446744073709551615n) return null;
-    result.metered_cost_nanos = nanos;
+  if (value.api_equivalent_nanos !== undefined &&
+      (value.metered_cost_nanos !== undefined || !result.request_id || !result.provider || !result.model ||
+       result.prompt_tokens === undefined || result.output_tokens === undefined)) return null;
+  for (const key of ["metered_cost_nanos", "api_equivalent_nanos"] as const) {
+    const nanos = value[key];
+    if (nanos === undefined) continue;
+    if (typeof nanos !== "string" || !/^\d{1,20}$/.test(nanos) || BigInt(nanos) > 0xffff_ffff_ffff_ffffn) return null;
+    result[key] = nanos;
   }
   return result;
 }

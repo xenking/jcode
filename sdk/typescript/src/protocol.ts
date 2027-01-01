@@ -636,6 +636,8 @@ export interface HistoryUsage {
   output_tokens?: number;
   cache_read_tokens?: number;
   metered_cost_nanos?: string;
+  /** Host estimate for subscription usage. Never a metered debit. */
+  api_equivalent_nanos?: string;
 }
 export interface HistoryAttempt {
   round: number;
