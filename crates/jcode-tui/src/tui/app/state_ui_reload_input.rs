@@ -160,6 +160,7 @@ impl App {
                 rate_limit_reset_in_ms.or_else(|| resume_prompt.map(|_| 0));
             let data = serde_json::json!({
                 "stashed_input": self.stashed_input,
+                "numbered_pastes": true,
                 "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
                 "input": resume_input.unwrap_or(self.input.as_str()),
                 "pending_images": resume_images.unwrap_or(self.pending_images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({

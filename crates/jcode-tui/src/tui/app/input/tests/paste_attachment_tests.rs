@@ -70,3 +70,22 @@ fn older_daemon_receives_expanded_text() {
     assert_eq!(content, "one\ntwo");
     assert!(attachments.is_empty());
 }
+
+#[test]
+fn reloading_an_unnumbered_stash_keeps_each_paste_and_undo_cursor() {
+    let old = "ñ [pasted 2 lines] [pasted 2 lines] [pasted 1 line]";
+    let mut stash: super::ComposerDraft = serde_json::from_value(serde_json::json!({
+        "text": old, "cursor": old.len(), "pastes": ["a\nb", "c\nd", "z"],
+        "undo": [["[pasted 2 lines]",0],[old, old.rfind(' ').unwrap()]]
+    }))
+    .unwrap();
+    stash.number_pastes();
+    assert_eq!(stash.cursor_pos, stash.input.len());
+    assert_eq!(
+        super::expand_paste_placeholders_with(&stash.pasted_contents, &stash.input),
+        "ñ a\nb c\nd z"
+    );
+    assert_eq!(stash.undo[0].0, "[pasted 2 lines]");
+    assert_eq!(stash.undo[1].0, stash.input);
+    assert_eq!(stash.undo[1].1, old.rfind(' ').unwrap() + 3);
+}

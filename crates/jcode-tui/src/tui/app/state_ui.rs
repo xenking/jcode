@@ -370,7 +370,14 @@ impl App {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
             let stashed_input =
                 match reload_field::<Option<input::ComposerDraft>>(&value, "stashed_input") {
-                    Ok(stashed) => stashed,
+                    Ok(mut stashed) => {
+                        if value["numbered_pastes"] != true
+                            && let Some(draft) = &mut stashed
+                        {
+                            draft.number_pastes();
+                        }
+                        stashed
+                    }
                     Err(error) => {
                         crate::logging::warn(&format!(
                             "Invalid reload stashed input for {session_id}: {error}"

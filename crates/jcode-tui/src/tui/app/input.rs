@@ -677,6 +677,40 @@ pub(super) struct ComposerDraft {
 }
 
 impl ComposerDraft {
+    // Older reload documents identify pastes by line count only. Number
+    // occurrences in original paste order, including partial undo snapshots.
+    pub(super) fn number_pastes(&mut self) {
+        let mut slots = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (slot, paste) in self.pasted_contents.iter().enumerate() {
+            slots
+                .entry(paste_placeholder(paste, 0))
+                .or_default()
+                .push(slot);
+        }
+        let number = |text: &mut String, cursor: &mut usize| {
+            for (marker, group) in &slots {
+                let hits = text
+                    .match_indices(marker)
+                    .map(|(i, _)| i + marker.len() - 1)
+                    .zip(group)
+                    .collect::<Vec<_>>();
+                for (end, slot) in hits.into_iter().rev() {
+                    if *slot != 0 {
+                        let suffix = format!(" #{}", slot + 1);
+                        text.insert_str(end, &suffix);
+                        if *cursor > end {
+                            *cursor = cursor.saturating_add(suffix.len());
+                        }
+                    }
+                }
+            }
+        };
+        number(&mut self.input, &mut self.cursor_pos);
+        for (text, cursor) in &mut self.undo {
+            number(text, cursor);
+        }
+    }
+
     fn has_content(&self) -> bool {
         !self.input.is_empty() || !self.pending_images.is_empty()
     }
