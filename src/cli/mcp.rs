@@ -64,7 +64,7 @@ fn server_rows(config: &McpConfig) -> Result<Vec<Value>> {
                 "transport": server.remote_transport().map_or("stdio", |kind| kind.label()),
                 "enabled": server.is_enabled(),
                 "auth": auth_status(server, stored.as_ref()),
-                "status": crate::mcp::failure_ledger::status_line(name),
+                "status": crate::mcp::failure_ledger::connection_status(name, server),
             }))
         })
         .collect()

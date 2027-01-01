@@ -29,14 +29,14 @@ pub struct FailureRecord {
     pub message: String,
     /// The server needs `jcode mcp login`; retrying cannot succeed until then.
     pub needs_login: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config_fingerprint: Option<String>,
 }
 
 impl FailureRecord {
     /// Time left before this server may be tried again.
     pub fn retry_in(&self) -> Duration {
-        let ready = self.last_failed_unix + backoff_for(self.failures).as_secs();
+        let ready = self
+            .last_failed_unix
+            .saturating_add(backoff_for(self.failures).as_secs());
         Duration::from_secs(ready.saturating_sub(now_unix()))
     }
 }
@@ -106,43 +106,51 @@ pub fn backoff(name: &str) -> Option<FailureRecord> {
         .filter(|record| !record.retry_in().is_zero())
 }
 
-pub(super) fn connection_backoff(name: &str, config: &McpServerConfig) -> Option<FailureRecord> {
-    backoff(name).filter(|failure| {
-        failure
-            .config_fingerprint
-            .as_ref()
-            .is_some_and(|stamp| stamp == &fingerprint_config(config))
-    })
+// A name is local to a project's configuration. Two projects using the
+// same name for different commands must not reset each other's backoff.
+fn connection_key(name: &str, config: &McpServerConfig) -> String {
+    format!("{name}\0{}", fingerprint_config(config))
 }
 
-pub(super) fn record_connection_failure(
-    name: &str,
-    config: &McpServerConfig,
-    message: &str,
-) -> FailureRecord {
-    record(name, Some(fingerprint_config(config)), message)
+pub(super) fn connection_backoff(name: &str, config: &McpServerConfig) -> Option<FailureRecord> {
+    backoff(&connection_key(name, config))
+}
+
+/// File locking can wait for a different daemon. Never do this on the
+/// executor or while holding the connection and client maps.
+pub(super) async fn finish_connection(name: &str, config: &McpServerConfig, error: Option<&str>) {
+    let key = connection_key(name, config);
+    let name = name.to_owned();
+    let error = error.map(str::to_owned);
+    if let Err(err) = tokio::task::spawn_blocking(move || match error {
+        Some(message) => {
+            record(&name, &key, &message);
+        }
+        None => recover(&name, &key),
+    })
+    .await
+    {
+        crate::logging::debug(&format!("MCP failure ledger update failed: {err}"));
+    }
 }
 
 /// Record a failed attempt; WARN only when the server newly fails or changes
 /// between "needs login" and "broken".
 pub fn record_failure(name: &str, message: &str) -> FailureRecord {
-    record(name, None, message)
+    record(name, name, message)
 }
 
-fn record(name: &str, config_fingerprint: Option<String>, message: &str) -> FailureRecord {
+fn record(name: &str, key: &str, message: &str) -> FailureRecord {
     let (record, changed) = update(|records| {
-        let previous = records
-            .get(name)
-            .filter(|failure| failure.config_fingerprint == config_fingerprint);
+        let previous = records.get(key);
         let record = FailureRecord {
-            config_fingerprint,
             failures: previous.map_or(0, |p| p.failures).saturating_add(1),
             last_failed_unix: now_unix(),
             message: message.to_string(),
             needs_login: is_login_error(message),
         };
         let changed = previous.is_none_or(|p| p.needs_login != record.needs_login);
-        records.insert(name.to_string(), record.clone());
+        records.insert(key.to_owned(), record.clone());
         ((record, changed), true)
     });
     let line = format!(
@@ -159,14 +167,22 @@ fn record(name: &str, config_fingerprint: Option<String>, message: &str) -> Fail
 
 /// Record a connection; WARN once if the server had been failing.
 pub fn record_success(name: &str) {
-    if remove(name) {
+    recover(name, name);
+}
+
+fn recover(name: &str, key: &str) {
+    if remove(key) {
         crate::logging::warn(&format!("MCP server '{name}' recovered"));
     }
 }
 
 /// Forget a server's failures without a log line (explicit connect, login).
 pub fn clear(name: &str) {
-    remove(name);
+    update(|records| {
+        let len = records.len();
+        records.retain(|key, _| key.split('\0').next() != Some(name));
+        ((), records.len() != len)
+    });
 }
 
 fn remove(name: &str) -> bool {
@@ -182,8 +198,15 @@ pub fn failure(name: &str) -> Option<FailureRecord> {
 
 /// The text shown wherever MCP status is listed.
 pub fn status_line(name: &str) -> Option<String> {
-    let record = failure(name)?;
-    Some(if record.needs_login {
+    Some(format_status(name, failure(name)?))
+}
+
+pub fn connection_status(name: &str, config: &McpServerConfig) -> Option<String> {
+    Some(format_status(name, failure(&connection_key(name, config))?))
+}
+
+fn format_status(name: &str, record: FailureRecord) -> String {
+    if record.needs_login {
         format!("needs login: run `jcode mcp login {name}`")
     } else {
         format!(
@@ -192,7 +215,7 @@ pub fn status_line(name: &str) -> Option<String> {
             record.retry_in().as_secs(),
             record.message
         )
-    })
+    }
 }
 
 /// A missing executable becomes one actionable message naming the file(s) that
@@ -292,15 +315,20 @@ mod tests {
         let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
         let mut config: McpServerConfig =
             serde_json::from_value(serde_json::json!({"command":"first"})).unwrap();
-        record_connection_failure("local", &config, "offline");
-        assert!(connection_backoff("local", &config).is_some());
+        let first = config.clone();
+        let first_key = connection_key("local", &first);
+        record("local", &first_key, "offline");
+        assert!(connection_backoff("local", &first).is_some());
         config.command = "second".into();
         assert!(connection_backoff("local", &config).is_none());
-        assert_eq!(
-            record_connection_failure("local", &config, "offline").failures,
-            1
-        );
-        assert!(connection_backoff("local", &config).is_some());
+        let second_key = connection_key("local", &config);
+        assert_eq!(record("local", &second_key, "offline").failures, 1);
+        assert_eq!(record("local", &first_key, "offline").failures, 2);
+        recover("local", &second_key);
+        assert!(connection_status("local", &config).is_none());
+        assert!(connection_status("local", &first).is_some());
+        clear("local");
+        assert!(connection_backoff("local", &first).is_none());
     }
 
     #[test]

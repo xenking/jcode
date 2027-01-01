@@ -438,26 +438,32 @@ impl McpManager {
         let connection =
             McpClient::connect_in_dir(name.to_string(), config, self.project_dir.as_deref()).await;
 
+        let connection = connection.map_err(|error| {
+            failure_ledger::describe_failure(
+                name,
+                &config.command,
+                self.project_dir.as_deref(),
+                &error,
+            )
+        });
+        failure_ledger::finish_connection(
+            name,
+            config,
+            connection.as_ref().err().map(String::as_str),
+        )
+        .await;
+
         let mut connecting = self.connecting.lock().await;
-        let mut clients = self.owned_clients.write().await;
         let result = match connection {
             Ok(client) => {
-                clients.insert(name.to_string(), client);
-                failure_ledger::record_success(name);
+                self.owned_clients
+                    .write()
+                    .await
+                    .insert(name.to_string(), client);
                 Ok(())
             }
-            Err(error) => {
-                let message = failure_ledger::describe_failure(
-                    name,
-                    &config.command,
-                    self.project_dir.as_deref(),
-                    &error,
-                );
-                failure_ledger::record_connection_failure(name, config, &message);
-                Err(message)
-            }
+            Err(message) => Err(message),
         };
-
         if connecting
             .get(name)
             .is_some_and(|current| current.same_channel(&sender))
@@ -985,7 +991,7 @@ mod tests {
             "{second:#}"
         );
         assert_eq!(
-            super::failure_ledger::failure(name).map(|r| r.failures),
+            super::failure_ledger::connection_backoff(name, &config).map(|r| r.failures),
             Some(1)
         );
         super::failure_ledger::clear(name);

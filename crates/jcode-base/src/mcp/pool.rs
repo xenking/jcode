@@ -347,7 +347,6 @@ impl SharedMcpPool {
                 let mut clients = self.clients.lock().await;
                 clients.insert(name.to_string(), client);
             }
-            failure_ledger::record_success(name);
         }
 
         {
@@ -391,7 +390,7 @@ impl SharedMcpPool {
                 {
                     Ok(false)
                 } else {
-                    let error = failure_ledger::failure(&name)
+                    let error = failure_ledger::connection_backoff(&name, &config)
                         .map(|record| record.message)
                         .unwrap_or_else(|| {
                             "Connection attempt did not produce a handle".to_string()
@@ -415,10 +414,15 @@ impl SharedMcpPool {
                             self.config_dir.as_deref(),
                             error,
                         );
-                        failure_ledger::record_connection_failure(&name, &config, &message);
                         Err(message)
                     }
                 };
+                failure_ledger::finish_connection(
+                    &name,
+                    &config,
+                    outcome.as_ref().err().map(String::as_str),
+                )
+                .await;
                 self.finish_connect(&name, notify, result).await;
                 guard.notify = None;
                 outcome

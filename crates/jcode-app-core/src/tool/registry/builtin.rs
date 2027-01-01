@@ -434,7 +434,8 @@ impl Registry {
                     server_counts.remove(&name);
                     let manager = Arc::clone(&mcp_manager);
                     connections.push(async move {
-                        let result = manager.read().await.discover_tools(&name, &config).await;
+                        let result =
+                            crate::mcp::McpManager::discover_tools(&manager, &name, &config).await;
                         (name, result, settled)
                     });
                 }
