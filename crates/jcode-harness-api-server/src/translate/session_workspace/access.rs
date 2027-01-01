@@ -29,8 +29,6 @@ struct Record {
     id: String,
     working_dir: PathBuf,
     tool_allowlist: Option<Vec<String>>,
-    #[serde(default)]
-    read_only: bool,
 }
 
 fn directory(path: &Path) -> Result<File> {
@@ -151,18 +149,21 @@ impl Grant {
         let record = self.check()?;
         if index {
             ensure!(
-                !record.read_only
-                    && record
-                        .tool_allowlist
-                        .is_none_or(|tools| tools.iter().any(|t| t == "bash")),
+                record
+                    .tool_allowlist
+                    .is_none_or(|tools| tools.iter().any(|t| t == "bash")),
                 "index updates not granted"
             );
         }
         Ok(self.root.try_clone()?)
     }
 
+    pub(super) fn matches(&self, attached: &str) -> bool {
+        self.id == attached
+    }
+
     pub(super) fn authorize(&self, attached: &str) -> Result<()> {
-        ensure!(self.id == attached, "session mismatch");
+        ensure!(self.matches(attached), "session mismatch");
         self.check().map(|_| ())
     }
 
@@ -188,12 +189,11 @@ impl Grant {
             "session workspace changed"
         );
         if self.kind == Permission::Edit
-            && (record.read_only
-                || record.tool_allowlist.as_ref().is_some_and(|names| {
-                    !names
-                        .iter()
-                        .any(|name| matches!(name.as_str(), "edit" | "write"))
-                }))
+            && record.tool_allowlist.as_ref().is_some_and(|names| {
+                !names
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "edit" | "write"))
+            })
         {
             bail!("session disallows editing");
         }

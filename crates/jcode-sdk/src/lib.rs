@@ -182,6 +182,8 @@ mod iroh;
 mod launch;
 #[cfg(feature = "local-bridge")]
 mod local_bridge;
+#[cfg(all(unix, feature = "local-bridge"))]
+pub use jcode_harness_api_server::workspace_git;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
 mod paired_harness;

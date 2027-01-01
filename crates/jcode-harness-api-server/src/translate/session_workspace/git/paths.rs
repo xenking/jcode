@@ -6,6 +6,28 @@ use std::{fs::File, path::Path};
 const MAX_BYTES: i64 = 8 * 1024 * 1024;
 
 pub(super) fn private(path: &str) -> bool {
+    // Application auth modules and tokenizer implementations are common in
+    // source trees. Never generalize the exception to keys or config files.
+    let source = path
+        .split('/')
+        .any(|part| matches!(part, "src" | "lib" | "test" | "tests"))
+        && matches!(
+            Path::new(path).extension().and_then(|ext| ext.to_str()),
+            Some(
+                "rs" | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "kt"
+                    | "py"
+                    | "go"
+                    | "java"
+                    | "swift"
+                    | "cpp"
+                    | "c"
+                    | "h"
+            )
+        );
     path.split('/').any(|part| {
         let name = part.to_ascii_lowercase();
         matches!(
@@ -20,10 +42,8 @@ pub(super) fn private(path: &str) -> bool {
                 | ".kube"
                 | ".docker"
                 | "config.toml"
-                | "auth"
                 | "auth.json"
                 | "accounts.json"
-                | "accounts"
                 | ".netrc"
                 | ".npmrc"
                 | ".pypirc"
@@ -35,17 +55,19 @@ pub(super) fn private(path: &str) -> bool {
                 | "shadow"
                 | "gshadow"
                 | "master.passwd"
-        ) || name.starts_with(".env.")
+        ) || (!source && matches!(name.as_str(), "auth" | "accounts"))
+            || name.starts_with(".env.")
             || [".env", ".pem", ".key", ".p12", ".pfx"]
                 .iter()
                 .any(|suffix| name.ends_with(*suffix))
-            || ["credential", "secret", "token"]
+            || (name.contains("token") && !(source && name.starts_with("tokeniz")))
+            || ["credential", "secret"]
                 .iter()
                 .any(|word| name.contains(*word))
     })
 }
 
-pub(super) fn excludes(git: &File) -> Result<Option<String>> {
+pub(super) fn info_file(git: &File, name: &str) -> Result<Option<String>> {
     fn present(dir: &File, name: &str) -> Result<bool> {
         match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(info) => {
@@ -60,8 +82,8 @@ pub(super) fn excludes(git: &File) -> Result<Option<String>> {
         return Ok(None);
     }
     let info = subdir(git, Path::new("info"))?;
-    present(&info, "exclude")?
-        .then(|| text(&info, Path::new("exclude"), 64 * 1024))
+    present(&info, name)?
+        .then(|| text(&info, Path::new(name), 64 * 1024))
         .transpose()
 }
 

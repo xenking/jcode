@@ -1,3 +1,4 @@
+use crate::workspace_git::FileRules;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use std::{
@@ -14,19 +15,22 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 pub(super) struct Git<'a> {
     admin: tempfile::TempDir,
     root: &'a File,
+    rules: FileRules,
     deadline: Instant,
 }
 
 impl<'a> Git<'a> {
-    pub(super) fn new(root: &'a File, head: &str, excludes: Option<String>) -> Result<Self> {
+    pub(super) fn new(root: &'a File, head: &str, git: &File) -> Result<Self> {
         let admin = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
         fs::create_dir(admin.path().join("refs"))?;
         fs::write(admin.path().join("HEAD"), format!("{head}\n"))?;
-        if let Some(patterns) = excludes {
-            fs::create_dir(admin.path().join("info"))?;
-            fs::write(admin.path().join("info/exclude"), patterns)?;
+        fs::create_dir(admin.path().join("info"))?;
+        for name in ["exclude", "attributes"] {
+            if let Some(patterns) = super::paths::info_file(git, name)? {
+                fs::write(admin.path().join("info").join(name), patterns)?;
+            }
         }
         if head.len() == 64 {
             fs::write(
@@ -36,6 +40,7 @@ impl<'a> Git<'a> {
         }
         Ok(Self {
             admin,
+            rules: FileRules::read()?,
             root,
             deadline: Instant::now() + Duration::from_secs(5),
         })
@@ -45,6 +50,7 @@ impl<'a> Git<'a> {
         ensure!(Instant::now() < self.deadline, "Git timed out");
         let mut cmd = Command::new("/usr/bin/git");
         jcode_sys::command_in_directory(&mut cmd, self.root.try_clone()?);
+        self.rules.apply(&mut cmd)?;
         let mut child = cmd
             .env_clear()
             .env("GIT_DIR", self.admin.path())

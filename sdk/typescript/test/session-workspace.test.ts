@@ -105,6 +105,8 @@ test("sessionGit validates literal paths and rejects stale or unrelated replies"
   }
   assert.equal(requests, 0);
   assert.deepEqual(await inspect(), status);
+  result = { ...status, omitted: 2 };
+  assert.deepEqual(await inspect(), result);
   await assert.rejects(client.sessionGit("foreign", { kind: "status" }), /Invalid/);
   await assert.rejects(client.sessionGit("s1", diff), /Invalid/);
   result = { kind: "diff", head, patch: "private patch" };
@@ -114,6 +116,7 @@ test("sessionGit validates literal paths and rejects stale or unrelated replies"
   result = { ...result, patch: "x".repeat(1024 * 1024 + 1) };
   await assert.rejects(client.sessionGit("s1", diff), /Invalid/);
   for (const replacement of [
+    { omitted: 4095 }, { omitted: -1 }, { omitted: 1.5 },
     { head: "0".repeat(40) }, { branch: "../s" }, { changes: [{ path: "../x", status: "??" }] },
     { changes: [{ path: "src", status: "UU" }] }, { changes: Array(4097).fill(changes[0]) },
   ]) {

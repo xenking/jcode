@@ -60,7 +60,8 @@ fn owner_workspaces_are_scoped_to_confirmed_attachments() {
     let record = |id: &str, root: &Path, read_only: bool| {
         fs::write(
             temp.join(format!("home/sessions/{id}.json")),
-            json!({"id":id,"working_dir":root,"read_only":read_only}).to_string(),
+            json!({"id":id,"working_dir":root,"tool_allowlist": read_only.then_some(["read"])})
+                .to_string(),
         )
         .unwrap()
     };
@@ -102,6 +103,16 @@ fn owner_workspaces_are_scoped_to_confirmed_attachments() {
             json!({"kind":"stage","path":"main.rs","status":"??","expected_head":head}),
         )
     };
+    fs::remove_file(temp.join("home/sessions/a.json")).unwrap();
+    assert!(matches!(
+        call(&mut left, status("a")),
+        ApiEvent::Error { .. }
+    ));
+    assert!(matches!(
+        call(&mut left, replace("a", "too early")),
+        ApiEvent::Error { .. }
+    ));
+    record("a", &a, false);
     assert!(matches!(
         call(&mut left, status("a")),
         ApiEvent::SessionGit { .. }

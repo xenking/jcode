@@ -41,6 +41,8 @@ pub(super) fn fixture(repo: &Path, temp: &Path) -> String {
     fs::write(repo.join(".git/HEAD"), "ref: refs/heads/test\n").unwrap();
     fs::write(repo.join(".git/refs/heads/test"), format!("{head}\n")).unwrap();
     fs::write(repo.join("local.pem"), "private-index\n").unwrap();
+    git(&["pack-refs", "--all"]);
+    assert!(!repo.join(".git/refs/heads/test").exists());
     git(&["add", "--", "local.pem"]);
     fs::write(repo.join(".env.local"), "private-worktree\n").unwrap();
     fs::create_dir_all(repo.join(".git/info")).unwrap();
@@ -65,6 +67,15 @@ fn session_git_requires_opt_in_and_rechecks_the_exact_change() {
     let repo = dir.join("repo");
     let home = dir.join("home");
     let head = fixture(&repo, &dir);
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[core]\nexcludesFile=~/global.ignore\nattributesFile=~/global.attributes\n",
+    )
+    .unwrap();
+    fs::write(home.join("global.ignore"), "ignored.txt\n").unwrap();
+    fs::write(home.join("global.attributes"), "*.dat filter=lfs\n").unwrap();
+    fs::write(repo.join("ignored.txt"), "private-ignored\n").unwrap();
     fs::create_dir_all(home.join("sessions")).unwrap();
     fs::write(
         home.join("sessions/s1.json"),
@@ -150,6 +161,7 @@ fn exercise(mode: &str) {
             SessionGitResult::Status {
                 branch,
                 head: oid,
+                omitted: 0,
                 changes,
             },
         ..
@@ -208,7 +220,7 @@ fn exercise(mode: &str) {
 
     let record = dir.join("home/sessions/s1.json");
     for policy in [
-        json!({"read_only":true}),
+        json!({"tool_allowlist":["read"]}),
         json!({"tool_allowlist":["edit"]}),
     ] {
         let mut value = policy;
@@ -223,6 +235,20 @@ fn exercise(mode: &str) {
         json!({"id":"s1","working_dir":repo,"tool_allowlist":["bash"]}).to_string(),
     )
     .unwrap();
+    // The isolated Git process has no external filters. Never insert the
+    // original content into the index when a clean driver is required.
+    rejected(&mut state, &stage);
+    fs::write(repo.join("image.dat"), "original").unwrap();
+    let image = json!({"kind":"stage","path":"image.dat","status":"??","expected_head":head});
+    rejected(&mut state, &image);
+    fs::write(
+        repo.join(".git/info/attributes"),
+        "*.txt -filter\n*.dat filter=encrypt\n",
+    )
+    .unwrap();
+    fs::write(dir.join("home/global.attributes"), "").unwrap();
+    rejected(&mut state, &image);
+    assert_eq!(fs::read(&index).unwrap(), original);
     assert!(matches!(
         request(&mut state, &stage),
         ApiEvent::SessionGit { .. }
@@ -256,7 +282,21 @@ fn exercise(mode: &str) {
     rejected(&mut state, &status);
     fs::remove_file(alternate).unwrap();
     symlink(dir.join("fixture"), repo.join("alias")).unwrap();
-    rejected(&mut state, &status);
+    let ApiEvent::SessionGit {
+        result:
+            SessionGitResult::Status {
+                changes,
+                omitted: 1,
+                ..
+            },
+        ..
+    } = request(&mut state, &status)
+    else {
+        panic!("safe entries must stay visible")
+    };
+    assert!(changes.iter().any(|c| c.path == FILE));
+    assert!(!changes.iter().any(|c| c.path == "alias"));
+    rejected(&mut state, &diff("alias", false));
     fs::remove_file(repo.join("alias")).unwrap();
     fs::rename(&index, dir.join("moved")).unwrap();
     symlink(dir.join("moved"), &index).unwrap();

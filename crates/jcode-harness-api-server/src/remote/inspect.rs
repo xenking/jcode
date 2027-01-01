@@ -5,10 +5,7 @@
 use super::{AbortOnDrop, REMOTE_CLIENT};
 use crate::{read_frame_bytes, run_bridge_stream, write_json_line};
 use anyhow::{Context, Result};
-use jcode_harness_api::{
-    ApiEvent, ErrorCode, SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_INDEX,
-    SESSION_GIT_VIEW, ServerFrame,
-};
+use jcode_harness_api::{ApiEvent, ErrorCode, ServerFrame};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeSet, HashMap, hash_map::Entry},
@@ -201,21 +198,9 @@ impl Gate {
         let id = reply.get("reply_to")?.as_u64()?;
         let limit = self.expected.remove(&id)?;
         if let Some(Value::Array(caps)) = reply.get_mut("capabilities") {
-            caps.retain(|cap| {
-                !matches!(
-                    cap.as_str(),
-                    Some(
-                        SESSION_GIT_HEAD
-                            | SESSION_GIT_INDEX
-                            | SESSION_GIT_VIEW
-                            | SESSION_FILE_REPLACE
-                            | jcode_harness_api::RESOLVE_SESSIONS_CAPABILITY
-                            | jcode_harness_api::DESKTOP_STATE_CAPABILITY
-                            | jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY
-                            | jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY
-                    )
-                )
-            });
+            // Inspection supports listing published sessions only. New daemon
+            // capabilities must not surface here without a matching admission rule.
+            caps.retain(|cap| cap.as_str() == Some("sessions"));
         }
         if reply.get("ev").and_then(Value::as_str) == Some("sessions") {
             let published = Arc::clone(&self.published.borrow());

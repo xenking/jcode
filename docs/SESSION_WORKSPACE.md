@@ -48,7 +48,10 @@ change branches.
 
 The bridge runs only fixed operations through `/usr/bin/git` in the
 pinned directory. A private temporary Git directory isolates repository
-configuration, external helpers and hooks. Index writes still update the
+configuration, external helpers and hooks. It respects the owner's XDG
+ignore and attribute files, direct global file settings and the checkout’s
+info/exclude and info/attributes. Stage filtered files with your normal
+Git client so LFS and encryption can run. Index writes still update the
 real checkout and can add Git objects. An unrelated writer can race an
 operation after the HEAD and status checks. The owner should use this only
 with cooperating writers. Inspection peers receive no workspace grants.
@@ -58,7 +61,9 @@ reference or detached commit. Read-only sessions cannot change the index.
 Workspace and Jcode directories must be disjoint. The filter omits
 private paths, ignores submodules and does not detect renames. An empty
 list means no visible changes. Files and index must be owned, regular and
-bounded. A complex object store, symlinks, conflicts or oversized output
+bounded. Status reports a count of omitted entries such as symlinks,
+conflicts and large files without exposing their paths. The count excludes
+private names. A linked index, complex object store or oversized output
 can make the operation unavailable. At most 4,096 entries or 1 MiB of
 output are accepted. Queries time out after five seconds of Git execution.
 The client should retain its separate recorded turn diff when live Git

@@ -41,6 +41,8 @@ pub use remote::{
 mod transcribe;
 pub mod translate;
 mod usage_stats;
+#[cfg(unix)]
+pub mod workspace_git;
 pub use transcribe::{
     AudioTranscriber, LiveTranscription, TranscribeError, install_audio_transcriber,
 };

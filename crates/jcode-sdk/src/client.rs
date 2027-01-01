@@ -1073,7 +1073,8 @@ impl JcodeClient {
     /// acknowledges by emitting `message_accepted` once the agent has the
     /// message. Waiting for a reply here would always time out, so the frame
     /// is written and the acknowledgement event is awaited instead. Pass a
-    /// `None` timeout for pure fire-and-forget.
+    /// `None` timeout for pure fire-and-forget. If the wait expires the
+    /// result is ambiguous. Check the conversation before resending.
     pub fn send_message(
         &self,
         session_id: &str,
@@ -1172,10 +1173,22 @@ impl JcodeClient {
             while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
                 match stream.next_timeout(remaining) {
                     None => break,
-                    Some(ApiEvent::MessageAccepted { .. }) => break,
+                    Some(ApiEvent::MessageAccepted {
+                        session_id: accepted,
+                    }) if accepted == session_id => return Ok(()),
+                    Some(ApiEvent::Error { code, message }) => {
+                        return Err(Error::new(ErrorKind::Harness(code), message));
+                    }
                     Some(_) => continue,
                 }
             }
+            if self.inner.closed.load(Ordering::Relaxed) {
+                return Err(self.disconnect_error());
+            }
+            return Err(Error::new(
+                ErrorKind::Timeout,
+                "Message acceptance not confirmed. Check the conversation before resending.",
+            ));
         }
         Ok(())
     }

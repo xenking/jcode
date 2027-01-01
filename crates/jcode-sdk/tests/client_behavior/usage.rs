@@ -208,6 +208,12 @@ fn history_response_stats_keep_complete_turn_totals_distinct_from_unknown() {
 fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
     let client = fake_harness(|frame, writer| {
         if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: session_id.clone(),
+                },
+                writer,
+            );
             for (input, cache_read_input, cache_creation_input) in
                 [(10, Some(2), Some(3)), (20, None, None)]
             {

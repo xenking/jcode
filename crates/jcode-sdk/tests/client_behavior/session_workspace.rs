@@ -82,6 +82,7 @@ fn session_git_is_gated_and_matches_the_attachment_head_and_operation() {
                         .into(),
                     ),
                     head,
+                    omitted: 0,
                     changes: vec![SessionGitChange {
                         path: if session_id == "bad_path" {
                             "x/../b"

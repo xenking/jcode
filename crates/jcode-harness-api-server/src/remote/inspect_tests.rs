@@ -1,4 +1,7 @@
 use super::*;
+use jcode_harness_api::{
+    SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_INDEX, SESSION_GIT_VIEW,
+};
 use serde_json::json;
 
 fn gate(published: &[&str]) -> (Gate, watch::Sender<Arc<BTreeSet<String>>>) {
@@ -62,13 +65,13 @@ fn hello_and_ping_pass_and_hello_cannot_claim_the_owner_ui() {
     ));
     assert_eq!(hello["client"], REMOTE_CLIENT);
     let reply = json!({"reply_to":1,"ev":"hello_ok","capabilities":[
-        "live_attach",SESSION_GIT_HEAD,SESSION_GIT_VIEW,SESSION_GIT_INDEX,SESSION_FILE_REPLACE,
+        "sessions","new_unrelated_feature","live_attach",SESSION_GIT_HEAD,SESSION_GIT_VIEW,SESSION_GIT_INDEX,SESSION_FILE_REPLACE,
         "resolve_sessions_v1","desktop_state_v1","desktop_splits_v1","desktop_activity_v1"
     ]});
     let release = gate.release(reply.to_string().as_bytes()).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&release).unwrap()["capabilities"],
-        json!(["live_attach"])
+        json!(["sessions"])
     );
     assert_eq!(
         forwarded(admit(&mut gate, json!({"v":1,"id":2,"req":"ping"})))["req"],

@@ -74,21 +74,41 @@ impl Checkout {
         }
     }
 
-    pub(super) fn allows(&self, attached: &str, index: bool) -> bool {
-        self.controls
-            .as_ref()
-            .is_some_and(|mode| !index || mode.index)
-            && self.check(attached).is_ok()
-            && self.grant.checkout(index).is_ok()
-    }
-
-    fn check(&self, attached: &str) -> Result<()> {
-        self.grant.authorize(attached)?;
-        same_directory(&self.git, self.grant.git_dir()?)
+    pub(super) fn authorized_root(&self, attached: &str, index: bool) -> Result<File> {
+        ensure!(
+            self.grant.matches(attached)
+                && self
+                    .controls
+                    .as_ref()
+                    .is_some_and(|mode| !index || mode.index),
+            "Git not granted"
+        );
+        let root = self.grant.checkout(index)?;
+        same_directory(&self.git, self.grant.git_dir()?)?;
+        Ok(root)
     }
 
     fn local_branch(&self, name: &str) -> Result<String> {
         ensure!(valid_session_branch(name), "invalid Git branch");
+        match self.loose_branch(name) {
+            Err(err)
+                if err.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) =>
+            {
+                let packed = text(&self.git, Path::new("packed-refs"), 4 * 1024 * 1024)?;
+                let target = format!("refs/heads/{name}");
+                let mut entries = packed.lines().filter_map(|line| {
+                    let (oid, key) = line.split_once(' ')?;
+                    (key == target).then_some(oid)
+                });
+                let head = entries.next().context("Branch not found")?;
+                ensure!(entries.next().is_none(), "Ambiguous ref");
+                Ok(head.into())
+            }
+            result => result,
+        }
+    }
+
+    fn loose_branch(&self, name: &str) -> Result<String> {
         let refs = subdir(&self.git, Path::new("refs"))?;
         let mut dir = subdir(&refs, Path::new("heads"))?;
         let mut parts = name.split('/').peekable();
@@ -101,8 +121,8 @@ impl Checkout {
         }
     }
 
-    fn current(&self, attached: &str) -> Result<(Option<String>, String)> {
-        self.check(attached)?;
+    fn current(&self) -> Result<(Option<String>, String)> {
+        same_directory(&self.git, self.grant.git_dir()?)?;
         let raw = line(&self.git, "HEAD")?;
         let branch = raw.strip_prefix("ref: refs/heads/");
         let head = match branch {
@@ -111,12 +131,14 @@ impl Checkout {
         };
         ensure!(valid_session_head(branch, &head), "invalid Git head");
         ensure!(line(&self.git, "HEAD")? == raw, "Git head changed");
-        self.check(attached)?;
         Ok((branch.map(str::to_owned), head))
     }
 
     pub(super) fn snapshot(&self, attached: &str) -> Result<ApiEvent> {
-        let (branch, head) = self.current(attached)?;
+        self.grant.authorize(attached)?;
+        let (branch, head) = self.current()?;
+        self.grant.authorize(attached)?;
+        same_directory(&self.git, self.grant.git_dir()?)?;
         Ok(ApiEvent::SessionGitHead {
             session_id: attached.into(),
             branch,
@@ -124,23 +146,19 @@ impl Checkout {
         })
     }
 
-    pub(super) fn execute(&self, attached: &str, action: &Action) -> Result<Outcome> {
+    pub(super) fn execute(&self, root: &File, attached: &str, action: &Action) -> Result<Outcome> {
         let mode = self.controls.as_ref().context("Git controls not enabled")?;
-        ensure!(
-            !action.mutates_index() || mode.index,
-            "Index access not granted"
-        );
-        let root = self.grant.checkout(action.mutates_index())?;
-        let basis = self.current(attached)?;
+        let basis = self.current()?;
         let (branch, head) = basis.clone();
-        paths::checkout(&root, &self.git, &mode.objects)?;
-        let git = Git::new(&root, &head, paths::excludes(&self.git)?)?;
-        let changes = status(&git, &root)?;
+        paths::checkout(root, &self.git, &mode.objects)?;
+        let git = Git::new(root, &head, &self.git)?;
+        let (changes, omitted) = status(&git, root)?;
         let result = match action {
             Action::Status => Outcome::Status {
                 branch,
                 head,
                 changes,
+                omitted,
             },
             Action::Diff {
                 path,
@@ -170,34 +188,36 @@ impl Checkout {
                             .any(|c| c.path == *path && c.status == *xy && on_side(xy, staged)),
                     "Change is stale"
                 );
-                paths::checkout(&root, &self.git, &mode.objects)?;
-                ensure!(
-                    self.current(attached)? == basis && self.allows(attached, true),
-                    "Attachment changed"
-                );
-                paths::changed(&root, path, xy)?;
+                paths::checkout(root, &self.git, &mode.objects)?;
+                self.authorized_root(attached, true)?;
+                ensure!(self.current()? == basis, "Attachment changed");
+                paths::changed(root, path, xy)?;
                 if staged {
                     git.run(&["restore", "--staged", "--", path])?;
                 } else {
+                    let attributes = git.run(&["check-attr", "-z", "filter", "--", path])?;
+                    crate::workspace_git::require_unfiltered(path, &attributes)?;
                     git.run(&["update-index", "--add", "--remove", "--", path])?;
                 }
-                let changes = status(&git, &root)?;
+                let (changes, omitted) = status(&git, root)?;
                 Outcome::Status {
                     branch,
                     head,
                     changes,
+                    omitted,
                 }
             }
         };
+        self.grant.authorize(attached)?;
         ensure!(
-            self.current(attached)? == basis && result.matches_action(action),
+            self.current()? == basis && result.matches_action(action),
             "Checkout changed"
         );
         Ok(result)
     }
 }
 
-fn status(git: &Git<'_>, root: &File) -> Result<Vec<Change>> {
+fn status(git: &Git<'_>, root: &File) -> Result<(Vec<Change>, usize)> {
     let listing = git.run(&[
         "status",
         "--porcelain=v1",
@@ -212,29 +232,31 @@ fn status(git: &Git<'_>, root: &File) -> Result<Vec<Change>> {
         "Incomplete status"
     );
     let mut changes = Vec::new();
+    let mut omitted = 0;
     let mut private_parents = std::collections::HashSet::<&str>::new();
     for (n, row) in listing.split_terminator('\0').enumerate() {
         ensure!(n < 4096, "Too many changes");
         let status = row.get(..2).context("Missing status")?;
         let path = row.get(3..).context("Missing file")?;
-        ensure!(
-            row.as_bytes()[2] == b' '
-                && valid_session_git_status(status)
-                && valid_session_git_path(path),
-            "Unsupported change"
-        );
-        if paths::private(path) {
+        ensure!(row.as_bytes()[2] == b' ', "Malformed status");
+        let private = paths::private(path);
+        if private
+            || !valid_session_git_status(status)
+            || !valid_session_git_path(path)
+            || paths::changed(root, path, status).is_err()
+        {
+            // A file replaced by a directory must not stage its excluded descendants.
             private_parents.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
+            omitted += usize::from(!private);
             continue;
         }
-        paths::changed(root, path, status)?;
         changes.push(Change {
             path: path.into(),
             status: status.into(),
         });
     }
     changes.retain(|change| !private_parents.contains(change.path.as_str()));
-    Ok(changes)
+    Ok((changes, omitted))
 }
 
 fn on_side(status: &str, staged: bool) -> bool {
@@ -282,4 +304,28 @@ fn diff(git: &Git<'_>, changes: &[Change], path: &str, staged: bool) -> Result<S
         args.extend(["--", path]);
     }
     git.run(&args)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn source_directories_do_not_hide_normal_auth_code_or_unhide_private_files() {
+        for visible in [
+            "src/auth/login.ts",
+            "lib/accounts/session.kt",
+            "src/tokenizer.rs",
+        ] {
+            assert!(!super::paths::private(visible), "{visible}");
+        }
+        for hidden in [
+            "src/auth/credentials.ts",
+            "src/auth/.env",
+            ".ssh/src/key.ts",
+            "auth/login.ts",
+            "lib/token.json",
+            "src/tokens.rs",
+        ] {
+            assert!(super::paths::private(hidden), "{hidden}");
+        }
+    }
 }

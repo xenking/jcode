@@ -13,35 +13,41 @@ use jcode_harness_api::{
 use std::path::Path;
 use std::sync::OnceLock;
 
+#[derive(Default)]
 struct Grants {
-    git: Option<Checkout>,
-    edit: Option<Grant>,
+    git: OnceLock<Checkout>,
+    edit: OnceLock<Grant>,
 }
 
-fn available<T>(name: &str, result: anyhow::Result<Option<T>>) -> Option<T> {
-    match result {
-        Ok(value) => value,
-        Err(error) => {
-            diag!("Workspace {name} disabled: {error}");
-            None
+// Pin successful grants for their lifetime. A new session's record may
+// arrive after the first request. A failed bind must not pin a denial.
+fn pin<T>(slot: &OnceLock<T>, name: &str, load: impl FnOnce() -> anyhow::Result<Option<T>>) {
+    if slot.get().is_none() {
+        match load() {
+            Ok(Some(value)) => {
+                let _ = slot.set(value);
+            }
+            Ok(None) => {}
+            Err(error) => diag!("Workspace {name} unavailable: {error}"),
         }
     }
 }
 
 fn configured() -> &'static Grants {
-    static GRANTS: OnceLock<Grants> = OnceLock::new();
-    GRANTS.get_or_init(|| Grants {
-        git: available(
-            "Git",
-            Grant::configured(Permission::Git).and_then(|grant| {
-                let mode = jcode_env::var_os("JCODE_HARNESS_GIT_MODE");
-                grant
-                    .map(|g| Checkout::open(g, mode.as_deref().and_then(|v| v.to_str())))
-                    .transpose()
-            }),
-        ),
-        edit: available("editing", Grant::configured(Permission::Edit)),
-    })
+    static GRANTS: Grants = Grants {
+        git: OnceLock::new(),
+        edit: OnceLock::new(),
+    };
+    pin(&GRANTS.git, "Git", || {
+        let mode = jcode_env::var_os("JCODE_HARNESS_GIT_MODE");
+        Grant::configured(Permission::Git)?
+            .map(|g| Checkout::open(g, mode.as_deref().and_then(|v| v.to_str())))
+            .transpose()
+    });
+    pin(&GRANTS.edit, "editing", || {
+        Grant::configured(Permission::Edit)
+    });
+    &GRANTS
 }
 
 pub(super) struct OwnerWorkspace(Option<Box<Grants>>);
@@ -74,23 +80,31 @@ impl OwnerWorkspace {
         self.0 = None;
     }
 
-    fn grants(&mut self, home: &Path, id: &str, cwd: &str) -> Option<&Grants> {
+    fn grants(
+        &mut self,
+        home: &Path,
+        id: &str,
+        cwd: &str,
+        request: &ApiRequest,
+    ) -> Option<&Grants> {
         let path = Path::new(cwd);
         if path.starts_with(home) || home.starts_with(path) {
             return None;
         }
-        if self.0.is_none() {
-            let grant = |kind| Grant::bound(kind, home, id.to_owned(), path.to_owned());
-            let edit = available("editing", grant(Permission::Edit).map(Some));
-            let git = available(
-                "Git",
-                grant(Permission::Git)
-                    .and_then(|g| Checkout::open(g, Some("index")))
-                    .map(Some),
-            );
-            self.0 = Some(Box::new(Grants { git, edit }));
+        let grants = self.0.get_or_insert_with(Box::default);
+        let grant = |kind| Grant::bound(kind, home, id.to_owned(), path.to_owned());
+        match request {
+            ApiRequest::ReplaceSessionFile { .. } => pin(&grants.edit, "editing", || {
+                grant(Permission::Edit).map(Some)
+            }),
+            ApiRequest::SessionGit { .. } | ApiRequest::SessionGitHead { .. } => {
+                pin(&grants.git, "Git", || {
+                    Checkout::open(grant(Permission::Git)?, Some("index")).map(Some)
+                })
+            }
+            _ => return None,
         }
-        self.0.as_deref()
+        Some(grants)
     }
 }
 
@@ -109,11 +123,11 @@ impl Grants {
                 if !action.is_valid() {
                     return Err((ErrorCode::InvalidRequest, "Invalid Git request"));
                 }
-                let git = self.git.as_ref().ok_or(denied)?;
-                if !git.allows(attached, action.mutates_index()) {
-                    return Err(denied);
-                }
-                let result = git.execute(attached, &action).map_err(|_| {
+                let git = self.git.get().ok_or(denied)?;
+                let root = git
+                    .authorized_root(attached, action.mutates_index())
+                    .map_err(|_| denied)?;
+                let result = git.execute(&root, attached, &action).map_err(|_| {
                     (
                         ErrorCode::InvalidRequest,
                         "Checkout unavailable or changed. Refresh Git before continuing.",
@@ -123,7 +137,7 @@ impl Grants {
             }
             ApiRequest::SessionGitHead { session_id } if session_id == attached => self
                 .git
-                .as_ref()
+                .get()
                 .ok_or(denied)?
                 .snapshot(attached)
                 .map_err(|_| denied),
@@ -133,7 +147,7 @@ impl Grants {
                 expected_sha256,
                 content,
             } if session_id == attached => {
-                let grant = self.edit.as_ref().ok_or(denied)?;
+                let grant = self.edit.get().ok_or(denied)?;
                 let root = grant.edit_root(attached).map_err(|_| denied)?;
                 replace::verify_or_replace(
                     &root,
@@ -170,10 +184,10 @@ impl BridgeState {
             return;
         }
         let grants = configured();
-        if let Some(git) = &grants.git {
+        if let Some(git) = grants.git.get() {
             git.capabilities(caps);
         }
-        if grants.edit.is_some() {
+        if grants.edit.get().is_some() {
             caps.push(SESSION_FILE_REPLACE.into());
         }
     }
@@ -200,7 +214,7 @@ impl BridgeState {
                 let Some(grants) = self
                     .session_dirs
                     .get(attached)
-                    .and_then(|cwd| owner.grants(&Self::jcode_home()?, attached, cwd))
+                    .and_then(|cwd| owner.grants(&Self::jcode_home()?, attached, cwd, &parsed))
                 else {
                     return Self::error_reply(
                         id,

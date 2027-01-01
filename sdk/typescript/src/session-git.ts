@@ -48,6 +48,8 @@ export function validGitReply(action: SessionGitAction, result: SessionGitResult
   }
   if (result.kind !== "status" || !validGitHead(result.branch, result.head)
     || !Array.isArray(result.changes) || result.changes.length > 4096) return false;
+  const omitted = result.omitted === undefined ? 0 : result.omitted;
+  if (!Number.isInteger(omitted) || omitted < 0 || omitted + result.changes.length > 4096) return false;
   let bytes = 0;
   for (const change of result.changes) {
     if (!change || !validPath(change.path) || !validStatus(change.status)) return false;

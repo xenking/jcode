@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn waiting_for_acceptance_rejects_foreign_ack_timeout_and_explicit_error() {
+    use jcode_harness_api::ErrorCode;
+    use jcode_sdk::ErrorKind;
+    let client = fake_harness(|frame, writer| {
+        if let ApiRequest::SendMessage { content, .. } = &frame.request {
+            if content == "denied" {
+                push(
+                    ApiEvent::Error {
+                        code: ErrorCode::PermissionDenied,
+                        message: "not allowed".into(),
+                    },
+                    writer,
+                );
+            } else {
+                push(
+                    ApiEvent::MessageAccepted {
+                        session_id: "another".into(),
+                    },
+                    writer,
+                );
+            }
+        }
+    });
+    let missing = client
+        .send_message("s1", "check", vec![], Some(Duration::from_millis(100)))
+        .unwrap_err();
+    assert_eq!(missing.kind, ErrorKind::Timeout);
+    let refused = client
+        .send_message("s1", "denied", vec![], Some(Duration::from_secs(1)))
+        .unwrap_err();
+    assert_eq!(
+        refused.kind,
+        ErrorKind::Harness(ErrorCode::PermissionDenied)
+    );
+    client.send_message("s1", "async", vec![], None).unwrap();
+}
+
+#[test]
 fn run_retains_abnormal_stop_and_filters_other_sessions() {
     use jcode_sdk::TurnStopReason;
     let client = fake_harness(|frame, writer| {

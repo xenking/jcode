@@ -45,7 +45,7 @@ export interface SessionGitChange {
 }
 
 export type SessionGitResult =
-  | { kind: "status"; branch: string | null; head: string; changes: SessionGitChange[] }
+  | { kind: "status"; branch: string | null; head: string; changes: SessionGitChange[]; omitted?: number }
   | { kind: "diff"; patch: string; head: string };
 
 export interface PromptPreview {

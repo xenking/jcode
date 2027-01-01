@@ -637,8 +637,13 @@ fn side_panel_events_hydrate_before_attach_and_route_only_to_matching_session() 
 #[test]
 fn run_collects_framed_final_answer_and_retracts_completed_retry_output() {
     let client = fake_harness(|frame, writer| {
-        if matches!(frame.request, ApiRequest::SendMessage { .. }) {
-            reply(frame, ApiEvent::Ok, writer);
+        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: session_id.clone(),
+                },
+                writer,
+            );
             for (id, chunks) in [
                 ("narration", vec!["Checking", " logs"]),
                 ("retry", vec!["wrong"]),

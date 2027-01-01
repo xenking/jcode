@@ -137,6 +137,9 @@ pub enum SessionGitResult {
         branch: Option<String>,
         head: String,
         changes: Vec<SessionGitChange>,
+        /// Unsupported entries not included in the visible change list.
+        #[serde(default)]
+        omitted: usize,
     },
     Diff {
         patch: String,
@@ -153,6 +156,7 @@ impl SessionGitResult {
                 branch,
                 head,
                 changes,
+                omitted,
             } => {
                 let expected = match action {
                     SessionGitAction::Status => head,
@@ -162,7 +166,7 @@ impl SessionGitResult {
                 };
                 head == expected
                     && valid_session_head(branch.as_deref(), head)
-                    && changes.len() <= 4096
+                    && changes.len().saturating_add(*omitted) <= 4096
                     && changes.iter().all(|c| {
                         valid_session_git_path(&c.path) && valid_session_git_status(&c.status)
                     })
@@ -324,6 +328,7 @@ mod tests {
             SessionGitResult::Status {
                 branch: Some("private-branch".into()),
                 head: "1".repeat(40),
+                omitted: 0,
                 changes: vec![SessionGitChange {
                     path: "private-file".into(),
                     status: "??".into(),
