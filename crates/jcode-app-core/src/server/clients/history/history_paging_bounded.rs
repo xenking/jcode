@@ -105,6 +105,13 @@ pub(super) fn records(
             "timestamp_ms": message.timestamp_ms,
             "response_stats": message.response_stats.map(jcode_harness_api::ResponseStats::from),
             "tool": tool });
+        // Older fragments used prompt_tokens for the last context window.
+        // Mark the sum explicitly, including for providers with no price.
+        if let Some(stats) = row["response_stats"].as_object_mut()
+            && stats.contains_key("prompt_tokens")
+        {
+            stats.insert("prompt_scope".into(), "turn".into());
+        }
         if let Some(id) = &message.id {
             row["id"] = serde_json::json!(id);
         }

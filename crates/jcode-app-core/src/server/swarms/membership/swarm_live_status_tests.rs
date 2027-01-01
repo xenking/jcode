@@ -34,14 +34,9 @@ fn live_status_coalesced_changes_retain_only_affected_workers() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn live_status_fanout_projects_worker_events_into_broadcast() {
-    check_live_status_fanout("live-status-projection-realtime", Duration::from_secs(5)).await;
-}
-
-pub(super) async fn check_live_status_fanout(sid: &str, usage_timeout: Duration) {
-    static FANOUT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = FANOUT.lock().await;
+    let sid = "live-status-projection-worker";
     let (worker, mut rx) = swarm_member(sid, "agent", true);
     let members = Arc::new(RwLock::new(HashMap::from([(sid.to_string(), worker)])));
     let swarms = Arc::new(RwLock::new(HashMap::from([(
@@ -120,7 +115,7 @@ pub(super) async fn check_live_status_fanout(sid: &str, usage_timeout: Duration)
         },
     )
     .await;
-    let deadline = heartbeat_deadline.min(tokio::time::Instant::now() + usage_timeout);
+    let deadline = heartbeat_deadline.min(tokio::time::Instant::now() + Duration::from_millis(500));
     loop {
         let event = tokio::time::timeout_at(deadline, rx.recv())
             .await

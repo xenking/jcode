@@ -32,10 +32,11 @@ export function normalizePagedUsage(message: HistoryMessage): void {
     if (isCounter(stats.turn_prompt_tokens)) stats.prompt_tokens = stats.turn_prompt_tokens;
     else delete stats.prompt_tokens;
     delete stats.turn_prompt_tokens;
-  } else if (typeof stats.metered_cost_nanos === "number") {
-    // A numeric receipt marks a legacy daemon row with only the last context size.
+  } else if (!("prompt_scope" in stats) || stats.prompt_scope !== "turn") {
+    // Unmarked daemon rows report only the last context, including unpriced rows.
     delete stats.prompt_tokens;
   }
+  if ("prompt_scope" in stats) delete stats.prompt_scope;
   const nanos: unknown = stats.metered_cost_nanos;
   if (isCounter(nanos)) stats.metered_cost_nanos = String(nanos);
   else if (!validNanos(nanos)) delete stats.metered_cost_nanos;

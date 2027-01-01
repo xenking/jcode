@@ -110,32 +110,29 @@ fn relocated_outputs_are_not_logged_as_duplicates() {
 }
 
 #[test]
-fn actual_duplicate_outputs_still_log_and_preserve_selected_output() {
-    // Distinct persisted IDs can collide after OpenAI ID sanitization.
-    let messages = vec![
+fn sanitized_call_ids_keep_distinct_outputs_and_do_not_renumber_history() {
+    let mut messages = vec![
         tool_call("a.b"),
         ChatMessage::tool_result("a.b", "first", false),
         tool_call("a_b"),
         ChatMessage::tool_result("a_b", "second", false),
     ];
-    let mut logs = Vec::new();
-    let items = build_responses_input_with_logger(&messages, |_, message| {
-        logs.push(message.to_string());
-    });
-    assert!(
-        logs.iter()
-            .any(|log| log == "[openai] Dropped 1 duplicate tool output(s) during re-ordering"),
-        "{logs:?}"
-    );
-    assert_eq!(
-        items,
-        vec![
-            json!({"type":"function_call", "name":"read", "arguments":"{}", "call_id":"a_b"}),
-            json!({"type":"function_call_output", "call_id":"a_b", "output":"first"}),
-            json!({"type":"function_call", "name":"read", "arguments":"{}", "call_id":"a_b"}),
-            json!({"type":"function_call_output", "call_id":"a_b", "output":"first"}),
-        ]
-    );
+    let prefix = build_responses_input(&messages);
+    messages.extend([
+        tool_call("a_b_1"),
+        ChatMessage::tool_result("a_b_1", "third", false),
+    ]);
+    let items = build_responses_input(&messages);
+    assert_eq!(&items[..4], prefix.as_slice());
+    assert_eq!(items.len(), 6);
+    let mut seen = HashSet::new();
+    for (pair, output) in items.chunks_exact(2).zip(["first", "second", "third"]) {
+        let id = pair[0]["call_id"].as_str().unwrap();
+        assert!(seen.insert(id));
+        assert_eq!(sanitize_tool_id(id), id);
+        assert_eq!(pair[1]["call_id"], id);
+        assert_eq!(pair[1]["output"], output);
+    }
 }
 
 #[test]
@@ -379,6 +376,8 @@ fn build_tools_omits_deferred_definitions() {
 #[test]
 fn tool_reference_inserts_additional_tools_after_its_output() {
     let messages = vec![
+        tool_call("call.1"),
+        ChatMessage::tool_result("call.1", "other", false),
         msg(
             Role::Assistant,
             vec![ContentBlock::ToolUse {
@@ -425,6 +424,7 @@ fn tool_reference_inserts_additional_tools_after_its_output() {
         .position(|item| item["type"] == json!("additional_tools"))
         .expect("additional_tools item");
     assert_eq!(input[pos - 1]["type"], json!("function_call_output"));
+    assert_eq!(input[pos - 1]["output"], "found");
     assert_eq!(input[pos]["role"], json!("developer"));
     let loaded: Vec<&str> = input[pos]["tools"]
         .as_array()

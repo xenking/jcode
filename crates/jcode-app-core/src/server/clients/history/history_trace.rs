@@ -564,6 +564,7 @@ mod tests {
         }
         assert_eq!(durations, [250, 500]);
         let response = &rows.last().unwrap()["message"];
+        assert_eq!(response["response_stats"]["prompt_scope"], "turn");
         assert_eq!(response["response_stats"]["prompt_tokens"], 48);
         assert_eq!(response["response_stats"]["metered_cost_nanos"], "7000000");
         let decoded: jcode_harness_api::HistoryMessage =

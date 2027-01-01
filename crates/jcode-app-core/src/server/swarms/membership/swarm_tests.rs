@@ -433,15 +433,6 @@ async fn benchmark_swarm_payload_fanout() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn live_status_fanout_projects_worker_events_into_broadcast() {
-    super::live_status_tests::check_live_status_fanout(
-        "live-status-projection-worker",
-        Duration::from_millis(500),
-    )
-    .await;
-}
-
 fn member_with_parent(session_id: &str, parent: Option<&str>) -> SwarmMember {
     let (mut member, _rx) = swarm_member(session_id, "agent", false);
     member.report_back_to_session_id = parent.map(str::to_string);

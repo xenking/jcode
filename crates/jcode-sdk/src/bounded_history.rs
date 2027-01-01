@@ -40,12 +40,42 @@ struct Fragment {
 }
 #[derive(Deserialize)]
 struct Record {
+    #[serde(deserialize_with = "paged_message")]
     message: HistoryMessage,
     images: Vec<RenderedImage>,
     #[serde(default)]
     prompt_offset: Option<usize>,
     #[serde(default)]
     trace: Option<serde_json::Value>,
+}
+
+// Only bounded fragments ever forwarded the daemon's stored stats directly.
+// Normalize them at that boundary, leaving the public HistoryMessage intact.
+fn paged_message<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<HistoryMessage, D::Error> {
+    let mut message = serde_json::Value::deserialize(de)?;
+    if let Some(stats) = message
+        .get_mut("response_stats")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if let Some(sum) = stats.remove("turn_prompt_tokens") {
+            stats.insert("prompt_tokens".into(), sum);
+        } else if stats
+            .get("prompt_scope")
+            .and_then(serde_json::Value::as_str)
+            != Some("turn")
+        {
+            stats.remove("prompt_tokens");
+        }
+        if let Some(nanos) = stats
+            .get("metered_cost_nanos")
+            .and_then(serde_json::Value::as_u64)
+        {
+            stats.insert("metered_cost_nanos".into(), nanos.to_string().into());
+        }
+    }
+    serde_json::from_value(message).map_err(serde::de::Error::custom)
 }
 
 impl JcodeClient {

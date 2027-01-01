@@ -83,6 +83,38 @@ pub fn freeze_deferred_tools(blocks: &mut Vec<ContentBlock>, tools: &[ToolDefini
     });
 }
 
+// Sanitization is lossy (for example a.b and a_b). Assign IDs once in
+// transcript order so appending a turn cannot renumber an earlier call.
+// Deferred tool references replay the same mapping as calls and results.
+fn wire_call_ids(messages: &[ChatMessage]) -> HashMap<&str, String> {
+    let mut ids = HashMap::new();
+    let mut used = HashSet::new();
+    let mut suffix = 0usize;
+    for block in messages.iter().flat_map(|message| &message.content) {
+        let id = match block {
+            ContentBlock::ToolUse { id, .. }
+            | ContentBlock::ToolResult {
+                tool_use_id: id, ..
+            }
+            | ContentBlock::ToolReference {
+                tool_use_id: id, ..
+            } => id.as_str(),
+            _ => continue,
+        };
+        ids.entry(id).or_insert_with(|| {
+            let mut wire = sanitize_tool_id(id);
+            let length = wire.len();
+            while !used.insert(wire.clone()) {
+                suffix += 1;
+                wire.truncate(length);
+                wire.push_str(&format!("_{suffix}"));
+            }
+            wire
+        });
+    }
+    ids
+}
+
 fn deferred_tools_snapshot(blocks: &[ContentBlock]) -> Option<&[Value]> {
     blocks.iter().find_map(|block| match block {
         ContentBlock::ProviderNative { provider, item }
@@ -118,6 +150,7 @@ pub fn insert_additional_tools(
         .filter(|t| t.defer_loading)
         .map(|t| (t.name.as_str(), t))
         .collect();
+    let wire_ids = wire_call_ids(messages);
     let mut by_call: Vec<(String, Vec<Value>)> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
     for msg in messages {
@@ -144,10 +177,10 @@ pub fn insert_additional_tools(
                 continue;
             };
             seen.insert(tool_name.as_str());
-            let call_id = sanitize_tool_id(tool_use_id);
-            match by_call.iter_mut().find(|(id, _)| *id == call_id) {
+            let call_id = &wire_ids[tool_use_id.as_str()];
+            match by_call.iter_mut().find(|(id, _)| id == call_id) {
                 Some((_, defs)) => defs.push(def),
-                None => by_call.push((call_id, vec![def])),
+                None => by_call.push((call_id.clone(), vec![def])),
             }
         }
     }
@@ -256,6 +289,7 @@ pub fn build_responses_input_with_media(
 ) -> Vec<Value> {
     let missing_output = format!("[Error] {}", TOOL_OUTPUT_MISSING_TEXT);
 
+    let wire_ids = wire_call_ids(messages);
     let mut tool_result_last_pos: HashMap<String, usize> = HashMap::new();
     for (idx, msg) in messages.iter().enumerate() {
         if let Role::User = msg.role {
@@ -358,7 +392,7 @@ pub fn build_responses_input_with_media(
                             if open_calls.contains(tool_use_id.as_str()) {
                                 items.push(serde_json::json!({
                                     "type": "function_call_output",
-                                    "call_id": sanitize_tool_id(tool_use_id),
+                                    "call_id": wire_ids[tool_use_id.as_str()],
                                     "output": output
                                 }));
                                 open_calls.remove(tool_use_id.as_str());
@@ -449,12 +483,16 @@ pub fn build_responses_input_with_media(
                         ContentBlock::ToolUse {
                             id, name, input, ..
                         } => {
-                            items.push(raw_exec::tool_call_item(name, id, input));
+                            items.push(raw_exec::tool_call_item(
+                                name,
+                                &wire_ids[id.as_str()],
+                                input,
+                            ));
 
                             if let Some(output) = pending_outputs.remove(id.as_str()) {
                                 items.push(serde_json::json!({
                                     "type": "function_call_output",
-                                    "call_id": sanitize_tool_id(id),
+                                    "call_id": wire_ids[id.as_str()],
                                     "output": output
                                 }));
                                 used_outputs.insert(id.clone());
@@ -469,7 +507,7 @@ pub fn build_responses_input_with_media(
                                     injected_missing += 1;
                                     items.push(serde_json::json!({
                                         "type": "function_call_output",
-                                        "call_id": sanitize_tool_id(id),
+                                        "call_id": wire_ids[id.as_str()],
                                         "output": missing_output
                                     }));
                                     used_outputs.insert(id.clone());
@@ -490,14 +528,14 @@ pub fn build_responses_input_with_media(
         if let Some(output) = pending_outputs.remove(&call_id) {
             items.push(serde_json::json!({
                 "type": "function_call_output",
-                "call_id": sanitize_tool_id(&call_id),
+                "call_id": wire_ids[call_id.as_str()],
                 "output": output
             }));
         } else {
             injected_missing += 1;
             items.push(serde_json::json!({
                 "type": "function_call_output",
-                "call_id": sanitize_tool_id(&call_id),
+                "call_id": wire_ids[call_id.as_str()],
                 "output": missing_output
             }));
         }
@@ -521,7 +559,7 @@ pub fn build_responses_input_with_media(
         for (call_id, output) in pending_entries {
             let orphan_item = serde_json::json!({
                 "type": "function_call_output",
-                "call_id": sanitize_tool_id(&call_id),
+                "call_id": wire_ids[call_id.as_str()],
                 "output": output,
             });
             if let Some(message_item) =

@@ -25,7 +25,11 @@ fn fixture(session: &'static str) -> JcodeClient {
                      "cache_read_tokens":8,"metered_cost_nanos":"9007199254740993"}}
                 ]}
             });
-            if index == 2 {
+            if index == 1 {
+                row["message"]["response_stats"] = json!({"prompt_tokens":124});
+            } else if index == 2 {
+                row["message"]["response_stats"] =
+                    json!({"prompt_tokens":248,"prompt_scope":"turn"});
                 row["trace"]["attempts"] = json!("malformed");
             }
             let row = row.to_string();
@@ -53,6 +57,22 @@ fn history_trace_requires_this_session_and_capability_and_skips_unknown_versions
     assert_eq!(loaded.page.messages.len(), 3);
     let stats = loaded.page.messages[0].response_stats.as_ref().unwrap();
     assert_eq!(stats.prompt_tokens, Some(248));
+    assert_eq!(
+        loaded.page.messages[1]
+            .response_stats
+            .as_ref()
+            .unwrap()
+            .prompt_tokens,
+        None
+    );
+    assert_eq!(
+        loaded.page.messages[2]
+            .response_stats
+            .as_ref()
+            .unwrap()
+            .prompt_tokens,
+        Some(248)
+    );
     assert_eq!(stats.metered_cost_nanos, Some(9007199254740993));
     assert_eq!(
         loaded.traces[0].as_ref().unwrap().attempts[0].duration_ms,

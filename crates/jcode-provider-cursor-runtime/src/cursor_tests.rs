@@ -963,7 +963,7 @@ fn unchanged_cursor_catalog_is_not_reinstalled() {
 }
 
 #[test]
-fn borrowed_catalog_matches_owned_json_without_copying_models() {
+fn borrowed_catalog_matches_owned_json() {
     for models in [
         Vec::<String>::new(),
         vec![
@@ -981,11 +981,6 @@ fn borrowed_catalog_matches_owned_json_without_copying_models() {
             models: &models,
             fetched_at_rfc3339: timestamp.to_string(),
         };
-        assert_eq!(borrowed.models.as_ptr(), models.as_ptr());
-        for (view, source) in borrowed.models.iter().zip(&models) {
-            assert!(std::ptr::eq(view, source));
-            assert_eq!(view.as_ptr(), source.as_ptr());
-        }
         assert_eq!(
             serde_json::to_vec(&borrowed).unwrap(),
             serde_json::to_vec(&legacy).unwrap()

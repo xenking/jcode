@@ -78,11 +78,16 @@ test("history trace retains raw row order, validates session, capability and ver
       capabilities: advertised ? ["bounded_history_v1", "history_row_ids", "history_trace_v1"] : [],
       onRequest(request, send) {
         assert.equal(request.req, "get_history_page");
-        const fragments = [1, 99].map((version, index) => {
+        const fragments = [1, 99, 99, 99].map((version, index) => {
           const text = JSON.stringify({
             message: { role: "assistant", id: "row-" + index, content: "public text",
               response_stats: { input_tokens: 248, output_tokens: 32, prompt_tokens: 124,
-                ...(index ? {} : { turn_prompt_tokens: 248 }), metered_cost_nanos: index ? Number.MAX_SAFE_INTEGER + 1 : 3000000 } },
+                ...[
+                  { turn_prompt_tokens: 248, metered_cost_nanos: 3000000 },
+                  { metered_cost_nanos: Number.MAX_SAFE_INTEGER + 1 },
+                  {},
+                  { prompt_scope: "turn" },
+                ][index] } },
             images: [],
             trace: {
               version, turn_row_id: "human", turn_ordinal: 2,
@@ -100,8 +105,11 @@ test("history trace retains raw row order, validates session, capability and ver
     const client = await JcodeClient.connect({ socketPath: server.socketPath });
     t.after(() => client.close());
     const loaded = await client.getHistoryPageWithTrace("s");
-    assert.equal(loaded.page.messages.length, 2);
-    assert.equal(loaded.traces.length, 2);
+    assert.equal(loaded.page.messages.length, 4);
+    assert.equal(loaded.traces.length, 4);
+    assert.equal(loaded.page.messages[2].response_stats?.prompt_tokens, undefined);
+    assert.equal(loaded.page.messages[3].response_stats?.prompt_tokens, 124);
+    assert.ok(!("prompt_scope" in loaded.page.messages[3].response_stats!));
     assert.equal(loaded.page.messages[0].response_stats?.prompt_tokens, 248);
     assert.equal(loaded.page.messages[0].response_stats?.metered_cost_nanos, "3000000");
     assert.equal(loaded.page.messages[1].response_stats?.metered_cost_nanos, undefined);

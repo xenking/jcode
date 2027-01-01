@@ -13,6 +13,13 @@ Fields:
 - `input_tokens`, `output_tokens`: optional `u64` sums of persisted assistant
   provider-call usage. Inputs are raw provider-reported counts, not normalized:
   OpenAI includes cache reads in input while Anthropic reports them separately.
+- `prompt_tokens` counts the complete turn, including cache reads and writes.
+  Inside bounded fragments, `prompt_scope: "turn"` distinguishes this sum from
+  the last request's context size in older records. SDKs also accept the
+  original explicit sum `turn_prompt_tokens`. A missing sum stays unknown,
+  even when the provider does not publish a price.
+- `metered_cost_nanos` is the recorded total estimate in billionths of a
+  US dollar, serialized as a decimal string to preserve integer precision.
 - `cache_read_tokens`, `cache_creation_tokens`: optional `u64` sums of the
   respective persisted cache-input counters. Do not blindly add them to input.
 

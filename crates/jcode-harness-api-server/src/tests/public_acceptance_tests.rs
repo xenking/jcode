@@ -168,12 +168,19 @@ async fn public_socket_keeps_its_attachment_after_another_sessions_state() {
     });
 
     let bridge = tokio::spawn(run_bridge(api_path.clone(), legacy_path));
-    let stream = loop {
-        match UnixStream::connect(&api_path).await {
-            Ok(stream) => break stream,
-            Err(_) => tokio::task::yield_now().await,
+    let stream = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match UnixStream::connect(&api_path).await {
+                Ok(stream) => break stream,
+                Err(error) if bridge.is_finished() => {
+                    panic!("bridge stopped before connect: {error}")
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
         }
-    };
+    })
+    .await
+    .expect("bridge did not start within five seconds");
     let (read, mut write) = stream.into_split();
     let mut replies = BufReader::new(read).lines();
     for request in [

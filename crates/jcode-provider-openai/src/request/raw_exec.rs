@@ -2,7 +2,7 @@
 //! free-form string instead of a JSON function argument, so the model returns
 //! it in a `custom_tool_call` item and its result in `custom_tool_call_output`.
 
-use jcode_message_types::{ToolDefinition, sanitize_tool_id};
+use jcode_message_types::ToolDefinition;
 use serde_json::Value;
 
 const SCHEMA_KEY: &str = "x-jcode-openai-raw-exec";
@@ -45,7 +45,7 @@ pub(crate) fn tool_call_item(name: &str, id: &str, input: &Value) -> Value {
             "type": "custom_tool_call",
             "name": name,
             "input": source,
-            "call_id": sanitize_tool_id(id),
+            "call_id": id,
         });
     }
     let arguments = match serde_json::to_string(input) {
@@ -56,7 +56,7 @@ pub(crate) fn tool_call_item(name: &str, id: &str, input: &Value) -> Value {
         "type": "function_call",
         "name": name,
         "arguments": arguments,
-        "call_id": sanitize_tool_id(id)
+        "call_id": id
     })
 }
 
