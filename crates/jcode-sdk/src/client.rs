@@ -634,14 +634,17 @@ impl JcodeClient {
     }
 
     fn request_id(&self, request: &ApiRequest) -> u64 {
-        // Preserve monotonic IDs. Only voice replies use even IDs so late
+        // Preserve monotonic IDs. Voice and Git requests use even IDs so late
         // errors keep their origin after the request waiter has timed out.
         let seq = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let voice = matches!(
+        let private = matches!(
             request,
-            ApiRequest::TranscribeAudio { .. } | ApiRequest::TranscribeStream(_)
+            ApiRequest::TranscribeAudio { .. }
+                | ApiRequest::TranscribeStream(_)
+                | ApiRequest::SessionGit { .. }
+                | ApiRequest::SessionGitHead { .. }
         );
-        seq * 2 - 1 + u64::from(voice)
+        seq * 2 - 1 + u64::from(private)
     }
 
     /// Send a raw request and wait for its reply frame.

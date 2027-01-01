@@ -173,6 +173,20 @@ fn session_git_is_gated_and_matches_the_attachment_head_and_operation() {
 #[test]
 fn late_and_unsolicited_session_git_replies_never_reach_streams() {
     let client = fake_harness(|frame, writer| {
+        if matches!(
+            frame.request,
+            ApiRequest::SessionGit { .. } | ApiRequest::SessionGitHead { .. }
+        ) {
+            reply(
+                frame,
+                ApiEvent::Error {
+                    code: jcode_harness_api::ErrorCode::InvalidRequest,
+                    message: "late Git error".into(),
+                },
+                writer,
+            );
+            return;
+        }
         let late = ClientFrame::new(frame.id + 100, ApiRequest::Ping);
         for event in [
             ApiEvent::SessionGitHead {
@@ -201,6 +215,19 @@ fn late_and_unsolicited_session_git_replies_never_reach_streams() {
         reply(frame, ApiEvent::Pong, writer);
     });
     let streams = [client.events(None), client.events(Some("other"))];
+    // No pending waiter, just like after request timeout. Use the client's
+    // real ID allocator, and wait on the ping barrier before checking events.
+    client
+        .notify(ApiRequest::SessionGitHead {
+            session_id: "private".into(),
+        })
+        .unwrap();
+    client
+        .notify(ApiRequest::SessionGit {
+            session_id: "private".into(),
+            action: SessionGitAction::Status,
+        })
+        .unwrap();
     client.ping().unwrap();
     for events in streams {
         assert!(matches!(events.next_timeout(Duration::from_secs(1)),

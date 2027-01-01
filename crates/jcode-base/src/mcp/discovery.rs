@@ -42,6 +42,13 @@ async fn acquire(file: &File) -> std::io::Result<()> {
 }
 
 impl McpManager {
+    /// A discovery result is scoped to the launch configuration it probed.
+    pub fn discovery_current(&self, name: &str, config: &McpServerConfig) -> bool {
+        self.config().servers.get(name).is_some_and(|active| {
+            active.is_enabled() && fingerprint_config(active) == fingerprint_config(config)
+        })
+    }
+
     /// Return a catalog for registration. The regular connect and call paths
     /// deliberately bypass the probe lock and its failure cooldown.
     pub async fn discover_tools(
@@ -54,12 +61,7 @@ impl McpManager {
         let connect = || async {
             let current = manager.read().await;
             anyhow::ensure!(
-                current
-                    .config()
-                    .servers
-                    .get(name)
-                    .is_some_and(|active| active.is_enabled()
-                        && fingerprint_config(active) == fingerprint_config(config)),
+                current.discovery_current(name, config),
                 "MCP configuration changed during discovery"
             );
             current.connect_and_cache(name, config).await
@@ -86,6 +88,10 @@ impl McpManager {
         if cache.can_defer(name, config)
             && let Some(tools) = cache.tools_for(name, config)
         {
+            anyhow::ensure!(
+                manager.read().await.discovery_current(name, config),
+                "MCP configuration changed during discovery"
+            );
             return Ok(tools.to_vec());
         }
         // A nonempty lock file marks a recent failed handshake (e.g. an OAuth

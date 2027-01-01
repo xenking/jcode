@@ -436,11 +436,17 @@ impl Registry {
                     connections.push(async move {
                         let result =
                             crate::mcp::McpManager::discover_tools(&manager, &name, &config).await;
-                        (name, result, settled)
+                        (name, config, result, settled)
                     });
                 }
                 let mut failed_servers = Vec::new();
-                while let Some((name, result, _settled)) = connections.next().await {
+                while let Some((name, config, result, _settled)) = connections.next().await {
+                    // A reload can win the race after either a cache hit or
+                    // a connection. Serialize only publication with reload.
+                    let current = mcp_manager.read().await;
+                    if !current.discovery_current(&name, &config) {
+                        continue;
+                    }
                     let defs = match result {
                         Ok(defs) => defs,
                         Err(error) => {
@@ -474,6 +480,7 @@ impl Registry {
                     }
                     let build_cpu = crate::cpu_time::thread_cpu_ms() - handler_cpu;
                     registry.refresh_connected_mcp_server(tools, &name).await;
+                    drop(current);
                     let refresh_cpu = crate::cpu_time::thread_cpu_ms() - handler_cpu;
 
                     let refresh_ms = handler_start.elapsed().as_millis();

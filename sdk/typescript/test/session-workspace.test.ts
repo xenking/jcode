@@ -129,6 +129,10 @@ test("late and unsolicited Git replies never enter SDK event listeners", async (
   const head = "d".repeat(40);
   const server = await startMockHarness({
     onRequest(request, send) {
+      if (request.req === "session_git_head" || request.req === "session_git") {
+        send({ v: 1, ev: "error", reply_to: request.id, code: "invalid_request", message: "late Git error" });
+        return;
+      }
       for (const event of [
         { ev: "session_git_head", branch: "feature/private", head },
         { ev: "session_git", result: { kind: "diff", head, patch: "private patch" } },
@@ -146,6 +150,9 @@ test("late and unsolicited Git replies never enter SDK event listeners", async (
   const seen: string[] = [];
   client.on("event", frame => seen.push(frame.ev));
   for (const name of ["session_git_head", "session_git"]) client.on(name, () => seen.push(name));
+  // As after a timeout, there is no longer a pending waiter for either reply.
+  client.notify({ req: "session_git_head", session_id: "private" });
+  client.notify({ req: "session_git", session_id: "private", action: { kind: "status" } });
   await client.ping();
   assert.deepEqual(seen, ["peer_user_message"]);
 });
