@@ -374,6 +374,17 @@ async fn per_session_worker_registration_isolates_routing() {
     register_session_worker("session-remote-1", "cat", Some(PathBuf::from("/tmp/w1")));
     assert!(has_remote_worker("session-remote-1"));
     assert!(routes("bash", "session-remote-1"));
+    let worker_reads = |path| {
+        routes_call(
+            "read",
+            "session-remote-1",
+            &serde_json::json!({"file_path":path}),
+        )
+    };
+    assert!(worker_reads("/tmp/document"));
+    assert!(worker_reads("project/session-file://nested"));
+    assert!(!worker_reads("session-file://reply.txt"));
+    assert!(!worker_reads("session-image://1"));
     assert!(!routes("todo", "session-remote-1"));
     assert!(!has_remote_worker("session-local-only"));
     unregister_session_worker("session-remote-1").await;

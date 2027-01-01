@@ -65,10 +65,6 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
     {
         provider = format!("OpenRouter/{upstream}");
     }
-    let hosted = data
-        .provider_name
-        .as_deref()
-        .is_some_and(|name| name.eq_ignore_ascii_case("serverless"));
     let machine = app.remote_status_machine();
     let remote = machine.is_some();
     let (machine, serverless) = match machine {
@@ -76,40 +72,20 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
         Some(RemoteMachine::Serverless(label)) => (None, Some(label)),
         None => (None, None),
     };
-    let facts = OverscrollFacts {
-        machine,
-        dir: overscroll_directory_transition(
-            data.original_working_dir.as_deref(),
-            app.working_dir().as_deref(),
-        ),
-        branch: overscroll_git_branch(&data),
-        git: overscroll_git_info(&data).cloned(),
-        context: overscroll_context_usage(&data),
-        cost: overscroll_cost(&data),
-        account_remaining: overscroll_account_remaining(&data),
-        account_windows: if remote && !crate::usage::remote_account_usage_received() {
-            None
-        } else {
-            overscroll_multi_usage_windows(&super::super::header::status_usage_accounts(remote))
-                .or_else(|| overscroll_usage_windows(&data))
-        },
-        cache: app.cache_ttl_status(),
-        auth: if hosted {
-            method
-                .map(overscroll_serving_auth)
-                .or_else(|| overscroll_auth_label(data.auth_method))
-        } else {
-            None
-        },
-        provider: overscroll_provider(&provider, &model),
-        model: (!model.is_empty() && !overscroll_is_placeholder(&model))
-            .then(|| session_facts::pretty_model(&model)),
-        effort: data
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|effort| !effort.is_empty())
-            .map(str::to_string),
+    let mut facts = OverscrollFacts::from_session(
+        &data,
+        app.working_dir().as_deref(),
+        &provider,
+        &model,
+        method,
+    );
+    facts.machine = machine;
+    facts.cache = app.cache_ttl_status();
+    facts.account_windows = if remote && !crate::usage::remote_account_usage_received() {
+        None
+    } else {
+        overscroll_multi_usage_windows(&super::super::header::status_usage_accounts(remote))
+            .or(facts.account_windows)
     };
 
     let alignment = if app.centered_mode() {
@@ -146,38 +122,16 @@ pub(crate) fn preview_overscroll_line_for_host(
     width: u16,
     host: Option<&str>,
 ) -> Line<'static> {
-    let facts = OverscrollFacts {
-        machine: host
-            .filter(|host| !host.trim().is_empty())
-            .map(str::to_owned),
-        dir: overscroll_directory_transition(
-            data.original_working_dir.as_deref(),
-            data.working_dir.as_deref(),
-        ),
-        branch: overscroll_git_branch(data),
-        git: overscroll_git_info(data).cloned(),
-        context: overscroll_context_usage(data),
-        cost: overscroll_cost(data),
-        account_remaining: overscroll_account_remaining(data),
-        account_windows: overscroll_usage_windows(data),
-        cache: None,
-        auth: overscroll_auth_label(data.auth_method),
-        provider: overscroll_provider(
-            data.provider_name.as_deref().unwrap_or_default(),
-            data.model.as_deref().unwrap_or_default(),
-        ),
-        model: data
-            .model
-            .as_ref()
-            .filter(|name| !name.is_empty() && !overscroll_is_placeholder(name))
-            .map(|name| session_facts::pretty_model(name)),
-        effort: data
-            .reasoning_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|effort| !effort.is_empty())
-            .map(str::to_string),
-    };
+    let mut facts = OverscrollFacts::from_session(
+        data,
+        data.working_dir.as_deref(),
+        data.provider_name.as_deref().unwrap_or_default(),
+        data.model.as_deref().unwrap_or_default(),
+        None,
+    );
+    facts.machine = host
+        .filter(|host| !host.trim().is_empty())
+        .map(str::to_owned);
     let label = if data.historical_context {
         "saved · "
     } else {
@@ -214,6 +168,46 @@ pub(super) struct OverscrollFacts {
 }
 
 impl OverscrollFacts {
+    fn from_session(
+        data: &crate::tui::info_widget::InfoWidgetData,
+        dir: Option<&str>,
+        provider: &str,
+        model: &str,
+        method: Option<jcode_provider_core::ServingAuth>,
+    ) -> Self {
+        let hosted = data
+            .provider_name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("serverless"));
+        Self {
+            machine: None,
+            dir: overscroll_directory_transition(data.original_working_dir.as_deref(), dir),
+            branch: overscroll_git_branch(data),
+            git: overscroll_git_info(data).cloned(),
+            context: overscroll_context_usage(data),
+            cost: overscroll_cost(data),
+            account_remaining: overscroll_account_remaining(data),
+            account_windows: overscroll_usage_windows(data),
+            cache: None,
+            auth: if hosted {
+                method
+                    .map(overscroll_serving_auth)
+                    .or_else(|| overscroll_auth_label(data.auth_method))
+            } else {
+                None
+            },
+            provider: overscroll_provider(provider, model),
+            model: (!model.is_empty() && !overscroll_is_placeholder(model))
+                .then(|| session_facts::pretty_model(model)),
+            effort: data
+                .reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|effort| !effort.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
     fn route_width(&self) -> usize {
         use unicode_width::UnicodeWidthStr;
         [
@@ -481,7 +475,7 @@ pub(super) fn overscroll_fit_facts(
         step(&mut levels);
         spans = render(levels);
     }
-    if width(&spans) > max_width && facts.auth.is_some() && facts.model.is_some() {
+    if width(&spans) > max_width && facts.model.is_some() {
         levels.dir = 2;
         spans = render(levels);
         if width(&spans) > max_width && facts.context.is_some() {

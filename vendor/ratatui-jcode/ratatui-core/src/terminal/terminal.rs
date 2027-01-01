@@ -3,6 +3,90 @@ use crate::buffer::{Buffer, Cell};
 use crate::layout::{Position, Rect, Size};
 use crate::terminal::{CompletedFrame, Frame, TerminalOptions, Viewport};
 
+#[cfg(test)]
+mod retained_cell_tests {
+    use super::*;
+    use crate::backend::TestBackend;
+    use crate::style::Style;
+
+    #[test]
+    fn retained_cell_preserves_working_buffer_and_tracks_presented_baseline() {
+        let mut terminal = Terminal::new(TestBackend::new(10, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.buffer_mut().set_string(0, 0, "界⠋", Style::default());
+            })
+            .unwrap();
+        let slot = terminal.current;
+        let working = terminal.buffers[slot].clone();
+        let position = Position::new(2, 0);
+        for symbol in ["⠙", "⠋", "⠋", "⠹"] {
+            let mut cell = terminal.buffers[1 - slot][position].clone();
+            let changed = cell.symbol() != symbol;
+            cell.set_symbol(symbol);
+            assert!(terminal.draw_retained_cell(position, cell.clone()).unwrap());
+            assert_eq!(terminal.current, slot);
+            assert_eq!(terminal.buffers[slot], working);
+            assert_eq!(terminal.buffers[1 - slot][position], cell);
+            assert_eq!(terminal.backend().buffer(), &terminal.buffers[1 - slot]);
+            assert_eq!(terminal.last_flush_updates(), usize::from(changed));
+            assert_eq!(terminal.last_known_cursor_pos, position);
+        }
+        terminal
+            .draw(|frame| {
+                frame.buffer_mut().set_string(0, 0, "界⠋", Style::default());
+            })
+            .unwrap();
+        assert_eq!(terminal.backend().buffer()[(2, 0)].symbol(), "⠋");
+        assert_ne!(terminal.current, slot);
+    }
+
+    // ratatui-jcode: a one-column resize must not double both retained allocations.
+    #[test]
+    fn incremental_resize_reuses_bounded_frame_capacity() {
+        let mut terminal = Terminal::new(TestBackend::new(180, 55)).unwrap();
+        terminal.backend_mut().resize(181, 55);
+        terminal.autoresize().unwrap();
+        let capacity = terminal.previous_buffer().content.capacity();
+        assert!(capacity <= 181 * 55 * 9 / 8);
+
+        for width in [180, 182, 181, 180] {
+            terminal.backend_mut().resize(width, 55);
+            terminal.draw(|_| {}).unwrap();
+            for buffer in &terminal.buffers {
+                assert_eq!(buffer.content.capacity(), capacity);
+                assert_eq!(buffer.content.len(), usize::from(width) * 55);
+            }
+        }
+    }
+
+    // ratatui-jcode: resizing releases the high-water mark, not the working frame's contents.
+    #[test]
+    fn large_shrink_trims_both_frames_and_keeps_small_resizes_stable() {
+        let mut terminal = Terminal::new(TestBackend::new(360, 110)).unwrap();
+        terminal.current_buffer_mut()[(0, 0)].set_symbol("A");
+        for (width, height) in [(180, 55), (80, 24)] {
+            terminal.backend_mut().resize(width, height);
+            terminal.autoresize().unwrap();
+            assert_eq!(terminal.current_buffer_mut()[(0, 0)].symbol(), "A");
+            for buffer in &terminal.buffers {
+                assert!(buffer.content.capacity() <= buffer.content.len() * 9 / 8);
+            }
+        }
+
+        let capacity = terminal.previous_buffer().content.capacity();
+        for (width, height) in [(81, 24), (0, 0), (80, 24)] {
+            terminal.backend_mut().resize(width, height);
+            terminal.draw(|_| {}).unwrap();
+            for buffer in &terminal.buffers {
+                assert_eq!(buffer.content.capacity(), capacity);
+                assert_eq!(buffer.area, Rect::new(0, 0, width, height));
+                assert_eq!(buffer.content.len(), buffer.area.area() as usize);
+            }
+        }
+    }
+}
+
 /// An interface to interact and draw [`Frame`]s on the user's terminal.
 ///
 /// This is the main entry point for Ratatui. It is responsible for drawing and maintaining the
@@ -271,7 +355,7 @@ where
 
     /// ratatui-jcode: borrow the working buffer and read-only diff baseline
     /// together so partial renders can seed the former without a third buffer.
-    pub const fn current_and_previous_buffers(&mut self) -> (&mut Buffer, &Buffer) {
+    pub fn current_and_previous_buffers(&mut self) -> (&mut Buffer, &Buffer) {
         let [first, second] = &mut self.buffers;
         if self.current == 0 {
             (first, second)
@@ -577,22 +661,14 @@ where
     ///
     /// This is the position of the cursor after the last draw call and is returned as a tuple of
     /// `(x, y)` coordinates.
-    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
-    #[deprecated(
-        since = "0.1.0",
-        note = "use `get_cursor_position()` instead which returns `Result<Position>`"
-    )]
+    #[deprecated = "use `get_cursor_position()` instead which returns `Result<Position>`"]
     pub fn get_cursor(&mut self) -> Result<(u16, u16), B::Error> {
         let Position { x, y } = self.get_cursor_position()?;
         Ok((x, y))
     }
 
     /// Sets the cursor position.
-    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
-    #[deprecated(
-        since = "0.1.0",
-        note = "use `set_cursor_position((x, y))` instead which takes `impl Into<Position>`"
-    )]
+    #[deprecated = "use `set_cursor_position((x, y))` instead which takes `impl Into<Position>`"]
     pub fn set_cursor(&mut self, x: u16, y: u16) -> Result<(), B::Error> {
         self.set_cursor_position(Position { x, y })
     }
@@ -1019,89 +1095,4 @@ fn compute_inline_size<B: Backend>(
         },
         pos,
     ))
-}
-
-// ratatui-jcode: check the retained buffer after the terminal definitions.
-#[cfg(test)]
-mod retained_cell_tests {
-    use super::*;
-    use crate::backend::TestBackend;
-    use crate::style::Style;
-
-    #[test]
-    fn retained_cell_preserves_working_buffer_and_tracks_presented_baseline() {
-        let mut terminal = Terminal::new(TestBackend::new(10, 3)).unwrap();
-        terminal
-            .draw(|frame| {
-                frame.buffer_mut().set_string(0, 0, "界⠋", Style::default());
-            })
-            .unwrap();
-        let slot = terminal.current;
-        let working = terminal.buffers[slot].clone();
-        let position = Position::new(2, 0);
-        for symbol in ["⠙", "⠋", "⠋", "⠹"] {
-            let mut cell = terminal.buffers[1 - slot][position].clone();
-            let changed = cell.symbol() != symbol;
-            cell.set_symbol(symbol);
-            assert!(terminal.draw_retained_cell(position, cell.clone()).unwrap());
-            assert_eq!(terminal.current, slot);
-            assert_eq!(terminal.buffers[slot], working);
-            assert_eq!(terminal.buffers[1 - slot][position], cell);
-            assert_eq!(terminal.backend().buffer(), &terminal.buffers[1 - slot]);
-            assert_eq!(terminal.last_flush_updates(), usize::from(changed));
-            assert_eq!(terminal.last_known_cursor_pos, position);
-        }
-        terminal
-            .draw(|frame| {
-                frame.buffer_mut().set_string(0, 0, "界⠋", Style::default());
-            })
-            .unwrap();
-        assert_eq!(terminal.backend().buffer()[(2, 0)].symbol(), "⠋");
-        assert_ne!(terminal.current, slot);
-    }
-
-    // ratatui-jcode: a one-column resize must not double both retained allocations.
-    #[test]
-    fn incremental_resize_reuses_bounded_frame_capacity() {
-        let mut terminal = Terminal::new(TestBackend::new(180, 55)).unwrap();
-        terminal.backend_mut().resize(181, 55);
-        terminal.autoresize().unwrap();
-        let capacity = terminal.previous_buffer().content.capacity();
-        assert!(capacity <= 181 * 55 * 9 / 8);
-
-        for width in [180, 182, 181, 180] {
-            terminal.backend_mut().resize(width, 55);
-            terminal.draw(|_| {}).unwrap();
-            for buffer in &terminal.buffers {
-                assert_eq!(buffer.content.capacity(), capacity);
-                assert_eq!(buffer.content.len(), usize::from(width) * 55);
-            }
-        }
-    }
-
-    // ratatui-jcode: resizing releases the high-water mark, not the working frame's contents.
-    #[test]
-    fn large_shrink_trims_both_frames_and_keeps_small_resizes_stable() {
-        let mut terminal = Terminal::new(TestBackend::new(360, 110)).unwrap();
-        terminal.current_buffer_mut()[(0, 0)].set_symbol("A");
-        for (width, height) in [(180, 55), (80, 24)] {
-            terminal.backend_mut().resize(width, height);
-            terminal.autoresize().unwrap();
-            assert_eq!(terminal.current_buffer_mut()[(0, 0)].symbol(), "A");
-            for buffer in &terminal.buffers {
-                assert!(buffer.content.capacity() <= buffer.content.len() * 9 / 8);
-            }
-        }
-
-        let capacity = terminal.previous_buffer().content.capacity();
-        for (width, height) in [(81, 24), (0, 0), (80, 24)] {
-            terminal.backend_mut().resize(width, height);
-            terminal.draw(|_| {}).unwrap();
-            for buffer in &terminal.buffers {
-                assert_eq!(buffer.content.capacity(), capacity);
-                assert_eq!(buffer.area, Rect::new(0, 0, width, height));
-                assert_eq!(buffer.content.len(), buffer.area.area() as usize);
-            }
-        }
-    }
 }

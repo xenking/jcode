@@ -62,30 +62,7 @@ pub(super) async fn run_single_message_with_agent(
                 provider
             };
             let start_index = agent.message_count();
-            match output.format {
-                RunFormat::Json => {
-                    let text =
-                        run_single_message_command_capture_with_auto_poke(agent, prompt).await?;
-                    let report = RunCommandReport {
-                        session_id: agent.session_id().to_string(),
-                        provider: run_report_provider_name(
-                            provider.as_ref(),
-                            agent.session_provider_key().as_deref(),
-                        ),
-                        model: provider.model(),
-                        text,
-                        usage: agent.last_usage_report(),
-                        run_usage: RunUsage::collect(agent, provider.as_ref(), start_index),
-                    };
-                    println!("{}", serde_json::to_string_pretty(&report)?);
-                }
-                RunFormat::Ndjson => {
-                    run_single_message_command_ndjson(agent, provider, prompt).await?;
-                }
-                RunFormat::Plain => {
-                    run_single_message_command_plain_with_auto_poke(agent, prompt).await?;
-                }
-            }
+            run_turns(agent, provider.as_ref(), prompt, output.format).await?;
             if let Some(path) = output.last_message {
                 write_last_message(path, agent.iter_messages_from(start_index).as_slice())?;
             }
@@ -164,383 +141,60 @@ fn write_text(path: &Path, text: &str) -> Result<()> {
     result.with_context(|| format!("Writing last message to {}", path.display()))
 }
 
-async fn run_single_message_command_plain_with_auto_poke(
+async fn stream_turn(
     agent: &mut crate::agent::Agent,
-    mut prompt: RunPrompt,
+    message: &str,
+    attachments: Vec<(String, String)>,
+    state: &mut NdjsonRunState,
 ) -> Result<()> {
-    let mut next_message = prompt.message;
-    let max_turns = run_command_auto_poke_max_turns();
-    let mut turns_completed = 0usize;
-    let mut confidence_spike_challenged = false;
-    let mut gate_digest_delivered = false;
-    let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
-    let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
-    loop {
-        agent.start_auto_poke_tracking(
-            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
-        );
-        let messages_before = agent.message_count();
-        agent
-            .run_once_with_attachments(&next_message, std::mem::take(&mut prompt.attachments))
-            .await?;
-        incomplete_budget.record_turn(run_turn_had_tool_calls(
-            agent.iter_messages_since(messages_before),
-        ));
-        turns_completed += 1;
-        if agent.auto_poke_stopped() {
-            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
-            break;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut run = std::pin::pin!(agent.run_once_streaming_mpsc(message, attachments, None, tx));
+    let result = loop {
+        tokio::select! {
+            result = &mut run => break result,
+            Some(event) = rx.recv() => emit_ndjson_event(&mut std::io::stdout().lock(), state, event)?,
         }
-        let todos = run_todos(agent.session_id());
-        if !run_command_auto_poke_enabled() {
-            if todos.iter().any(crate::todo::is_incomplete_todo) {
-                eprintln!("Auto-poke skipped: auto-poke is off.");
-            }
-            break;
-        }
-        let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
-            crate::background::global(),
-            agent.session_id(),
-            &todos,
-            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        )
-        .await?;
-        if let Some(message) = dependency_resume {
-            incomplete_budget = crate::todo::IncompleteTodoBudget::default();
-            gate_digest_delivered = false;
-            next_message = message;
-            continue;
-        }
-        match wait_for_run_swarm_members_live(
-            agent.session_id(),
-            &todos,
-            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        )
-        .await
-        {
-            RunSwarmWait::Resume(message) => {
-                incomplete_budget = crate::todo::IncompleteTodoBudget::default();
-                gate_digest_delivered = false;
-                next_message = message;
-                continue;
-            }
-            RunSwarmWait::Blocked(members) => {
-                eprintln!(
-                    "Stopped at the turn limit while swarm member(s) {} are still working.",
-                    members.join(", ")
-                );
-                break;
-            }
-            RunSwarmWait::Clear => {}
-        }
-        if todos.iter().any(crate::todo::is_incomplete_todo)
-            && !actionable_todos.iter().any(crate::todo::is_incomplete_todo)
-        {
-            eprintln!("{}", run_blocked_notice(&todos, &run_goals(agent.session_id())?).unwrap_or_else(||
-                "Stopped at the turn limit with unfinished todos waiting on background dependencies.".into()
-            ));
-            break;
-        }
-        if !incomplete_budget.allow_follow_up(&actionable_todos) {
-            eprintln!(
-                "We stopped poking after {} attempts without todo progress; unfinished todos remain.",
-                crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS
-            );
-            break;
-        }
-        if let Some(delivery) = delivery_budget.follow_up(
-            &todos,
-            || run_goals(agent.session_id()),
-            run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        )? {
-            match delivery {
-                Ok(message) => {
-                    eprintln!("Continuing because a requested goal is still undelivered.");
-                    next_message = message;
-                    continue;
-                }
-                Err(reason) => {
-                    eprintln!("Stopped with an undelivered goal ({reason}).");
-                    break;
-                }
-            }
-        }
-        let gate_digest = take_run_gate_digest_if_turn_ended(
-            agent.session_id(),
-            gate_digest_delivered,
-            &todos,
-            crate::config::config().features.todo_gate_digest,
-        );
-        match build_run_auto_poke_follow_up_from_todos(
-            crate::config::config().features.todo_gate_digest,
-            &actionable_todos,
-            confidence_spike_challenged,
-            gate_digest,
-        ) {
-            Some(RunAutoPokeFollowUp::GateDigest { message }) => {
-                if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
-                    if let Some(max_turns) = max_turns {
-                        eprintln!(
-                            "We stopped poking after {max_turns} turn(s); some quality-review points are still open."
-                        );
-                    }
-                    break;
-                }
-                gate_digest_delivered = true;
-                next_message = message;
-                eprintln!(
-                    "We asked the agent to double-check this turn's weak points. Set JCODE_RUN_AUTO_POKE=0 to disable."
-                );
-                continue;
-            }
-            Some(RunAutoPokeFollowUp::ConfidenceSummary {
-                message,
-                confidence_spike_challenge,
-                ..
-            }) => {
-                if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
-                    if let Some(max_turns) = max_turns {
-                        eprintln!(
-                            "We stopped poking after {max_turns} turn(s); the agent's completion confidence still needs validation."
-                        );
-                    }
-                    break;
-                }
-                confidence_spike_challenged |= confidence_spike_challenge;
-                next_message = message;
-                eprintln!(
-                    "Todos are done. Asking the agent for a final confidence check. Set JCODE_RUN_AUTO_POKE=0 to disable."
-                );
-                continue;
-            }
-            Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
-                let message = run_actionable_poke_message(message, &todos, &actionable_todos);
-                gate_digest_delivered = false;
-                if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
-                    if let Some(max_turns) = max_turns {
-                        eprintln!(
-                            "We stopped poking after {max_turns} turn(s); {} todo(s) are still unfinished.",
-                            count
-                        );
-                    }
-                    break;
-                }
-                next_message = message;
-                eprintln!(
-                    "{count} incomplete todo(s). {}",
-                    incomplete_budget.countdown()
-                );
-            }
-            None => break,
-        }
+    };
+    while let Ok(event) = rx.try_recv() {
+        emit_ndjson_event(&mut std::io::stdout().lock(), state, event)?;
     }
-    Ok(())
+    result
 }
 
-async fn run_single_message_command_capture_with_auto_poke(
+/// All output formats follow the same turn budget, dependency waits and gate checks.
+async fn run_turns(
     agent: &mut crate::agent::Agent,
+    provider: &dyn crate::provider::Provider,
     mut prompt: RunPrompt,
-) -> Result<String> {
-    let mut next_message = prompt.message;
-    let max_turns = run_command_auto_poke_max_turns();
+    format: RunFormat,
+) -> Result<()> {
+    let streamed = format == RunFormat::Ndjson;
     let mut outputs = Vec::new();
-    let mut turns_completed = 0usize;
-    let mut confidence_spike_challenged = false;
-    let mut gate_digest_delivered = false;
-    let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
-    let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
-    loop {
-        agent.start_auto_poke_tracking(
-            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
-        );
-        let messages_before = agent.message_count();
-        outputs.push(
-            agent
-                .run_once_capture_with_attachments(
-                    &next_message,
-                    std::mem::take(&mut prompt.attachments),
-                )
-                .await?,
-        );
-        incomplete_budget.record_turn(run_turn_had_tool_calls(
-            agent.iter_messages_since(messages_before),
-        ));
-        turns_completed += 1;
-        if agent.auto_poke_stopped() {
-            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
-            break;
+    let stop_notice = |outputs: &mut Vec<String>, message: String| {
+        if format == RunFormat::Json {
+            outputs.push(message);
+        } else {
+            eprintln!("{message}");
         }
-        let todos = run_todos(agent.session_id());
-        if !run_command_auto_poke_enabled() {
-            if todos.iter().any(crate::todo::is_incomplete_todo) {
-                eprintln!("Auto-poke skipped: auto-poke is off.");
-            }
-            break;
-        }
-        let (actionable_todos, dependency_resume) = prepare_run_todo_follow_up(
-            crate::background::global(),
-            agent.session_id(),
-            &todos,
-            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        )
-        .await?;
-        if let Some(message) = dependency_resume {
-            incomplete_budget = crate::todo::IncompleteTodoBudget::default();
-            gate_digest_delivered = false;
-            next_message = message;
-            continue;
-        }
-        match wait_for_run_swarm_members_live(
-            agent.session_id(),
-            &todos,
-            !run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        )
-        .await
-        {
-            RunSwarmWait::Resume(message) => {
-                incomplete_budget = crate::todo::IncompleteTodoBudget::default();
-                gate_digest_delivered = false;
-                next_message = message;
-                continue;
-            }
-            RunSwarmWait::Blocked(members) => {
-                outputs.push(format!(
-                    "Stopped at the turn limit while swarm member(s) {} are still working.",
-                    members.join(", ")
-                ));
-                break;
-            }
-            RunSwarmWait::Clear => {}
-        }
-        if todos.iter().any(crate::todo::is_incomplete_todo)
-            && !actionable_todos.iter().any(crate::todo::is_incomplete_todo)
-        {
-            eprintln!("{}", run_blocked_notice(&todos, &run_goals(agent.session_id())?).unwrap_or_else(||
-                "Stopped at the turn limit with unfinished todos waiting on background dependencies.".into()
-            ));
-            break;
-        }
-        if !incomplete_budget.allow_follow_up(&actionable_todos) {
-            eprintln!(
-                "We stopped poking after {} attempts without todo progress; unfinished todos remain.",
-                crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS
-            );
-            break;
-        }
-        if let Some(delivery) = delivery_budget.follow_up(
-            &todos,
-            || run_goals(agent.session_id()),
-            run_command_auto_poke_limit_reached(turns_completed, max_turns),
-        )? {
-            match delivery {
-                Ok(message) => {
-                    eprintln!("Continuing because a requested goal is still undelivered.");
-                    next_message = message;
-                    continue;
-                }
-                Err(reason) => {
-                    eprintln!("Stopped with an undelivered goal ({reason}).");
-                    break;
-                }
-            }
-        }
-        let gate_digest = take_run_gate_digest_if_turn_ended(
-            agent.session_id(),
-            gate_digest_delivered,
-            &todos,
-            crate::config::config().features.todo_gate_digest,
-        );
-        match build_run_auto_poke_follow_up_from_todos(
-            crate::config::config().features.todo_gate_digest,
-            &actionable_todos,
-            confidence_spike_challenged,
-            gate_digest,
-        ) {
-            Some(RunAutoPokeFollowUp::GateDigest { message }) => {
-                if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
-                    if let Some(max_turns) = max_turns {
-                        eprintln!(
-                            "We stopped poking after {max_turns} turn(s); some quality-review points are still open."
-                        );
-                    }
-                    break;
-                }
-                gate_digest_delivered = true;
-                next_message = message;
-                eprintln!(
-                    "We asked the agent to double-check this turn's weak points. Set JCODE_RUN_AUTO_POKE=0 to disable."
-                );
-                continue;
-            }
-            Some(RunAutoPokeFollowUp::ConfidenceSummary {
-                message,
-                confidence_spike_challenge,
-                ..
-            }) => {
-                if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
-                    if let Some(max_turns) = max_turns {
-                        outputs.push(format!(
-                            "We stopped poking after {max_turns} turn(s); the agent's completion confidence still needs validation."
-                        ));
-                    }
-                    break;
-                }
-                confidence_spike_challenged |= confidence_spike_challenge;
-                next_message = message;
-                continue;
-            }
-            Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
-                let message = run_actionable_poke_message(message, &todos, &actionable_todos);
-                gate_digest_delivered = false;
-                if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
-                    if let Some(max_turns) = max_turns {
-                        outputs.push(format!(
-                            "We stopped poking after {max_turns} turn(s); {} todo(s) are still unfinished.",
-                            count
-                        ));
-                    }
-                    break;
-                }
-                next_message = message;
-                eprintln!(
-                    "{count} incomplete todo(s). {}",
-                    incomplete_budget.countdown()
-                );
-            }
-            None => break,
-        }
-    }
-    Ok(outputs.join("\n\n"))
-}
-
-async fn run_single_message_command_ndjson(
-    agent: &mut crate::agent::Agent,
-    provider: std::sync::Arc<dyn crate::provider::Provider>,
-    mut prompt: RunPrompt,
-) -> Result<()> {
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    };
     let run_start = agent.message_count();
     let session_id = agent.session_id().to_string();
-    let provider_name =
-        run_report_provider_name(provider.as_ref(), agent.session_provider_key().as_deref());
-    let mut stdout = std::io::stdout().lock();
-    let mut state = NdjsonRunState {
-        session_id: Some(session_id.clone()),
-        ..NdjsonRunState::default()
-    };
-    write_json_line(
-        &mut stdout,
-        &serde_json::json!({
-            "type": "start",
-            "session_id": session_id,
-            "provider": provider_name,
-            "model": provider.model(),
-        }),
-    )?;
-
+    let provider_name = run_report_provider_name(provider, agent.session_provider_key().as_deref());
+    let mut state = NdjsonRunState::default();
+    if streamed {
+        state.session_id = Some(session_id.clone());
+        write_json_line(
+            &mut std::io::stdout().lock(),
+            &serde_json::json!({
+                "type": "start",
+                "session_id": session_id,
+                "provider": provider_name,
+                "model": provider.model(),
+            }),
+        )?;
+    }
     let max_turns = run_command_auto_poke_max_turns();
     let mut next_message = prompt.message;
-    let mut result: Result<()> = Ok(());
     let mut turns_completed = 0usize;
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
@@ -551,64 +205,63 @@ async fn run_single_message_command_ndjson(
             turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
         );
         let messages_before = agent.message_count();
-        let turn_result = {
-            let mut run_future = std::pin::pin!(agent.run_once_streaming_mpsc(
-                &next_message,
-                std::mem::take(&mut prompt.attachments),
-                None,
-                event_tx.clone(),
-            ));
-            let mut run_result: Option<Result<()>> = None;
-            loop {
-                tokio::select! {
-                    result = &mut run_future, if run_result.is_none() => {
-                        run_result = Some(result);
-                    }
-                    event = event_rx.recv() => {
-                        match event {
-                            Some(event) => emit_ndjson_event(&mut stdout, &mut state, event)?,
-                            None => break,
-                        }
-                    }
+        let attachments = std::mem::take(&mut prompt.attachments);
+        match format {
+            RunFormat::Plain => {
+                agent
+                    .run_once_with_attachments(&next_message, attachments)
+                    .await?
+            }
+            RunFormat::Json => outputs.push(
+                agent
+                    .run_once_capture_with_attachments(&next_message, attachments)
+                    .await?,
+            ),
+            RunFormat::Ndjson => {
+                if let Err(err) = stream_turn(agent, &next_message, attachments, &mut state).await {
+                    write_json_line(
+                        &mut std::io::stdout().lock(),
+                        &serde_json::json!({
+                            "type":"error", "session_id":session_id, "provider":provider_name,
+                            "model": provider.model(), "message": format!("{err:#}"),
+                        }),
+                    )?;
+                    return Err(err);
                 }
-                if run_result.is_some() {
-                    while let Ok(event) = event_rx.try_recv() {
-                        emit_ndjson_event(&mut stdout, &mut state, event)?;
-                    }
-                    break;
+                if let Some(answer) = agent.iter_messages_since(messages_before).and_then(|new| {
+                    jcode_session_types::assistant_text::shown_user_response(new.as_slice())
+                }) {
+                    state.text.push_str(answer);
                 }
             }
-            run_result.unwrap_or(Ok(()))
-        };
-
-        if let Err(err) = turn_result {
-            result = Err(err);
-            break;
-        }
-        if let Some(answer) = agent.iter_messages_since(messages_before).and_then(|new| {
-            jcode_session_types::assistant_text::shown_user_response(new.as_slice())
-        }) {
-            state.text.push_str(answer);
         }
         incomplete_budget.record_turn(run_turn_had_tool_calls(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
         if agent.auto_poke_stopped() {
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id,
+            if streamed {
+                write_json_line(
+                    &mut std::io::stdout().lock(),
+                    &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id,
                     "reason":"no_tool_calls", "message":crate::todo::TOOL_FREE_POKE_NOTICE}),
-            )?;
+                )?;
+            } else {
+                eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+            }
             break;
         }
         let todos = run_todos(&session_id);
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {
-                write_json_line(
-                    &mut stdout,
-                    &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id, "reason":"disabled"}),
-                )?;
+                if streamed {
+                    write_json_line(
+                        &mut std::io::stdout().lock(),
+                        &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id, "reason":"disabled"}),
+                    )?;
+                } else {
+                    eprintln!("Auto-poke skipped: auto-poke is off.");
+                }
             }
             break;
         }
@@ -623,14 +276,16 @@ async fn run_single_message_command_ndjson(
             incomplete_budget = crate::todo::IncompleteTodoBudget::default();
             gate_digest_delivered = false;
             next_message = message;
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({
-                    "type": "auto_poke_dependency_resolved",
-                    "session_id": session_id,
-                    "message": next_message,
-                }),
-            )?;
+            if streamed {
+                write_json_line(
+                    &mut std::io::stdout().lock(),
+                    &serde_json::json!({
+                        "type": "auto_poke_dependency_resolved",
+                        "session_id": session_id,
+                        "message": next_message,
+                    }),
+                )?;
+            }
             continue;
         }
         match wait_for_run_swarm_members_live(
@@ -644,27 +299,39 @@ async fn run_single_message_command_ndjson(
                 incomplete_budget = crate::todo::IncompleteTodoBudget::default();
                 gate_digest_delivered = false;
                 next_message = message;
-                write_json_line(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "type": "auto_poke_swarm_resolved",
-                        "session_id": session_id,
-                        "message": next_message,
-                    }),
-                )?;
+                if streamed {
+                    write_json_line(
+                        &mut std::io::stdout().lock(),
+                        &serde_json::json!({
+                            "type": "auto_poke_swarm_resolved",
+                            "session_id": session_id,
+                            "message": next_message,
+                        }),
+                    )?;
+                }
                 continue;
             }
             RunSwarmWait::Blocked(members) => {
-                write_json_line(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "type": "auto_poke_stopped",
-                        "session_id": session_id,
-                        "reason": "swarm_members_working",
-                        "members": members,
-                        "max_turns": max_turns,
-                    }),
-                )?;
+                if streamed {
+                    write_json_line(
+                        &mut std::io::stdout().lock(),
+                        &serde_json::json!({
+                            "type": "auto_poke_stopped",
+                            "session_id": session_id,
+                            "reason": "swarm_members_working",
+                            "members": members,
+                            "max_turns": max_turns,
+                        }),
+                    )?;
+                } else {
+                    stop_notice(
+                        &mut outputs,
+                        format!(
+                            "Stopped at the turn limit while swarm member(s) {} are still working.",
+                            members.join(", ")
+                        ),
+                    );
+                }
                 break;
             }
             RunSwarmWait::Clear => {}
@@ -672,31 +339,42 @@ async fn run_single_message_command_ndjson(
         if todos.iter().any(crate::todo::is_incomplete_todo)
             && !actionable_todos.iter().any(crate::todo::is_incomplete_todo)
         {
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({
-                    "type": "auto_poke_stopped",
-                    "session_id": session_id,
-                    "reason": if run_user_auth_notice(&todos).is_some() { "requires_user_auth" } else if run_cannot_complete_notice(&todos, &run_goals(&session_id)?).is_some() { "cannot_complete" } else { "turn_limit" },
-                    "message": run_blocked_notice(&todos, &run_goals(&session_id)?),
-                    "requires_user_auth": todos.iter().any(crate::todo::todo_requires_user_auth),
-                    "waiting_on_background": todos.iter().any(|todo| !todo.waiting_on.is_empty()),
-                    "max_turns": max_turns,
-                }),
-            )?;
+            if streamed {
+                write_json_line(
+                    &mut std::io::stdout().lock(),
+                    &serde_json::json!({
+                        "type": "auto_poke_stopped",
+                        "session_id": session_id,
+                        "reason": if run_user_auth_notice(&todos).is_some() { "requires_user_auth" } else if run_cannot_complete_notice(&todos, &run_goals(&session_id)?).is_some() { "cannot_complete" } else { "turn_limit" },
+                        "message": run_blocked_notice(&todos, &run_goals(&session_id)?),
+                        "requires_user_auth": todos.iter().any(crate::todo::todo_requires_user_auth),
+                        "waiting_on_background": todos.iter().any(|todo| !todo.waiting_on.is_empty()),
+                        "max_turns": max_turns,
+                    }),
+                )?;
+            } else {
+                eprintln!("{}",run_blocked_notice(&todos,&run_goals(&session_id)?).unwrap_or_else(||"Stopped at the turn limit with unfinished todos waiting on background dependencies.".into()));
+            }
             break;
         }
         if !incomplete_budget.allow_follow_up(&actionable_todos) {
-            writeln!(
-                stdout,
-                "{}",
-                serde_json::json!({
-                    "type": "auto_poke_stopped",
-                    "reason": "unchanged_todos",
-                    "max_attempts": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS,
-                    "incomplete_todos": todos.iter().filter(|todo| crate::todo::is_incomplete_todo(todo)).count(),
-                })
-            )?;
+            if streamed {
+                writeln!(
+                    std::io::stdout().lock(),
+                    "{}",
+                    serde_json::json!({
+                        "type": "auto_poke_stopped",
+                        "reason": "unchanged_todos",
+                        "max_attempts": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS,
+                        "incomplete_todos": todos.iter().filter(|todo| crate::todo::is_incomplete_todo(todo)).count(),
+                    })
+                )?;
+            } else {
+                eprintln!(
+                    "We stopped poking after {} attempts without todo progress; unfinished todos remain.",
+                    crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS
+                );
+            }
             break;
         }
         if let Some(delivery) = delivery_budget.follow_up(
@@ -706,22 +384,30 @@ async fn run_single_message_command_ndjson(
         )? {
             match delivery {
                 Ok(message) => {
-                    write_json_line(
-                        &mut stdout,
-                        &serde_json::json!({
-                            "type": "auto_poke_goal_delivery", "session_id": session_id, "message": message,
-                        }),
-                    )?;
+                    if streamed {
+                        write_json_line(
+                            &mut std::io::stdout().lock(),
+                            &serde_json::json!({
+                                "type": "auto_poke_goal_delivery", "session_id": session_id, "message": message,
+                            }),
+                        )?;
+                    } else {
+                        eprintln!("Continuing because a requested goal is still undelivered.");
+                    }
                     next_message = message;
                     continue;
                 }
                 Err(reason) => {
-                    write_json_line(
-                        &mut stdout,
-                        &serde_json::json!({
-                            "type": "auto_poke_stopped", "session_id": session_id, "reason": reason,
-                        }),
-                    )?;
+                    if streamed {
+                        write_json_line(
+                            &mut std::io::stdout().lock(),
+                            &serde_json::json!({
+                                "type": "auto_poke_stopped", "session_id": session_id, "reason": reason,
+                            }),
+                        )?;
+                    } else {
+                        eprintln!("Stopped with an undelivered goal ({reason}).");
+                    }
                     break;
                 }
             }
@@ -761,30 +447,45 @@ async fn run_single_message_command_ndjson(
             }) => {
                 if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
                     if let Some(max_turns) = max_turns {
-                        write_json_line(
-                            &mut stdout,
-                            &serde_json::json!({
-                                "type": "auto_poke_stopped",
-                                "session_id": session_id,
-                                "completion_confidence_needs_validation": true,
-                                "max_turns": max_turns,
-                            }),
-                        )?;
+                        if streamed {
+                            write_json_line(
+                                &mut std::io::stdout().lock(),
+                                &serde_json::json!({
+                                    "type": "auto_poke_stopped",
+                                    "session_id": session_id,
+                                    "completion_confidence_needs_validation": true,
+                                    "max_turns": max_turns,
+                                }),
+                            )?;
+                        } else {
+                            stop_notice(
+                                &mut outputs,
+                                format!(
+                                    "We stopped poking after {max_turns} turn(s); the agent's completion confidence still needs validation."
+                                ),
+                            );
+                        }
                     }
                     break;
                 }
                 confidence_spike_challenged |= confidence_spike_challenge;
                 next_message = message;
-                write_json_line(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "type": "auto_poke_confidence_summary",
-                        "session_id": session_id,
-                        "todos": total_todos,
-                        "confidence_spike_challenge": confidence_spike_challenge,
-                        "message": next_message,
-                    }),
-                )?;
+                if streamed {
+                    write_json_line(
+                        &mut std::io::stdout().lock(),
+                        &serde_json::json!({
+                            "type": "auto_poke_confidence_summary",
+                            "session_id": session_id,
+                            "todos": total_todos,
+                            "confidence_spike_challenge": confidence_spike_challenge,
+                            "message": next_message,
+                        }),
+                    )?;
+                } else if format == RunFormat::Plain {
+                    eprintln!(
+                        "Todos are done. Asking the agent for a final confidence check. Set JCODE_RUN_AUTO_POKE=0 to disable."
+                    );
+                }
                 continue;
             }
             Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
@@ -792,59 +493,74 @@ async fn run_single_message_command_ndjson(
                 gate_digest_delivered = false;
                 if run_command_auto_poke_limit_reached(turns_completed, max_turns) {
                     if let Some(max_turns) = max_turns {
-                        write_json_line(
-                            &mut stdout,
-                            &serde_json::json!({
-                                "type": "auto_poke_stopped",
-                                "session_id": session_id,
-                                "incomplete_todos": count,
-                                "max_turns": max_turns,
-                            }),
-                        )?;
+                        if streamed {
+                            write_json_line(
+                                &mut std::io::stdout().lock(),
+                                &serde_json::json!({
+                                    "type": "auto_poke_stopped",
+                                    "session_id": session_id,
+                                    "incomplete_todos": count,
+                                    "max_turns": max_turns,
+                                }),
+                            )?;
+                        } else {
+                            stop_notice(
+                                &mut outputs,
+                                format!(
+                                    "We stopped poking after {max_turns} turn(s); {count} todo(s) are still unfinished."
+                                ),
+                            );
+                        }
                     }
                     break;
                 }
                 next_message = message;
-                write_json_line(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "type": "auto_poke",
-                        "attempt": incomplete_budget.attempts_used(),
-                        "attempts_remaining": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS.saturating_sub(incomplete_budget.attempts_used()),
-                        "session_id": session_id,
-                        "incomplete_todos": count,
-                        "message": next_message,
-                    }),
-                )?;
+                if streamed {
+                    write_json_line(
+                        &mut std::io::stdout().lock(),
+                        &serde_json::json!({
+                            "type": "auto_poke",
+                            "attempt": incomplete_budget.attempts_used(),
+                            "attempts_remaining": crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS.saturating_sub(incomplete_budget.attempts_used()),
+                            "session_id": session_id,
+                            "incomplete_todos": count,
+                            "message": next_message,
+                        }),
+                    )?;
+                } else {
+                    eprintln!(
+                        "{count} incomplete todo(s). {}",
+                        incomplete_budget.countdown()
+                    );
+                }
             }
             None => break,
         }
     }
 
-    match result {
-        Ok(()) => {
-            let report = RunCommandReport {
-                session_id,
-                provider: provider_name,
-                model: provider.model(),
-                text: std::mem::take(&mut state.text),
-                usage: agent.last_usage_report(),
-                run_usage: RunUsage::collect(agent, provider.as_ref(), run_start),
-            };
-            state.write_done(&mut stdout, &report)
-        }
-        Err(err) => {
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({
-                    "type": "error",
-                    "session_id": session_id,
-                    "provider": provider_name,
-                    "model": provider.model(),
-                    "message": format!("{err:#}"),
-                }),
-            )?;
-            Err(err)
-        }
+    if format == RunFormat::Plain {
+        return Ok(());
+    }
+    let report = RunCommandReport {
+        session_id,
+        provider: if streamed {
+            provider_name
+        } else {
+            run_report_provider_name(provider, agent.session_provider_key().as_deref())
+        },
+        model: provider.model(),
+        text: if streamed {
+            std::mem::take(&mut state.text)
+        } else {
+            outputs.join("\n\n")
+        },
+        usage: agent.last_usage_report(),
+        run_usage: RunUsage::collect(agent, provider, run_start),
+    };
+    if streamed {
+        state.write_done(&mut std::io::stdout().lock(), &report)
+    } else {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        Ok(())
     }
 }

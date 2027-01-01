@@ -417,7 +417,7 @@ enum Dispatch<'a> {
 }
 
 fn dispatched_effect(tool: &dyn Tool, name: &str, input: &Value, ctx: &ToolContext) -> ToolEffect {
-    if remote_exec::routes(name, &ctx.session_id) {
+    if remote_exec::routes_call(name, &ctx.session_id, input) {
         ToolEffect::Unknown
     } else {
         tool.effect(input, ctx)
@@ -1113,7 +1113,7 @@ impl Registry {
             }
         };
 
-        let routed = !is_custom && remote_exec::routes(resolved_name, &ctx.session_id);
+        let routed = !is_custom && remote_exec::routes_call(resolved_name, &ctx.session_id, &input);
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
         let digest_eligible =
             matches!(dispatch, Dispatch::Direct | Dispatch::ParallelRead) && !is_custom && !routed;

@@ -189,24 +189,36 @@ pub(in crate::server) async fn handle_history_image_chunk(
     key: String,
     offset: usize,
 ) -> Result<()> {
-    let read = |session: &crate::session::Session| {
-        if key.starts_with(jcode_session_types::HISTORY_ATTACHMENT_PREFIX)
-            && session.id() != session_id
-        {
-            return Err("History attachment unavailable".to_owned());
-        }
-        image_chunk(session, &key, offset)
-    };
-    let result = if let Ok(guard) = agent.try_lock() {
-        Agent::read_session(&guard, read)
-    } else {
-        crate::session::Session::load_for_remote_startup(session_id)
-            .or_else(|_| crate::session::Session::load_startup_stub(session_id))
-            .map_err(|e| e.to_string())
-            .and_then(|session| read(&session))
-    };
+    // Both live attachment access and persisted fallback perform filesystem
+    // reads. Keep them off the async executor, including the busy-agent case.
+    let current = Arc::clone(agent);
+    let owner = session_id.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        let attachment = key.starts_with(jcode_session_types::HISTORY_ATTACHMENT_PREFIX);
+        let read = |session: &crate::session::Session| {
+            if attachment && session.id() != owner {
+                return Err("History attachment unavailable".to_owned());
+            }
+            image_chunk(session, &key, offset)
+        };
+        let chunk = if let Ok(guard) = current.try_lock() {
+            Agent::read_session(&guard, read)
+        } else {
+            let saved = if attachment {
+                crate::session::Session::load_for_image_catalog(&owner)
+            } else {
+                crate::session::Session::load_for_remote_startup(&owner)
+            };
+            saved
+                .or_else(|_| crate::session::Session::load_startup_stub(&owner))
+                .map_err(|e| e.to_string())
+                .and_then(|session| read(&session))
+        };
+        chunk.map(|(size, body)| (key, size, body))
+    })
+    .await?;
     let event = match result {
-        Ok((total, data)) => ServerEvent::HistoryImageChunk {
+        Ok((key, total, data)) => ServerEvent::HistoryImageChunk {
             id,
             session_id: session_id.into(),
             key,

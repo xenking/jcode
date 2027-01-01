@@ -223,11 +223,7 @@ pub trait Backend {
     ///
     /// The returned tuple contains the x and y coordinates of the cursor. The origin
     /// (0, 0) is at the top left corner of the screen.
-    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
-    #[deprecated(
-        since = "0.1.0",
-        note = "use `get_cursor_position()` instead which returns `Result<Position>`"
-    )]
+    #[deprecated = "use `get_cursor_position()` instead which returns `Result<Position>`"]
     fn get_cursor(&mut self) -> Result<(u16, u16), Self::Error> {
         let Position { x, y } = self.get_cursor_position()?;
         Ok((x, y))
@@ -236,11 +232,7 @@ pub trait Backend {
     /// Set the cursor position on the terminal screen to the given x and y coordinates.
     ///
     /// The origin (0, 0) is at the top left corner of the screen.
-    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
-    #[deprecated(
-        since = "0.1.0",
-        note = "use `set_cursor_position((x, y))` instead which takes `impl Into<Position>`"
-    )]
+    #[deprecated = "use `set_cursor_position((x, y))` instead which takes `impl Into<Position>`"]
     fn set_cursor(&mut self, x: u16, y: u16) -> Result<(), Self::Error> {
         self.set_cursor_position(Position { x, y })
     }

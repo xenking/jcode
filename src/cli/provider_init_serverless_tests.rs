@@ -11,6 +11,7 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_PROVIDER_ENV,
             crate::serverless_client::SERVERLESS_TENANT_ENV,
             crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV,
+            "JCODE_ANTIGRAVITY_CLI",
             "JCODE_DEFERRED_AUTH_BOOTSTRAP",
             "JCODE_NON_INTERACTIVE",
             "COPILOT_GITHUB_TOKEN",
@@ -113,6 +114,8 @@ async fn serverless_worker_defers_login_but_not_missing_runtime_turns() -> Resul
 
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let _env = ServerlessTestEnv::new();
+    // An installed agy on PATH is a valid local provider, even with an empty home.
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", _sandbox.root().join("missing-agy"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     crate::env::set_var(
         SERVERLESS_URL_ENV,

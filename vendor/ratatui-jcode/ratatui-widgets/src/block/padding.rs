@@ -57,8 +57,7 @@ impl Padding {
     }
 
     /// Creates a `Padding` with all fields set to `0`.
-    // ratatui-jcode: deprecated in the vendored 0.3.0 API.
-    #[deprecated(since = "0.3.0", note = "use `Padding::ZERO` instead")]
+    #[deprecated = "use `Padding::ZERO` instead"]
     pub const fn zero() -> Self {
         Self::ZERO
     }

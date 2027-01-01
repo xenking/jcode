@@ -3,7 +3,7 @@ use crate::bus::BackgroundTaskStatus;
 use std::ffi::OsStr;
 
 #[path = "tests/build_lock.rs"]
-mod additional_build_lock_is_removed_on_drop_and_can_be_reacquired;
+mod build_lock;
 mod reconcile_bootstrap;
 mod reload_manifest;
 mod reload_timeout;

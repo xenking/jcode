@@ -1139,16 +1139,8 @@ fn overscroll_route_outlives_optional_facts_at_every_width() {
             AuthMethod::OpenAIApiKey,
             "API key OpenAI GPT-6.3 Astra",
         ),
-        (
-            "openai",
-            AuthMethod::OpenAIOAuth,
-            "OAuth OpenAI GPT-6.3 Astra",
-        ),
-        (
-            "openrouter",
-            AuthMethod::OpenRouterApiKey,
-            "API key OpenRouter GPT-6.3 Astra",
-        ),
+        ("openai", AuthMethod::OpenAIOAuth, "GPT-6.3 Astra"),
+        ("openrouter", AuthMethod::OpenRouterApiKey, "GPT-6.3 Astra"),
     ] {
         let data = InfoWidgetData {
             provider_name: Some(provider.into()),
@@ -1161,6 +1153,11 @@ fn overscroll_route_outlives_optional_facts_at_every_width() {
         for width in 0..=100u16 {
             let line = preview_overscroll_line(&data, width);
             assert!(line.width() <= width as usize, "{width}: {line}");
+            if provider != "serverless" {
+                assert!(
+                    !line.to_string().contains("API key") && !line.to_string().contains("OAuth")
+                );
+            }
             if width as usize >= route.len() {
                 assert!(line.to_string().contains(route), "{width}: {line}");
             } else if width >= 20 {

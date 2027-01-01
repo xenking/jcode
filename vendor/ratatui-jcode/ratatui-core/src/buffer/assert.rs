@@ -3,8 +3,7 @@
 /// # Panics
 /// When the buffers differ this method panics and displays the differences similar to
 /// `assert_eq!()`.
-// ratatui-jcode: deprecated in the vendored 0.1.0 API.
-#[deprecated(since = "0.1.0", note = "use `assert_eq!(&actual, &expected)`")]
+#[deprecated = "use `assert_eq!(&actual, &expected)`"]
 #[macro_export]
 macro_rules! assert_buffer_eq {
     ($actual_expr:expr, $expected_expr:expr) => {

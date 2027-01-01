@@ -637,7 +637,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Claude => {
             disable_subscription_runtime_mode();
-            oauth_consent::ensure_claude_auth_allowed_for_explicit_choice()?;
+            oauth_consent::claude(oauth_consent::Selection::Explicit)?;
             init_notice("Using Claude as the initial provider (use /model to switch)");
             select_initial_model_provider("claude");
             Arc::new(provider::MultiProvider::with_preference_fast(false))
@@ -651,7 +651,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Openai => {
             disable_subscription_runtime_mode();
-            oauth_consent::ensure_openai_auth_allowed_for_explicit_choice()?;
+            oauth_consent::openai(oauth_consent::Selection::Explicit)?;
             init_notice("Using OpenAI as the initial provider (use /model to switch)");
             select_initial_model_provider("openai");
             Arc::new(provider::MultiProvider::with_preference_fast(true))
@@ -665,7 +665,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Cursor => {
             disable_subscription_runtime_mode();
-            oauth_consent::ensure_cursor_auth_allowed_for_explicit_choice()?;
+            oauth_consent::cursor(oauth_consent::Selection::Explicit)?;
             init_notice("Using Cursor native HTTPS provider (experimental)");
             clear_initial_model_provider();
             crate::env::set_var("JCODE_ACTIVE_PROVIDER", "cursor");
@@ -673,14 +673,14 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Copilot => {
             disable_subscription_runtime_mode();
-            oauth_consent::ensure_copilot_auth_allowed_for_explicit_choice()?;
+            oauth_consent::copilot(oauth_consent::Selection::Explicit)?;
             init_notice("Using GitHub Copilot API as the initial provider (use /model to switch)");
             select_initial_model_provider("copilot");
             Arc::new(provider::MultiProvider::new_fast())
         }
         ProviderChoice::Gemini => {
             disable_subscription_runtime_mode();
-            oauth_consent::ensure_gemini_auth_allowed_for_explicit_choice()?;
+            oauth_consent::gemini(oauth_consent::Selection::Explicit)?;
             if auth::gemini::has_api_key() {
                 init_notice(
                     "Using Gemini provider (official Gemini Developer API key, generativelanguage.googleapis.com)",
@@ -816,86 +816,38 @@ async fn init_provider_with_model_policy(
                 let mut has_gemini = availability.has_gemini;
                 let mut has_cursor = availability.has_cursor;
                 let mut has_openrouter = availability.has_openrouter;
-                let mut has_other_provider = has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
 
-                if !has_openai {
-                    has_openai =
-                        oauth_consent::maybe_enable_legacy_codex_auth_for_auto(has_other_provider)?;
-                }
-                has_other_provider = has_openai
+                let mut configured = has_openai
                     || has_claude
                     || has_copilot
                     || has_antigravity
                     || has_gemini
                     || has_cursor
                     || has_openrouter;
-
-                if !has_claude {
-                    has_claude = oauth_consent::maybe_enable_claude_auth_for_auto(
-                        has_other_provider && !has_claude,
-                    )?;
-                }
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_copilot {
-                    has_copilot = oauth_consent::maybe_enable_copilot_auth_for_auto(
-                        has_other_provider && !has_copilot,
-                    )?;
-                }
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_gemini {
-                    has_gemini = oauth_consent::maybe_enable_gemini_auth_for_auto(
-                        has_other_provider && !has_gemini,
-                    )?;
-                }
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_cursor {
-                    has_cursor = oauth_consent::maybe_enable_cursor_auth_for_auto(
-                        has_other_provider && !has_cursor,
-                    )?;
+                // Only ask for consent until a usable provider has been found.
+                // Configured credentials still count without prompting.
+                use oauth_consent::{self as consent, Selection};
+                for (ready, enable) in [
+                    (
+                        &mut has_openai,
+                        consent::openai as fn(Selection) -> Result<bool>,
+                    ),
+                    (&mut has_claude, consent::claude),
+                    (&mut has_copilot, consent::copilot),
+                    (&mut has_gemini, consent::gemini),
+                    (&mut has_cursor, consent::cursor),
+                ] {
+                    if !*ready {
+                        *ready = enable(Selection::Auto {
+                            has_other_provider: configured,
+                        })?;
+                        configured |= *ready;
+                    }
                 }
 
                 if !has_openrouter {
-                    has_openrouter = maybe_enable_compat_provider_for_auto()?;
-                }
-
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_openrouter {
-                    has_openrouter = maybe_enable_external_api_key_auth_for_auto(
-                        has_other_provider && !has_openrouter,
-                    )?;
+                    has_openrouter = maybe_enable_compat_provider_for_auto()?
+                        || maybe_enable_external_api_key_auth_for_auto(configured)?;
                 }
 
                 availability = AutoProviderAvailability {

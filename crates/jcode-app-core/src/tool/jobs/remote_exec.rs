@@ -333,6 +333,23 @@ use environments::{SWARM_CHILD_PREFIX, swarm_client, swarm_target, swarm_worker}
 use environments::{bound_swarm_target, submitting_slot};
 pub(super) use legacy_bash::receipt_hint;
 
+/// Session attachments belong to the runtime even when the working
+/// directory is on a worker. Ordinary paths must never fall back locally.
+pub(super) fn routes_call(tool: &str, session_id: &str, input: &Value) -> bool {
+    if tool == "read"
+        && input
+            .get("file_path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| {
+                path.starts_with(crate::attachment::reply::PREFIX)
+                    || path.starts_with("session-image://")
+            })
+    {
+        return false;
+    }
+    routes(tool, session_id)
+}
+
 /// Whether this tool call should leave the runtime for `session_id`.
 pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
     ROUTED.contains(&tool) && has_remote_worker(session_id)

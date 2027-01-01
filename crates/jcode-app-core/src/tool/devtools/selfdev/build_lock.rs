@@ -2,22 +2,10 @@ use crate::storage;
 use anyhow::Result;
 use std::path::PathBuf;
 
+// Keep the inode stable. Unlinking a released lock can strand a queued
+// builder on the old inode while a third builder locks a new file.
 pub(super) struct BuildLockGuard {
-    file: Option<std::fs::File>,
-    path: PathBuf,
-}
-
-impl Drop for BuildLockGuard {
-    fn drop(&mut self) {
-        // Windows does not allow deleting an open lock file. Close the handle
-        // before unlinking so self-dev builds do not leave a permanent lock.
-        self.file.take();
-        if let Err(error) = std::fs::remove_file(&self.path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            crate::logging::warn(&format!("Could not remove self-dev build lock: {error}"));
-        }
-    }
+    _file: std::fs::File,
 }
 
 impl BuildLockGuard {
@@ -27,38 +15,16 @@ impl BuildLockGuard {
         Ok(dir.join(format!("{}.lock", worktree_scope)))
     }
 
-    #[cfg(unix)]
     pub(super) fn try_acquire(worktree_scope: &str) -> Result<Option<Self>> {
-        use std::fs::OpenOptions;
-
-        let path = Self::path_for_scope(worktree_scope)?;
-        let file = OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
-            .open(&path)?;
-        if jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
-            Ok(Some(Self {
-                file: Some(file),
-                path,
-            }))
-        } else {
-            Ok(None)
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub(super) fn try_acquire(worktree_scope: &str) -> Result<Option<Self>> {
-        use std::fs::OpenOptions;
-
-        let path = Self::path_for_scope(worktree_scope)?;
-        match OpenOptions::new().create_new(true).write(true).open(&path) {
-            Ok(file) => Ok(Some(Self {
-                file: Some(file),
-                path,
-            })),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-            Err(err) => Err(err.into()),
+            .open(Self::path_for_scope(worktree_scope)?)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
         }
     }
 }

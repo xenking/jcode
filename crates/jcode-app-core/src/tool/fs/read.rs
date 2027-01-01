@@ -348,7 +348,10 @@ impl Tool for ReadTool {
             let session_id = ctx.session_id.clone();
             let image = tokio::task::spawn_blocking(move || {
                 let local = crate::session::image_catalog::read_local(&session_id, &selector);
-                if selector.starts_with("img_") {
+                // Worker-backed sessions may resolve only their own attachments.
+                if selector.starts_with("img_")
+                    && !crate::tool::remote_exec::has_remote_worker(&session_id)
+                {
                     match local {
                         Ok(Some(image)) => return Ok(image),
                         Ok(None) => {}

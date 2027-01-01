@@ -45,7 +45,7 @@ impl Tool for DesktopTool {
         ) {
             bail!("use macos_computer_use for native computer use in this session");
         }
-        if matches!(&action, DesktopAction::Click { selector, .. } if selector.strip_prefix("ask:").and_then(super::interactive::kind_of).is_some_and(crate::protocol::AskKind::is_human_approval))
+        if matches!(&action, DesktopAction::Click { selector, .. } if ask_request_id(selector).and_then(super::interactive::kind_of).is_some_and(crate::protocol::AskKind::is_human_approval))
         {
             bail!(
                 "an approval must be answered by the user directly in the chat, not by automation"
@@ -81,6 +81,11 @@ impl Tool for DesktopTool {
             tokio::task::spawn_blocking(move || execute_local(action, &ctx.session_id)).await??;
         Ok(ToolOutput::new(serde_json::to_string_pretty(&result)?))
     }
+}
+
+fn ask_request_id(selector: &str) -> Option<&str> {
+    // Desktop encodes ask:<request>:<question>:<option>. IDs can contain colons.
+    selector.strip_prefix("ask:")?.rsplitn(3, ':').nth(2)
 }
 
 fn parse_action(mut input: Value) -> Result<DesktopAction> {
@@ -251,6 +256,16 @@ mod tests {
     };
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn ask_click_extracts_request_before_human_approval_check() {
+        assert_eq!(
+            ask_request_id("ask:client-ask:example:2:1"),
+            Some("client-ask:example")
+        );
+        assert_eq!(ask_request_id("ask:example:0:1"), Some("example"));
+        assert_eq!(ask_request_id("task:example:0:1"), None);
+    }
 
     #[test]
     fn desktop_wire_replay_accepts_list_options_and_explains_required_fields() {
