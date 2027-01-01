@@ -6,6 +6,7 @@ use crate::session::StoredDisplayRole;
 use jcode_agent_runtime::{
     InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
 };
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -506,15 +507,18 @@ impl Agent {
 
     pub(super) fn inject_soft_interrupts(&mut self) -> Vec<InjectedSoftInterrupt> {
         self.inject_before_tools(&[])
+            .continue_value()
+            .unwrap_or_default()
     }
 
     /// Check priority, close unstarted tool calls and record the steering
     /// message in one queue transaction. Send now, Delay and Hold can race
-    /// the boundary. No skip is committed if steering lost that race.
+    /// the boundary. Break leaves delivery to the next turn. Continue
+    /// carries only the inputs actually committed to this turn.
     pub(super) fn inject_before_tools(
         &mut self,
         unstarted: &[ToolCall],
-    ) -> Vec<InjectedSoftInterrupt> {
+    ) -> ControlFlow<(), Vec<InjectedSoftInterrupt>> {
         // A cancelled turn never makes another request. Injecting now would
         // put the user's next prompt into history with no reply, and the
         // client would treat it as delivered. Esc after typing a follow-up
@@ -528,7 +532,7 @@ impl Agent {
                     self.soft_interrupt_count()
                 ));
             }
-            return Vec::new();
+            return Break(());
         }
         let queue_handle = self.soft_interrupt_queue.clone();
         let mut queue = match queue_handle.lock() {
@@ -538,14 +542,28 @@ impl Agent {
                     "AGENT_SOFT_INTERRUPT_INJECT_LOCK_FAILED session={}",
                     self.session_id()
                 ));
-                return Vec::new();
+                return Continue(Vec::new());
             }
         };
+        // Send now commits the new mode before signalling cancellation.
+        // A tool boundary between the two must not launch new work or
+        // consume the selected prompt as ordinary steering.
+        if self.is_graceful_shutdown()
+            || queue.iter().any(|m| {
+                m.urgent
+                    && m.source == SoftInterruptSource::User
+                    && m.client_id.is_some()
+                    && m.editing_by.is_none()
+                    && m.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield
+            })
+        {
+            return Break(());
+        }
         if queue.is_empty()
             || (!unstarted.is_empty()
                 && !queue.iter().any(|m| m.urgent && self.can_inject_steer(m)))
         {
-            return Vec::new();
+            return Continue(Vec::new());
         }
         let previous_queue = queue.clone();
         let initial_message_count = self.session.message_count();
@@ -569,7 +587,7 @@ impl Agent {
             steering
         };
         if messages.is_empty() {
-            return Vec::new();
+            return Continue(Vec::new());
         }
         for call in unstarted {
             self.add_message(
@@ -824,7 +842,7 @@ impl Agent {
                     err
                 ));
             }
-            return Vec::new();
+            return Continue(Vec::new());
         }
         if !self.session.is_ephemeral()
             && let Err(err) = crate::soft_interrupt_store::overwrite(self.session_id(), &queue)
@@ -845,7 +863,7 @@ impl Agent {
                 .map(|interrupt| interrupt.content.len())
                 .sum::<usize>()
         ));
-        injected
+        Continue(injected)
     }
 
     /// Both delivery confirmation and persistence must agree on provenance.

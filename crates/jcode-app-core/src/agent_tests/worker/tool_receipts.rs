@@ -596,6 +596,15 @@ async fn incomplete_duplicate_and_late_drafts_never_execute() {
 
 #[tokio::test]
 async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effects() {
+    exercise_before_first_tool(false).await;
+}
+
+#[tokio::test]
+async fn send_now_after_steer_blocks_new_tools_before_the_cancel_signal_arrives() {
+    exercise_before_first_tool(true).await;
+}
+
+async fn exercise_before_first_tool(send_now: bool) {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let (mut agent, provider, effects) = setup().await;
     let queue = agent.soft_interrupt_queue();
@@ -618,7 +627,11 @@ async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effec
             author: None,
             active_skill: None,
             editing_by: None,
-            mode: jcode_agent_runtime::QueuedMessageMode::Steer,
+            mode: if send_now {
+                jcode_agent_runtime::QueuedMessageMode::AfterYield
+            } else {
+                jcode_agent_runtime::QueuedMessageMode::Steer
+            },
         });
         provider.try_send(Ok(finish())).unwrap();
         drop(provider);
@@ -630,7 +643,17 @@ async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effec
     .unwrap();
     turn.unwrap();
     assert!(effects.lock().unwrap().is_empty());
-    assert!(queue.lock().unwrap().is_empty());
+    let pending: Vec<_> = queue
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m.client_id.clone())
+        .collect();
+    if send_now {
+        assert_eq!(pending, [Some("steering-id".to_owned())]);
+    } else {
+        assert!(pending.is_empty());
+    }
     let mut closed = Vec::new();
     let mut delivered = 0;
     while let Ok(event) = rx.try_recv() {
@@ -649,7 +672,8 @@ async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effec
             _ => {}
         }
     }
-    assert_eq!(delivered, 1);
+    assert_eq!(delivered, usize::from(!send_now));
+    assert_eq!(closed, ["a", "b"]);
     let mut results = Vec::new();
     for message in agent.session.iter_messages() {
         for block in &message.content {
@@ -658,6 +682,7 @@ async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effec
             }
         }
         if message.id.starts_with("queued:") {
+            assert!(!send_now);
             assert_eq!(results, ["a", "b"]);
         }
     }

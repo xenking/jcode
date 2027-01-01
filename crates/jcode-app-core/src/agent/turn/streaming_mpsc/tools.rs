@@ -241,19 +241,27 @@ impl Agent {
             // reads already launched in parallel or tools the SDK has run.
             if parallel_reads.is_empty() && sdk_tool_results.is_empty() {
                 let unstarted = &tool_calls[tool_index..];
-                let injected = self.inject_before_tools(unstarted);
-                if !injected.is_empty() {
+                let close_skipped = |reason: &str| {
                     for call in unstarted {
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             memory: None,
                             id: call.id.clone(),
                             name: call.name.clone(),
-                            output: "Skipped after steering".into(),
+                            output: reason.into(),
                             error: None,
                             codemode: None,
                             ask: None,
                         });
                     }
+                };
+                let std::ops::ControlFlow::Continue(injected) = self.inject_before_tools(unstarted)
+                else {
+                    self.skip_tools_for_shutdown(unstarted, turn_cancel_guard)?;
+                    close_skipped("Skipped before starting");
+                    return Ok(ToolRoundEnd::TurnOver);
+                };
+                if !injected.is_empty() {
+                    close_skipped("Skipped after steering");
                     for event in
                         Self::build_soft_interrupt_events(injected, "C", Some(unstarted.len()))
                     {
