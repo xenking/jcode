@@ -679,7 +679,8 @@ pub(super) struct ComposerDraft {
 impl ComposerDraft {
     // Old live drafts expanded equal-sized pastes right-to-left. A deleted
     // marker left its payload behind, so align surviving markers to the last
-    // slots. Undo snapshots can predate later pastes and start at slot zero.
+    // slots. Walk back through edits so survivors keep their bindings until
+    // we undo the insertion of a marker with that line count.
     pub(super) fn number_pastes(&mut self) {
         let mut slots = std::collections::HashMap::<String, Vec<usize>>::new();
         for (slot, paste) in self.pasted_contents.iter().enumerate() {
@@ -688,14 +689,27 @@ impl ComposerDraft {
                 .or_default()
                 .push(slot);
         }
-        let number = |text: &mut String, cursor: &mut usize, live: bool| {
-            for (marker, group) in &slots {
+        for (marker, group) in &slots {
+            let mut available = group.len();
+            let mut newer_count: usize = 0;
+            let live = (&mut self.input, &mut self.cursor_pos);
+            for (text, cursor) in std::iter::once(live).chain(
+                self.undo
+                    .iter_mut()
+                    .rev()
+                    .map(|(text, cursor)| (text, cursor)),
+            ) {
                 let hits: Vec<_> = text
                     .rmatch_indices(marker)
                     .take(group.len())
                     .map(|(i, _)| i + marker.len() - 1)
                     .collect();
-                let available = if live { group.len() } else { hits.len() };
+                // A smaller earlier snapshot predates some pastes. An earlier
+                // deletion, by contrast, did not free any payload slots.
+                available = available
+                    .saturating_sub(newer_count.saturating_sub(hits.len()))
+                    .max(hits.len());
+                newer_count = hits.len();
                 for (end, slot) in hits.into_iter().zip(group[..available].iter().rev()) {
                     if *slot != 0 {
                         let suffix = format!(" #{}", slot + 1);
@@ -706,10 +720,6 @@ impl ComposerDraft {
                     }
                 }
             }
-        };
-        number(&mut self.input, &mut self.cursor_pos, true);
-        for (text, cursor) in &mut self.undo {
-            number(text, cursor, false);
         }
     }
 

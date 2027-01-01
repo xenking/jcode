@@ -104,3 +104,26 @@ fn legacy_stash_keeps_the_last_surviving_equal_length_pastes() {
         "sent stay\ntwo + stay\nthree"
     );
 }
+
+#[test]
+fn legacy_undo_preserves_survivors_after_deletion_and_an_unrelated_edit() {
+    let one = "[pasted 2 lines]";
+    let both = format!("{one} / {one}");
+    let edited = format!("{one} note");
+    let mut stash: super::ComposerDraft = serde_json::from_value(serde_json::json!({
+        "text": edited, "cursor": edited.len(), "pastes": ["first\npaste", "second\npaste"],
+        "undo": [[one, one.len()], [both, both.len()], [one, one.len()]]
+    }))
+    .unwrap();
+    stash.number_pastes();
+    let expand = |text| super::expand_paste_placeholders_with(&stash.pasted_contents, text);
+    assert_eq!(expand(&stash.input), "second\npaste note");
+    for ((text, cursor), expected) in stash.undo.iter().zip([
+        "first\npaste",
+        "first\npaste / second\npaste",
+        "second\npaste",
+    ]) {
+        assert_eq!(expand(text), expected);
+        assert_eq!(*cursor, text.len());
+    }
+}
