@@ -23,18 +23,26 @@ mod edit_stats;
 mod events;
 pub mod inline_html;
 mod memory_activity;
+pub mod project_mcp;
 pub use edit_stats::{
-    SessionEditStats, enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats,
-    record_session_edit,
+    enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats, record_session_edit,
 };
 pub use memory_activity::{
     MemoryActivitySnapshot, MemoryPipeline, MemoryState, MemoryStepResult, MemoryStepStatus,
 };
 mod requests;
+mod transcription;
+pub use transcription::{
+    MAX_TRANSCRIBE_STREAM_SAMPLES, TRANSCRIBE_STREAM_CAPABILITY, TranscribeOp, TranscribeStream,
+    TranscriptStream,
+};
 mod runtime_commands;
 pub use jcode_protocol::SessionFollowupPolicy;
 pub use jcode_protocol::{MAX_PROMPT_PREVIEWS, PromptPreview};
-pub use runtime_commands::{RuntimeCommand, RuntimeCommandOutput};
+pub use runtime_commands::{
+    ModelRouteInfo, PERSISTENT_BUDGET_CAPABILITY, PersistentBudget, RuntimeCommand,
+    RuntimeCommandOutput,
+};
 mod search;
 pub use search::{
     SessionSearchHighlight, SessionSearchHit, SessionSearchResults, SessionSearchRole,
@@ -44,6 +52,7 @@ mod sockets;
 mod swarm_metadata;
 pub mod transcript;
 mod worker_meta;
+mod workspace;
 
 pub use await_state::{PendingAwait, pending_awaits_for_session, pending_awaits_in};
 pub use blocking_io::forbid_blocking_local_io;
@@ -53,6 +62,9 @@ pub use jcode_applet_types;
 pub use jcode_message_types::{ConversationPart, PersistentTurnState};
 pub use jcode_message_types::{SpeedAvailability, SpeedMode, SpeedOption};
 pub use jcode_protocol::AskBody;
+pub use jcode_protocol::{
+    AttachedReply, REPLY_ATTACHMENTS_CAPABILITY, ReplyAttachment, ReplyTarget,
+};
 pub use jcode_protocol::{ModeState, ModeStateSource, SkillAdvice, SkillSuggestion};
 pub use jcode_selfdev_types::ServingIdentity;
 pub use jcode_session_types::SessionImageRef;
@@ -99,6 +111,7 @@ pub use swarm_metadata::{
     enrich_sessions_from_local_swarm_state, enrich_sessions_from_swarm_state,
 };
 pub use worker_meta::{local_worker_meta, worker_ids, worker_meta, worker_meta_for};
+pub use workspace::*;
 
 #[cfg(test)]
 #[path = "harness_api_tests/schema_snapshot.rs"]
@@ -127,7 +140,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 32;
+pub const API_VERSION_MINOR: u32 = 37;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,

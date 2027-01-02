@@ -347,7 +347,6 @@ impl SharedMcpPool {
                 let mut clients = self.clients.lock().await;
                 clients.insert(name.to_string(), client);
             }
-            failure_ledger::record_success(name);
         }
 
         {
@@ -369,7 +368,7 @@ impl SharedMcpPool {
         name: String,
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
-        if let Some(record) = self.recent_failure(&name).await {
+        if let Some(record) = self.recent_failure(&name, &config).await {
             return Err(format!(
                 "{} (retry suppressed for ~{}s after recent failure)",
                 record.message,
@@ -391,7 +390,7 @@ impl SharedMcpPool {
                 {
                     Ok(false)
                 } else {
-                    let error = failure_ledger::failure(&name)
+                    let error = failure_ledger::connection_backoff(&name, &config)
                         .map(|record| record.message)
                         .unwrap_or_else(|| {
                             "Connection attempt did not produce a handle".to_string()
@@ -415,10 +414,15 @@ impl SharedMcpPool {
                             self.config_dir.as_deref(),
                             error,
                         );
-                        failure_ledger::record_failure(&name, &message);
                         Err(message)
                     }
                 };
+                failure_ledger::finish_connection(
+                    &name,
+                    &config,
+                    outcome.as_ref().err().map(String::as_str),
+                )
+                .await;
                 self.finish_connect(&name, notify, result).await;
                 guard.notify = None;
                 outcome
@@ -445,7 +449,11 @@ impl SharedMcpPool {
         }
     }
 
-    async fn recent_failure(&self, name: &str) -> Option<failure_ledger::FailureRecord> {
+    async fn recent_failure(
+        &self,
+        name: &str,
+        config: &McpServerConfig,
+    ) -> Option<failure_ledger::FailureRecord> {
         if self
             .handles
             .read()
@@ -455,7 +463,7 @@ impl SharedMcpPool {
         {
             return None;
         }
-        failure_ledger::backoff(name)
+        failure_ledger::connection_backoff(name, config)
     }
 }
 

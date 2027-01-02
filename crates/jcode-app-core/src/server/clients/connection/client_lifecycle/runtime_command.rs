@@ -8,6 +8,41 @@ pub(super) struct SkillTurn {
 }
 
 impl ClientConnection {
+    fn stored_receipt(&self, call_id: &str, handle: &str) -> Result<crate::session::StoredResult> {
+        let session = &self.client_session_id;
+        if !self.client_subscribed
+            || !self.peer.has_same_user_credentials()
+            || !crate::tool::creation_allows(session, "read_result")
+            || !crate::tool::session_allows_tool(session, "read_result")
+            || crate::tool::sdk::custom(session, "read_result")
+        {
+            anyhow::bail!("Stored result access denied");
+        }
+        let agent = self.agent.try_lock()?;
+        if agent.session_id() != session || !agent.registry().turn_allows("read_result") {
+            anyhow::bail!("Stored result session or turn changed");
+        }
+        Agent::read_session(&agent, |session| session.stored_result(call_id, handle))
+            .ok_or_else(|| anyhow::anyhow!("Missing or invalid stored result receipt"))
+    }
+
+    async fn stored_result(&self, args: &[String]) -> Result<serde_json::Value> {
+        let [call_id, handle] = args else {
+            anyhow::bail!("Expected a call ID and result handle");
+        };
+        let receipt = self.stored_receipt(call_id, handle)?;
+        let (receipt, text) =
+            tokio::task::spawn_blocking(move || receipt.read().map(|text| (receipt, text)))
+                .await??;
+        if self.stored_receipt(call_id, handle)? != receipt {
+            anyhow::bail!("Stored result receipt changed during read");
+        }
+        Ok(serde_json::json!({
+            "session_id": self.client_session_id, "call_id": call_id, "handle": handle,
+            "bytes": text.len(), "text": text
+        }))
+    }
+
     async fn prepare_skill_turn(&self, name: &str, arguments: &str) -> Result<SkillTurn> {
         let working_dir =
             queued_skill_working_dir(&self.client_session_id, &self.initial_working_dir)?;
@@ -60,7 +95,6 @@ impl ClientConnection {
         };
         let skill = self.prepare_skill_turn(&suggestion.skill, "").await?;
         let queued = crate::skill::advice::accept_after_enqueue(session_id, suggestion_id, || {
-            crate::turn_activity::global().resume(session_id)?;
             self.session_control.enqueue_user_prompt_with_skill(
                 format!("skill-suggestion-{suggestion_id}"),
                 format!("/skill:{}", suggestion.skill),
@@ -70,7 +104,7 @@ impl ClientConnection {
                 None,
                 Vec::new(),
                 None,
-                false,
+                true,
             )?;
             Ok(())
         })?;
@@ -101,12 +135,29 @@ impl ClientConnection {
             )
             .await;
         }
-        dispatch_queued_prompt!(self, false);
+        self.recheck_queued_prompt().await;
     }
 
     pub(super) async fn runtime_command_requests(&mut self, request: Request) -> Result<Outcome> {
         match request {
             Request::RuntimeCommand { id, command, args } => {
+                if command == "stored_result" {
+                    let reply = match self.stored_result(&args).await {
+                        Ok(data) => ServerEvent::RuntimeCommandResult {
+                            id,
+                            command,
+                            data,
+                            message: String::new(),
+                        },
+                        Err(_) => ServerEvent::Error {
+                            id,
+                            message: "Stored result unavailable for this session".into(),
+                            retry_after_secs: None,
+                        },
+                    };
+                    write_direct_event(&self.writer, &reply).await?;
+                    return Ok(Outcome::Next);
+                }
                 let mut queued_skill_run = false;
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     if command == "acknowledge_turn" {
@@ -225,7 +276,13 @@ impl ClientConnection {
                         } else { serde_json::json!({"signed_in": false, "status": "not_signed_in"}) };
                         return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
                     }
-                    let mut guard = self.agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this runtime command after the current turn."))?;
+                    let mut guard = self.agent.try_lock().map_err(|e| anyhow::Error::new(e).context("Session is busy. Retry this runtime command after the current turn."))?;
+                    if parsed == jcode_harness_api::RuntimeCommand::PersistentBudget {
+                        anyhow::ensure!(self.client_subscribed && guard.session_id() == self.client_session_id,
+                            "Persistent budget requires the attached session");
+                        anyhow::ensure!(args.is_empty() || !self.client_is_processing,
+                            "Session is busy. Change the duration after the current turn.");
+                    }
                     super::super::runtime_commands::execute(&mut guard, parsed, &args, self.swarm_enabled, serde_json::Value::Null).await
                 }.await;
                 match result {
@@ -318,7 +375,9 @@ impl ClientConnection {
                             ServerEvent::Error {
                                 id,
                                 message: error.to_string(),
-                                retry_after_secs: None,
+                                retry_after_secs: error
+                                    .is::<tokio::sync::TryLockError>()
+                                    .then_some(1),
                             },
                             "client_lifecycle: Error",
                         );

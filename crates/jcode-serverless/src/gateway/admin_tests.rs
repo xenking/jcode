@@ -1,3 +1,4 @@
+use super::admin_session::admin_transcript_view;
 use super::*;
 
 #[test]
@@ -276,4 +277,49 @@ fn admin_transcript_view_reports_only_scoped_durable_admission() {
         let idle = view(&cp, Some(Default::default()));
         assert_eq!(idle["awaiting_admission"], false, "{field}");
     }
+}
+
+#[tokio::test]
+async fn client_listener_shares_sessions_but_never_serves_admin_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let admin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client_addr = client.local_addr().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("gateway-test-key"));
+    let gateway = ServerlessGateway::start_on_listeners(
+        admin,
+        Some(client),
+        dir.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer.clone(),
+        GatewayHandlers {
+            admin_token: Some(SecretString::new("operator-token")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (addr, status) in [(client_addr, 404), (gateway.addr(), 200)] {
+        let response = http
+            .get(format!("http://{addr}/v1/admin/sessions"))
+            .header(ADMIN_TOKEN_HEADER, "operator-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status);
+    }
+    let tenant = TenantId::remote("test-account").unwrap();
+    let grant = signer.issue(&tenant, "gateway", 60);
+    let path = "/v1/sessions/pilot-session";
+    assert!(
+        http_call(client_addr, "PUT", path, Some(grant.expose()), "{}")
+            .await
+            .contains("200 OK")
+    );
+    assert!(
+        http_call(gateway.addr(), "GET", path, Some(grant.expose()), "")
+            .await
+            .ends_with("{}")
+    );
 }

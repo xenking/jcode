@@ -1,16 +1,23 @@
 //! Server-to-client events: replies and streaming.
 
 use crate::search::SessionSearchHit;
+use crate::{ModelRouteInfo, TranscriptStream};
 pub use jcode_message_types::{CacheKeepaliveHit, CacheKeepaliveUsage};
 use serde::{Deserialize, Serialize};
 
 mod file_references;
 pub use file_references::*;
+pub mod history_trace;
 
 /// Curated event surface. Internally-tagged on `"ev"`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum ApiEvent {
+    /// Private reply to ProjectMcp. Never part of session history.
+    ProjectMcp {
+        session_id: String,
+        catalog: crate::project_mcp::Catalog,
+    },
     /// Reply to `ListProjectDirectories`, with absolute paths on the runtime machine.
     ProjectDirectories {
         directory: String,
@@ -439,6 +446,8 @@ pub enum ApiEvent {
     AudioTranscript {
         text: String,
     },
+    /// Private reply. Only a successful finish carries a final transcript.
+    TranscriptStream(TranscriptStream),
 
     /// Reply to `DesktopStateGet` / `DesktopStateSubscribe`; also sent without
     /// a request when a subscriber missed pushes and must resync.
@@ -468,6 +477,13 @@ pub enum ApiEvent {
     DesktopStateRejected {
         reason: crate::DesktopStateRejection,
         message: String,
+    },
+
+    /// Full active subset for the current watch. Revision is connection-local
+    /// and independent of the persisted Desktop state revision.
+    DesktopStateActivity {
+        revision: u64,
+        active: Vec<String>,
     },
 
     /// Another connection changed a subscribed space.
@@ -1038,7 +1054,16 @@ pub enum ApiEvent {
         session_id: String,
         preview: FileReferencePreview,
     },
-
+    /// A loose local branch or a detached HEAD. No index or worktree status.
+    SessionGitHead {
+        session_id: String,
+        branch: Option<String>,
+        head: String,
+    },
+    SessionGit {
+        session_id: String,
+        result: crate::SessionGitResult,
+    },
     /// Reply to `ReadFile`.
     FileContent {
         session_id: String,
@@ -1144,130 +1169,13 @@ mod error_code;
 pub use error_code::ErrorCode;
 
 mod session_info;
-pub use session_info::SessionInfo;
+pub use session_info::{SessionEditStats, SessionInfo};
 
 mod swarm;
 pub use swarm::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ModelRouteInfo {
-    pub model: String,
-    pub provider: String,
-    pub api_method: String,
-    pub available: bool,
-    pub detail: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub speed_options: Vec<crate::SpeedOption>,
-    /// Explicit effort values for this route, separate from the provider default.
-    /// Missing means unknown. An empty list means no explicit choices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_efforts: Option<Vec<String>>,
-    /// Tracked turns and prior picker selections, when supplied by the runtime.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<crate::ModelUsage>,
-    /// The account the route runs on (`provider:label`), when it names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    /// The account's resolved icon.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon: Option<String>,
-}
-
-/// Provider-reported portions of the cache write total, not additional tokens.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CacheWriteTtls {
-    pub five_minutes: u64,
-    pub one_hour: u64,
-}
-
-/// Price coverage of one provider response, never a turn total or a bill.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum UsagePricingStatus {
-    /// API-equivalent estimate in billionths of a US dollar. Zero is explicit.
-    Metered {
-        /// Decimal string on the public wire to preserve all 64 bits in JavaScript.
-        #[serde(with = "decimal_nanos")]
-        nanos: u64,
-    },
-    /// Counters are complete but the daemon could not price the response.
-    Unpriced,
-    /// Incomplete or ambiguous coverage. A zero counter may be a placeholder.
-    #[serde(other)]
-    Partial,
-}
-
-mod decimal_nanos {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(nanos: &u64, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(nanos)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
-    }
-
-    pub mod optional {
-        use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-        #[derive(Serialize, Deserialize)]
-        struct Nanos(#[serde(with = "super")] u64);
-
-        pub fn serialize<S: Serializer>(
-            value: &Option<u64>,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            value.map(Nanos).serialize(serializer)
-        }
-
-        pub fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<Option<u64>, D::Error> {
-            Ok(Option::<Nanos>::deserialize(deserializer)?.map(|nanos| nanos.0))
-        }
-    }
-}
-
-/// Durable usage for one user turn, summed across its assistant/tool rounds.
-/// Input is the raw provider-reported count, not normalized across providers.
-/// Cache reads may be included in input (OpenAI) or separate (Anthropic).
-/// Missing telemetry is unknown, not zero. Counts are absent if any assistant
-/// round lacks that metric. This is not a session total or a bill.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct ResponseStats {
-    /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
-    /// so restored history leaves this absent. Never inferred from tool timings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_secs: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    /// Complete sum of normalized prompts, already including cache reads and writes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens: Option<u64>,
-    /// Complete sum of stored API-equivalent estimates in billionths of a US
-    /// dollar. A decimal string on the public wire. Missing is not zero.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "decimal_nanos::optional"
-    )]
-    pub metered_cost_nanos: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_creation_tokens: Option<u64>,
-    /// Distinct tool calls in the completed turn, when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<u64>,
-}
-
 mod history;
-pub use history::{HistoryMessage, HistoryTool};
+pub use history::{CacheWriteTtls, HistoryMessage, HistoryTool, ResponseStats, UsagePricingStatus};
 mod rendered_image;
 pub use rendered_image::{RenderedImage, RenderedImageAnchor, RenderedImageSource};
 

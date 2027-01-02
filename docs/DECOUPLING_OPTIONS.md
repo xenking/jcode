@@ -9,7 +9,7 @@ The goal is no module cycles. Rebuild time can guide the order of work, but it d
 3. Migrate the callers before deleting the old entry point. Keep compatibility re-exports only when an external caller needs them and they do not recreate the cycle.
 4. Rerun the dependency check and the tests for the affected crates. Remove the resolved allowlist entry.
 
-See [base layering](plans/JCODE_BASE_LAYERING.md) and [TUI app layering](plans/TUI_APP_LAYERING.md) for ownership guidelines.
+See [TUI app layering](plans/TUI_APP_LAYERING.md) for ownership guidelines.
 
 ## Compare proposed crate boundaries
 

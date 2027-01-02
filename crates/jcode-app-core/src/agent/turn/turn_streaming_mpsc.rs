@@ -15,29 +15,6 @@ mod streamed_tools;
 use super::mcp_schema_retry::{McpSchemaRetries, SchemaNotice};
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
-impl AttemptUsage {
-    fn live_event(
-        &self,
-        budget: usize,
-        output_tps_milli: Option<u64>,
-        cache_write_ttls: Option<jcode_message_types::CacheWriteTtls>,
-    ) -> ServerEvent {
-        let [input, output, cache_read_input, cache_creation_input] = self.counters();
-        ServerEvent::TokenUsage {
-            input: input.unwrap_or(0),
-            output: output.unwrap_or(0),
-            response_only: self.mirror,
-            output_tps_milli,
-            prompt_tokens: self.prompt_tokens,
-            cache_read_input,
-            cache_creation_input,
-            cache_write_ttls,
-            effective_budget: Some(budget),
-            pricing: self.pricing(),
-        }
-    }
-}
-
 impl Agent {
     pub(super) async fn run_turn_streaming_from_boundary(
         &mut self,
@@ -295,10 +272,6 @@ impl Agent {
             };
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
-            let request_id = usage_recorder
-                .request_id()
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let kv_request = self.stream_cache_request_event(
                 send_messages,
                 durable_message_count,
@@ -313,7 +286,7 @@ impl Agent {
             if let Err(error) = event_tx.send(kv_request) {
                 logging::debug(&format!("KV request event receiver disconnected: {error}"));
             }
-            let mut usage = AttemptUsage::for_agent(self);
+            let mut usage = AttemptUsage::for_request(self, usage_recorder.request_id());
             let mut keepalive = stream_keepalive_ticker();
             let hosted = crate::serverless_client::continuity::Tracking::new(
                 &self.session,
@@ -498,7 +471,6 @@ impl Agent {
             let mut executed_native_tool = false;
             let mut retry_after_network_recovery = false;
             let mut stop_reason: Option<String> = None;
-            let mut reported_model = None;
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
             let provider_name = self.provider.name().to_string();
@@ -1276,7 +1248,7 @@ impl Agent {
                             );
                         }
                         if let StreamEvent::ResolvedModel { model } = event {
-                            reported_model = Some(model.clone());
+                            usage.resolve_model(&model);
                             usage_recorder.resolve_model(model);
                         }
                     }
@@ -1288,7 +1260,6 @@ impl Agent {
                         serving_auth = None;
                         self.rollback_attempt(&mut usage_recorder, &mut worker_budget)
                             .await?;
-                        reported_model = None;
                         usage.rollback();
                         last_published_usage = None;
                         cache_write_ttls = None;
@@ -1571,12 +1542,7 @@ impl Agent {
             }
             // The stream is over, so no timer will flush what is still held.
             event_tx.flush();
-            let [
-                usage_input,
-                usage_output,
-                usage_cache_read,
-                usage_cache_creation,
-            ] = usage.counters();
+            let [_, usage_output, usage_cache_read, _] = usage.counters();
             let has_usage = !usage.is_empty();
             let miss = if has_usage && !retry_after_compaction && !retry_after_network_recovery {
                 if openai_native_compaction.is_some() {
@@ -1651,39 +1617,14 @@ impl Agent {
             let api_elapsed = api_start.elapsed();
             let timing = attempt.finish();
 
-            Agent::log_agent_provider_stream_lifecycle(
-                logging::LogLevel::Info,
+            if let Some(event) = usage.request_event(
                 self,
-                "stream_complete",
                 api_start,
-                || {
-                    vec![
-                        ("mode", "mpsc".to_string()),
-                        ("saw_message_end", saw_message_end.to_string()),
-                        (
-                            "stop_reason",
-                            stop_reason.clone().unwrap_or_else(|| "none".to_string()),
-                        ),
-                        ("input", usage_input.unwrap_or(0).to_string()),
-                        ("output", usage_output.unwrap_or(0).to_string()),
-                        ("cache_read", usage_cache_read.unwrap_or(0).to_string()),
-                        ("cache_write", usage_cache_creation.unwrap_or(0).to_string()),
-                    ]
-                },
-            );
-
-            if saw_message_end || timing.cancel_accepted_ms.is_some() {
-                let _ = event_tx.send(ServerEvent::RequestUsage {
-                    session_id: self.session.id().to_owned(),
-                    request_id: request_id.clone(),
-                    attempt_timing: Some(timing.clone()),
-                    provider: provider.name().into(),
-                    model: reported_model.unwrap_or_else(|| provider.model()),
-                    input: usage_input,
-                    output: usage_output,
-                    cache_read_input: usage_cache_read,
-                    cache_creation_input: usage_cache_creation,
-                });
+                &timing,
+                saw_message_end,
+                stop_reason.as_deref(),
+            ) {
+                let _ = event_tx.send(event);
             }
 
             if saw_message_end {
@@ -1778,13 +1719,12 @@ impl Agent {
             let hosted_reply = hosted.reply_id(&self.session)?;
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
-                let token_usage = self.stored_token_usage(
+                let message_id = self.add_model_response(
+                    content_blocks,
                     &usage,
                     api_elapsed,
                     std::mem::take(&mut attempt_timings),
                 );
-                let message_id =
-                    self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
                 let message_id = hosted.bind_reply(&mut self.session, message_id, hosted_reply);
                 self.push_embedding_snapshot_if_semantic(&text_content);
                 self.session.save()?;

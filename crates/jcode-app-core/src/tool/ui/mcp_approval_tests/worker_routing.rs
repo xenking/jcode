@@ -104,6 +104,9 @@ async fn denying_a_workers_card_refuses_its_call() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn always_server_from_a_workers_card_covers_the_next_worker_call() {
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let Some(f) = Fixture::on_disk(json!("annotations"), &[]).await else {
         return;
     };

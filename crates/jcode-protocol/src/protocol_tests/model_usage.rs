@@ -53,3 +53,71 @@ fn route_account_and_icon_default_absent_and_round_trip() {
     assert_eq!(route.account.as_deref(), Some("claude:fox"));
     assert_eq!(serde_json::to_value(route).unwrap(), new);
 }
+
+#[test]
+fn masked_provider_email_is_additive_and_null_clears_identity() -> Result<()> {
+    for packet in [
+        r#"{"type":"history","id":1,"session_id":"s","messages":[]}"#,
+        r#"{"type":"model_changed","id":1,"model":"m"}"#,
+    ] {
+        let mut wire: serde_json::Value = serde_json::from_str(packet)?;
+        let old: ServerEvent = serde_json::from_value(wire.clone())?;
+        assert!(serde_json::to_value(old)?["provider_oauth_masked_email"].is_null());
+        wire["provider_oauth_masked_email"] = serde_json::json!("j***1@example.com");
+        let event: ServerEvent = serde_json::from_value(wire)?;
+        assert_eq!(
+            serde_json::to_value(event)?["provider_oauth_masked_email"],
+            "j***1@example.com"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn provider_oauth_account_label_defaults_and_roundtrips() -> Result<()> {
+    for legacy in [
+        r#"{"type":"history","id":1,"session_id":"test","messages":[]}"#,
+        r#"{"type":"model_changed","id":1,"model":"test"}"#,
+    ] {
+        for label in [None, Some("work"), Some("personal-α")] {
+            let mut value: serde_json::Value = serde_json::from_str(legacy)?;
+            if let Some(label) = label {
+                value["provider_oauth_account_label"] = label.into();
+            }
+            let event = parse_event_json(&value.to_string())?;
+            let actual = match &event {
+                ServerEvent::History {
+                    provider_oauth_account_label,
+                    ..
+                }
+                | ServerEvent::ModelChanged {
+                    provider_oauth_account_label,
+                    ..
+                } => provider_oauth_account_label.as_deref(),
+                _ => return Err(anyhow!("wrong event type")),
+            };
+            assert_eq!(actual, label);
+            let wire = encode_event(&event);
+            let encoded: serde_json::Value = serde_json::from_str(wire.trim())?;
+            assert_eq!(
+                encoded["provider_oauth_account_label"],
+                serde_json::json!(label)
+            );
+            let decoded = parse_event_json(wire.trim())?;
+            match decoded {
+                ServerEvent::History {
+                    provider_oauth_account_label,
+                    ..
+                }
+                | ServerEvent::ModelChanged {
+                    provider_oauth_account_label,
+                    ..
+                } => {
+                    assert_eq!(provider_oauth_account_label.as_deref(), label);
+                }
+                _ => return Err(anyhow!("wrong event type")),
+            }
+        }
+    }
+    Ok(())
+}

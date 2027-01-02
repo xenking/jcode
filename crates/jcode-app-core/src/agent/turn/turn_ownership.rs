@@ -2,12 +2,13 @@
 use super::InterruptSignal;
 use crate::protocol::{MAX_COMM_SUMMARY_TOOL_CALLS, ToolCallSummary, TurnIdentity};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
 
 #[derive(Default)]
 struct TurnState {
     latest: u64,
     active: Option<TurnIdentity>,
+    text_snapshots: Option<mpsc::Sender<String>>,
 }
 
 #[derive(Clone)]
@@ -37,6 +38,20 @@ impl TurnObserver {
 
     pub(crate) fn runtime_generation(&self) -> &str {
         &self.generation
+    }
+
+    pub(crate) async fn request_text_snapshot(&self, connection_id: &str) {
+        let requests = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .text_snapshots
+            .clone();
+        if let Some(requests) = requests
+            && requests.send(connection_id.to_owned()).await.is_err()
+        {
+            crate::logging::debug("Turn ended before accepting a text snapshot request");
+        }
     }
 
     pub(crate) fn snapshot(&self) -> (u64, Option<TurnIdentity>) {
@@ -101,6 +116,7 @@ impl Drop for Reservation {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.active.as_ref() == Some(&self.identity) {
                 state.active = None;
+                state.text_snapshots = None;
             }
         }
         // Open the gate before announcing it: a listener that reacts by
@@ -158,6 +174,17 @@ impl TurnLease {
             pending: signal.is_set(),
         });
         start.pending || signal.is_set() || signal.epoch() != start.epoch
+    }
+
+    pub(crate) fn text_snapshot_requests(&self) -> mpsc::Receiver<String> {
+        let (requests, receiver) = mpsc::channel(16);
+        self.reservation
+            .observer
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .text_snapshots = Some(requests);
+        receiver
     }
 
     pub(crate) fn publication_pin(&self) -> TurnPublicationPin {

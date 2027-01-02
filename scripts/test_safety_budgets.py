@@ -89,7 +89,7 @@ fn real<'a>(value: &'a str) { real.unwrap(); real.ok(); }
         for name in ("check_panic_budget", "check_swallowed_error_budget"):
             module = load(name)
             with self.subTest(scanner=name), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
+                root = Path(directory).resolve()
                 (root / "src").mkdir()
                 sources = {
                     "lib.rs": '#[cfg(test)]\n#[path = "renamed.rs"]\nmod checks;\nmod production;\n// #[cfg(test)] mod production;\nconst TEXT: &str = r#"mod production;"#;',

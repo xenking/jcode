@@ -66,6 +66,25 @@ pub fn setsid() -> io::Result<()> {
     }
 }
 
+/// Start the child in the open directory even if its original path is reused.
+/// A non-directory handle causes spawn to fail.
+pub fn command_in_directory(command: &mut std::process::Command, dir: std::fs::File) {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+
+    let enter_directory = move || {
+        // SAFETY: the closure owns the open file through fork and fchdir
+        // uses its descriptor only for the duration of this call.
+        if unsafe { libc::fchdir(dir.as_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    // SAFETY: the child only invokes async-signal-safe fchdir and reads
+    // errno without allocating on failure.
+    unsafe { command.pre_exec(enter_directory) };
+}
+
 /// Restore default SIGINT handling and start a new session in a forked child.
 /// Both operations are async-signal-safe for use in `pre_exec`.
 pub fn start_interruptible_session() -> io::Result<()> {
@@ -210,6 +229,33 @@ mod tests {
             Some(libc::ECHILD)
         );
         assert!(passwd_home_dir(getuid()).is_some());
+    }
+
+    #[test]
+    fn child_uses_pinned_directory_after_path_replacement() {
+        use std::fs::{self, File};
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let original = tmp.path().join("repo");
+        fs::create_dir(&original).unwrap();
+        fs::write(original.join("marker"), "first").unwrap();
+        let mut command = Command::new("cat");
+        command.arg("marker");
+        command_in_directory(&mut command, File::open(&original).unwrap());
+        fs::rename(&original, tmp.path().join("moved")).unwrap();
+        fs::create_dir(&original).unwrap();
+        fs::write(original.join("marker"), "second").unwrap();
+        let read = command.output().unwrap();
+        assert!(read.status.success());
+        assert_eq!(read.stdout, b"first");
+
+        let mut wrong = Command::new("true");
+        command_in_directory(&mut wrong, File::open(original.join("marker")).unwrap());
+        assert_eq!(
+            wrong.status().unwrap_err().raw_os_error(),
+            Some(libc::ENOTDIR)
+        );
     }
 
     #[test]

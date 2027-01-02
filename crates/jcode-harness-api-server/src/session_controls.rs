@@ -519,6 +519,54 @@ async fn routing_multiplier_roundtrips_over_the_daemon_socket() {
     daemon.await.unwrap();
 }
 
+pub(super) async fn daemon_draft_models(socket: &std::path::Path) -> ApiEvent {
+    let query = async {
+        let mut stream = Stream::connect(socket).await?;
+        write_json_line(
+            &mut stream,
+            &serde_json::json!({"type":"comm_list_models", "id":1, "session_id":""}),
+        )
+        .await?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while read_frame(&mut reader, &mut line).await? != 0 {
+            let reply: Value = serde_json::from_str(&line)?;
+            if reply["id"] != 1 {
+                continue;
+            }
+            match reply["type"].as_str() {
+                Some("comm_list_models_response") => {
+                    return Ok(ApiEvent::DraftModels {
+                        current: reply["current_model"].as_str().map(str::to_owned),
+                        routes: if reply["model_routes"].is_null() {
+                            Vec::new()
+                        } else {
+                            serde_json::from_value(reply["model_routes"].clone())?
+                        },
+                    });
+                }
+                Some("error") => anyhow::bail!(
+                    "{}",
+                    reply["message"].as_str().unwrap_or("catalog unavailable")
+                ),
+                _ => {}
+            }
+        }
+        anyhow::bail!("daemon closed before returning the draft catalog")
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(4), query).await {
+        Ok(Ok(event)) => event,
+        Ok(Err(error)) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: error.to_string(),
+        },
+        Err(_) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: "Draft model catalog timed out".into(),
+        },
+    }
+}
+
 /// One-shot read of the skills a new session in `working_dir` would offer.
 /// Needs no session, so a draft lists the runtime machine's own skills.
 pub(super) async fn daemon_draft_skills(

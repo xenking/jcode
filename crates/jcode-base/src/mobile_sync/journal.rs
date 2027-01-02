@@ -97,7 +97,11 @@ fn journal_prefix(path: &Path, len: u64) -> Option<(Vec<u8>, bool)> {
         return None;
     }
     bytes.strip_suffix(b"\n")?;
-    Some((bytes, file.read(&mut [0]).ok()? != 0))
+    let Ok(extra) = file.read(&mut [0]) else {
+        crate::logging::debug("Cannot verify mobile journal length, reloading the session");
+        return None;
+    };
+    Some((bytes, extra != 0))
 }
 
 // Follow at most one complete extension, never a replacement. The caller
@@ -134,7 +138,12 @@ fn ack_extension(bytes: &[u8], mut missing: usize) -> Option<usize> {
     }
     let mut end = 0;
     for line in bytes.split_inclusive(|b| *b == b'\n') {
-        let entry = serde_json::from_slice::<Count>(line).ok()?;
+        let Ok(entry) = serde_json::from_slice::<Count>(line) else {
+            crate::logging::debug(
+                "Invalid mobile journal entry while locating the acknowledged row",
+            );
+            return None;
+        };
         missing = missing.checked_sub(entry.append_messages.len())?;
         end += line.len();
         if missing == 0 {

@@ -382,6 +382,8 @@ fn read_tool_description_advertises_supported_file_types() {
         .expect("file_path should have a description");
     assert!(file_path_description.contains("file"));
     assert!(file_path_description.contains("session-image://<image_id>"));
+    assert!(file_path_description.contains("session-image://N"));
+    assert!(file_path_description.contains("session-file://<id>"));
     assert!(description.contains("session-image://<image_id>"));
 }
 

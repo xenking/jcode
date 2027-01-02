@@ -97,6 +97,16 @@ pub fn force_stop(session_id: &str) -> bool {
     !handles.is_empty()
 }
 
+/// Queue admission must account for a server turn before its spawned task
+/// has registered a provider signal. Non-server turns only have the signal.
+pub(crate) fn turn_in_progress(session_id: &str) -> bool {
+    has_active_turn(session_id)
+        || FORCE_STOPS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(session_id)
+}
+
 /// True after an abort request until the supervisor has finished cleanup.
 pub fn force_stop_in_progress(session_id: &str) -> bool {
     FORCE_STOPS

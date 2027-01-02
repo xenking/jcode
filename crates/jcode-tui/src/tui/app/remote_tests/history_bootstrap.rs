@@ -249,6 +249,52 @@ fn hosted_reload_waits_out_only_its_own_starting_marker() {
     }
 }
 
+#[test]
+fn quiet_retry_wakes_each_staged_prompt_once_after_admission() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for source in ["history", "switch", "startup"] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        let mut remote = RemoteConnection::dummy();
+        remote.mark_history_loaded();
+        let prompt = crate::tui::app::input::PreparedInput {
+            raw_input: "held".into(),
+            expanded: "held".into(),
+            images: vec![],
+            pasted_contents: Vec::new(),
+        };
+        app.input = "new draft".into();
+        match source {
+            "history" => app.pending_prompt_before_history = Some(prompt),
+            "switch" => app.pending_prompt_after_model_switch = Some(prompt),
+            _ => {
+                app.input = prompt.raw_input;
+                app.submit_input_on_startup = true;
+            }
+        }
+        app.remote_queue_retry_not_before = Some(Instant::now() + Duration::from_secs(30));
+        rt.block_on(handle_tick(&mut app, &mut remote));
+        assert!(
+            !app.pending_queued_dispatch && !app.is_processing,
+            "{source}"
+        );
+
+        app.remote_queue_retry_not_before = Some(Instant::now());
+        rt.block_on(handle_tick(&mut app, &mut remote));
+        assert!(std::mem::take(&mut app.pending_queued_dispatch), "{source}");
+        rt.block_on(process_remote_followups(&mut app, &mut remote));
+        let sent = app.current_message_id.expect("held prompt sent");
+        rt.block_on(handle_tick(&mut app, &mut remote));
+        assert!(!app.pending_queued_dispatch, "{source}");
+        assert_eq!(app.current_message_id, Some(sent));
+        assert_eq!(
+            app.input,
+            if source == "startup" { "" } else { "new draft" }
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn hosted_reload_rearms_held_input_on_quiet_socket_without_clobbering_draft() {

@@ -22,7 +22,7 @@ fn shared_private_identity_weak_lifetime_and_fail_closed_options() {
     let command = first
         .inner
         .options
-        .command_with_control(Some((&path.join("master"), false)))
+        .command_with_control(Some((&path.join("master"), ControlRole::Channel)))
         .unwrap();
     let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
     for required in [
@@ -41,6 +41,59 @@ fn shared_private_identity_weak_lifetime_and_fail_closed_options() {
     drop(first);
     assert!(weak.upgrade().is_none());
     assert!(!path.exists());
+}
+
+#[test]
+fn primary_is_a_foreground_api_process_and_its_channels_cannot_redial() {
+    let tab = SharedSshTransport::with_master(SshConnectOptions::new("tab"), None).unwrap();
+    let socket = tab.inner.directory.path().join("master");
+    for role in [ControlRole::Primary, ControlRole::Channel] {
+        let command = tab
+            .inner
+            .options
+            .command_with_control(Some((&socket, role)))
+            .unwrap();
+        let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(args.contains(&"ControlPersist=no"));
+        assert!(args.contains(&"SessionType=default"));
+        assert!(args.contains(&"StdinNull=no"));
+        assert!(args.contains(&"ForkAfterAuthentication=no"));
+        assert!(args.last().unwrap().ends_with(" --no-update api --stdio"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-S", socket.to_str().unwrap()])
+        );
+        if role == ControlRole::Primary {
+            assert!(args.contains(&"ControlMaster=yes"));
+            assert!(!args.contains(&"ProxyCommand=/bin/false"));
+        } else {
+            assert!(args.contains(&"ControlMaster=no"));
+            assert!(args.contains(&"ProxyCommand=/bin/false"));
+            assert!(args.contains(&"ProxyJump=none"));
+        }
+    }
+}
+
+#[test]
+fn background_channel_keeps_the_destination_without_claiming_a_display() {
+    let owner = SharedSshTransport::new(SshConnectOptions {
+        supports_user_response: true,
+        supports_applets: true,
+        supports_inline_html: true,
+        port: Some(2222),
+        ..SshConnectOptions::new("display")
+    })
+    .unwrap();
+    let primary = &owner.inner.options;
+    let companion = primary.clone().without_ui();
+    assert_eq!(companion.host, primary.host);
+    assert_eq!(companion.port, primary.port);
+    assert!(!companion.supports_user_response);
+    assert!(!companion.supports_applets);
+    assert!(!companion.supports_inline_html);
+    assert!(
+        primary.supports_user_response && primary.supports_applets && primary.supports_inline_html
+    );
 }
 
 #[test]
@@ -75,7 +128,7 @@ fn concurrent_setup_wait_obeys_callers_deadline_without_spawning() {
         ..SshConnectOptions::new("test")
     })
     .unwrap();
-    let guard = owner.inner.master.lock().unwrap();
+    let guard = owner.inner.master.as_ref().unwrap().lock().unwrap();
     let start = Instant::now();
     std::thread::scope(|scope| {
         let job = scope.spawn(|| owner.connect_with(|_| panic!("setup is still locked")));
@@ -208,6 +261,8 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     let independent_pid = independent
         .inner
         .master
+        .as_ref()
+        .unwrap()
         .lock()
         .unwrap()
         .as_ref()
@@ -238,6 +293,8 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     let process = owner
         .inner
         .master
+        .as_ref()
+        .unwrap()
         .lock()
         .unwrap()
         .as_ref()
@@ -257,6 +314,8 @@ fn real_shared_master_concurrent_independent_channels_and_cleanup() {
     retained
         .inner
         .master
+        .as_ref()
+        .unwrap()
         .lock()
         .unwrap()
         .as_ref()

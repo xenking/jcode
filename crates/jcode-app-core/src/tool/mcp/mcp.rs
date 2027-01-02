@@ -823,14 +823,13 @@ impl McpManagementTool {
         let all_tools = manager.all_tools().await;
         // Configured-but-not-connected servers, including disabled ones
         // (issue #436), so the full config state is visible.
-        let mut configured: Vec<(String, bool)> = manager
+        let mut configured: Vec<_> = manager
             .config()
             .servers
             .iter()
             .filter(|(name, _)| !servers.contains(name))
-            .map(|(name, cfg)| (name.clone(), cfg.is_enabled()))
             .collect();
-        configured.sort();
+        configured.sort_by_key(|(name, _)| *name);
 
         if servers.is_empty() && configured.is_empty() {
             return Ok(ToolOutput::new(
@@ -891,10 +890,10 @@ impl McpManagementTool {
 
         if !configured.is_empty() {
             output.push_str("Configured but not connected:\n");
-            for (name, enabled) in &configured {
-                if let Some(status) = crate::mcp::failure_ledger::status_line(name) {
+            for (name, config) in configured {
+                if let Some(status) = crate::mcp::failure_ledger::connection_status(name, config) {
                     output.push_str(&format!("  - {name} ({status})\n"));
-                } else if *enabled {
+                } else if config.is_enabled() {
                     output.push_str(&format!(
                         "  - {} (enabled; connect with {{\"action\": \"connect\", \"server\": \"{}\"}})\n",
                         name, name

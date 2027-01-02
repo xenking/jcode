@@ -109,12 +109,25 @@ fn identity(dir: &File) -> io::Result<Identity> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
-pub(super) fn stage_name(prefix: &str) -> CString {
+pub(super) fn stage_name(prefix: &str) -> io::Result<CString> {
+    if prefix.is_empty() || prefix.contains('/') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     CString::new(format!("{prefix}{}-{nanos}-{sequence}", std::process::id()))
-        .expect("staging prefixes contain no NUL")
+        .map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+// Cleanup may follow a committed rename. Report failures without invalidating
+// the operation receipt or including local paths in diagnostics.
+pub(super) fn report_cleanup(result: io::Result<()>) {
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        diag!("OpenRig staging cleanup failed ({:?})", error.kind());
+    }
 }

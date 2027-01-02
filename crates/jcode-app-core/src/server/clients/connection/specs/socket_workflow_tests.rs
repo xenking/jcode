@@ -76,6 +76,7 @@ struct TerminalSocketProvider {
     images: CapturedImages,
     first_started: Arc<tokio::sync::Notify>,
     finish_first: Arc<tokio::sync::Notify>,
+    reject_first: Arc<std::sync::atomic::AtomicBool>,
     fail_catalog: Arc<std::sync::atomic::AtomicBool>,
     churn_catalog: Arc<std::sync::atomic::AtomicBool>,
     catalog_revision: Arc<std::sync::atomic::AtomicUsize>,
@@ -120,6 +121,9 @@ impl Provider for TerminalSocketProvider {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             self.first_started.notify_one();
             self.finish_first.notified().await;
+            if self.reject_first.load(Ordering::SeqCst) {
+                anyhow::bail!("400 invalid_request_error: test rejection");
+            }
             if self.long_tool.load(Ordering::SeqCst) {
                 return Ok(Box::pin(stream::iter(vec![
                     Ok(StreamEvent::ToolUseStart {

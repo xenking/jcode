@@ -379,7 +379,7 @@ impl ClientConnection {
                 compact_error_runs,
                 clean_chat,
             } => {
-                if handle_history_page(
+                let Ok(latest) = handle_history_page(
                     id,
                     &self.client_session_id,
                     &self.agent,
@@ -395,9 +395,17 @@ impl ClientConnection {
                     },
                 )
                 .await
-                .is_err()
-                {
+                else {
                     return Ok(Outcome::Close);
+                };
+                if latest
+                    && self.client_subscribed
+                    && self.supports_turn_identity
+                    && let Some(observer) = self.env.sessions.turn_observer(&self.client_session_id)
+                {
+                    observer
+                        .request_text_snapshot(&self.client_connection_id)
+                        .await;
                 }
             }
             Request::GetHistoryImageChunk { id, key, offset } => {

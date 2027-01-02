@@ -847,12 +847,11 @@ impl<'a> Scan<'a> {
             } else if self.fuzzy
                 && token.chars().count() >= 4
                 && token.chars().all(char::is_alphabetic)
+                && let Some(score) = self.scores.best_search_score(token, lower)
             {
-                if let Some(score) = self.scores.best_search_score(token, lower) {
-                    *found = true;
-                    *best = Some(source);
-                    self.score += i64::from(score);
-                }
+                *found = true;
+                *best = Some(source);
+                self.score += i64::from(score);
             }
         }
         if self.complete() {

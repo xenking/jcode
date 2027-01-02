@@ -212,14 +212,14 @@ pub(super) fn worker_stream(
                 last = WorkerRoute::default();
                 routes.mark_changed();
             }
-            if matches!(event, Event(Ok(StreamEvent::MessageEnd { .. }))) {
-                if let Ok(Some(response)) = usage_rx.try_recv() {
-                    for nanos in response.receipts {
-                        yield Event(Ok(StreamEvent::MeteredCost(nanos)));
-                    }
-                    for measured in usage_events(Some(response.counters)) {
-                        yield Event(Ok(measured));
-                    }
+            if matches!(event, Event(Ok(StreamEvent::MessageEnd { .. })))
+                && let Ok(Some(response)) = usage_rx.try_recv()
+            {
+                for nanos in response.receipts {
+                    yield Event(Ok(StreamEvent::MeteredCost(nanos)));
+                }
+                for measured in usage_events(Some(response.counters)) {
+                    yield Event(Ok(measured));
                 }
             }
             yield event;

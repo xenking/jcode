@@ -112,6 +112,8 @@ include!("tests/service_tier_dedup.rs");
 include!("tests/parts/remote_events_reload_03/part_01.rs");
 include!("tests/parts/remote_events_reload_03/part_02.rs");
 include!("tests/remote_events_reload_04.rs");
+#[path = "tests/parts/remote_failover/model_switch.rs"]
+mod remote_model_switch;
 include!("tests/live_api_cost.rs");
 include!("tests/idle_soft_interrupt_cancel.rs");
 include!("tests/native_citations.rs");
@@ -134,6 +136,8 @@ include!("tests/guided_choice_events.rs");
 mod client_observation;
 include!("tests/onboarding_golden.rs");
 include!("tests/onboarding_eval.rs");
+#[path = "tests/parts/onboarding/signals.rs"]
+mod onboarding_signals;
 include!("tests/onboarding_sim.rs");
 include!("tests/reasoning_region.rs");
 include!("tests/smoothness_benchmark.rs");

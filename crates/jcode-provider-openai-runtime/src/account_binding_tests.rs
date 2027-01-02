@@ -331,6 +331,48 @@ async fn cloud_import_replaces_live_daemon_cached_bearer() {
 }
 
 #[tokio::test]
+async fn route_pin_identity_uses_the_credentials_loaded_in_each_fork() {
+    use jcode_provider_core::{CredentialMode, ResolvedCredential};
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let team = save_account("team", "fixture-access", "fixture-refresh", "fixture-id");
+    let source =
+        OpenAIProvider::new(jcode_base::auth::codex::load_credentials_for_account(&team).unwrap());
+    let oauth = source.fork();
+    oauth.set_oauth_account(Some(&team)).unwrap();
+    oauth
+        .set_session_credential_mode(CredentialMode::OAuth)
+        .unwrap();
+    assert_eq!(
+        oauth.active_resolved_credential(),
+        Some(ResolvedCredential::Oauth)
+    );
+    assert_eq!(oauth.oauth_account_label().as_deref(), Some(team.as_str()));
+    jcode_base::env::set_var("OPENAI_API_KEY", "sk-fixture-only");
+    let api = source.fork();
+    api.set_session_credential_mode(CredentialMode::ApiKey)
+        .unwrap();
+    assert_eq!(
+        api.active_resolved_credential(),
+        Some(ResolvedCredential::ApiKey)
+    );
+    assert_eq!(
+        oauth.active_resolved_credential(),
+        Some(ResolvedCredential::Oauth)
+    );
+    assert_eq!(
+        source.active_resolved_credential(),
+        Some(ResolvedCredential::Oauth)
+    );
+    assert_eq!(
+        OpenAIProvider::new_browser_only().active_resolved_credential(),
+        None
+    );
+    let _writing = source.credentials.write().await;
+    assert_eq!(source.active_resolved_credential(), None);
+}
+
+#[tokio::test]
 async fn service_tier_catalog_is_scoped_across_account_mode_reload_and_fork() {
     let _lock = jcode_base::storage::lock_test_env();
     let _sandbox = AccountSandbox::new();

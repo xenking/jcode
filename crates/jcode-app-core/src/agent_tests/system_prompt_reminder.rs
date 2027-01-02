@@ -1,12 +1,36 @@
 use super::*;
 
-#[tokio::test]
-async fn static_prompt_freeze_survives_file_edits_and_resume_on_the_wire() {
-    use jcode_provider_anthropic_runtime::AnthropicProvider;
+#[test]
+fn static_prompt_freeze_survives_file_edits_and_resume_on_the_wire() {
+    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let account =
+        jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
+            label: "prompt-freeze".into(),
+            access: "prompt-fixture-token".into(),
+            refresh: String::new(),
+            expires: i64::MAX,
+            email: None,
+            subscription_type: None,
+            scopes: vec![],
+        })
+        .unwrap();
+    let provider = jcode_provider_anthropic_runtime::AnthropicProvider::new();
+    provider.set_oauth_account(Some(&account)).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(check_prompt_freeze_on_wire(home.root(), provider));
+}
+
+async fn check_prompt_freeze_on_wire(
+    root: &std::path::Path,
+    provider: jcode_provider_anthropic_runtime::AnthropicProvider,
+) {
+    use jcode_provider_core::DEFAULT_CLAUDE_MODEL;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-    let project = tempfile::tempdir_in(home.root()).unwrap();
+    let project = tempfile::tempdir_in(root).unwrap();
     let config_dir = project.path().join(".jcode");
     std::fs::create_dir(&config_dir).unwrap();
     let overlay = config_dir.join("prompt-overlay.md");
@@ -41,36 +65,28 @@ async fn static_prompt_freeze_survives_file_edits_and_resume_on_the_wire() {
             }
             let mut bytes = vec![0; length.unwrap()];
             socket.read_exact(&mut bytes).await.unwrap();
-            capture_tx
-                .send(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
-                .unwrap();
-            let body = concat!(
-                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"prompt-fixture\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            let request = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+            assert_eq!(request["model"], DEFAULT_CLAUDE_MODEL);
+            capture_tx.send(request).unwrap();
+            let start = serde_json::json!({
+                "type":"message_start", "message": {
+                    "id":"prompt-fixture", "model":DEFAULT_CLAUDE_MODEL,
+                    "usage":{"input_tokens":1, "output_tokens":0}
+                }
+            });
+            let events = concat!(
                 "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
                 "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n",
                 "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                 "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
                 "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
             );
+            let body = format!("event: message_start\ndata: {start}\n\n{events}");
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         }
     });
-    let account =
-        jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
-            label: "prompt-freeze".into(),
-            access: "prompt-fixture-token".into(),
-            refresh: String::new(),
-            expires: i64::MAX,
-            email: None,
-            subscription_type: None,
-            scopes: vec![],
-        })
-        .unwrap();
-    let provider = AnthropicProvider::new()
-        .with_oauth_test_endpoint(&endpoint)
-        .unwrap();
-    provider.set_oauth_account(Some(&account)).unwrap();
-    provider.set_model("claude-opus-5-5").unwrap();
+    let provider = provider.with_oauth_test_endpoint(&endpoint).unwrap();
+    provider.set_model(DEFAULT_CLAUDE_MODEL).unwrap();
     let provider: Arc<dyn Provider> = Arc::new(provider);
     let new_agent = async || {
         let mut agent = Agent::new_with_initial_working_dir(

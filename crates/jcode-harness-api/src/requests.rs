@@ -258,6 +258,9 @@ impl From<QueuedPromptWire> for QueuedPrompt {
 /// on uploaded audio. Check it before sending `TranscribeAudio`.
 pub const TRANSCRIBE_CAPABILITY: &str = "transcribe_v1";
 
+/// Advertised when the bridge can resolve up to 256 session IDs without attaching.
+pub const RESOLVE_SESSIONS_CAPABILITY: &str = "resolve_sessions_v1";
+
 /// `hello_ok` advertises this when the bridge answers `ListDraftSkills`.
 pub const DRAFT_SKILLS_CAPABILITY: &str = "draft_skills";
 
@@ -280,6 +283,11 @@ pub const MAX_TRANSCRIBE_WAV_BASE64_BYTES: usize = MAX_TRANSCRIBE_WAV_BYTES.div_
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "req", rename_all = "snake_case")]
 pub enum ApiRequest {
+    /// Inspect an attached local project's MCP catalog. Only List is passive.
+    ProjectMcp {
+        session_id: String,
+        action: crate::project_mcp::Action,
+    },
     /// Discover routes for a new local conversation without creating it.
     ListDraftModels,
     /// List the skills a new conversation in `working_dir` would offer,
@@ -305,6 +313,9 @@ pub enum ApiRequest {
         /// Explicit applet renderer capability. Absent retains legacy behavior.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_applets: Option<bool>,
+        /// Understand retryable session conflicts independently of server prose.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_session_busy: bool,
         /// Opt in only when this client can sandbox inline_html previews.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_inline_html: bool,
@@ -322,6 +333,12 @@ pub enum ApiRequest {
         /// and then recency. Connected user sessions are included separately.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+    },
+
+    /// Return catalog rows for these IDs only, including those outside the
+    /// recency page. Omit missing, hidden or archived sessions.
+    ResolveSessions {
+        session_ids: Vec<String>,
     },
 
     /// Reversibly hide a session from the default list. Its transcript remains
@@ -668,6 +685,12 @@ pub enum ApiRequest {
         request_id: String,
         response: crate::AskResponse,
     },
+    /// One submission. Requires `reply_attachments_v1` on both the bridge and daemon.
+    ReplyWithAttachments {
+        session_id: String,
+        reply: Box<crate::AttachedReply>,
+        attachments: Vec<crate::ReplyAttachment>,
+    },
 
     /// Put an ask in front of a person in the attached session on this
     /// client's behalf, with no model turn and no message in the user's name.
@@ -766,6 +789,27 @@ pub enum ApiRequest {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_label: Option<String>,
+    },
+
+    /// Requires session_git_head_v1 and a matching confirmed attachment.
+    SessionGitHead {
+        session_id: String,
+    },
+
+    /// Requires session_git_view_v1 and an additional session_git_index_v1 grant for writes.
+    SessionGit {
+        session_id: String,
+        action: crate::SessionGitAction,
+    },
+
+    /// Requires session_file_replace_v1. Omit content to validate without saving.
+    /// expected_sha256 is the lower-case SHA-256 of the entire previous file.
+    ReplaceSessionFile {
+        session_id: String,
+        path: String,
+        expected_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
     },
 
     /// Read one UTF-8 file under the session working directory.
@@ -896,6 +940,12 @@ pub enum ApiRequest {
         space: String,
     },
 
+    /// Track only turn activity for these sessions on a subscribed connection.
+    /// Replaces the previous watch. An empty list stops the watch.
+    DesktopStateWatchActivity {
+        session_ids: Vec<String>,
+    },
+
     /// Apply `changes` on top of `expected_rev`. A key another writer changed
     /// after `expected_rev` conflicts; other keys apply. Replies with
     /// `DesktopStateApplied`, `DesktopStateConflict` or `DesktopStateRejected`.
@@ -919,6 +969,7 @@ pub enum ApiRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         language: Option<String>,
     },
+    TranscribeStream(crate::TranscribeStream),
 
     /// Override the session context budget. Null or zero restores the default.
     SetContextCap {
@@ -1102,46 +1153,7 @@ pub enum PermissionDecision {
     Deny,
 }
 
-impl std::fmt::Debug for ApiRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Self::DesktopStatePut {
-            space,
-            device,
-            expected_rev,
-            changes,
-        } = self
-        {
-            return f
-                .debug_struct("DesktopStatePut")
-                .field("space", space)
-                .field("device", device)
-                .field("expected_rev", expected_rev)
-                .field(
-                    "keys",
-                    &changes.iter().map(|change| &change.key).collect::<Vec<_>>(),
-                )
-                .finish();
-        }
-        if let Self::TranscribeAudio { wav, language } = self {
-            return f
-                .debug_struct("TranscribeAudio")
-                .field("wav_base64_bytes", &wav.len())
-                .field("language", language)
-                .finish();
-        }
-        if let Self::SetSessionEnv { session_id, .. } = self {
-            return f
-                .debug_struct("SetSessionEnv")
-                .field("session_id", session_id)
-                .field("env", &"[REDACTED]")
-                .finish();
-        }
-        match serde_json::to_value(self) {
-            Ok(value) => std::fmt::Debug::fmt(&value, f),
-            Err(_) => f.write_str("ApiRequest([unavailable])"),
-        }
-    }
-}
+mod request_debug;
 
 #[cfg(test)]
 mod session_env_tests {

@@ -4,7 +4,7 @@ Status: Analysis + proposed plan
 
 This document audits the `TuiState` trait (`crates/jcode-tui/src/tui/mod.rs`) and
 proposes a safe, incremental decomposition. It is the Phase 1.5 follow-on to the
-`App` god-object decomposition (see `CLIENT_CORE_PRESENTATION_SPLIT_PLAN.md`).
+`App` god-object decomposition.
 
 ## Current state
 

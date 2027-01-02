@@ -27,3 +27,15 @@ fn history_response_stats_roundtrip_prompt_and_decimal_estimates() {
         assert_eq!(serde_json::to_value(stats).unwrap(), wire);
     }
 }
+
+#[test]
+fn history_response_stats_preserve_an_unpriced_public_turn_sum() {
+    let wire = serde_json::json!({"role":"assistant","content":"answer",
+        "response_stats":{"input_tokens":40,"output_tokens":7,"prompt_tokens":100}});
+    let message: HistoryMessage = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(
+        message.response_stats.as_ref().unwrap().prompt_tokens,
+        Some(100)
+    );
+    assert_eq!(serde_json::to_value(message).unwrap(), wire);
+}

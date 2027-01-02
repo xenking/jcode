@@ -252,7 +252,7 @@ struct Corpus {
 fn call_cutoff(session: &Session, ctx: &ToolContext) -> Result<usize> {
     session.iter_messages().enumerate().rev().take(MAX_ROWS).find_map(|(index, row)| {
         (row.id == ctx.message_id && row.role == Role::Assistant && row.content.iter().any(|block| {
-            matches!(block, ContentBlock::ToolUse { id, name, .. } if id == &ctx.tool_call_id && name == super::NAME)
+            matches!(block, ContentBlock::ToolUse { id, name, .. } if id == &ctx.tool_call_id && name.strip_prefix("functions.").unwrap_or(name) == super::NAME)
         })).then_some(index)
     }).context("semantic search cannot verify the tool call's history boundary")
 }

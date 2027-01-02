@@ -93,12 +93,20 @@ impl BridgeState {
                 })]
             }
             "user_image_ids" => {
+                // Like peer_user_message, the daemon receipt has no owner ID.
+                let Some(session_id) = self
+                    .session_id
+                    .as_ref()
+                    .filter(|id| !id.is_empty() && self.pending_attach_id.is_none())
+                else {
+                    return vec![];
+                };
                 let image_ids = match Self::daemon_list(event, "image_ids") {
                     Ok(ids) => ids,
                     Err(error) => return Self::invalid_daemon_event(None, error),
                 };
                 vec![ServerFrame::event(ApiEvent::UserImageIds {
-                    session_id: self.session_id.clone().unwrap_or_default(),
+                    session_id: session_id.clone(),
                     original_content: event["original_content"]
                         .as_str()
                         .unwrap_or_default()
@@ -203,7 +211,7 @@ impl BridgeState {
                             self.text_message_id = None;
                             self.text_attempt.clear();
                         }
-                        self.session_id = Some(session_id.clone());
+                        self.confirm_session(session_id.clone());
                     }
                     let fresh_activity =
                         self.pending_activity_snapshots.remove(&id) == Some(self.activity_version);
@@ -1665,11 +1673,15 @@ impl BridgeState {
                 let id = event["id"].as_u64().unwrap_or(0);
                 self.pending_control_done_ids.remove(&id);
                 self.pending_activity_snapshots.remove(&id);
+                let busy = self.supports_session_busy
+                    && event["retry_after_secs"].as_u64().is_some_and(|n| n > 0);
                 if let Some((state_id, api_id, target)) = self.pending_attach_id.as_ref()
                     && (self.pending_attach_subscribe_id == Some(id) || *state_id == id)
                 {
                     let api_id = *api_id;
-                    let code = if target.is_some() {
+                    let code = if busy && target.is_some() {
+                        ErrorCode::SessionBusy
+                    } else if target.is_some() {
                         ErrorCode::UnknownSession
                     } else {
                         ErrorCode::Internal
@@ -1709,6 +1721,7 @@ impl BridgeState {
                 if fork_api_id.is_some() {
                     self.pending_fork_id = None;
                 }
+                let mut code = ErrorCode::Internal;
                 let reply_to = no_reply_api_id
                     .or(fork_api_id)
                     .or_else(|| {
@@ -1720,12 +1733,15 @@ impl BridgeState {
                         self.pending_simple
                             .iter()
                             .position(|(legacy_id, _, _)| *legacy_id == id)
-                            .map(|index| self.pending_simple.remove(index).1)
+                            .map(|index| {
+                                let (_, api_id, kind) = self.pending_simple.remove(index);
+                                if busy && matches!(kind, SimpleKind::RuntimeCommand) {
+                                    code = ErrorCode::SessionBusy;
+                                }
+                                api_id
+                            })
                     });
-                let frame_event = ApiEvent::Error {
-                    code: ErrorCode::Internal,
-                    message,
-                };
+                let frame_event = ApiEvent::Error { code, message };
                 let mut frames = vec![match reply_to {
                     Some(api_id) => ServerFrame::reply(api_id, frame_event),
                     None => ServerFrame::event(frame_event),
@@ -1751,10 +1767,18 @@ impl BridgeState {
                             .collect()
                     })
                     .unwrap_or_default();
-                let mut frames = self.finish_text();
-                self.observed_turn_active = true;
-                self.activity_version += 1;
-                let raw_content = event["content"].as_str();
+                // Older daemons may omit the injection point. Only an
+                // explicit delivery acknowledgement suppresses a new turn.
+                let point = event["point"].as_str().unwrap_or("");
+                let mut frames = Vec::new();
+                let raw_content = if point == "already_delivered" {
+                    None
+                } else {
+                    frames = self.finish_text();
+                    self.observed_turn_active = true;
+                    self.activity_version += 1;
+                    event["content"].as_str()
+                };
                 let author: Option<jcode_session_types::MessageAuthor> =
                     serde_json::from_value(event["author"].clone()).unwrap_or(None);
                 let named_sender = author.as_ref().is_some_and(|who| who.label().is_some());
@@ -1783,7 +1807,7 @@ impl BridgeState {
                     content,
                     timestamp_ms: event["timestamp_ms"].as_i64(),
                     client_ids,
-                    point: event["point"].as_str().unwrap_or("").to_string(),
+                    point: point.to_owned(),
                     tools_skipped: event["tools_skipped"].as_u64().map(|n| n as u32),
                     display_role,
                 }));

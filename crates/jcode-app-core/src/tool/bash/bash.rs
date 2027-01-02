@@ -33,10 +33,10 @@ const DEFAULT_TIMEOUT_MS: u64 = 120000;
 pub(super) const MAX_FOREGROUND_TIMEOUT_MS: u64 = 600_000;
 /// Worker-enforced maximum for a negotiated, gateway-owned Bash call.
 pub(crate) const MAX_TERMINAL_TIMEOUT_MS: u64 = 3_600_000;
-const BASH_TOOL_DESCRIPTION: &str = "Run Bash commands for builds, tests, Git, and other shell tasks. \
-    Prefer agentgrep for code search and read for file views. Keep output focused.";
-const WINDOWS_SHELL_TOOL_DESCRIPTION: &str = "Run Windows cmd.exe commands (compatibility name `bash`) using cmd.exe syntax, not Bash. \
-    Prefer agentgrep for code search and read for file views. Keep output focused.";
+const BASH_TOOL_DESCRIPTION: &str =
+    "Run Bash. Prefer agentgrep for code search and read for file views.";
+const WINDOWS_SHELL_TOOL_DESCRIPTION: &str =
+    "Use cmd.exe syntax. Prefer agentgrep for code search and read for file views.";
 const MAX_OUTPUT_LEN: usize = 30_000;
 
 tokio::task_local! {

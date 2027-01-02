@@ -416,6 +416,54 @@ pub(super) fn render_scheduled_tool_message(
     Some(lines)
 }
 
+fn background_failure_detail(parsed: &ParsedBackgroundTaskNotification) -> String {
+    let preview = parsed.preview.as_deref().unwrap_or("");
+    let output = match parsed.failure_summary.as_deref() {
+        Some(summary) => Cow::Owned(format!("Error: {summary}\n{preview}")),
+        None => Cow::Borrowed(preview),
+    };
+    let Some(failure) = jcode_tui_tool_display::parse_known_tool_failure(&output) else {
+        let detail = if preview.trim().is_empty() {
+            "no diagnostic captured"
+        } else {
+            "no diagnostic in preview · see full output"
+        };
+        return format!("{} · {detail}", parsed.exit_label);
+    };
+    let exit = match (parsed.exit_label.as_str(), failure.exit_code) {
+        ("exit n/a", Some(code)) => Cow::Owned(format!("exit {code}")),
+        (label, _) => Cow::Borrowed(label),
+    };
+    if failure.is_exit_only() {
+        return exit.into_owned();
+    }
+    if failure
+        .reason
+        .strip_prefix(exit.as_ref())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" · "))
+    {
+        return failure.reason;
+    }
+    format!("{exit} · {}", failure.reason)
+}
+
+fn background_call_age(content: &str) -> Option<String> {
+    content.lines().find_map(|line| {
+        let timestamp = line.strip_prefix("_Called at:_ `")?.strip_suffix('`')?;
+        let called = chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
+        let seconds = (chrono::Utc::now() - called.with_timezone(&chrono::Utc))
+            .num_seconds()
+            .max(0);
+        Some(if seconds < 60 {
+            format!("{seconds}s ago")
+        } else if seconds < 3600 {
+            format!("{}m ago", seconds / 60)
+        } else {
+            format!("{}h ago", seconds / 3600)
+        })
+    })
+}
+
 pub(crate) fn render_background_task_message(
     msg: &DisplayMessage,
     width: u16,
@@ -466,9 +514,21 @@ pub(crate) fn render_background_task_message(
         return render_background_task_progress_message(&progress, width);
     }
 
-    let Some(parsed) = parse_background_task_notification_markdown(&msg.content) else {
+    let Some(mut parsed) = parse_background_task_notification_markdown(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
     };
+
+    if parsed.status.starts_with('✓')
+        && tools_ui::canonical_tool_name(&parsed.tool_name) == "bash"
+        && let Some(code) = parsed
+            .preview
+            .as_deref()
+            .and_then(jcode_tui_tool_display::final_exit)
+        && code != 0
+    {
+        parsed.status = "✗ failed".into();
+        parsed.exit_label = format!("exit {code}");
+    }
 
     let centered = markdown::center_code_blocks();
     let task_label = crate::message::background_task_display_label(
@@ -485,94 +545,25 @@ pub(crate) fn render_background_task_message(
             return render_selfdev_status(icon, &format!("{state} · {}", parsed.duration), width);
         }
     }
-    let is_swarm = parsed.tool_name == "swarm";
-    if is_swarm && !parsed.status.starts_with('✗') {
+    let failed = parsed.status.starts_with('✗');
+    if parsed.tool_name == "swarm" && !failed {
         return render_compact_swarm_background_completion(&parsed, width);
     }
-    if parsed.status.starts_with('✓') {
+    if failed || parsed.status.starts_with('✓') {
         let muted = Style::default().fg(dim_color());
-        let block_width = if centered {
-            super::super::centered_content_block_width(width, 96)
-        } else {
-            width as usize
-        };
-        let mut header = Line::from(vec![
-            Span::styled("  ✓ ", Style::default().fg(rgb(120, 210, 140))),
-            Span::styled(
-                tools_ui::resolve_display_tool_name(&parsed.tool_name).to_string(),
-                Style::default().fg(tool_color()),
-            ),
-        ]);
-        if task_label != parsed.tool_name {
-            header.spans.push(Span::styled(" · ", muted));
-            header.spans.push(Span::styled(
-                task_label.clone(),
-                Style::default().fg(tool_color()),
-            ));
-        }
-        let timing = Line::from(Span::styled(format!(" · took {}", parsed.duration), muted));
-        let mut lines = vec![super::super::truncate_line_preserving_suffix_to_width(
-            &header,
-            &timing,
-            block_width.saturating_sub(1),
-        )];
-        if centered {
-            super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
-        }
-        return lines;
-    }
-    if parsed.status.starts_with('✗') {
-        let muted = Style::default().fg(dim_color());
-        let failure = Style::default().fg(rgb(220, 100, 100));
         let block_width = if centered {
             super::super::centered_content_block_width(width, 96)
         } else {
             width as usize
         };
         let row_width = block_width.saturating_sub(1);
-        let timing = msg
-            .content
-            .lines()
-            .find_map(|line| {
-                let timestamp = line.strip_prefix("_Called at:_ `")?.strip_suffix('`')?;
-                let called = chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
-                let seconds = (chrono::Utc::now() - called.with_timezone(&chrono::Utc))
-                    .num_seconds()
-                    .max(0);
-                Some(if seconds < 60 {
-                    format!("{seconds}s ago")
-                } else if seconds < 3600 {
-                    format!("{}m ago", seconds / 60)
-                } else {
-                    format!("{}h ago", seconds / 3600)
-                })
-            })
-            .unwrap_or_else(|| format!("took {}", parsed.duration));
-        // The notification's explicit failure field is already known to be an
-        // error even when its text has no severity prefix. Feed that evidence
-        // into the same parser; a stronger diagnostic in the preview can win.
-        let output = format!(
-            "Error: {}\n{}",
-            parsed.failure_summary.as_deref().unwrap_or(""),
-            parsed.preview.as_deref().unwrap_or("")
-        );
-        let clean = strip_ansi_escape_sequences(&output);
-        let detail = tools_ui::parse_tool_failure(&clean)
-            .map(|failure| {
-                let reason = failure
-                    .reason
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if reason == parsed.exit_label {
-                    reason
-                } else {
-                    format!("{} · {}", parsed.exit_label, reason)
-                }
-            })
-            .unwrap_or_else(|| format!("{} · no diagnostic captured", parsed.exit_label));
+        let status = if failed {
+            Span::styled("  ✗ ", Style::default().fg(rgb(220, 100, 100)))
+        } else {
+            Span::styled("  ✓ ", Style::default().fg(rgb(120, 210, 140)))
+        };
         let mut header = Line::from(vec![
-            Span::styled("  ✗ ", failure),
+            status,
             Span::styled(
                 tools_ui::resolve_display_tool_name(&parsed.tool_name).to_string(),
                 Style::default().fg(tool_color()),
@@ -580,66 +571,35 @@ pub(crate) fn render_background_task_message(
         ]);
         if task_label != parsed.tool_name {
             header.spans.push(Span::styled(" · ", muted));
-            header.spans.push(Span::styled(
-                task_label.clone(),
-                Style::default().fg(tool_color()),
+            header
+                .spans
+                .push(Span::styled(task_label, Style::default().fg(tool_color())));
+        }
+        let timing = if failed {
+            background_call_age(&msg.content)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| format!("took {}", parsed.duration));
+        let timing = Line::from(Span::styled(format!(" · {timing}"), muted));
+        let mut lines = vec![tools_ui::tool_header(&header, &timing, row_width)];
+        if failed {
+            lines.push(compact_failure_line(
+                &background_failure_detail(&parsed),
+                row_width,
+                2,
             ));
         }
-        let timing = Line::from(Span::styled(format!(" · {timing}"), muted));
-        header =
-            super::super::truncate_line_preserving_suffix_to_width(&header, &timing, row_width);
-        let reason = Line::from(vec![
-            Span::styled("  ╰─", muted),
-            Span::styled(detail, muted),
-        ]);
-        let mut lines = vec![
-            header,
-            super::super::truncate_line_with_ellipsis_to_width(&reason, row_width),
-        ];
         if centered {
             super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
         return lines;
     }
-    let (title, border_color, status_color, preview_color) = if parsed.status.starts_with('✓') {
-        (
-            if is_swarm {
-                format!("🐝 {} completed · {}", task_label, parsed.task_id)
-            } else {
-                format!("✓ bg {} completed · {}", task_label, parsed.task_id)
-            },
-            rgb(100, 180, 100),
-            rgb(120, 210, 140),
-            rgb(214, 240, 220),
-        )
-    } else if parsed.status.starts_with('✗') {
-        (
-            if is_swarm {
-                format!("🐝 {} failed · {}", task_label, parsed.task_id)
-            } else {
-                format!("✗ bg {} failed · {}", task_label, parsed.task_id)
-            },
-            rgb(220, 100, 100),
-            rgb(255, 150, 150),
-            rgb(255, 225, 225),
-        )
-    } else {
-        (
-            if is_swarm {
-                format!("🐝 {} running · {}", task_label, parsed.task_id)
-            } else {
-                format!("◌ bg {} running · {}", task_label, parsed.task_id)
-            },
-            rgb(255, 193, 94),
-            rgb(255, 214, 120),
-            rgb(255, 241, 214),
-        )
-    };
-
-    let border_style = Style::default().fg(border_color);
+    let title = format!("◌ bg {} running · {}", task_label, parsed.task_id);
+    let border_style = Style::default().fg(rgb(255, 193, 94));
     let label_style = Style::default().fg(dim_color());
-    let status_style = Style::default().fg(status_color).bold();
-    let preview_style = Style::default().fg(preview_color);
+    let status_style = Style::default().fg(rgb(255, 214, 120)).bold();
+    let preview_style = Style::default().fg(rgb(255, 241, 214));
 
     let max_box_width = if centered {
         (width.saturating_sub(4) as usize).min(120)

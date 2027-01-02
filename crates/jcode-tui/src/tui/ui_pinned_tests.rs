@@ -528,20 +528,35 @@ fn catchup_mermaid_renders_in_the_side_panel_without_shortening_the_brief() {
     let page = sample_mermaid_page(crate::catchup::render_markdown(
         &session, None, None, &brief,
     ));
+    assert!(page.content.contains(&brief.activity_steps[0]));
     let fallback = with_mermaid_placeholder_mode(|| {
         render_side_panel_markdown_cached(&page, Rect::new(0, 0, 48, 30), true, true)
     });
-    assert!(fallback.image_placements.is_empty());
-    let text: String = fallback.lines.iter().map(ToString::to_string).collect();
+    assert_eq!(fallback.image_placements.len(), 1, "{}", page.content);
+    let source = mermaid::mermaid_source_for_hash(fallback.image_placements[0].hash)
+        .expect("editable source for the Unicode diagram");
     assert!(
-        text.contains("B --> C[\"Inspected `src/日本語.rs`\"]"),
-        "{text}"
+        source.contains("B --> C[\"Inspected `src/日本語.rs`\"]"),
+        "{source}"
     );
 }
 
 #[test]
-fn unsupported_mermaid_in_side_panel_preserves_source_instead_of_blank_rows() {
+fn side_panel_xy_chart_preserves_editable_source_with_an_image() {
     let chart = "xychart-beta\n    title \"Volume\"\n    x-axis [A, B, C, D]\n    y-axis \"Count\" 0 --> 100\n    bar [10, 50, 80, 30]";
+    let page = sample_mermaid_page(format!("```mermaid\n{chart}\n```\n"));
+    let rendered = with_mermaid_placeholder_mode(|| {
+        render_side_panel_markdown_cached(&page, Rect::new(0, 0, 48, 30), true, true)
+    });
+    assert_eq!(rendered.image_placements.len(), 1);
+    let source = mermaid::mermaid_source_for_hash(rendered.image_placements[0].hash)
+        .expect("editable source for the XY chart");
+    assert_eq!(source.trim_end(), chart);
+}
+
+#[test]
+fn unsupported_mermaid_in_side_panel_preserves_source_instead_of_blank_rows() {
+    let chart = "flowchart LR\n A[unclosed --> B";
     let page = sample_mermaid_page(format!("```mermaid\n{chart}\n```\n"));
     let rendered = with_mermaid_placeholder_mode(|| {
         render_side_panel_markdown_cached(&page, Rect::new(0, 0, 48, 30), true, true)

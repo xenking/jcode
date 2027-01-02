@@ -155,7 +155,8 @@ fn drafts_media_queues_and_pending_turns_veto_without_draining_work() {
         // Each field must independently veto an otherwise valid request.
         macro_rules! veto {
             ($field:ident, $value:expr) => {{
-                let saved = std::mem::replace(&mut app.$field, $value);
+                let mut saved = $value;
+                std::mem::swap(&mut app.$field, &mut saved);
                 assert!(
                     !request(app, remote, SID, expires()).await,
                     stringify!($field)

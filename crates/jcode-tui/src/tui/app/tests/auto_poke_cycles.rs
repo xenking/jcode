@@ -120,7 +120,9 @@ fn reload_interrupt_never_triggers_an_auto_poke() {
                 .into(),
                 display_role: None,
                 timestamp: None,
+                tool_started_at_ms: None,
                 tool_duration_ms: None,
+                attempts_without_usage: None,
                 token_usage: None,
             });
         assert!(app.was_interrupted_by_reload());

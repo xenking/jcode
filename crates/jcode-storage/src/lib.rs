@@ -591,6 +591,11 @@ pub fn write_json_secret<T: Serialize + ?Sized>(path: &Path, value: &T) -> Resul
     write_json_inner(path, value, true, true, true)
 }
 
+/// Replace private configuration durably without retaining old credentials on disk.
+pub fn write_json_secret_no_backup<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
+    write_json_inner(path, value, true, true, false)
+}
+
 /// Durable secret JSON sidecar with a backup named by appending .bak to the
 /// complete filename, so sibling files cannot share a backup.
 pub fn write_json_secret_sidecar<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {

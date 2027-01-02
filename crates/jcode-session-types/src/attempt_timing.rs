@@ -4,7 +4,19 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptIdentity {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptTiming {
+    /// Captured on the final attempt of a stored response. Prior attempts
+    /// and old sessions have no identity to look up from the current route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<Box<AttemptIdentity>>,
     pub sent_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_event_ms: Option<u64>,
@@ -43,6 +55,7 @@ impl AttemptClock {
         Self {
             sent,
             timing: AttemptTiming {
+                identity: None,
                 sent_at,
                 first_event_ms: None,
                 first_text_ms: None,
@@ -157,6 +170,7 @@ mod tests {
         assert_eq!(
             clock.finish(at(180), Some(at(170))),
             AttemptTiming {
+                identity: None,
                 sent_at: sent,
                 first_event_ms: Some(30),
                 first_text_ms: Some(130),

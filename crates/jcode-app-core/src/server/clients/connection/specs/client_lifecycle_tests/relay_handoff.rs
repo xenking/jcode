@@ -98,7 +98,8 @@ async fn relay_handoff_rechecks_lock_after_subscribe_ack() -> Result<()> {
     let _pool = pool()?;
     let req = request(&f)?;
     let sessions = SessionAgents::default();
-    let gate = sessions.reserve(SID).await;
+    // Subscribe holds its slot before acknowledging. Pause only the later OS lock check.
+    let gate = sessions.before_relay_lock.get_or_init(Default::default);
     let mut c = daemon_connections_with_state(
         Hosted::ReadOnly,
         sessions.clone(),
@@ -111,11 +112,12 @@ async fn relay_handoff_rechecks_lock_after_subscribe_ack() -> Result<()> {
         receive(&mut c.1).await,
         ServerEvent::Ack { id: 7 }
     ));
+    assert!(sessions.try_reserve(SID).is_none());
     let key = HostedTurnKey::for_session(SID);
     let mut lock = key.reserve_local_resume().unwrap();
     lock.write_all(FIRST.as_bytes())?;
     drop(lock);
-    drop(gate);
+    gate.notify_one();
     refused(c).await?;
     assert!(sessions.ids().await.is_empty());
     assert_eq!(

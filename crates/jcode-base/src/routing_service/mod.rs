@@ -791,12 +791,13 @@ impl RoutingService {
         if let Some(account) = &input.current
             && let Some(window) = self.learned().evicted_quota_window(account, self.env.now())
         {
-            use std::fmt::Write;
-            if window == "unknown" {
-                let _ = write!(reason, ": {account} usage limit reached");
-            } else {
-                let _ = write!(reason, ": {account} {window} usage limit reached");
+            reason.push_str(": ");
+            reason.push_str(account.as_str());
+            if window != "unknown" {
+                reason.push(' ');
+                reason.push_str(window);
             }
+            reason.push_str(" usage limit reached");
         }
         reason
     }

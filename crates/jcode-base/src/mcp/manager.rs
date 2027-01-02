@@ -185,16 +185,10 @@ impl McpManager {
     /// Create a new manager in owned in-process mode (used by tests and local harnesses).
     pub fn new() -> Self {
         let project_dir = std::env::current_dir().ok();
+        let config = McpConfig::load_for_dir(project_dir.as_deref());
         Self {
-            attachment: Default::default(),
-            pool: None,
-            pool_handles: RwLock::new(HashMap::new()),
-            owned_clients: RwLock::new(HashMap::new()),
-            connecting: Arc::new(Mutex::new(HashMap::new())),
-            lazy_catalog_observer: None,
-            config: McpConfig::load_for_dir(project_dir.as_deref()),
-            session_id: "owned".to_string(),
             project_dir,
+            ..Self::with_config(config)
         }
     }
 
@@ -267,6 +261,18 @@ impl McpManager {
     /// Install a non-owning registry callback for proxy-initiated connections.
     pub fn on_lazy_connect(&mut self, observer: LazyCatalogObserver) {
         self.lazy_catalog_observer = Some(observer);
+    }
+
+    /// Bind the registry observer before publishing the manager. Proxies must
+    /// not keep the session's manager alive after its owner disconnects.
+    pub fn into_observed(
+        mut self,
+        observer: impl FnOnce(Weak<RwLock<Self>>) -> LazyCatalogObserver,
+    ) -> Arc<RwLock<Self>> {
+        Arc::new_cyclic(|manager| {
+            self.on_lazy_connect(observer(manager.clone()));
+            RwLock::new(self)
+        })
     }
 
     /// Connect to all configured servers.
@@ -384,7 +390,7 @@ impl McpManager {
             return Ok(());
         }
 
-        if let Some(record) = failure_ledger::backoff(name) {
+        if let Some(record) = failure_ledger::connection_backoff(name, config) {
             anyhow::bail!(
                 "{} (retry suppressed for ~{}s after recent failure)",
                 record.message,
@@ -432,26 +438,32 @@ impl McpManager {
         let connection =
             McpClient::connect_in_dir(name.to_string(), config, self.project_dir.as_deref()).await;
 
+        let connection = connection.map_err(|error| {
+            failure_ledger::describe_failure(
+                name,
+                &config.command,
+                self.project_dir.as_deref(),
+                &error,
+            )
+        });
+        failure_ledger::finish_connection(
+            name,
+            config,
+            connection.as_ref().err().map(String::as_str),
+        )
+        .await;
+
         let mut connecting = self.connecting.lock().await;
-        let mut clients = self.owned_clients.write().await;
         let result = match connection {
             Ok(client) => {
-                clients.insert(name.to_string(), client);
-                failure_ledger::record_success(name);
+                self.owned_clients
+                    .write()
+                    .await
+                    .insert(name.to_string(), client);
                 Ok(())
             }
-            Err(error) => {
-                let message = failure_ledger::describe_failure(
-                    name,
-                    &config.command,
-                    self.project_dir.as_deref(),
-                    &error,
-                );
-                failure_ledger::record_failure(name, &message);
-                Err(message)
-            }
+            Err(message) => Err(message),
         };
-
         if connecting
             .get(name)
             .is_some_and(|current| current.same_channel(&sender))
@@ -871,11 +883,7 @@ impl Default for McpManager {
 
 fn estimate_tool_bytes(tool: &McpToolDef) -> usize {
     tool.name.len()
-        + tool
-            .description
-            .as_ref()
-            .map(|value| value.len())
-            .unwrap_or(0)
+        + tool.description.as_deref().map_or(0, str::len)
         + crate::process_memory::estimate_json_bytes(&tool.input_schema)
 }
 
@@ -979,7 +987,7 @@ mod tests {
             "{second:#}"
         );
         assert_eq!(
-            super::failure_ledger::failure(name).map(|r| r.failures),
+            super::failure_ledger::connection_backoff(name, &config).map(|r| r.failures),
             Some(1)
         );
         super::failure_ledger::clear(name);

@@ -399,7 +399,7 @@ impl Agent {
             .soft_interrupt_queue
             .try_lock()
             .map_err(|_| anyhow::anyhow!("queued input is busy or poisoned"))?;
-        crate::soft_interrupt_store::overwrite(self.session_id(), &pending)?;
+        crate::server::SessionControlHandle::checkpoint_idle_queue(self.session_id(), &pending)?;
         Ok(())
     }
 
@@ -972,9 +972,13 @@ impl Agent {
     pub(super) async fn update_measured_compaction_usage(&mut self, observed: Option<u64>) {
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
-        if let Some(observed) = observed.filter(|&n| n > 0)
+        if let Some(observed) = observed
             && (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
         {
+            if observed == 0 {
+                manager.update_observed_input_tokens(0);
+                return;
+            }
             let estimate = if manager.has_native_context_projection() {
                 let format =
                     CompactionReplayFormat::for_route(self.provider.name(), &self.provider.model());

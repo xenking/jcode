@@ -6,7 +6,6 @@ pub(super) struct StopLog {
     reason: Option<&'static str>,
     provider: Option<&'static str>,
     emitted: bool,
-    final_reason: Option<&'static str>,
 }
 
 /// Outcome of the most recent finished turn per session. Read when the turn's
@@ -15,15 +14,13 @@ static LAST_OUTCOME: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, &'static str>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// Whether the last finished turn of `session` ended in a way that lets
-/// after-yield prompts follow. A cancel, failure or crash keeps them queued
-/// for the user; any turn with no recorded outcome counts as a yield.
-pub(crate) fn last_turn_yielded(session: &str) -> bool {
+/// None means that this process has not witnessed a completed turn.
+/// Recovery may only promote ordinary prompts on a confirmed yield.
+pub(crate) fn last_turn_yielded(session: &str) -> Option<bool> {
     let outcomes = LAST_OUTCOME.lock().unwrap_or_else(|e| e.into_inner());
-    !matches!(
-        outcomes.get(session).copied(),
-        Some("interrupted" | "failure" | "crash")
-    )
+    outcomes
+        .get(session)
+        .map(|reason| matches!(*reason, "normal" | "limit" | "guardrail"))
 }
 
 /// A new turn supersedes the previous outcome until it records its own.
@@ -102,7 +99,6 @@ impl StopLog {
                     }
                 });
                 self.emitted = true;
-                self.final_reason = Some(reason);
                 return Some((*id, reason));
             }
             _ => {}
@@ -112,7 +108,7 @@ impl StopLog {
 
     pub(super) fn observe(&mut self, session: &str, identity: &TurnIdentity, event: &ServerEvent) {
         if let Some((request, reason)) = self.outcome(event) {
-            self.log(session, identity, Some(request), reason);
+            self.record(session, identity, Some(request), reason);
         }
     }
 
@@ -120,7 +116,19 @@ impl StopLog {
         !matches!(reason, "normal" | "interrupted")
     }
 
-    fn log(&self, session: &str, identity: &TurnIdentity, request: Option<u64>, reason: &str) {
+    fn record(
+        &self,
+        session: &str,
+        identity: &TurnIdentity,
+        request: Option<u64>,
+        reason: &'static str,
+    ) {
+        // Commit before fanout. A peer may submit the next prompt as soon
+        // as it sees Done, while the channel still has events to drain.
+        LAST_OUTCOME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session.to_owned(), reason);
         let needs_investigation = Self::needs_investigation(reason);
         let fields = vec![
             ("session", session.to_owned()),
@@ -149,15 +157,8 @@ impl StopLog {
 
     pub(super) fn finish(&mut self, session: &str, identity: &TurnIdentity) {
         if !self.emitted {
-            self.log(session, identity, None, self.reason.unwrap_or("unknown"));
-            self.final_reason = Some(self.reason.unwrap_or("unknown"));
+            self.record(session, identity, None, self.reason.unwrap_or("unknown"));
             self.emitted = true;
-        }
-        if let Some(reason) = self.final_reason {
-            LAST_OUTCOME
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(session.to_owned(), reason);
         }
     }
 }
@@ -209,6 +210,36 @@ mod tests {
             log.outcome(&ServerEvent::Done { id: 3 }),
             Some((3, "normal"))
         );
+    }
+
+    #[test]
+    fn peer_knows_the_outcome_before_terminal_fanout() {
+        let id = TurnIdentity {
+            runtime_generation: "queue-fanout".into(),
+            turn_id: 1,
+        };
+        let session = "queue-fanout";
+        for (terminal, yielded) in [
+            (ServerEvent::Done { id: 1 }, true),
+            (
+                ServerEvent::Error {
+                    id: 1,
+                    message: "failed".into(),
+                    retry_after_secs: None,
+                },
+                false,
+            ),
+        ] {
+            let mut log = StopLog::default();
+            begin_turn(session);
+            log.observe(session, &id, &ServerEvent::MessageEnd { stop_reason: None });
+            assert_eq!(last_turn_yielded(session), None);
+            log.observe(session, &id, &terminal);
+            assert_eq!(last_turn_yielded(session), Some(yielded));
+            begin_turn(session);
+            log.finish(session, &id);
+            assert_eq!(last_turn_yielded(session), None);
+        }
     }
 
     #[test]

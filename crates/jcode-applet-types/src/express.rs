@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
-pub const TOOL_HINT: &str = "Use a native Jcode Desktop widget instead of text when the owner will act on it: \
-a choice, a form, a table or progress to watch. express is compact: \
-root = Card(\"Deploy\", [Text(\"Ready?\"), Button(\"Ship\", \"ship\")]); wait=true returns the click. \
-Also Stack, Input, Select, Toggle, Table, Progress, List; action=catalog lists all.";
+pub const TOOL_HINT: &str = "Show an inline choice, form, report or progress widget. \
+Use express with positional arguments and JSON options: \
+root = Card(\"Checks\", [Tabs(\"section\", [Tab(\"tests\", \"Tests\", [Text(\"Passed\")])]), Input(\"note\", \"Feedback\", {\"multiline\":true}), Button(\"Send\", \"reply\")]); \
+wait=true returns the click and state. Update the same instance. Use action=catalog for other signatures.";
 
 macro_rules! catalog {
     ($($name:ident($($arg:ident),+) => $expand:ident);+ $(;)?) => {

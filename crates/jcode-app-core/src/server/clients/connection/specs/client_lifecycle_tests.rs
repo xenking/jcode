@@ -41,6 +41,10 @@ struct IsolatedReloadRecoveryEnv {
 #[path = "client_lifecycle_tests/control_requests.rs"]
 mod control_requests;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "client_lifecycle_tests/stored_result.rs"]
+mod stored_result;
+
 impl IsolatedRuntimeDir {
     fn new() -> Self {
         let temp = tempfile::TempDir::new().expect("runtime dir");
@@ -62,6 +66,7 @@ impl IsolatedReloadRecoveryEnv {
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime.path());
+        crate::config::Config::invalidate_cache();
         crate::server::clear_reload_marker();
         Self {
             prev_home,
@@ -85,6 +90,7 @@ impl Drop for IsolatedReloadRecoveryEnv {
         } else {
             crate::env::remove_var("JCODE_RUNTIME_DIR");
         }
+        crate::config::Config::invalidate_cache();
     }
 }
 
@@ -161,6 +167,10 @@ impl Provider for NeverEndingStreamProvider {
         "never-ending-stream"
     }
 
+    fn model(&self) -> String {
+        self.name().to_owned()
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self)
     }
@@ -185,6 +195,10 @@ impl Provider for CompleteImmediatelyProvider {
 
     fn name(&self) -> &str {
         "complete-immediately"
+    }
+
+    fn model(&self) -> String {
+        self.name().to_owned()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -229,6 +243,10 @@ impl Provider for FanoutStreamProvider {
 
     fn name(&self) -> &str {
         "fanout-stream"
+    }
+
+    fn model(&self) -> String {
+        self.name().to_owned()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -321,6 +339,8 @@ mod additional_identity_transport_negotiation_preserves_legacy_payload_shape;
 
 #[path = "client_lifecycle_tests/part1.rs"]
 mod part1;
+#[path = "client_lifecycle_tests/queue.rs"]
+mod queue;
 
 #[path = "client_lifecycle_tests/part2.rs"]
 mod part2;

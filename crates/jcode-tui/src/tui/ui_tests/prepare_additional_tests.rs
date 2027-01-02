@@ -96,3 +96,45 @@ fn test_spawn_row_is_stable_across_live_worker_updates() {
         "tool progress must not render in transcript cards: {all}"
     );
 }
+
+#[test]
+fn only_an_expanded_spawn_can_show_its_own_live_worker() {
+    let collapsed = jcode_tui_messages::encode_collapsible_swarm_content(
+        "",
+        "[swarm] Spawned new agent: original",
+    );
+    let mut state = TestState {
+        display_messages: vec![DisplayMessage::tool(
+            collapsed.clone(),
+            ToolCall {
+                name: "swarm".into(),
+                input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
+                ..Default::default()
+            },
+        )],
+        swarm_members: vec![chat_swarm_member("original")],
+        ..Default::default()
+    };
+    let render =
+        |state: &TestState| wrapped_row_texts(&prepare::prepare_body(state, 110, false)).join("\n");
+    let compact = render(&state);
+    assert_eq!(compact.trim(), "🐝 + → API reviewer · spawn  ⊞");
+
+    state.display_messages[0].content =
+        jcode_tui_messages::toggle_collapsible_swarm_content(&collapsed).unwrap();
+    let expanded = render(&state);
+    assert!(
+        expanded.contains("Spawned new agent: original"),
+        "{expanded}"
+    );
+    assert!(
+        expanded.contains("🐄 ● API reviewer · Working"),
+        "{expanded}"
+    );
+
+    state.swarm_members = vec![chat_swarm_member("replacement")];
+    let retired = render(&state);
+    assert!(!retired.contains("🐄 ●"), "{retired}");
+    state.display_messages[0].content = collapsed;
+    assert_eq!(render(&state), compact);
+}

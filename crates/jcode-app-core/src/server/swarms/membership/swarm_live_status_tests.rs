@@ -6,7 +6,35 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
 
-#[tokio::test]
+#[test]
+fn live_status_coalesced_changes_retain_only_affected_workers() {
+    use super::super::live_status::*;
+    let ids = ["scope-active-a", "scope-active-b", "scope-unchanged"];
+    for id in ids {
+        begin(id);
+    }
+    let mut changes = subscribe_changes();
+    let start = *changes.borrow_and_update();
+    let event = ServerEvent::ConnectionPhase {
+        phase: "streaming".into(),
+    };
+    observe(ids[0], &event);
+    observe(ids[1], &event);
+    let end = *changes.borrow_and_update();
+    let dirty = changed_sessions(start, end);
+    assert!(dirty.contains(&ids[0].into()));
+    assert!(dirty.contains(&ids[1].into()));
+    assert!(!dirty.contains(&ids[2].into()));
+    observe(ids[1], &event);
+    let now = *changes.borrow_and_update();
+    let since = changed_sessions(end, now);
+    assert!(!since.iter().any(|id| ids.contains(&id.as_str())));
+    for id in ids {
+        forget(id);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn live_status_fanout_projects_worker_events_into_broadcast() {
     let sid = "live-status-projection-worker";
     let (worker, mut rx) = swarm_member(sid, "agent", true);
@@ -87,8 +115,13 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
         },
     )
     .await;
+    let deadline = heartbeat_deadline.min(tokio::time::Instant::now() + Duration::from_millis(500));
     loop {
-        if let Some(ServerEvent::SwarmStatus { members }) = rx.recv().await
+        let event = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("usage change must arrive before the heartbeat")
+            .expect("swarm status channel closed");
+        if let ServerEvent::SwarmStatus { members } = event
             && members[0]
                 .runtime
                 .live_status
@@ -203,4 +236,63 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     assert!(latest.wait_reason.is_none());
     assert_eq!(latest.live_status.unwrap().phase, "sending");
     super::super::live_status::forget(sid);
+}
+
+#[tokio::test]
+async fn live_update_reaches_sibling_attachments_in_the_affected_swarm() {
+    use super::super::live_status;
+    use tokio::sync::mpsc;
+
+    let id = "scope-updating-worker";
+    let peer = "scope-watching-sibling";
+    let (mut worker, mut own) = swarm_member(id, "agent", true);
+    let (mut sibling, _) = swarm_member(peer, "agent", false);
+    let (first, mut one) = mpsc::unbounded_channel();
+    let (second, mut two) = mpsc::unbounded_channel();
+    sibling.event_txs = HashMap::from([("one".into(), first), ("two".into(), second)]);
+    worker.status = "running".into();
+    live_status::begin(id);
+    let members = Arc::new(RwLock::new(HashMap::from([
+        (id.to_string(), worker),
+        (peer.to_string(), sibling),
+    ])));
+    let swarms = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".into(),
+        HashSet::from([id.to_string(), peer.to_string()]),
+    )])));
+    let monitor = tokio::spawn(super::monitor_wait_status(members, swarms));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    // The immediate heartbeat also establishes that the monitor is listening.
+    for rx in [&mut own, &mut one, &mut two] {
+        tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    live_status::observe(
+        id,
+        &ServerEvent::ConnectionPhase {
+            phase: "streaming".into(),
+        },
+    );
+    for rx in [&mut own, &mut one, &mut two] {
+        loop {
+            let event = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let ServerEvent::SwarmStatus { members } = event
+                && members.iter().any(|m| {
+                    m.session_id == id
+                        && m.runtime.live_status.as_ref().is_some_and(|live| {
+                            live.connection_phase.as_deref() == Some("streaming")
+                        })
+                })
+            {
+                break;
+            }
+        }
+    }
+    monitor.abort();
+    live_status::forget(id);
 }

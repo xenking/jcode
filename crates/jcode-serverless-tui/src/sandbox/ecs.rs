@@ -86,10 +86,8 @@ fn timestamp(value: &Value) -> Option<u64> {
 }
 
 fn task_number(raw: &str) -> Option<u32> {
-    match raw.parse() {
-        Ok(number) => Some(number),
-        Err(_) => None,
-    }
+    let Ok(number) = raw.parse() else { return None };
+    Some(number)
 }
 
 fn parse(task: &Value) -> Read<Task> {

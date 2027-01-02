@@ -203,3 +203,53 @@ fn history_response_stats_keep_complete_turn_totals_distinct_from_unknown() {
         [(None, None), (Some(0), Some(0)), (Some(8), Some(u64::MAX))]
     );
 }
+
+#[test]
+fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
+    let client = fake_harness(|frame, writer| {
+        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: session_id.clone(),
+                },
+                writer,
+            );
+            for (input, cache_read_input, cache_creation_input) in
+                [(10, Some(2), Some(3)), (20, None, None)]
+            {
+                push(
+                    ApiEvent::TokenUsage {
+                        session_id: session_id.clone(),
+                        input,
+                        output: 5,
+                        prompt_tokens: None,
+                        cache_read_input,
+                        cache_creation_input,
+                        cache_write_ttls: None,
+                        pricing: None,
+                        effective_budget: None,
+                    },
+                    writer,
+                );
+            }
+            push(
+                ApiEvent::TurnDone {
+                    session_id: session_id.clone(),
+                    success: None,
+                    stop_reason: None,
+                    pending_soft_interrupts: None,
+                },
+                writer,
+            );
+        }
+    });
+    let usage = client
+        .run("s1", "hi", Default::default())
+        .expect("the turn must complete")
+        .usage
+        .expect("usage");
+    assert_eq!(usage.input, 20);
+    assert_eq!(usage.output, 5);
+    assert_eq!(usage.cache_read_input, None);
+    assert_eq!(usage.cache_creation_input, None);
+}

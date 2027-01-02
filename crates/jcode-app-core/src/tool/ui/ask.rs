@@ -38,6 +38,8 @@ enum Action {
     List,
 }
 
+const FORM_EXAMPLE: &str = r#"root = Card("Details", [Input("name", "", {"field":{"label":"Name","required":true}}), Input("count", "", {"field":{"label":"Count","mode":"number","min":1,"default":2}})])"#;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
@@ -61,7 +63,7 @@ impl Body {
             (Some(view), None) => view,
             (None, Some(source)) => {
                 jcode_applet_types::compile_express(&source).map_err(|error| {
-                    anyhow!("Invalid body.express: {error}. Use `root = Input(\"name\", \"Your name\")` or check constructors with applet action=catalog.")
+                    anyhow!("Invalid body.express: {error}. Example: `{FORM_EXAMPLE}`")
                 })?
             }
             _ => anyhow::bail!("ask body requires exactly one of view or express"),
@@ -87,7 +89,7 @@ impl Body {
         }
         anyhow::ensure!(
             valid_body(&document.view),
-            "ask body may contain presentation and labeled form widgets, but no actions, tabs, or HTML"
+            "ask body allows no actions, tabs or HTML. Every Input, Select and Toggle needs a field object with a label. Example: `{FORM_EXAMPLE}`"
         );
         jcode_applet_types::form::fields(&document.view)?;
         Ok(Box::new(document.view))
@@ -133,9 +135,13 @@ impl Tool for AskTool {
                 "clear_body": {"type": "boolean", "description": "Remove the native layout on update."},
                 "body": {
                     "type": "object", "additionalProperties": false,
-                    "description": "Use view or express. Omit questions when the body has input fields.",
+                    "description": "Use view or express. Omit questions for forms. Each control needs a unique bind and field.label.",
                     "properties": {
-                        "express": {"type": "string", "description": "Example: root = Input(\"name\", \"Your name\"). See applet action=catalog."},
+                        "express": {
+                            "type": "string",
+                            "description": "Nest required, default, mode, min, max in field. Use field.mode=multiple. Set multiline beside field.",
+                            "examples": [FORM_EXAMPLE]
+                        },
                         "view": {"type": "object", "description": "Applet View without actions, tabs or HTML. Controls need unique binds and fields."}
                     }
                 },

@@ -289,14 +289,12 @@ impl App {
             );
             self.append_streaming_text(&warning);
             self.context_warning_shown = true;
-        } else if self.context_warning_shown && usage_percent >= 80.0 {
-            if usage_percent < 85.0 {
-                let warning = format!(
-                    "\n⚠️  Context usage: {:.0}% - compaction imminent\n\n",
-                    usage_percent
-                );
-                self.append_streaming_text(&warning);
-            }
+        } else if self.context_warning_shown && (80.0..85.0).contains(&usage_percent) {
+            let warning = format!(
+                "\n⚠️  Context usage: {:.0}% - compaction imminent\n\n",
+                usage_percent
+            );
+            self.append_streaming_text(&warning);
         }
     }
 

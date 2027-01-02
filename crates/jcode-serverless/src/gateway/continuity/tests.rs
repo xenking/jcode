@@ -966,6 +966,36 @@ async fn rejects_mixed_owners_wrong_provider_and_excess_phone_authority() -> Res
 }
 
 #[tokio::test]
+async fn observation_started_before_commit_reads_the_seal_after_lease_release() -> Result<()> {
+    let f = Fixture::start().await?;
+    let ctx = TenantContext::remote(
+        TenantId::remote("owner")?,
+        f._root.path(),
+        "unused",
+        f.grant("owner", "anthropic"),
+    )?;
+    let turn = tokio::spawn(f.desktop(FIRST, "pause").send());
+    tokio::time::timeout(Duration::from_secs(3), f.started.notified()).await?;
+    let pending = checkpoint(&ctx, ID)?.unwrap();
+    assert_eq!(pending_turn(&pending), Some(FIRST));
+    f.finish.notify_one();
+    turn.await??.error_for_status()?;
+    let view: Value = serde_json::from_slice(&observe::snapshot(
+        &ctx,
+        ID,
+        &cancellation::TurnCancellations::default(),
+        Viewer::default(),
+        pending,
+        None,
+    )?)?;
+    assert_eq!(view["state"], "ready");
+    assert_eq!(view["revision"], FIRST);
+    assert_eq!(view["committed"][0]["turn_id"], FIRST);
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn resumed_turn_is_active_only_while_another_gateway_holds_the_lease() -> Result<()> {
     let f = Fixture::start().await?;
     let ctx = TenantContext::remote(

@@ -401,15 +401,15 @@ impl App {
     }
 
     fn serverless_send_code(&mut self, email: String, sim: bool) {
-        if let Some(page) = self.serverless_page_mut() {
-            if sim {
-                page.input.clear();
-                page.step = ServerlessStep::EnterCode {
-                    email: email.clone(),
-                };
-                page.error = Some("Rehearsal: no email sent. Type any 6 digits.".to_string());
-                return;
-            }
+        if let Some(page) = self.serverless_page_mut()
+            && sim
+        {
+            page.input.clear();
+            page.step = ServerlessStep::EnterCode {
+                email: email.clone(),
+            };
+            page.error = Some("Rehearsal: no email sent. Type any 6 digits.".to_string());
+            return;
         }
         self.serverless_spawn(async move {
             let client = crate::provider::shared_http_client();

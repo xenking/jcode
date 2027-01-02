@@ -42,12 +42,16 @@ impl Default for Relay {
 
 #[cfg(not(test))]
 pub(super) fn public_origin() -> Option<String> {
-    let raw = operator_setting("JCODE_SERVERLESS_URL").ok()??;
+    let Ok(Some(raw)) = operator_setting("JCODE_SERVERLESS_URL") else {
+        return None;
+    };
     parse_public_origin(&raw)
 }
 
 fn parse_public_origin(raw: &str) -> Option<String> {
-    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return None;
+    };
     let host = url.host_str()?;
     (url.scheme() == "https"
         && host

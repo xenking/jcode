@@ -1025,6 +1025,27 @@ impl<'a> ActionCx<'a> {
         }
     }
 
+    fn notification_context(&self) -> NotifySessionContext<'_> {
+        NotifySessionContext {
+            sessions: &self.env.sessions,
+            soft_interrupt_queues: &self.env.soft_interrupt_queues,
+            swarm_members: &self.env.swarm_members,
+            swarms_by_id: &self.env.swarms_by_id,
+            event_history: &self.env.event_history,
+            event_counter: &self.env.event_counter,
+            swarm_event_tx: &self.env.swarm_event_tx,
+            client_event_tx: self.client_event_tx,
+        }
+    }
+
+    fn confirm_answer(&self, id: u64, result: Result<(), crate::protocol::AskAnswerRejection>) {
+        let event = match result {
+            Ok(()) => ServerEvent::Done { id },
+            Err(reason) => ServerEvent::AskAnswerRejected { id, reason },
+        };
+        send_client_event_best_effort(self.client_event_tx, event, "client_lifecycle: answer");
+    }
+
     pub(super) async fn dispatch(&mut self, request: Request) -> Result<Outcome> {
         match request {
             Request::Split { id } => {
@@ -1151,6 +1172,61 @@ impl<'a> ActionCx<'a> {
                 )
                 .await;
             }
+            Request::ReplyWithAttachments {
+                id,
+                session_id,
+                reply,
+                attachments,
+            } => {
+                if session_id != self.client_session_id {
+                    send_client_event_best_effort(
+                        self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: "This reply belongs to another session.".into(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: reject cross-session reply",
+                    );
+                    return Ok(Outcome::SkipEpilogue);
+                }
+                match *reply {
+                    crate::protocol::AttachedReply::Ask {
+                        request_id,
+                        response,
+                    } => {
+                        let result =
+                            match self.stdin_attachment.filter(|a| a.session_is(&session_id)) {
+                                Some(attachment) => {
+                                    attachment
+                                        .answer_with_attachments(&request_id, response, attachments)
+                                        .await
+                                }
+                                None => Err(crate::protocol::AskAnswerRejection::NotPending),
+                            };
+                        self.confirm_answer(id, result);
+                    }
+                    crate::protocol::AttachedReply::Applet {
+                        instance,
+                        revision,
+                        action,
+                        state,
+                        source_key,
+                    } => {
+                        handle_applet_action(
+                            id,
+                            session_id,
+                            instance,
+                            action,
+                            state,
+                            source_key,
+                            Some((revision, attachments)),
+                            self.notification_context(),
+                        )
+                        .await;
+                    }
+                }
+            }
             Request::AskUserResponse {
                 id,
                 request_id,
@@ -1161,11 +1237,7 @@ impl<'a> ActionCx<'a> {
                     .filter(|attachment| attachment.session_is(self.client_session_id))
                     .ok_or(crate::protocol::AskAnswerRejection::NotPending)
                     .and_then(|attachment| attachment.answer(&request_id, response));
-                let event = match result {
-                    Ok(()) => ServerEvent::Done { id },
-                    Err(reason) => ServerEvent::AskAnswerRejected { id, reason },
-                };
-                let _ = self.client_event_tx.send(event);
+                self.confirm_answer(id, result);
             }
             request @ (Request::ClientAskOpen { .. }
             | Request::ClientAskUpdate { .. }
@@ -1215,22 +1287,7 @@ impl<'a> ActionCx<'a> {
                 session_id,
                 message,
             } => {
-                handle_notify_session(
-                    id,
-                    session_id,
-                    message,
-                    NotifySessionContext {
-                        sessions: &self.env.sessions,
-                        soft_interrupt_queues: &self.env.soft_interrupt_queues,
-                        swarm_members: &self.env.swarm_members,
-                        swarms_by_id: &self.env.swarms_by_id,
-                        event_history: &self.env.event_history,
-                        event_counter: &self.env.event_counter,
-                        swarm_event_tx: &self.env.swarm_event_tx,
-                        client_event_tx: self.client_event_tx,
-                    },
-                )
-                .await;
+                handle_notify_session(id, session_id, message, self.notification_context()).await;
             }
             Request::AppletAction {
                 id,
@@ -1247,16 +1304,8 @@ impl<'a> ActionCx<'a> {
                     action,
                     state,
                     source_key,
-                    NotifySessionContext {
-                        sessions: &self.env.sessions,
-                        soft_interrupt_queues: &self.env.soft_interrupt_queues,
-                        swarm_members: &self.env.swarm_members,
-                        swarms_by_id: &self.env.swarms_by_id,
-                        event_history: &self.env.event_history,
-                        event_counter: &self.env.event_counter,
-                        swarm_event_tx: &self.env.swarm_event_tx,
-                        client_event_tx: self.client_event_tx,
-                    },
+                    None,
+                    self.notification_context(),
                 )
                 .await;
             }

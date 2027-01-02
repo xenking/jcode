@@ -141,8 +141,9 @@ async fn handle_key_with_origin(
         let ctrl_copy_or_quit = modifiers.contains(KeyModifiers::CONTROL)
             && matches!(code, KeyCode::Char('c') | KeyCode::Char('d'));
         if !ctrl_copy_or_quit {
-            let _ = app.handle_copy_selection_key(code, modifiers)
-                || input::handle_navigation_shortcuts(app, code, modifiers);
+            if !app.handle_copy_selection_key(code, modifiers) {
+                input::handle_navigation_shortcuts(app, code, modifiers);
+            }
             return Ok(());
         }
         if code == KeyCode::Char('c')

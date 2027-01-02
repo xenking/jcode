@@ -208,41 +208,6 @@ impl Agent {
             )
             .await;
         for tool_index in 0..tool_count {
-            if tool_index > 0 && self.has_urgent_interrupt() {
-                crate::telemetry::record_user_cancelled();
-                for skipped_tc in &tool_calls[tool_index..] {
-                    self.add_message(
-                        Role::User,
-                        vec![ContentBlock::ToolResult {
-                            tool_use_id: skipped_tc.id.clone(),
-                            content: "[Skipped: user interrupted]".to_string(),
-                            is_error: Some(true),
-                        }],
-                    );
-                }
-                let tools_remaining = tool_count - tool_index;
-                let injected = self.inject_soft_interrupts();
-                if !injected.is_empty() {
-                    for event in
-                        Self::build_soft_interrupt_events(injected, "C", Some(tools_remaining))
-                    {
-                        let _ = event_tx.send(event);
-                    }
-                    // Add note about skipped tools for the AI. The provider
-                    // still reads user text; the display role keeps clients
-                    // from presenting a harness notice as a person's prompt.
-                    self.add_message_with_display_role(
-                        Role::User,
-                        vec![ContentBlock::Text {
-                            text: jcode_session_types::interruption_notice_text(tools_remaining),
-                            cache_control: None,
-                        }],
-                        Some(crate::session::StoredDisplayRole::InterruptionNotice),
-                    );
-                }
-                self.persist_session_best_effort("streamed tool output");
-                break;
-            }
             if parallel_reads.is_empty()
                 && sdk_tool_results.is_empty()
                 && generated_image_contexts.is_empty()
@@ -270,6 +235,51 @@ impl Agent {
                     });
                 }
                 break;
+            }
+            // A model can propose another tool while the user is steering.
+            // Include the very first boundary, but never discard results from
+            // reads already launched in parallel or tools the SDK has run.
+            if parallel_reads.is_empty() && sdk_tool_results.is_empty() {
+                let unstarted = &tool_calls[tool_index..];
+                let close_skipped = |reason: &str| {
+                    for call in unstarted {
+                        let _ = event_tx.send(ServerEvent::ToolDone {
+                            memory: None,
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            output: reason.into(),
+                            error: None,
+                            codemode: None,
+                            ask: None,
+                        });
+                    }
+                };
+                let std::ops::ControlFlow::Continue(injected) = self.inject_before_tools(unstarted)
+                else {
+                    self.skip_tools_for_shutdown(unstarted, turn_cancel_guard)?;
+                    close_skipped("Skipped before starting");
+                    return Ok(ToolRoundEnd::TurnOver);
+                };
+                if !injected.is_empty() {
+                    close_skipped("Skipped after steering");
+                    for event in
+                        Self::build_soft_interrupt_events(injected, "C", Some(unstarted.len()))
+                    {
+                        if event_tx.send(event).is_err() {
+                            break;
+                        }
+                    }
+                    self.add_message_with_display_role(
+                        Role::User,
+                        vec![ContentBlock::Text {
+                            text: jcode_session_types::interruption_notice_text(unstarted.len()),
+                            cache_control: None,
+                        }],
+                        Some(crate::session::StoredDisplayRole::InterruptionNotice),
+                    );
+                    self.persist_session_best_effort("streamed tool output");
+                    break;
+                }
             }
             let tc = &tool_calls[tool_index];
 
@@ -358,7 +368,6 @@ impl Agent {
                 self.inline_output.start_tool(&tc.name, &tc.input);
                 self.publish_inline_tail();
             }
-            let tool_start = Instant::now();
 
             let prepared = approvals.remove(&tc.id);
             let resolved_name =
@@ -375,45 +384,45 @@ impl Agent {
             if sole_rollout_wait || awaits_owner {
                 self.persist_session_now()?;
             }
-            let (tool_handle, started) =
-                if let Some((handle, started)) = parallel_reads.take(&tc.id) {
-                    (handle, Some(started))
-                } else {
-                    let run = tool_handoff::run_tool(
-                        self.registry_for_call(tc, &ctx).await,
-                        tc.name.clone(),
-                        tc.input.clone(),
-                        ctx,
-                        bash_handoff.clone(),
-                    );
-                    (
-                        crate::runtime_activity::spawn_session(self.session.id(), async move {
-                            let execution = crate::tool::mcp_approval::PREPARED.scope(
-                                std::cell::RefCell::new(prepared),
-                                crate::tool::inline_html::ISSUER.scope(inline_html_issuer, run),
-                            );
-                            if sole_rollout_wait {
-                                crate::tool::rollout_wait::SOLE_CALL
-                                    .scope((), execution)
-                                    .await
-                            } else if awaits_owner {
-                                crate::tool::applet::RECOVERABLE_WAIT
-                                    .scope((), execution)
-                                    .await
-                            } else if tool_count == 1 {
-                                crate::tool::interactive::MCP_CHECKPOINTABLE
-                                    .scope((), execution)
-                                    .await
-                            } else {
-                                execution.await
-                            }
-                        })
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                        })?,
-                        None,
-                    )
-                };
+            let (pending, tool_clock) = parallel_reads.take(&tc.id);
+            let (tool_handle, started) = if let Some((handle, started)) = pending {
+                (handle, Some(started))
+            } else {
+                let run = tool_handoff::run_tool(
+                    self.registry_for_call(tc, &ctx).await,
+                    tc.name.clone(),
+                    tc.input.clone(),
+                    ctx,
+                    bash_handoff.clone(),
+                );
+                (
+                    crate::runtime_activity::spawn_session(self.session.id(), async move {
+                        let execution = crate::tool::mcp_approval::PREPARED.scope(
+                            std::cell::RefCell::new(prepared),
+                            crate::tool::inline_html::ISSUER.scope(inline_html_issuer, run),
+                        );
+                        if sole_rollout_wait {
+                            crate::tool::rollout_wait::SOLE_CALL
+                                .scope((), execution)
+                                .await
+                        } else if awaits_owner {
+                            crate::tool::applet::RECOVERABLE_WAIT
+                                .scope((), execution)
+                                .await
+                        } else if tool_count == 1 {
+                            crate::tool::interactive::MCP_CHECKPOINTABLE
+                                .scope((), execution)
+                                .await
+                        } else {
+                            execution.await
+                        }
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Session transfer in progress; tool not accepted")
+                    })?,
+                    None,
+                )
+            };
 
             // Reset background signal before waiting
             self.background_tool_signal.reset();
@@ -483,7 +492,7 @@ impl Agent {
             drop(running_tool_guard);
 
             self.unlock_tools_if_needed(&tc.name);
-            let tool_elapsed = tool_start.elapsed();
+            let (tool_started_at_ms, tool_elapsed) = tool_clock.finish();
             crate::session_metrics::record_activity(self.session.id());
 
             if let Some(result) = tool_result {
@@ -523,6 +532,7 @@ impl Agent {
                         let message_id = self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             codemode.clone(),
                             ask.clone(),
                             memory.clone(),
@@ -617,6 +627,7 @@ impl Agent {
                         self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             codemode,
                             None,
                             None,
@@ -701,14 +712,17 @@ impl Agent {
                     });
                 }
 
-                self.add_message_with_duration(
-                    Role::User,
+                self.add_tool_result(
                     vec![ContentBlock::ToolResult {
                         tool_use_id: tc.id.clone(),
                         content: interrupted_msg,
                         is_error: Some(is_error),
                     }],
-                    Some(tool_elapsed.as_millis() as u64),
+                    tool_elapsed.as_millis() as u64,
+                    tool_started_at_ms,
+                    None,
+                    None,
+                    None,
                 );
                 self.emit_tool_token_usage(event_tx, &tc.id);
                 self.persist_session_now()?;
@@ -786,14 +800,17 @@ impl Agent {
                     error: None,
                 });
 
-                self.add_message_with_duration(
-                    Role::User,
+                self.add_tool_result(
                     vec![ContentBlock::ToolResult {
                         tool_use_id: tc.id.clone(),
                         content: bg_msg,
                         is_error: None,
                     }],
-                    Some(tool_elapsed.as_millis() as u64),
+                    tool_elapsed.as_millis() as u64,
+                    tool_started_at_ms,
+                    None,
+                    None,
+                    None,
                 );
                 self.emit_tool_token_usage(event_tx, &tc.id);
                 self.session.save()?;

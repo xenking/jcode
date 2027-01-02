@@ -245,14 +245,18 @@ fn apply_cost_override(
             RouteCostConfidence::Exact,
         ),
     };
-    Some(RouteCheapnessEstimate::metered(
+    let mut estimate = RouteCheapnessEstimate::metered(
         source,
         confidence,
         input,
         output,
         cache_read,
         Some("price override from config.toml".to_string()),
-    ))
+    );
+    estimate.cache_write_price_per_mtok_micros = valid(cost.cache_write)
+        .map(usd_to_micros)
+        .or_else(|| base.and_then(|price| price.cache_write_price_per_mtok_micros));
+    Some(estimate)
 }
 
 fn catalog_pricing_for_source(

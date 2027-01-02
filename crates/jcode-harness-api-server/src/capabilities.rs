@@ -13,6 +13,8 @@ use jcode_harness_api::{
     SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY, USAGE_STATS_CAPABILITY,
 };
 
+use jcode_session_types::routing::ROUTE_PIN_SETTINGS_CAPABILITY;
+
 /// A daemon snapshot. Missing capabilities are not permanent rejections: a
 /// probe that timed out leaves a flag unset until [`Self::note_runtime_commands`]
 /// rechecks it.
@@ -21,6 +23,7 @@ pub struct DaemonCapabilities {
     user_connections: bool,
     runtime_commands: bool,
     worker_budget: bool,
+    persistent_budget: bool,
     session_tools: bool,
     session_tool_policy: bool,
     session_followup_policy: bool,
@@ -30,12 +33,15 @@ pub struct DaemonCapabilities {
     force_stop_turn: bool,
     session_close: bool,
     history_row_ids: bool,
+    history_trace: bool,
+    history_attachments: bool,
     agent_messages: bool,
     agent_messages_recipient_swarm: bool,
     soft_interrupt_ids: bool,
     queued_prompts: bool,
     queued_prompt_fifo: bool,
     file_attachments: bool,
+    reply_attachments: bool,
     queued_prompt_batch_interrupt: bool,
     queued_prompt_mutations: bool,
     queued_prompt_editing: bool,
@@ -52,8 +58,11 @@ pub struct DaemonCapabilities {
     background_tasks: bool,
     routing: bool,
     route_pin: bool,
+    route_pin_settings: bool,
     side_questions: bool,
     desktop_state: bool,
+    desktop_splits: bool,
+    desktop_activity: bool,
     usage_stats: bool,
     transcription: bool,
 }
@@ -65,6 +74,7 @@ impl DaemonCapabilities {
             user_connections: has("session_connections"),
             runtime_commands: has("runtime_commands"),
             worker_budget: has("worker_budget_v1"),
+            persistent_budget: has(jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY),
             session_tools: has("session_tools"),
             session_tool_policy: has("session_tool_policy"),
             session_followup_policy: has("session_followup_policy"),
@@ -74,6 +84,12 @@ impl DaemonCapabilities {
             force_stop_turn: has("force_stop_turn_v1"),
             session_close: has(jcode_harness_api::SESSION_CLOSE_CAPABILITY),
             history_row_ids: has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY),
+            history_trace: has("bounded_history_v1")
+                && has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY)
+                && has(jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY),
+            history_attachments: has("bounded_history_v1")
+                && has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY)
+                && has(jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY),
             agent_messages: has(AGENT_MESSAGES_CAPABILITY),
             agent_messages_recipient_swarm: has(AGENT_MESSAGES_CAPABILITY)
                 && has(AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY),
@@ -81,6 +97,7 @@ impl DaemonCapabilities {
             queued_prompts: has("queued_prompts"),
             queued_prompt_fifo: has("queued_prompt_fifo_v1"),
             file_attachments: has(FILE_ATTACHMENTS_CAPABILITY),
+            reply_attachments: has(jcode_harness_api::REPLY_ATTACHMENTS_CAPABILITY),
             queued_prompt_batch_interrupt: has("queued_prompt_batch_interrupt_v1"),
             queued_prompt_mutations: has("queued_prompt_mutations_v1"),
             queued_prompt_editing: has("queued_prompt_editing"),
@@ -97,8 +114,13 @@ impl DaemonCapabilities {
             background_tasks: has(BACKGROUND_TASKS_CAPABILITY),
             routing: has(ROUTING_CAPABILITY),
             route_pin: has(ROUTE_PIN_CAPABILITY),
+            route_pin_settings: has(ROUTE_PIN_CAPABILITY) && has(ROUTE_PIN_SETTINGS_CAPABILITY),
             side_questions: has(SIDE_QUESTIONS_CAPABILITY),
             desktop_state: has(DESKTOP_STATE_CAPABILITY),
+            desktop_activity: has(DESKTOP_STATE_CAPABILITY)
+                && has(jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY),
+            desktop_splits: has(DESKTOP_STATE_CAPABILITY)
+                && has(jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY),
             usage_stats: has(USAGE_STATS_CAPABILITY),
             transcription: false,
         }
@@ -109,6 +131,10 @@ impl DaemonCapabilities {
     pub fn with_transcription(mut self, available: bool) -> Self {
         self.transcription = available;
         self
+    }
+
+    pub fn desktop_activity(&self) -> bool {
+        self.desktop_activity
     }
 
     pub fn desktop_state(&self) -> bool {
@@ -137,6 +163,10 @@ impl DaemonCapabilities {
 
     pub fn session_tool_policy(&self) -> bool {
         self.session_tool_policy
+    }
+
+    pub fn persistent_budget(&self) -> bool {
+        self.runtime_commands && self.persistent_budget
     }
 
     pub fn session_followup_policy(&self) -> bool {
@@ -185,6 +215,14 @@ impl DaemonCapabilities {
 
     pub fn file_attachments(&self) -> bool {
         self.file_attachments
+    }
+
+    pub fn reply_attachments(&self) -> bool {
+        self.reply_attachments
+    }
+
+    pub fn history_attachments(&self) -> bool {
+        self.history_attachments
     }
 
     pub fn queued_prompt_batch_interrupt(&self) -> bool {
@@ -243,6 +281,10 @@ impl DaemonCapabilities {
                 self.runtime_commands && self.worker_budget,
                 "worker_budget_v1",
             ),
+            (
+                self.persistent_budget(),
+                jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY,
+            ),
             (self.session_tools, "session_tools"),
             (self.session_tool_policy, "session_tool_policy"),
             (self.session_followup_policy, "session_followup_policy"),
@@ -258,6 +300,14 @@ impl DaemonCapabilities {
                 self.history_row_ids,
                 jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY,
             ),
+            (
+                self.history_trace,
+                jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY,
+            ),
+            (
+                self.history_attachments,
+                jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY,
+            ),
             (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
             (
                 self.agent_messages_recipient_swarm,
@@ -266,6 +316,10 @@ impl DaemonCapabilities {
             (self.queued_prompts, "queued_prompts"),
             (self.queued_prompt_fifo, "queued_prompt_fifo_v1"),
             (self.file_attachments, FILE_ATTACHMENTS_CAPABILITY),
+            (
+                self.reply_attachments,
+                jcode_harness_api::REPLY_ATTACHMENTS_CAPABILITY,
+            ),
             (
                 self.queued_prompt_batch_interrupt,
                 "queued_prompt_batch_interrupt_v1",
@@ -289,7 +343,16 @@ impl DaemonCapabilities {
             (self.side_questions, SIDE_QUESTIONS_CAPABILITY),
             (self.routing, ROUTING_CAPABILITY),
             (self.route_pin, ROUTE_PIN_CAPABILITY),
+            (self.route_pin_settings, ROUTE_PIN_SETTINGS_CAPABILITY),
             (self.desktop_state, DESKTOP_STATE_CAPABILITY),
+            (
+                self.desktop_activity,
+                jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY,
+            ),
+            (
+                self.desktop_splits,
+                jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY,
+            ),
             (self.usage_stats, USAGE_STATS_CAPABILITY),
             (self.transcription, TRANSCRIBE_CAPABILITY),
             (self.soft_interrupt_ids, "soft_interrupt_ids"),
@@ -309,8 +372,9 @@ impl DaemonCapabilities {
     }
 }
 
-const BRIDGE_CAPABILITIES: [&str; 23] = [
+const BRIDGE_CAPABILITIES: [&str; 24] = [
     "sessions",
+    jcode_harness_api::RESOLVE_SESSIONS_CAPABILITY,
     "draft_model_catalog",
     jcode_harness_api::DRAFT_SKILLS_CAPABILITY,
     "bridge_lifecycle_v1",
@@ -338,6 +402,40 @@ const BRIDGE_CAPABILITIES: [&str; 23] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_pin_settings_follow_the_daemon_only_for_exact_pins() {
+        let advertised = |caps: &[&str]| {
+            DaemonCapabilities::from_daemon(&caps.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                .hello_capabilities(None)
+                .iter()
+                .any(|cap| cap == ROUTE_PIN_SETTINGS_CAPABILITY)
+        };
+        assert!(!advertised(&[ROUTE_PIN_SETTINGS_CAPABILITY]));
+        assert!(!advertised(&[ROUTE_PIN_CAPABILITY]));
+        assert!(advertised(&[
+            ROUTE_PIN_CAPABILITY,
+            ROUTE_PIN_SETTINGS_CAPABILITY
+        ]));
+    }
+
+    #[test]
+    fn persistent_budget_is_advertised_only_by_a_capable_runtime() {
+        use jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY as CAP;
+        for (caps, expected) in [
+            (vec!["runtime_commands"], false),
+            (vec![CAP], false),
+            (vec![CAP, "runtime_commands"], true),
+        ] {
+            let daemon = DaemonCapabilities::from_daemon(
+                &caps.into_iter().map(String::from).collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                daemon.hello_capabilities(None).iter().any(|cap| cap == CAP),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn worker_budget_requires_a_capable_runtime_on_the_attached_host() {
@@ -401,6 +499,24 @@ mod tests {
         };
         assert!(!named(&[]).contains(&"history_row_ids".into()));
         assert!(named(&["history_row_ids"]).contains(&"history_row_ids".into()));
+    }
+
+    #[test]
+    fn history_trace_and_attachments_need_raw_pages_and_stable_ids() {
+        let named = |names: &[&str]| {
+            DaemonCapabilities::from_daemon(
+                &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .hello_capabilities(None)
+        };
+        for cap in [
+            jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY,
+            jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY,
+        ] {
+            assert!(!named(&[cap]).contains(&cap.into()));
+            assert!(!named(&["bounded_history_v1", cap]).contains(&cap.into()));
+            assert!(named(&["bounded_history_v1", "history_row_ids", cap]).contains(&cap.into()));
+        }
     }
 
     #[test]

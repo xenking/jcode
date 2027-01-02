@@ -8,6 +8,38 @@ const SIBLING: &str = "gpt-6.1-sol";
 const CROSS_PROVIDER: &str = "claude-sonnet-5-6";
 
 #[test]
+fn usage_limits_and_router_prompts_want_failover() {
+    assert!(error_wants_failover(
+        "The usage limit has been reached (usage_limit_reached)"
+    ));
+    assert!(error_wants_failover("HTTP 429 Too Many Requests"));
+    assert!(error_wants_failover(
+        "403 Forbidden: Your account does not have access to this model"
+    ));
+    assert!(!error_wants_failover("413 context length exceeded"));
+    assert!(!error_wants_failover(
+        "OpenAI API error 403 Forbidden: Unable to verify model access right now. Please retry."
+    ));
+    let prompt = jcode_provider_core::ProviderFailoverPrompt {
+        from_provider: "openai".into(),
+        from_label: "OpenAI (a)".into(),
+        to_provider: "openai".into(),
+        to_label: "OpenAI (b)".into(),
+        target_route: Some("openai-oauth@b:gpt-6.1-sol".into()),
+        reason: "usage limit".into(),
+        estimated_input_chars: 0,
+        estimated_input_tokens: 0,
+    };
+    assert!(error_wants_failover(&prompt.to_error_message()));
+}
+
+#[test]
+fn context_and_generic_errors_do_not_switch_accounts() {
+    assert!(!error_wants_failover("context length exceeded"));
+    assert!(!error_wants_failover("stream closed unexpectedly"));
+}
+
+#[test]
 fn retry_identity_uses_the_catalog_method_even_for_a_model_only_spec() {
     for (provider, method, expected) in [
         ("Antigravity", "acp", Some("antigravity")),

@@ -22,7 +22,7 @@ pub(in crate::server) async fn handle_history_page(
     before: Option<String>,
     limit: usize,
     presentation: HistoryPresentation,
-) -> Result<()> {
+) -> Result<bool> {
     let (rows, context_occupancy) = if let Ok(guard) = agent.try_lock() {
         Agent::read_session(&guard, |session| {
             (
@@ -73,16 +73,13 @@ pub(in crate::server) async fn handle_history_page(
             retry_after_secs: None,
         },
     };
-    let page_built = matches!(&event, ServerEvent::HistoryPage { .. });
-    let sent = super::super::client_writer::write_direct_event(writer, &event).await;
-    if page_built
-        && before.is_none()
-        && sent.is_ok()
-        && let Some(occupancy) = super::context_occupancy_event(session_id, context_occupancy)
+    let latest = before.is_none() && matches!(&event, ServerEvent::HistoryPage { .. });
+    super::super::client_writer::write_direct_event(writer, &event).await?;
+    if latest && let Some(occupancy) = super::context_occupancy_event(session_id, context_occupancy)
     {
-        return super::super::client_writer::write_direct_event(writer, &occupancy).await;
+        super::super::client_writer::write_direct_event(writer, &occupancy).await?;
     }
-    sent
+    Ok(latest)
 }
 
 pub(in crate::server) async fn handle_session_images(
@@ -156,6 +153,10 @@ fn image_chunk(
     key: &str,
     offset: usize,
 ) -> std::result::Result<(usize, String), String> {
+    if let Some(selector) = key.strip_prefix(jcode_session_types::HISTORY_ATTACHMENT_PREFIX) {
+        return crate::attachment::history::chunk(session, selector, offset)
+            .map_err(|_| "History attachment unavailable".to_owned());
+    }
     let data = if key.starts_with("img_") {
         session
             .session_image(key)
@@ -188,16 +189,36 @@ pub(in crate::server) async fn handle_history_image_chunk(
     key: String,
     offset: usize,
 ) -> Result<()> {
-    let result = if let Ok(guard) = agent.try_lock() {
-        Agent::read_session(&guard, |session| image_chunk(session, &key, offset))
-    } else {
-        crate::session::Session::load_for_remote_startup(session_id)
-            .or_else(|_| crate::session::Session::load_startup_stub(session_id))
-            .map_err(|e| e.to_string())
-            .and_then(|session| image_chunk(&session, &key, offset))
-    };
+    // Both live attachment access and persisted fallback perform filesystem
+    // reads. Keep them off the async executor, including the busy-agent case.
+    let current = Arc::clone(agent);
+    let owner = session_id.to_owned();
+    let result = tokio::task::spawn_blocking(move || {
+        let attachment = key.starts_with(jcode_session_types::HISTORY_ATTACHMENT_PREFIX);
+        let read = |session: &crate::session::Session| {
+            if attachment && session.id() != owner {
+                return Err("History attachment unavailable".to_owned());
+            }
+            image_chunk(session, &key, offset)
+        };
+        let chunk = if let Ok(guard) = current.try_lock() {
+            Agent::read_session(&guard, read)
+        } else {
+            let saved = if attachment {
+                crate::session::Session::load_for_image_catalog(&owner)
+            } else {
+                crate::session::Session::load_for_remote_startup(&owner)
+            };
+            saved
+                .or_else(|_| crate::session::Session::load_startup_stub(&owner))
+                .map_err(|e| e.to_string())
+                .and_then(|session| read(&session))
+        };
+        chunk.map(|(size, body)| (key, size, body))
+    })
+    .await?;
     let event = match result {
-        Ok((total, data)) => ServerEvent::HistoryImageChunk {
+        Ok((key, total, data)) => ServerEvent::HistoryImageChunk {
             id,
             session_id: session_id.into(),
             key,

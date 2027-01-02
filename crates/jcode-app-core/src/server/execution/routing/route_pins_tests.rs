@@ -1,6 +1,7 @@
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::{EventStream, ModelRoute};
+use jcode_provider_core::SpeedMode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -14,6 +15,8 @@ struct Served {
 struct Fixture {
     model: Mutex<String>,
     account: Mutex<Option<String>>,
+    speed: Mutex<SpeedMode>,
+    effort: Mutex<Option<String>>,
     next_instance: Arc<AtomicUsize>,
     instance: usize,
     served: Arc<Mutex<Vec<Served>>>,
@@ -85,6 +88,25 @@ impl Provider for Fixture {
         self.account.lock().unwrap().clone()
     }
 
+    fn set_speed_mode(&self, mode: SpeedMode) -> Result<()> {
+        ensure!(mode != SpeedMode::Ultrafast, "Ultrafast not supported");
+        *self.speed.lock().unwrap() = mode;
+        Ok(())
+    }
+    fn speed_mode(&self) -> SpeedMode {
+        *self.speed.lock().unwrap()
+    }
+    fn speed_route_identity(&self) -> Option<String> {
+        self.serving_api_key_account()
+    }
+    fn reasoning_effort(&self) -> Option<String> {
+        self.effort.lock().unwrap().clone()
+    }
+    fn set_reasoning_effort(&self, value: &str) -> Result<()> {
+        *self.effort.lock().unwrap() = Some(value.to_string());
+        Ok(())
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             instance: self.next_instance.fetch_add(1, Ordering::Relaxed) + 1,
@@ -93,6 +115,63 @@ impl Provider for Fixture {
             ..Self::default()
         })
     }
+}
+
+#[tokio::test]
+async fn pinned_turn_settings_follow_one_session_and_the_exact_credential_only() {
+    use RoutingRoutePinScope::{Server, Session};
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let session = || {
+        let provider = Arc::new(Fixture {
+            model: Mutex::new("future-model".into()),
+            account: Mutex::new(Some("fixture:chosen".into())),
+            ..Fixture::default()
+        });
+        Agent::new(provider, crate::tool::Registry::empty())
+    };
+    let mut a = session();
+    let mut b = session();
+    let mut pin = RoutingRoutePin {
+        model: "future-model".into(),
+        provider: "Fixture".into(),
+        api_method: "openai-compatible:fixture".into(),
+        account: "fixture:chosen".into(),
+        scope: Session,
+        expires_at: None,
+    };
+    let inspect = |agent: &mut Agent, pin: &RoutingRoutePin| {
+        let turn = ActiveTurn::start(agent, pin).unwrap();
+        let provider = turn.0.provider_handle();
+        (provider.speed_mode(), provider.reasoning_effort())
+    };
+    a.set_reasoning_effort("high").unwrap();
+    a.set_speed_mode(SpeedMode::Fast).unwrap();
+    b.set_reasoning_effort("low").unwrap();
+    assert_eq!(
+        inspect(&mut a, &pin),
+        (SpeedMode::Fast, Some("high".into()))
+    );
+    assert_eq!(
+        inspect(&mut b, &pin),
+        (SpeedMode::Standard, Some("low".into()))
+    );
+    a.set_speed_mode(SpeedMode::Standard).unwrap();
+    a.set_reasoning_effort("medium").unwrap();
+    assert_eq!(
+        inspect(&mut a, &pin),
+        (SpeedMode::Standard, Some("medium".into()))
+    );
+    a.set_speed_mode(SpeedMode::Fast).unwrap();
+    pin.scope = Server;
+    assert_eq!(inspect(&mut a, &pin), (SpeedMode::Standard, None));
+    pin.scope = Session;
+    pin.account = "fixture:spare".into();
+    assert_eq!(inspect(&mut a, &pin), (SpeedMode::Standard, None));
+    assert_eq!(a.provider_handle().speed_mode(), SpeedMode::Fast);
+    assert_eq!(
+        a.provider_handle().serving_api_key_account().as_deref(),
+        Some("fixture:chosen")
+    );
 }
 
 #[test]

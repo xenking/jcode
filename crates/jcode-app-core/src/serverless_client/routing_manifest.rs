@@ -185,14 +185,14 @@ mod tests {
         );
         let mut updated = data;
         updated["label:desktop-weekly"] =
-            serde_json::json!({"observed_unix_us": now * 1_000, "reset_unix_ms": now + 3600_000});
+            serde_json::json!({"observed_unix_us": now * 1_000, "reset_unix_ms": now + 3_600_000});
         crate::storage::write_json_secret(&path, &updated).unwrap();
         let live = turn_quota(&keys);
         assert_eq!(
             live[&keys[0]],
             QuotaObservation::Exhausted {
                 observed_unix_ms: now,
-                reset_unix_ms: now + 3600_000
+                reset_unix_ms: now + 3_600_000
             }
         );
         assert_ne!(

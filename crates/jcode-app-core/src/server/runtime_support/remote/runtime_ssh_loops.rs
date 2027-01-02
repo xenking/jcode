@@ -127,6 +127,14 @@ fn state_path(session_id: &str) -> Result<PathBuf> {
     state_path_at(&crate::storage::jcode_dir()?, session_id)
 }
 
+fn with_state_file<T>(session_id: &str, action: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    super::run_blocking_io(|| {
+        let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+        let path = state_path(session_id)?;
+        action(&path)
+    })
+}
+
 fn read_state(path: &Path) -> Result<LoopState> {
     if !path.exists() {
         return Ok(LoopState::default());
@@ -137,6 +145,14 @@ fn read_state(path: &Path) -> Result<LoopState> {
 }
 
 impl LoopState {
+    fn initial(enabled: bool) -> Self {
+        Self {
+            poke_enabled: enabled,
+            policy: todo::followup::FollowUpPolicy::new(enabled),
+            ..Default::default()
+        }
+    }
+
     fn validated_version(self) -> Result<Self> {
         if self.version != 1 {
             bail!("Unsupported remote loop state version {}", self.version);
@@ -221,10 +237,10 @@ fn followup_policy_snapshot(session_id: &str) -> Result<SessionFollowupPolicy> {
     let state = match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str::<LoopState>(&text)
             .or_else(|primary_error| {
-                std::fs::read_to_string(path.with_extension("bak"))
-                    .ok()
-                    .and_then(|backup| serde_json::from_str(&backup).ok())
-                    .ok_or(primary_error)
+                let Ok(backup) = std::fs::read_to_string(path.with_extension("bak")) else {
+                    return Err(primary_error);
+                };
+                serde_json::from_str(&backup).map_err(|_| primary_error)
             })
             .context("Cannot read persisted remote loop state")?
             .validated_version()?,
@@ -240,40 +256,21 @@ fn followup_policy_snapshot(session_id: &str) -> Result<SessionFollowupPolicy> {
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
 /// /poke off or reset completion gates when another client attaches.
 pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Result<()> {
-    let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-    let path = state_path(session_id)?;
-    if path.exists() {
-        return Ok(());
-    }
-    let state = LoopState {
-        poke_enabled: enabled,
-        policy: todo::followup::FollowUpPolicy::new(enabled),
-        ..Default::default()
-    };
-    crate::storage::write_json(&path, &state)?;
-    Ok(())
+    with_state_file(session_id, |path| {
+        if path.exists() {
+            return Ok(());
+        }
+        crate::storage::write_json(path, &LoopState::initial(enabled))
+    })
 }
 
-/// A user cancel pauses daemon continuation; new user input resumes it. Never
-/// creates a disabled state file for a session that has none yet. A todo
-/// reminder queued before the cancel is continuation too, so it is dropped.
+/// Cancel pauses daemon continuation until the next user prompt.
 pub(in crate::server) fn set_user_stopped(session_id: &str, stopped: bool) {
     if stopped {
         cancel_todo_reminders(session_id);
     }
-    let result = initialize_remote_session(session_id, crate::config::config().features.auto_poke)
-        .and_then(|()| {
-            update_state(session_id, |state| {
-                state.user_stopped = stopped;
-                Ok(())
-            })
-        });
-    let result = result.and_then(|()| {
-        if !stopped {
-            rearm_on_user_turn(session_id)?;
-        }
-        Ok(())
-    });
+    // Keep stop and resume ordered without blocking unrelated client streams.
+    let result = super::run_blocking_io(|| persist_user_stopped(session_id, stopped));
     if let Err(error) = result {
         crate::logging::warn(&format!(
             "Cannot record user stop for {session_id}: {error:#}"
@@ -281,29 +278,35 @@ pub(in crate::server) fn set_user_stopped(session_id: &str, stopped: bool) {
     }
 }
 
-/// Record that the user sent a prompt after an Escape interrupt paused
-/// auto-poke, and re-arm if the pause timeout has also elapsed (or todos
-/// changed). Never overrides an explicit `/poke off`.
-pub(super) fn rearm_on_user_turn(session_id: &str) -> Result<bool> {
+fn persist_user_stopped(session_id: &str, stopped: bool) -> Result<bool> {
     let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     let path = state_path(session_id)?;
-    if !path.exists() {
-        return Ok(false);
+    let exists = path.exists();
+    let mut state = if exists {
+        read_state(&path)?
+    } else {
+        LoopState::initial(crate::config::config().features.auto_poke)
+    };
+    let changed = state.user_stopped != stopped;
+    state.user_stopped = stopped;
+    let prompt = !stopped && state.rearm_on_user_turn;
+    let first_prompt = prompt && !state.user_prompt_since_pause;
+    let rearmed = if prompt {
+        state.user_prompt_since_pause = true;
+        let fingerprint = todo_fingerprint(session_id);
+        maybe_rearm_paused_state(
+            session_id,
+            &mut state,
+            now_unix_secs(),
+            fingerprint.as_deref(),
+        )
+        .is_some()
+    } else {
+        false
+    };
+    if !exists || changed || first_prompt || rearmed {
+        crate::storage::write_json(&path, &state)?;
     }
-    let mut state = read_state(&path)?;
-    if !state.rearm_on_user_turn {
-        return Ok(false);
-    }
-    state.user_prompt_since_pause = true;
-    let current_todo_fp = todo_fingerprint(session_id);
-    let rearmed = maybe_rearm_paused_state(
-        session_id,
-        &mut state,
-        now_unix_secs(),
-        current_todo_fp.as_deref(),
-    )
-    .is_some();
-    crate::storage::write_json(&path, &state)?;
     Ok(rearmed)
 }
 
@@ -338,12 +341,12 @@ fn update_state<T>(
     session_id: &str,
     action: impl FnOnce(&mut LoopState) -> Result<T>,
 ) -> Result<T> {
-    let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-    let path = state_path(session_id)?;
-    let mut state = read_state(&path)?;
-    let value = action(&mut state)?;
-    crate::storage::write_json(&path, &state)?;
-    Ok(value)
+    with_state_file(session_id, |path| {
+        let mut state = read_state(path)?;
+        let value = action(&mut state)?;
+        crate::storage::write_json(path, &state)?;
+        Ok(value)
+    })
 }
 
 pub(super) fn handles(command: &str) -> bool {
@@ -671,11 +674,13 @@ pub(super) fn maybe_flag_sync_wait(
 ) -> Result<()> {
     let now = chrono::Utc::now();
     let imbalanced = todo::throughput::imbalance_nudge(&snapshot.todos).is_some();
-    let flagged = update_state(session_id, |state| {
+    let flagged = with_state_file(session_id, |path| {
+        let mut state = read_state(path)?;
         let sample = recent_sync_wait(agent.iter_messages_from(0), now, state.sync_wait_flagged_at);
         let note = todo::sync_wait::sync_wait_nudge(&sample, imbalanced);
         if note.is_some() {
             state.sync_wait_flagged_at = Some(now);
+            crate::storage::write_json(path, &state)?;
         }
         Ok(note.map(|note| (note, sample)))
     })?;
@@ -683,18 +688,22 @@ pub(super) fn maybe_flag_sync_wait(
         return Ok(());
     };
     let pct = sample.percent().unwrap_or(0);
-    let _ = event_tx.send(ServerEvent::Notification {
-        from_session: "runtime".into(),
-        from_name: Some("sync wait".into()),
-        notification_type: crate::protocol::NotificationType::Message {
-            scope: Some("runtime".into()),
-            channel: None,
-            tldr: None,
+    crate::server::client_writer::send_client_event_best_effort(
+        event_tx,
+        ServerEvent::Notification {
+            from_session: "runtime".into(),
+            from_name: Some("sync wait".into()),
+            notification_type: crate::protocol::NotificationType::Message {
+                scope: Some("runtime".into()),
+                channel: None,
+                tldr: None,
+            },
+            message: format!(
+                "⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."
+            ),
         },
-        message: format!(
-            "⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."
-        ),
-    });
+        "sync wait notification",
+    );
     agent.queue_soft_interrupt(
         note,
         Vec::new(),

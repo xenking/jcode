@@ -103,7 +103,9 @@ pub(super) fn boundary(
             ask: None,
             memory: None,
             codemode: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
         });
         metrics.hints += 1;
         metrics.hint_bytes += hint.len();
@@ -185,7 +187,9 @@ pub(super) fn boundary(
                             ask: None,
                             memory: None,
                             codemode: None,
+                            tool_started_at_ms: None,
                             tool_duration_ms: None,
+                            attempts_without_usage: None,
                         });
                     }
                     manager

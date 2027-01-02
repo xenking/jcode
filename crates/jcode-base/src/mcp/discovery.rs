@@ -42,18 +42,35 @@ async fn acquire(file: &File) -> std::io::Result<()> {
 }
 
 impl McpManager {
+    /// A discovery result is scoped to the launch configuration it probed.
+    pub fn discovery_current(&self, name: &str, config: &McpServerConfig) -> bool {
+        self.config().servers.get(name).is_some_and(|active| {
+            active.is_enabled() && fingerprint_config(active) == fingerprint_config(config)
+        })
+    }
+
     /// Return a catalog for registration. The regular connect and call paths
     /// deliberately bypass the probe lock and its failure cooldown.
     pub async fn discover_tools(
-        &self,
+        manager: &tokio::sync::RwLock<Self>,
         name: &str,
         config: &McpServerConfig,
     ) -> Result<Vec<McpToolDef>> {
+        // Wait for the cross-process probe without blocking a config reload.
+        // Revalidate after the wait before starting a possibly removed server.
+        let connect = || async {
+            let current = manager.read().await;
+            anyhow::ensure!(
+                current.discovery_current(name, config),
+                "MCP configuration changed during discovery"
+            );
+            current.connect_and_cache(name, config).await
+        };
         if !config.shared || !config.is_stdio() {
-            return self.connect_and_cache(name, config).await;
+            return connect().await;
         }
         let Ok(file) = open_probe(name, config) else {
-            return self.connect_and_cache(name, config).await;
+            return connect().await;
         };
         let deadline = super::request_timeout_for(config)
             .saturating_mul(2)
@@ -63,7 +80,7 @@ impl McpManager {
             .context("Timed out waiting for MCP discovery in another daemon")?
             .is_err()
         {
-            return self.connect_and_cache(name, config).await;
+            return connect().await;
         }
         // The winner commits the cache before releasing the lock. If it dies
         // the OS releases the lock and the next waiter takes over the probe.
@@ -71,6 +88,10 @@ impl McpManager {
         if cache.can_defer(name, config)
             && let Some(tools) = cache.tools_for(name, config)
         {
+            anyhow::ensure!(
+                manager.read().await.discovery_current(name, config),
+                "MCP configuration changed during discovery"
+            );
             return Ok(tools.to_vec());
         }
         // A nonempty lock file marks a recent failed handshake (e.g. an OAuth
@@ -83,7 +104,7 @@ impl McpManager {
         }) {
             anyhow::bail!("Recent MCP discovery failed; use mcp action=connect to retry now");
         }
-        let result = self.connect_and_cache(name, config).await;
+        let result = connect().await;
         if let Err(error) = file
             .set_len(u64::from(result.is_err()))
             .and_then(|_| file.set_modified(SystemTime::now()))

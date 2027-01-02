@@ -204,7 +204,7 @@ fn checkpoint_preserves_blank_session_ids_overrides_and_queued_input() {
             source: jcode_agent_runtime::SoftInterruptSource::User,
             mode: jcode_agent_runtime::QueuedMessageMode::Steer,
             client_id: Some("follow-up-7".into()),
-            editing_by: None,
+            editing_by: Some("detached-editor".into()),
         });
     configured.checkpoint_idle_runtime_upgrade().unwrap();
     let restored = crate::session::Session::load(configured.session_id()).unwrap();
@@ -216,6 +216,20 @@ fn checkpoint_preserves_blank_session_ids_overrides_and_queued_input() {
     let pending = crate::soft_interrupt_store::load(configured.session_id()).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].client_id.as_deref(), Some("follow-up-7"));
+    assert!(pending[0].editing_by.is_none());
+    assert!(
+        !pending[0].starts_after_stop(),
+        "unknown outcome must stay held across upgrades"
+    );
+    crate::server::SessionControlHandle::checkpoint_after_yield(
+        configured.session_id(),
+        &queue.lock().unwrap(),
+    )
+    .unwrap();
+    let armed = crate::soft_interrupt_store::load(configured.session_id()).unwrap();
+    assert!(armed[0].starts_after_stop());
+    // The original daemon may continue if the checkpoint is aborted.
+    assert!(!queue.lock().unwrap()[0].urgent);
 }
 
 #[test]
@@ -250,12 +264,36 @@ fn checkpoint_refuses_queue_write_failure_instead_of_losing_accepted_input() {
 }
 
 #[test]
-fn busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved() {
+fn busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved() -> Result<()> {
+    use crate::tool::sdk;
+
+    const CHILD: &str = "JCODE_TEST_RUNTIME_CHECKPOINT_CHILD";
+    if jcode_env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir()?;
+        let output = jcode_env::command(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "server::runtime_upgrade::tests::busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("JCODE_HOME", home.path())
+            .env("JCODE_RUNTIME_DIR", home.path().join("runtime"))
+            .env("JCODE_TEST_SESSION", "1")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
     let _env = crate::storage::lock_test_env();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-        .expect("test runtime")
+        .build()?
         .block_on(async {
             let _home = TestHome::new();
             let agent = Arc::new(Mutex::new(idle_agent()));
@@ -263,9 +301,32 @@ fn busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved() {
                 std::collections::HashMap::from([("idle".into(), agent.clone())]),
             ));
             let busy = agent.lock().await;
-            assert!(checkpoint_sessions(&sessions).is_err());
+            assert!(matches!(
+                checkpoint_sessions(&sessions),
+                Err(error) if error.to_string().contains("a session is busy")
+            ));
             drop(busy);
-            let checkpoint = checkpoint_sessions(&sessions).unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            sdk::configure(
+                "idle",
+                "checkpoint-owner",
+                crate::protocol::SessionToolConfig {
+                    disabled: vec!["bash".into()],
+                    system_prompt_append: Some("temporary".into()),
+                    ..Default::default()
+                },
+                tx,
+            )?;
+            sdk::release_other_sessions("checkpoint-owner", "other");
+            let overlay = sdk::config("idle").expect("the tool restriction must survive");
+            assert_eq!(overlay.disabled, ["bash"]);
+            assert!(overlay.system_prompt_append.is_none());
+            assert!(matches!(
+                checkpoint_sessions(&sessions),
+                Err(error) if error.to_string().contains("SDK tool restrictions")
+            ));
+            sdk::remove_session("idle");
+            let checkpoint = checkpoint_sessions(&sessions)?;
             assert!(agent.try_lock().is_err());
             {
                 let write = sessions.write_for_test();
@@ -274,7 +335,8 @@ fn busy_agent_checkpoint_never_waits_and_idle_index_stays_reserved() {
             }
             drop(checkpoint);
             assert!(agent.try_lock().is_ok());
-        });
+            Ok(())
+        })
 }
 
 fn candidate() -> (tempfile::TempDir, PathBuf, FileIdentity) {

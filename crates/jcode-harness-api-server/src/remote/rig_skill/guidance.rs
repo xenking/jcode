@@ -28,8 +28,8 @@ pub(super) struct MergeRequest {
 impl MergeRequest {
     pub(super) fn parse(frame: &[u8]) -> Result<(Scope, Self), Refusal> {
         let invalid = |message: &str| Refusal::Invalid(message.into());
-        let wire: MergeRigAgentsGuidance = serde_json::from_slice(frame)
-            .map_err(|error| Refusal::Invalid(format!("malformed guidance request: {error}")))?;
+        let wire: MergeRigAgentsGuidance =
+            serde_json::from_slice(frame).map_err(|_| invalid("malformed guidance request"))?;
         if wire.v != jcode_harness_api::API_VERSION_MAJOR || wire.req != REQUEST {
             return Err(invalid("invalid guidance request envelope"));
         }
@@ -123,7 +123,8 @@ fn find_block(bytes: &[u8]) -> Result<Option<Block<'_>>, Refusal> {
     if start == bytes.len() {
         return Ok(None);
     }
-    let integrity = lines.next().ok_or_else(malformed)?;
+    let integrity =
+        std::str::from_utf8(lines.next().ok_or_else(malformed)?).map_err(|_| malformed())?;
     let (sha256, previous) = parse_integrity(integrity).ok_or_else(malformed)?;
     let body_start = start + BEGIN.len() + integrity.len();
     let mut end = body_start;
@@ -148,9 +149,8 @@ fn find_block(bytes: &[u8]) -> Result<Option<Block<'_>>, Refusal> {
     Err(malformed())
 }
 
-fn parse_integrity(line: &[u8]) -> Option<(&str, Option<&str>)> {
-    let (sha256, previous) = std::str::from_utf8(line)
-        .ok()?
+fn parse_integrity(line: &str) -> Option<(&str, Option<&str>)> {
+    let (sha256, previous) = line
         .strip_prefix(INTEGRITY)?
         .strip_suffix(COMMENT_END)?
         .split_once(" previous=")?;

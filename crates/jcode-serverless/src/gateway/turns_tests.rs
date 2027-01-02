@@ -94,7 +94,7 @@ async fn recovery_stop_during_cleanup_cannot_erase_a_lost_receipt() -> Result<()
     )
     .await?
     .unwrap_err();
-    assert_eq!(Outcome::failure(&error), Outcome::UnknownOutcome);
+    assert_eq!(Outcome::failure(&error), Outcome::Unknown);
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     let saved: serde_json::Value = serde_json::from_slice(
         &ctx.store()

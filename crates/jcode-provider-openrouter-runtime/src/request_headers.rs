@@ -16,7 +16,9 @@ pub(crate) fn is_coding_agent_api_base(api_base: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(api_base) else {
         return false;
     };
-    let host = url.host_str().unwrap_or_default();
+    let Some(host) = url.host_str() else {
+        return false;
+    };
     let path = url.path().trim_end_matches('/');
     is_kimi_coding_api_base(api_base)
         || host == "coding.dashscope.aliyuncs.com"
@@ -83,7 +85,9 @@ pub(crate) const HF_SESSION_HEADER: &str = "X-HF-Session-Id";
 pub(crate) const OPENROUTER_SESSION_HEADER: &str = "x-session-id";
 
 fn session_affinity_header(api_base: &str) -> Option<&'static str> {
-    let url = reqwest::Url::parse(api_base).ok()?;
+    let Ok(url) = reqwest::Url::parse(api_base) else {
+        return None;
+    };
     match url.host_str()? {
         "router.huggingface.co" => Some(HF_SESSION_HEADER),
         "openrouter.ai" => Some(OPENROUTER_SESSION_HEADER),

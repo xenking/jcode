@@ -16,13 +16,7 @@ fn render_swarm_tool(msg: &DisplayMessage, width: u16) -> Option<Vec<Line<'stati
     let state = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content);
     let expanded = state.is_some_and(|state| state.expanded);
     let output = state.map_or(msg.content.as_str(), |state| state.body);
-    let spawned_id = output.lines().find_map(|line| {
-        let line = line.trim();
-        let line = line.strip_prefix("[swarm] ").unwrap_or(line);
-        line.strip_prefix("Spawned new agent: ")
-            .map(str::trim)
-            .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
-    });
+    let spawned_id = tools_ui::spawned_session_id(output);
     let action = get("action").unwrap_or(if spawned_id.is_some() {
         "spawn"
     } else {

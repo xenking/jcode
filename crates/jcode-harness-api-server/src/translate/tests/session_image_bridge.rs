@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn user_images_wait_for_an_unambiguous_session() {
+    let receipt = json!({"type":"user_image_ids","original_content":"photo","content":"photo [#img_test]","image_ids":["img_test"]});
+    let mut state = BridgeState::default();
+    assert!(state.legacy_event_to_api(&receipt).is_empty());
+    state.session_id = Some("s1".into());
+    state.api_request_to_legacy(&json!({"req":"attach_session", "session_id":"s2", "id":3}));
+    assert!(state.legacy_event_to_api(&receipt).is_empty());
+}
+
+#[test]
 fn live_user_image_ids_are_forwarded_to_the_attached_session() {
     let mut state = BridgeState {
         session_id: Some("s1".into()),

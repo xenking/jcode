@@ -414,7 +414,9 @@ async fn env_snapshot_detail_is_minimal_for_empty_sessions_and_full_after_histor
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
 

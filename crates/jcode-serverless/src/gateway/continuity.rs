@@ -35,7 +35,8 @@ pub(super) enum Outcome {
     Executing,
     Committed,
     Failed,
-    UnknownOutcome,
+    #[serde(rename = "unknown_outcome")]
+    Unknown,
 }
 
 impl Outcome {
@@ -46,13 +47,13 @@ impl Outcome {
         // Match the wire's strongest stop across wrappers: reopening must not
         // turn an uncertain dispatch into an ordinary, acknowledged failure.
         if error.is::<jcode_tool_types::UnknownToolOutcome>() {
-            return Self::UnknownOutcome;
+            return Self::Unknown;
         }
         let detail = format!("{error:#}");
         if turn_stop(&detail) == Some(TurnStop::Unknown)
             || super::turns::escaped_worker_loss(&detail)
         {
-            Self::UnknownOutcome
+            Self::Unknown
         } else {
             Self::Failed
         }
@@ -238,9 +239,10 @@ pub(super) fn unresolved_attempt(cp: &TurnCheckpoint) -> bool {
     cp.in_flight
         || cp.pending_dispatch.is_some()
         || cp.pending_turn_id.is_some()
-        || cp.continuity.as_ref().is_some_and(|seal| {
-            matches!(seal.outcome, Outcome::UnknownOutcome | Outcome::Executing)
-        })
+        || cp
+            .continuity
+            .as_ref()
+            .is_some_and(|seal| matches!(seal.outcome, Outcome::Unknown | Outcome::Executing))
 }
 
 /// This check is repeated under the turn lease. A completed transcript on
@@ -257,7 +259,7 @@ fn blocked(
         return Some("legacy");
     };
     match seal.outcome {
-        Outcome::UnknownOutcome => return Some("unknown_outcome"),
+        Outcome::Unknown => return Some("unknown_outcome"),
         Outcome::Failed => return Some("failed"),
         Outcome::Committed if Some(seal.turn_id.as_str()) == revision => (),
         _ => return Some("interrupted"),

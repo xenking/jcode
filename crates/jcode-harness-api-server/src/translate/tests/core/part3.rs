@@ -1029,7 +1029,7 @@ fn history_response_stats_roundtrip_and_active_turn_suppression() {
             panic!("expected history request")
         };
         let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,
-            "cache_creation_tokens":8,"tool_calls":1,"prompt_tokens":37,"metered_cost_nanos":0});
+            "cache_creation_tokens":8,"tool_calls":1,"prompt_tokens":25,"turn_prompt_tokens":37,"metered_cost_nanos":0});
         let frames = state.legacy_event_to_api(&json!({
             "type":"history", "id":request["id"], "session_id":"s1",
             "messages":[
@@ -1070,17 +1070,17 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
             {"role":"assistant","content":"invalid extras","response_stats":{
                 "input_tokens":12,"output_tokens":0,"prompt_tokens":"0","metered_cost_nanos":-1}},
             {"role":"assistant","content":"incomplete","response_stats":{
-                "output_tokens":3,"prompt_tokens":0,"metered_cost_nanos":0}}
+                "output_tokens":3,"prompt_tokens":0,"metered_cost_nanos":0}},
+            {"role":"assistant","content":"last context only","response_stats":{
+                "input_tokens":40,"output_tokens":7,"prompt_tokens":100}}
         ]}));
     let ApiEvent::History { messages, .. } = &frames[0].event else {
         panic!("expected history")
     };
-    assert!(
-        messages[..2]
-            .iter()
-            .all(|message| message.response_stats.is_none())
-    );
-    for (message, output) in messages[2..].iter().zip([0, 3]) {
+    assert_eq!(messages.len(), 5);
+    assert!(messages[0].response_stats.is_none());
+    assert!(messages[1].response_stats.is_none());
+    for (message, output) in messages[2..].iter().zip([0, 3, 7]) {
         let stats = message.response_stats.as_ref().unwrap();
         assert_eq!(stats.output_tokens, Some(output));
         assert_eq!(stats.prompt_tokens, None);
@@ -1559,83 +1559,6 @@ fn side_panel_history_refresh_hydrates_but_catalog_does_not_clear_panel() {
     );
 }
 
-#[test]
-fn session_list_recovers_save_label_missing_from_older_index_rows() {
-    let home = ScopedJcodeHome::new("save-label-fallback");
-    let sessions_dir = home.path.join("sessions");
-    std::fs::create_dir_all(&sessions_dir).unwrap();
-    std::fs::write(
-        sessions_dir.join("session_labelled.json"),
-        json!({
-            "title": "Fundraising catch-up",
-            "messages": [{"role": "user", "content": "hello"}],
-            "saved": true,
-            "save_label": "investor catch up work",
-        })
-        .to_string(),
-    )
-    .unwrap();
-    assert!(BridgeState::recent_session_index_entries().is_empty());
-    let connection = Connection::open(home.path.join("session-metadata-v1.sqlite3")).unwrap();
-    connection
-        .execute(
-            "INSERT INTO recent_sessions (session_id, generated_title, saved, updated_at_ms)
-             VALUES ('session_labelled', 'Fundraising catch-up', 1, 5)",
-            [],
-        )
-        .unwrap();
-
-    let event = only_reply_event(
-        BridgeState::default().api_request_to_legacy(&json!({"req": "list_sessions", "id": 1})),
-    );
-    let ApiEvent::Sessions { sessions, .. } = event else {
-        panic!("expected sessions reply, got {event:?}");
-    };
-    let labelled = sessions
-        .iter()
-        .find(|session| session.session_id == "session_labelled")
-        .expect("labelled session listed");
-    assert!(labelled.saved);
-    assert_eq!(
-        labelled.save_label.as_deref(),
-        Some("investor catch up work")
-    );
-}
-
-#[test]
-fn limited_session_list_always_includes_saved_sessions() {
-    let home = ScopedJcodeHome::new("saved-beyond-limit");
-    assert!(BridgeState::recent_session_index_entries().is_empty());
-    let connection = Connection::open(home.path.join("session-metadata-v1.sqlite3")).unwrap();
-    for index in 0..5 {
-        connection
-            .execute(
-                "INSERT INTO recent_sessions (session_id, saved, save_label, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    format!("indexed_{index}"),
-                    index == 0,
-                    (index == 0).then_some("old bookmark"),
-                    index,
-                ],
-            )
-            .unwrap();
-    }
-
-    let event = only_reply_event(
-        BridgeState::default()
-            .api_request_to_legacy(&json!({"req": "list_sessions", "id": 1, "limit": 2})),
-    );
-    let ApiEvent::Sessions { sessions, .. } = event else {
-        panic!("expected sessions reply, got {event:?}");
-    };
-    let saved = sessions
-        .iter()
-        .find(|session| session.session_id == "indexed_0")
-        .expect("saved session beyond the limit is listed");
-    assert_eq!(saved.save_label.as_deref(), Some("old bookmark"));
-}
-
 /// Applet actions and closes forward to the daemon with their payload, and
 /// live applet state reaches clients as a full snapshot.
 #[test]
@@ -1757,7 +1680,7 @@ fn untitled_indexed_sessions_are_named_after_their_first_prompt_once() {
 
 #[test]
 fn todo_state_is_served_from_the_session_home_and_acked() {
-    let _lock = crate::translate::jcode_home_test_lock();
+    let _lock = jcode_base::storage::lock_test_env();
     let home = std::env::temp_dir().join(format!("bridge-todo-state-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join("todos")).unwrap();

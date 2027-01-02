@@ -261,12 +261,16 @@ pub(super) fn connection_presence_pong(
             "force_stop_turn_v1".into(),
             jcode_harness_api::SESSION_CLOSE_CAPABILITY.into(),
             jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY.into(),
+            jcode_harness_api::history_trace::HISTORY_TRACE_CAPABILITY.into(),
             "soft_interrupt_ids".into(),
             "queued_prompts".into(),
             "queued_prompt_fifo_v1".into(),
             "queued_prompt_batch_interrupt_v1".into(),
             "queued_prompt_mutations_v1".into(),
             "worker_budget_v1".into(),
+            jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY.into(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            "stored_result_v1".into(),
             "queued_prompt_editing".into(),
             "queued_model_switch_v1".into(),
             "queued_prompt_active_skill".into(),
@@ -274,10 +278,12 @@ pub(super) fn connection_presence_pong(
             "queued_prompt_author_v1".into(),
             "agent_started_session_v1".into(),
             jcode_session_types::FILE_ATTACHMENTS_CAPABILITY.into(),
+            jcode_session_types::HISTORY_ATTACHMENTS_CAPABILITY.into(),
             "bounded_history_v1".into(),
             "clean_history_v1".into(),
             "prompt_previews_v1".into(),
             "ask_response_images".into(),
+            crate::protocol::REPLY_ATTACHMENTS_CAPABILITY.into(),
             "ask_live_cards".into(),
             "client_asks".into(),
             "runtime_commands".into(),
@@ -292,7 +298,10 @@ pub(super) fn connection_presence_pong(
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
             jcode_session_types::routing::ROUTING_CAPABILITY.into(),
             jcode_session_types::routing::ROUTE_PIN_CAPABILITY.into(),
+            jcode_session_types::routing::ROUTE_PIN_SETTINGS_CAPABILITY.into(),
             crate::protocol::DESKTOP_STATE_CAPABILITY.into(),
+            jcode_session_types::desktop_state::DESKTOP_SPLITS_CAPABILITY.into(),
+            jcode_session_types::desktop_state::DESKTOP_ACTIVITY_CAPABILITY.into(),
             jcode_usage_types::USAGE_STATS_CAPABILITY.into(),
         ],
         user_connected_session_ids,
@@ -353,6 +362,8 @@ mod tests {
             panic!("expected pong");
         };
         assert!(capabilities.iter().any(|cap| cap == "desktop_state_v1"));
+        assert!(capabilities.iter().any(|cap| cap == "desktop_splits_v1"));
+        assert!(capabilities.iter().any(|cap| cap == "desktop_activity_v1"));
     }
 
     #[test]

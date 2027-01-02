@@ -8,13 +8,24 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 31;
+export const API_VERSION_MINOR = 37;
+export const PROJECT_MCP = "project_mcp_v1";
+export const SESSION_GIT_HEAD = "session_git_head_v1";
+export const SESSION_GIT_VIEW = "session_git_view_v1";
+export const SESSION_GIT_INDEX = "session_git_index_v1";
+export const SESSION_FILE_REPLACE = "session_file_replace_v1";
 /** `close_session` answers `session_closed`. */
 export const SESSION_CLOSE_CAPABILITY = "session_close";
 /** History rows carry stable `HistoryMessage.id` identities. */
 export const HISTORY_ROW_IDS_CAPABILITY = "history_row_ids";
+/** Raw bounded pages may include timing metadata keyed to a visible user row. */
+export const HISTORY_TRACE_CAPABILITY = "history_trace_v1";
+export const MAX_HISTORY_ATTEMPTS = 512;
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
+export const TRANSCRIBE_STREAM_CAPABILITY = "transcribe_stream_v1";
+export const REPLY_ATTACHMENTS_CAPABILITY = "reply_attachments_v1";
+export const MAX_TRANSCRIBE_STREAM_SAMPLES = 16_000;
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
 export const MAX_TRANSCRIBE_WAV_BYTES = 10 * 1024 * 1024;
 export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
@@ -22,6 +33,21 @@ export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
 export const ROUTING_CAPABILITY = "routing_v1";
 export const ROUTE_PIN_CAPABILITY = "route_pin_v1";
 export const USAGE_STATS_CAPABILITY = "usage_stats";
+
+export type SessionGitAction =
+  | { kind: "status" }
+  | { kind: "diff"; path: string; staged: boolean; expected_head: string }
+  | { kind: "stage"; path: string; status: string; expected_head: string }
+  | { kind: "unstage"; path: string; status: string; expected_head: string };
+
+export interface SessionGitChange {
+  path: string;
+  status: string;
+}
+
+export type SessionGitResult =
+  | { kind: "status"; branch: string | null; head: string; changes: SessionGitChange[]; omitted?: number }
+  | { kind: "diff"; patch: string; head: string };
 
 export interface PromptPreview {
   ordinal: number;
@@ -306,7 +332,7 @@ export interface RoutingView {
   api_keys?: RoutingApiKeyView[];
 }
 
-export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "skill_suggestion" | "followup_policy" | "worker_budget";
+export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "stored_result" | "skill_suggestion" | "followup_policy" | "worker_budget" | "persistent_budget";
 
 export interface SessionFollowupPolicy {
   todo_reminders: boolean;
@@ -320,6 +346,7 @@ export type ErrorCode =
   | "unsupported_version"
   | "unknown_request"
   | "unknown_session"
+  | "session_busy"
   | "unknown_skill"
   | "invalid_request"
   | "internal"
@@ -601,6 +628,36 @@ export interface ResponseStats {
   cache_creation_tokens?: number;
 }
 
+/** One persisted response. The prompt already includes reads and writes.
+ * Metered cost is the stored API-equivalent estimate in billionths of USD. */
+export interface HistoryUsage {
+  request_id?: string;
+  provider?: string;
+  model?: string;
+  prompt_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  metered_cost_nanos?: string;
+  /** Host estimate for subscription usage. Never a metered debit. */
+  api_equivalent_nanos?: string;
+}
+export interface HistoryAttempt {
+  round: number;
+  attempt: number;
+  started_at_ms: number;
+  duration_ms: number;
+  cancelled?: boolean;
+  usage?: HistoryUsage;
+}
+export interface HistoryTrace {
+  version: 1;
+  turn_row_id: string;
+  turn_ordinal: number;
+  /** UTC milliseconds measured alongside this result's tool.duration_ms. */
+  tool_started_at_ms?: number;
+  attempts?: HistoryAttempt[];
+  omitted_attempts?: number;
+}
 export interface HistoryFragment { index: number; start: number; total: number; text: string }
 
 /** SHA-256 bytes of the row's role, a zero byte, and its trimmed UTF-8 text. */
@@ -736,6 +793,21 @@ export type Attachment =
   | { type: "file"; name: string; mime: string; size: number; path: string; data?: never }
   | { type: "pasted_text"; text: string };
 
+export type ReplyTarget =
+  | { kind: "other"; question: number }
+  | { kind: "comment"; question: number; option: string }
+  | { kind: "field"; bind: string };
+
+/** Questions and [#file N] count from 1. Each target has its own file numbering. */
+export interface ReplyAttachment {
+  target: ReplyTarget;
+  file: Extract<Attachment, { type: "file"; data: string }>;
+}
+
+export type AttachedReply =
+  | { kind: "ask"; request_id: string; response: AskResponse }
+  | { kind: "applet"; instance: string; revision: number; action: AppletAction; state: Record<string, unknown>; source_key?: string };
+
 export type StoredAttachment =
   | { type: "file"; name: string; mime: string; size: number; path?: string }
   | { type: "pasted_text"; text: string };
@@ -867,18 +939,36 @@ export interface BackgroundTaskOutput {
   truncated: boolean;
 }
 
+export type ProjectMcpAction =
+  | { op: "list" }
+  | { op: "server"; name: string; revision: string; command:
+    | { kind: "startup"; enabled: boolean }
+    | { kind: "refresh" }
+    | { kind: "lookup" | "preview"; uri: string } };
+export type ProjectMcpCatalog = {
+  servers: Array<{
+    name: string; enabled: boolean; transport: string; revision: string;
+    tools: { name: string; description: string }[];
+    skills: { name: string; description: string; uri: string; dynamic: boolean }[];
+  }>;
+  notice: string | null;
+  preview: { uri: string; server: string; text: string; receipt: string } | null;
+};
+
 export type ApiRequest =
+  | { req: "project_mcp"; session_id: string; action: ProjectMcpAction }
   | { req: "list_draft_models" }
   | { req: "list_draft_skills"; working_dir?: string }
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
   | { req: "cancel_background_task"; session_id: string; task_id: string }
-  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
+  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_session_busy?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_project_directories"; directory: string }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
+  | { req: "resolve_sessions"; session_ids: string[] }
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
   | { req: "set_retention_policy"; archive_after_days?: number }
-  | { req: "create_session"; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[]; followup_policy?: SessionFollowupPolicy }
+  | { req: "create_session"; agent_started?: boolean; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[]; followup_policy?: SessionFollowupPolicy }
   | { req: "attach_session"; session_id: string }
   | { req: "fork_session"; session_id: string }
   | { req: "fork_side_question"; session_id: string }
@@ -945,6 +1035,12 @@ export type ApiRequest =
       response: AskResponse;
     }
   | {
+      req: "reply_with_attachments";
+      session_id: string;
+      reply: AttachedReply;
+      attachments: ReplyAttachment[];
+    }
+  | {
       /** Put an ask in front of a person in the session for this client, with no model turn. Requires `client_asks`. */
       req: "open_client_ask";
       session_id: string;
@@ -975,6 +1071,9 @@ export type ApiRequest =
   | { req: "notify_auth_changed"; provider: string }
   | { req: "invalidate_usage"; provider: string; account_label?: string }
   | { req: "clear_api_key"; provider: string }
+  | { req: "session_git_head"; session_id: string }
+  | { req: "session_git"; session_id: string; action: SessionGitAction }
+  | { req: "replace_session_file"; session_id: string; path: string; expected_sha256: string; content?: string }
   | { req: "read_file"; session_id: string; path: string; max_bytes?: number }
   | { req: "resolve_file_references"; session_id: string; references: string[] }
   | { req: "open_file_reference"; session_id: string; path: string }
@@ -997,8 +1096,11 @@ export type ApiRequest =
   | { req: "get_usage_stats"; query: UsageStatsQuery }
   /** `wav` is base64 mono PCM16, at most 10 MiB decoded; needs `transcribe_v1`. */
   | { req: "transcribe_audio"; wav: string; language?: string }
+  | { req: "transcribe_stream"; stream_id: number; op: "start" | "poll" | "finish" | "cancel" }
+  | { req: "transcribe_stream"; stream_id: number; op: "push"; pcm: string }
   /** Needs a dedicated connection with no attached session. */
   | { req: "desktop_state_get"; space: string }
+  | { req: "desktop_state_watch_activity"; session_ids: string[] }
   | { req: "desktop_state_subscribe"; space: string }
   | { req: "desktop_state_put"; space: string; device: string; expected_rev: number; changes: DesktopStateChange[] }
   | { req: "set_reasoning_effort"; session_id: string; effort: string }
@@ -1257,6 +1359,7 @@ export type ApiEvent =
   | { ev: "user_image_ids"; session_id: string; original_content: string; content: string; image_ids: string[]; image_ordinals?: number[] }
   | { ev: "usage_limit"; session_id: string; provider: string; model: string; account: string | null; window: string; reset: string; action: string; target: string | null; message: string }
   | { ev: "tool_output_delta"; session_id: string; call_id: string; delta: string }
+  | { ev: "project_mcp"; session_id: string; catalog: ProjectMcpCatalog }
   | { ev: "tools"; session_id: string; tools: SessionToolDefinition[] }
   | { ev: "tool_call"; session_id: string; call_id: string; name: string; input: unknown }
   | {
@@ -1332,6 +1435,8 @@ export type ApiEvent =
   | { ev: "file_references"; session_id: string; resolutions: FileReferenceResolution[] }
   | { ev: "file_reference_opened"; session_id: string; preview: FileReferencePreview }
   | { ev: "audio_transcript"; text: string }
+  | { ev: "transcript_stream"; stream_id: number; finished: boolean; text?: string }
+  | { ev: "desktop_state_activity"; revision: number; active: string[] }
   | { ev: "desktop_state"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_applied"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_conflict"; space: string; rev: number; full: boolean; entries: DesktopStateEntry[] }
@@ -1502,6 +1607,8 @@ export type ApiEvent =
       size: number;
       truncated: boolean;
     }
+  | { ev: "session_git_head"; session_id: string; branch: string | null; head: string }
+  | { ev: "session_git"; session_id: string; result: SessionGitResult }
   | { ev: "files"; session_id: string; paths: string[] }
   | { ev: "text_matches"; session_id: string; matches: TextMatch[] }
   | {
@@ -1638,10 +1745,12 @@ export const KNOWN_EVENT_KINDS = [
   "usage_stats",
   "directory_entries",
   "audio_transcript",
+  "transcript_stream",
   "desktop_state",
   "desktop_state_applied",
   "desktop_state_conflict",
   "desktop_state_rejected",
+  "desktop_state_activity",
   "desktop_state_changed",
   "context_occupancy",
   "cache_keepalive",
@@ -1685,6 +1794,9 @@ export const KNOWN_EVENT_KINDS = [
   "provider_status_detail",
   "persistent_turn",
   "credential_updated",
+  "project_mcp",
+  "session_git_head",
+  "session_git",
   "file_content",
   "file_references",
   "file_reference_opened",
@@ -1708,6 +1820,7 @@ export const KNOWN_REQUEST_KINDS = [
   "cancel_background_task",
   "list_project_directories",
   "list_sessions",
+  "resolve_sessions",
   "archive_session",
   "restore_session",
   "set_retention_policy",
@@ -1754,6 +1867,7 @@ export const KNOWN_REQUEST_KINDS = [
   "rewind",
   "rewind_transcript",
   "ask_response",
+  "reply_with_attachments",
   "open_client_ask",
   "update_client_ask",
   "withdraw_client_ask",
@@ -1765,6 +1879,10 @@ export const KNOWN_REQUEST_KINDS = [
   "clear_api_key",
   "notify_auth_changed",
   "invalidate_usage",
+  "project_mcp",
+  "session_git_head",
+  "session_git",
+  "replace_session_file",
   "read_file",
   "resolve_file_references",
   "open_file_reference",
@@ -1785,8 +1903,10 @@ export const KNOWN_REQUEST_KINDS = [
   "get_account_usage",
   "get_usage_stats",
   "transcribe_audio",
+  "transcribe_stream",
   "desktop_state_get",
   "desktop_state_subscribe",
+  "desktop_state_watch_activity",
   "desktop_state_put",
   "set_reasoning_effort",
   "set_speed_mode",

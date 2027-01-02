@@ -227,6 +227,7 @@ async fn stdio_stream_handshake_ping_and_eof_release_daemon_connection() {
                 supports_tool_output_delta: false,
                 supports_user_response: false,
                 supports_applets: None,
+                supports_session_busy: false,
             },
         ),
     )
@@ -333,6 +334,7 @@ async fn session_tool_capabilities_are_negotiated_before_forwarding() {
             pong["capabilities"] = json!([
                 "session_tools",
                 "ask_response_images",
+                "reply_attachments_v1",
                 "session_shake_tools"
             ]);
         }
@@ -355,13 +357,15 @@ async fn session_tool_capabilities_are_negotiated_before_forwarding() {
             supported
         );
 
-        assert_eq!(
-            hello["capabilities"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("ask_response_images")),
-            supported
-        );
+        for feature in ["ask_response_images", "reply_attachments_v1"] {
+            assert_eq!(
+                hello["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(feature)),
+                supported
+            );
+        }
         assert!(
             hello["capabilities"]
                 .as_array()

@@ -49,6 +49,7 @@ fn route_of(request: &Request) -> Route {
         | Request::DesktopStateGet { .. }
         | Request::DesktopStatePut { .. }
         | Request::DesktopStateSubscribe { .. }
+        | Request::DesktopStateWatchActivity { .. }
         | Request::GetState { .. }
         | Request::GetTodos { .. }
         | Request::OpenrigHostIdentity { .. }
@@ -104,6 +105,7 @@ fn route_of(request: &Request) -> Route {
         | Request::AgentTask { .. }
         | Request::AppletAction { .. }
         | Request::AskUserResponse { .. }
+        | Request::ReplyWithAttachments { .. }
         | Request::ClientAskOpen { .. }
         | Request::ClientAskUpdate { .. }
         | Request::ClientAskWithdraw { .. }

@@ -116,22 +116,6 @@ impl NativeSshOptions {
             keepalive_interval: Some(Duration::from_secs(20)),
         }
     }
-
-    fn remote_command(&self) -> Result<String> {
-        if self.remote_binary.is_empty()
-            || self.remote_binary.starts_with('-')
-            || self.remote_binary.chars().any(char::is_control)
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidOption,
-                "invalid remote_binary",
-            ));
-        }
-        Ok(format!(
-            "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec {} --no-update api --stdio",
-            crate::ssh::shell_quote(&self.remote_binary)
-        ))
-    }
 }
 
 struct PinnedHost {
@@ -174,7 +158,17 @@ pub struct NativeSshTransport {
 impl NativeSshTransport {
     /// Connect, authenticate and start the remote API bridge. Blocks.
     pub fn connect(options: &NativeSshOptions) -> Result<Self> {
-        let command = options.remote_command()?;
+        Self::connect_with_workspace_access(options, false)
+    }
+
+    /// Opt in to the host's per-session workspace policy only when connecting
+    /// to a trusted owner account. Ordinary and cloud callers use the default connection.
+    pub fn connect_with_workspace_access(
+        options: &NativeSshOptions,
+        owner_workspaces: bool,
+    ) -> Result<Self> {
+        crate::ssh::validate_binary(&options.remote_binary)?;
+        let command = crate::ssh::api_command(&options.remote_binary, owner_workspaces);
         let keys: Vec<_> = options
             .host_keys
             .iter()
@@ -497,7 +491,7 @@ mod tests {
                     &options,
                     vec![pinned.private.public_key().clone()],
                     Arc::clone(&mismatch),
-                    &options.remote_command().unwrap(),
+                    &crate::ssh::api_command(&options.remote_binary, false),
                 ),
             )
             .await
@@ -551,7 +545,12 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::InvalidOption);
         let mut opts = NativeSshOptions::new(target, key);
         opts.remote_binary = "-oProxyCommand=x".into();
-        assert!(opts.remote_command().is_err());
+        for owner in [true, false] {
+            let error = NativeSshTransport::connect_with_workspace_access(&opts, owner)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("remote_binary"));
+        }
     }
 
     #[tokio::test]

@@ -1,5 +1,51 @@
 use super::*;
 
+pub(in super::super) fn diagnostic_aux_profile<'a>(
+    values: impl Iterator<Item = (usize, usize, &'a Vec<String>)>,
+    order_entries_count: usize,
+) -> serde_json::Value {
+    let mut seen = std::collections::HashSet::new();
+    let mut entries_count = 0;
+    let mut bytes = 0;
+    for (pointer, inline_bytes, lines) in values {
+        entries_count += 1;
+        if seen.insert(pointer) {
+            bytes += 2 * std::mem::size_of::<usize>()
+                + inline_bytes
+                + (lines.iter().map(|value| value.capacity()).sum::<usize>()
+                    + lines.capacity() * std::mem::size_of::<String>());
+        }
+    }
+    serde_json::json!({"entries_count": entries_count, "unique_values_count": seen.len(),
+        "order_entries_count": order_entries_count, "unique_prepared_bytes": bytes})
+}
+/// Release the logical selection rows along with the other render caches.
+/// Drop potentially large markdown strings after releasing the mutex.
+pub(in super::super) fn clear_assistant_aux_cache() {
+    let _old = std::mem::take(
+        &mut *assistant_aux_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()),
+    );
+}
+
+/// Diagnostic-only snapshot of unique auxiliary payload allocations.
+pub(in super::super) fn debug_assistant_aux_memory_profile() -> serde_json::Value {
+    let cache = assistant_aux_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    diagnostic_aux_profile(
+        cache.entries.values().map(|value| {
+            (
+                Arc::as_ptr(value) as usize,
+                std::mem::size_of::<AssistantAuxData>(),
+                &value.logical_plain_lines,
+            )
+        }),
+        cache.order.len(),
+    )
+}
+
 /// Compute (and cache) the auxiliary raw-line-map data for an assistant message.
 /// `cached` is the already-rendered (and possibly cached) display lines for the
 /// message; `align` and `centered` describe the current display mode.

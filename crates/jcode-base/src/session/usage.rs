@@ -51,6 +51,29 @@ pub fn stored_token_usage(
 }
 
 impl Session {
+    pub fn add_model_response(
+        &mut self,
+        content: impl Into<crate::message::SharedContent>,
+        mut token_usage: Option<StoredTokenUsage>,
+        attempts: Vec<jcode_session_types::AttemptTiming>,
+    ) -> String {
+        let attempts_without_usage = if let Some(usage) = &mut token_usage {
+            usage.attempt_timings = attempts;
+            None
+        } else {
+            (!attempts.is_empty()).then(|| attempts.into_boxed_slice())
+        };
+        self.push_message(
+            Role::Assistant,
+            content,
+            super::MessageMeta {
+                token_usage,
+                attempts_without_usage,
+                ..Default::default()
+            },
+        )
+    }
+
     /// An accepted call can have no storable content. Record only the gap,
     /// without creating an assistant message or changing another call's receipt.
     pub fn record_omitted_response(&mut self) -> anyhow::Result<()> {

@@ -64,7 +64,7 @@ fn marker_files() -> Vec<Value> {
 }
 
 fn reply(access: &RigSkillAccess, frame: Value) -> Value {
-    serde_json::from_slice(&answer(access, frame)).unwrap()
+    serde_json::from_slice(&answer(access, frame).unwrap()).unwrap()
 }
 
 fn assert_refused(reply: &Value, code: &str) {
@@ -90,10 +90,25 @@ fn untouched(fixture: &Fixture) -> bool {
 }
 
 #[test]
+fn invalid_receipts_produce_an_error_reply_without_echoing_values() {
+    for receipt in [
+        Value::Null,
+        json!("private-marker"),
+        json!(["private-marker"]),
+    ] {
+        let line = reply_line(7, INSTALLED_EVENT, Ok(receipt)).unwrap();
+        assert_eq!(line.last(), Some(&b'\n'));
+        let frame: Value = serde_json::from_slice(&line).unwrap();
+        assert_refused(&frame, "internal");
+        assert!(!frame.to_string().contains("private-marker"));
+    }
+}
+
+#[test]
 fn installs_files_with_a_receipt_and_answers_a_repeat_identically() {
     let fixture = Fixture::new();
     let access = fixture.access(PEER);
-    let first = answer(&access, request(&fixture.root, "probe", marker_files()));
+    let first = answer(&access, request(&fixture.root, "probe", marker_files())).unwrap();
     let installed: Value = serde_json::from_slice(&first).unwrap();
     assert_eq!(installed["ev"], INSTALLED_EVENT, "{installed}");
     assert_eq!(installed["reply_to"], 7);
@@ -114,13 +129,42 @@ fn installs_files_with_a_receipt_and_answers_a_repeat_identically() {
     );
     let receipt = std::fs::read(dir.join(".rig-skill-receipt.json")).unwrap();
 
-    let second = answer(&access, request(&fixture.root, "probe", marker_files()));
+    let second = answer(&access, request(&fixture.root, "probe", marker_files())).unwrap();
     assert_eq!(second, first, "a repeat must give the same receipt");
     assert_eq!(
         std::fs::read(dir.join(".rig-skill-receipt.json")).unwrap(),
         receipt
     );
     assert!(!stage_dirs_left(&fixture));
+}
+
+#[test]
+fn failed_cleanup_keeps_the_original_refusal_and_unmanaged_files() {
+    let fixture = Fixture::new();
+    let root = root::Root::open(&fixture.root).unwrap();
+    root.lock().unwrap();
+    let install = projection::parse(request(&fixture.root, "probe", marker_files())).unwrap();
+    let mut extra = PathBuf::new();
+    let result = install::install(&root, &install, None, || {
+        let stage = std::fs::read_dir(fixture.root.join(".jcode"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".rig-skill-stage-")
+            })
+            .unwrap()
+            .path();
+        extra = stage.join("refs/unmanaged");
+        std::fs::write(&extra, b"preserve").unwrap();
+        Err(Refusal::Denied("grant changed".into()))
+    });
+    assert_eq!(result, Err(Refusal::Denied("grant changed".into())));
+    assert_eq!(std::fs::read(&extra).unwrap(), b"preserve".as_slice());
+    assert!(!extra.with_file_name("marker.txt").exists());
+    assert!(!fixture.skill_dir("probe").exists());
 }
 
 #[test]
@@ -277,6 +321,62 @@ fn existing_user_data_and_other_content_are_never_overwritten() {
         "invalid_request",
     );
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), "edited\n");
+}
+
+#[test]
+fn invalid_names_are_refused_without_substitution_or_disclosure() {
+    let fixture = Fixture::new();
+    let access = fixture.access(PEER);
+    for invalid in ["private-marker\0tail", "private-marker/../tail"] {
+        assert_eq!(
+            root::stage_name(invalid).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        for frame in [
+            request(&fixture.root, invalid, marker_files()),
+            request(
+                &fixture.root,
+                "probe",
+                vec![file("SKILL.md", "x"), file(invalid, "y")],
+            ),
+        ] {
+            let refused = reply(&access, frame);
+            assert_refused(&refused, "invalid_request");
+            assert!(!refused.to_string().contains("private-marker"));
+        }
+    }
+    assert_eq!(std::fs::read_dir(&fixture.root).unwrap().count(), 0);
+}
+
+#[test]
+fn bad_legacy_manifests_are_conflicts_and_remain_untouched() {
+    let fixture = Fixture::new();
+    let access = fixture.access(PEER);
+    let install = request(&fixture.root, "probe", marker_files());
+    assert_eq!(reply(&access, install.clone())["ev"], INSTALLED_EVENT);
+    let path = fixture.skill_dir("probe").join(".rig-skill-receipt.json");
+    let mut invalid_scope: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut invalid_path = invalid_scope.clone();
+    invalid_scope["generation"] = json!("private-marker\0");
+    invalid_path["files"][0]["path"] = json!("private-marker\0");
+    for bytes in [
+        b"private-marker".to_vec(),
+        serde_json::to_vec(&invalid_scope).unwrap(),
+        serde_json::to_vec(&invalid_path).unwrap(),
+    ] {
+        std::fs::write(&path, &bytes).unwrap();
+        let refused = reply(&access, install.clone());
+        assert_refused(&refused, "invalid_request");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("conflict:")
+        );
+        assert!(!refused.to_string().contains("private-marker"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!stage_dirs_left(&fixture));
+    }
 }
 
 #[test]

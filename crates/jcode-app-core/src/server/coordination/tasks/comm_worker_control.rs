@@ -92,7 +92,7 @@ impl WorkerTarget {
                 fanout_session_event(
                     &self.members,
                     &self.worker,
-                    agent.worker_model_changed_event(),
+                    agent.current_model_changed_event(),
                 )
                 .await;
                 let detail = match effort {

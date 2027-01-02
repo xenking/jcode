@@ -5,10 +5,11 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
 import { NdjsonDecoder, encodeFrame } from "./framing.js";
-import { normalizeHistoryUsage, normalizeTokenUsage } from "./usage.js";
+import { normalizeHistoryUsage, normalizePagedUsage, normalizeTokenUsage } from "./usage.js";
 import { apiSocketPath, transportEndpoint } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
+import { checkedGitAction, validGitHead, validGitReply } from "./session-git.js";
 import { ToolCallbacks, prepareTools, type SessionToolsOptions, type ToolResult } from "./tools.js";
 import {
   assertRetryCount,
@@ -25,6 +26,8 @@ import {
   ROUTING_CAPABILITY,
   SIDE_QUESTIONS_CAPABILITY,
   TRANSCRIBE_CAPABILITY,
+  TRANSCRIBE_STREAM_CAPABILITY,
+  MAX_TRANSCRIBE_STREAM_SAMPLES,
   MAX_TRANSCRIBE_WAV_BYTES,
   type AppletAction,
   type AnyApiEvent,
@@ -32,9 +35,24 @@ import {
   type ApiRequest,
   type AskResponse,
   type Attachment,
+  type ReplyAttachment,
+  REPLY_ATTACHMENTS_CAPABILITY,
   type FileReferencePreview,
   type FileReferenceResolution,
   type HistoryMessage,
+  type HistoryTrace,
+  type HistoryUsage,
+  HISTORY_TRACE_CAPABILITY,
+  SESSION_GIT_HEAD,
+  PROJECT_MCP,
+  type ProjectMcpCatalog,
+  type ProjectMcpAction,
+  SESSION_GIT_VIEW,
+  SESSION_GIT_INDEX,
+  type SessionGitAction,
+  type SessionGitResult,
+  SESSION_FILE_REPLACE,
+  MAX_HISTORY_ATTEMPTS,
   type RewindAnchor,
   type ImageAttachment,
   type MediaAttachment,
@@ -69,6 +87,14 @@ import {
   type UsageStats,
   type UsageStatsQuery,
 } from "./protocol.js";
+
+export interface TranscriptionStream {
+  /** Replace the entire preview when the result is defined. */
+  push(samples: Int16Array): Promise<string | undefined>;
+  poll(): Promise<string | undefined>;
+  finish(): Promise<string>;
+  cancel(): Promise<void>;
+}
 
 export interface RuntimeInfo {
   server: string;
@@ -250,6 +276,73 @@ interface Pending {
   onReply?: (frame: ServerFrame) => void;
 }
 
+function historyUsage(value: HistoryUsage): HistoryUsage | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const result: HistoryUsage = {};
+  for (const key of ["request_id", "provider", "model"] as const) {
+    const label = value[key];
+    if (label === undefined) continue;
+    if (typeof label !== "string" || !label.trim() || Buffer.byteLength(label) > 256 || /[\x00-\x1f\x7f-\x9f]/.test(label)) return null;
+    result[key] = label;
+  }
+  for (const key of ["prompt_tokens", "output_tokens", "cache_read_tokens"] as const) {
+    const n = value[key];
+    if (n === undefined) continue;
+    if (!Number.isSafeInteger(n) || n < 0) return null;
+    result[key] = n;
+  }
+  if (result.prompt_tokens !== undefined && (result.cache_read_tokens ?? 0) > result.prompt_tokens) return null;
+  if (value.api_equivalent_nanos !== undefined &&
+      (value.metered_cost_nanos !== undefined || !result.request_id || !result.provider || !result.model ||
+       result.prompt_tokens === undefined || result.output_tokens === undefined)) return null;
+  for (const key of ["metered_cost_nanos", "api_equivalent_nanos"] as const) {
+    const nanos = value[key];
+    if (nanos === undefined) continue;
+    if (typeof nanos !== "string" || !/^\d{1,20}$/.test(nanos) || BigInt(nanos) > 0xffff_ffff_ffff_ffffn) return null;
+    result[key] = nanos;
+  }
+  return result;
+}
+
+function historyTrace(value: HistoryTrace | undefined, message: HistoryMessage): HistoryTrace | null {
+  if (value?.version !== 1 || !message.id || typeof value.turn_row_id !== "string" ||
+      !value.turn_row_id || Buffer.byteLength(value.turn_row_id) > 2048 || /[\x00-\x1f\x7f-\x9f]/.test(value.turn_row_id) ||
+      !Number.isSafeInteger(value.turn_ordinal) || value.turn_ordinal < 1) return null;
+  const attempts = value.attempts ?? [];
+  const omitted = value.omitted_attempts ?? 0;
+  const owner = message.role === "user" && value.turn_row_id === message.id;
+  if (!Array.isArray(attempts) || attempts.length > MAX_HISTORY_ATTEMPTS ||
+      !Number.isSafeInteger(omitted) || omitted < 0 ||
+      (owner ? attempts.length || omitted :
+        !(message.role === "assistant" || message.role === "tool") || value.turn_row_id === message.id)) return null;
+  const result: HistoryTrace = { version: 1, turn_row_id: value.turn_row_id, turn_ordinal: value.turn_ordinal };
+  if (omitted) result.omitted_attempts = omitted;
+  const start = value.tool_started_at_ms;
+  if (start !== undefined) {
+    const elapsed = message.tool?.duration_ms;
+    if (message.role !== "tool" || !message.tool?.id || !Number.isSafeInteger(start) || start < 0 ||
+        elapsed === undefined || !Number.isSafeInteger(elapsed) || elapsed < 0 ||
+        !Number.isSafeInteger(start + elapsed)) return null;
+    result.tool_started_at_ms = start;
+  }
+  let previousRound = 0, previousAttempt = 0;
+  for (const item of attempts) {
+    if (!item || !Number.isSafeInteger(item.round) || !Number.isSafeInteger(item.attempt) ||
+        item.round < 1 || item.attempt < 1 || item.round < previousRound ||
+        (item.round === previousRound && item.attempt <= previousAttempt) ||
+        !Number.isSafeInteger(item.started_at_ms) || !Number.isSafeInteger(item.duration_ms) || item.duration_ms < 0 ||
+        !Number.isSafeInteger(item.started_at_ms + item.duration_ms) ||
+        (item.cancelled !== undefined && typeof item.cancelled !== "boolean")) return null;
+    const usage = item.usage === undefined ? undefined : historyUsage(item.usage);
+    if (usage === null || (item.round === previousRound && result.attempts?.at(-1)?.usage)) return null;
+    previousRound = item.round;
+    previousAttempt = item.attempt;
+    (result.attempts ??= []).push({ round: item.round, attempt: item.attempt,
+      started_at_ms: item.started_at_ms, duration_ms: item.duration_ms, ...(item.cancelled ? { cancelled: true } : {}), ...(usage ? { usage } : {}) });
+  }
+  return result;
+}
+
 /**
  * Connected harness client.
  *
@@ -366,6 +459,7 @@ export class JcodeClient extends EventEmitter {
       max_version: API_VERSION_MAJOR,
       client: clientName,
       supports_tool_output_delta: true,
+      supports_session_busy: true,
       supports_user_response: options.supportsUserResponse ?? false,
       supports_inline_html: options.supportsInlineHtml ?? false,
     });
@@ -403,6 +497,9 @@ export class JcodeClient extends EventEmitter {
         waiter.resolve(frame);
         continue;
       }
+      if (typeof replyTo === "number" && replyTo % 2 === 0) continue;
+      if (frame.ev === "project_mcp" || frame.ev === "session_git" || frame.ev === "session_git_head"
+        || frame.ev === "transcript_stream" || frame.ev === "audio_transcript") continue;
       if (frame.ev === "tool_call" && typeof frame.session_id === "string"
         && typeof frame.call_id === "string" && typeof frame.name === "string") {
         this.toolCallbacks.dispatch(frame.session_id, frame.call_id, frame.name, frame.input);
@@ -440,6 +537,17 @@ export class JcodeClient extends EventEmitter {
     this.emit("close", error);
   }
 
+  private requestId(request: ApiRequest): number {
+    const seq = this.nextId++;
+    const privateReply = request.req === "transcribe_audio" || request.req === "transcribe_stream"
+      || request.req === "project_mcp" || request.req === "session_git" || request.req === "session_git_head"
+      || request.req === "replace_session_file" || request.req === "read_file"
+      || request.req === "resolve_file_references" || request.req === "open_file_reference"
+      || request.req === "list_directory" || request.req === "find_files"
+      || request.req === "search_text" || request.req === "file_status";
+    return seq * 2 - 1 + Number(privateReply);
+  }
+
   /** Send a raw request and await its reply frame. */
   request(request: ApiRequest): Promise<ServerFrame> {
     return this.requestFrame(request);
@@ -451,6 +559,19 @@ export class JcodeClient extends EventEmitter {
     timeoutMs: number = this.requestTimeoutMs,
   ): Promise<ServerFrame> {
     if (this.closed) return Promise.reject(this.closeError ?? new Error("client closed"));
+    if (request.req === "reply_with_attachments") {
+      if (!this.supports(REPLY_ATTACHMENTS_CAPABILITY)) {
+        return Promise.reject(new HarnessError("unsupported", "This server cannot receive reply attachments."));
+      }
+      const files = request.attachments;
+      if (!files.length || files.length > 8 || files.some(({ file }) =>
+        file.type !== "file" || file.path != null || typeof file.data !== "string"
+        || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 10 * 1024 * 1024
+        || file.data.length !== Math.ceil(file.size / 3) * 4)
+        || files.reduce((sum, { file }) => sum + file.size, 0) > 20 * 1024 * 1024) {
+        return Promise.reject(new HarnessError("invalid_request", "Invalid reply files."));
+      }
+    }
     if (request.req === "ask_response" && !this.supports("ask_response_images")
       && request.response.answers?.some((answer) =>
         (answer.other_images?.length ?? 0) > 0
@@ -475,7 +596,7 @@ export class JcodeClient extends EventEmitter {
         "This server cannot run a queued skill. Update the runtime and API bridge. Your prompt has not been sent.",
       ));
     }
-    const id = this.nextId++;
+    const id = this.requestId(request);
     return new Promise<ServerFrame>((resolve, reject) => {
       const entry: Pending = { resolve, reject, onReply };
       if (timeoutMs > 0) {
@@ -818,7 +939,7 @@ export class JcodeClient extends EventEmitter {
   /** Write a request without expecting a request-level reply. */
   notify(request: ApiRequest): void {
     if (this.closed) throw this.closeError ?? new Error("client closed");
-    const id = this.nextId++;
+    const id = this.requestId(request);
     this.transport.write(encodeFrame({ v: API_VERSION_MAJOR, id, ...request }));
   }
 
@@ -989,15 +1110,29 @@ export class JcodeClient extends EventEmitter {
   }
 
   async getHistoryPage(sessionId: string, before: string | null = null, compactErrorRuns = false, cleanChat = false): Promise<{ messages: HistoryMessage[]; images: RenderedImage[]; before: string | null }> {
+    return this.readHistoryPage(sessionId, before, compactErrorRuns, cleanChat);
+  }
+
+  /** Read the same raw page and the optional timing reference for each message. */
+  async getHistoryPageWithTrace(sessionId: string, before: string | null = null) {
+    const traces: (HistoryTrace | null)[] = [];
+    const page = await this.readHistoryPage(sessionId, before, false, false, traces);
+    return { page, traces };
+  }
+
+  private async readHistoryPage(sessionId: string, before: string | null, compactErrorRuns: boolean, cleanChat: boolean, traces?: (HistoryTrace | null)[]) {
+    const traceEnabled = !cleanChat && !compactErrorRuns && this.supports(HISTORY_TRACE_CAPABILITY);
     let cursor = before;
     const rows: string[] = [];
     let partial: { index: number; start: number; total: number; pieces: string[] } | undefined;
     do {
       const frame = await this.expectReply({ req: "get_history_page", session_id: sessionId, before: cursor, limit: 128, compact_error_runs: compactErrorRuns, clean_chat: cleanChat }, "history_page");
+      if (frame.session_id !== sessionId) throw new HarnessError("protocol", "History page for another session");
+      if (frame.before !== null && frame.before === cursor) throw new HarnessError("protocol", "Repeated history cursor");
       if (!frame.fragments.length && frame.before !== null) throw new HarnessError("protocol", "Empty history page with cursor");
       for (const fragment of frame.fragments) {
         const end = fragment.start + Buffer.byteLength(fragment.text, "utf8");
-        if (fragment.start < 0 || end > fragment.total) throw new HarnessError("protocol", "Invalid history fragment");
+        if (!fragment.text || fragment.start < 0 || end > fragment.total) throw new HarnessError("protocol", "Invalid history fragment");
         if (partial) {
           if (fragment.index !== partial.index || fragment.total !== partial.total || end !== partial.start) throw new HarnessError("protocol", "Discontinuous history fragment");
           partial.pieces.push(fragment.text);
@@ -1018,7 +1153,9 @@ export class JcodeClient extends EventEmitter {
     const images: RenderedImage[] = [];
     let users = 0;
     for (const row of rows.reverse()) {
-      const record = JSON.parse(row) as { message: HistoryMessage; images: RenderedImage[] };
+      const record = JSON.parse(row) as { message: HistoryMessage; images: RenderedImage[]; trace?: HistoryTrace };
+      normalizePagedUsage(record.message);
+      traces?.push(traceEnabled ? historyTrace(record.trace, record.message) : null);
       for (const image of record.images) {
         if (image.history_message_index != null) image.history_message_index += messages.length;
         if (image.anchor?.kind === "user_prompt") image.anchor.ordinal += users;
@@ -1031,11 +1168,32 @@ export class JcodeClient extends EventEmitter {
   }
 
   async getHistoryImage(sessionId: string, key: string): Promise<string> {
+    if (key.startsWith("attachment:v1:")) throw new HarnessError("protocol", "Expected an image key");
+    return this.historyPayload(sessionId, key);
+  }
+
+  /** Read the Nth stored file (1-based, excluding pastes) or an exact session-file URI on a history row. */
+  async getHistoryAttachment(sessionId: string, rowId: string, source: { file: number } | { reply: string }): Promise<Uint8Array> {
+    if (!this.supports("history_attachments_v1")) throw new HarnessError("unsupported", "This machine does not provide history attachments.");
+    const key = "attachment:v1:" + JSON.stringify([sessionId, rowId, source]);
+    const data = await this.historyPayload(sessionId, key);
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length > 10 * 1024 * 1024 || bytes.toString("base64") !== data) throw new HarnessError("protocol", "Invalid history attachment");
+    return bytes;
+  }
+
+  private async historyPayload(sessionId: string, key: string): Promise<string> {
     let data = "";
     let offset = 0;
+    let total: number | undefined;
     for (;;) {
       const frame = await this.expectReply({ req: "get_history_image_chunk", session_id: sessionId, key, offset }, "history_image_chunk");
       const bytes = Buffer.byteLength(frame.data, "utf8");
+      if (key.startsWith("attachment:v1:")) {
+        total ??= frame.total;
+        if (frame.session_id !== sessionId || total !== frame.total || total > Math.ceil(10 * 1024 * 1024 / 3) * 4
+          || bytes !== Math.min(total - offset, 512 * 1024)) throw new HarnessError("protocol", "Invalid attachment chunk");
+      }
       if (frame.key !== key || frame.offset !== offset || (!bytes && offset < frame.total) || offset + bytes > frame.total) throw new HarnessError("protocol", "Invalid image chunk");
       data += frame.data;
       offset += bytes;
@@ -1100,6 +1258,16 @@ export class JcodeClient extends EventEmitter {
       session_id: sessionId,
       request_id: requestId,
       response,
+    });
+  }
+
+  async respondToAskWithAttachments(
+    sessionId: string, requestId: string, response: AskResponse, attachments: ReplyAttachment[],
+  ): Promise<void> {
+    if (!attachments.length) return this.respondToAsk(sessionId, requestId, response);
+    await this.requestOk({
+      req: "reply_with_attachments", session_id: sessionId, attachments,
+      reply: { kind: "ask", request_id: requestId, response },
     });
   }
 
@@ -1186,6 +1354,64 @@ export class JcodeClient extends EventEmitter {
     return String(frame.text);
   }
 
+  /** Push sequential mono 16 kHz PCM chunks. Always finish or cancel. */
+  async transcribeStreamStart(): Promise<TranscriptionStream> {
+    if (!this.supports(TRANSCRIBE_STREAM_CAPABILITY)) {
+      throw new HarnessError("unsupported", "This host does not support live transcription.");
+    }
+    const stream_id = this.nextId++;
+    let closed = false;
+    let pending = false;
+    const exchange = async (op: "start" | "push" | "poll" | "finish" | "cancel", pcm?: string) => {
+      if (closed || (pending && op !== "cancel")) {
+        throw new HarnessError("invalid_request", "Recording is busy or closed.");
+      }
+      pending = true;
+      if (op === "cancel") closed = true;
+      try {
+        const frame = await this.requestFrame(
+          op === "push" ? { req: "transcribe_stream", stream_id, op, pcm: pcm! }
+            : { req: "transcribe_stream", stream_id, op },
+          undefined, op === "finish" ? 30_000 : 2_000,
+        );
+        if (closed && op !== "cancel") throw new HarnessError("transcription_unavailable", "Recording cancelled.");
+        if (frame.ev === "error") throw new HarnessError(String(frame.code), String(frame.message));
+        if (frame.ev !== "transcript_stream" || frame.stream_id !== stream_id
+          || frame.finished !== (op === "finish") || (frame.text !== undefined && typeof frame.text !== "string")) {
+          throw new HarnessError("unexpected_reply", "Invalid live transcription reply.");
+        }
+        if (op === "finish") closed = true;
+        return frame.text as string | undefined;
+      } catch (error) {
+        if (!closed && !this.closed) {
+          closed = true;
+          this.notify({ req: "transcribe_stream", stream_id, op: "cancel" });
+        }
+        throw error;
+      } finally {
+        pending = false;
+      }
+    };
+    await exchange("start");
+    return {
+      async push(samples) {
+        if (samples.length === 0 || samples.length > MAX_TRANSCRIBE_STREAM_SAMPLES) {
+          throw new HarnessError("invalid_request", "Expected 1 to 16000 mono samples at 16 kHz.");
+        }
+        const bytes = Buffer.alloc(samples.length * 2);
+        samples.forEach((value, index) => bytes.writeInt16LE(value, index * 2));
+        return exchange("push", bytes.toString("base64"));
+      },
+      poll: () => exchange("poll"),
+      async finish() {
+        const text = await exchange("finish");
+        if (text === undefined) throw new HarnessError("unexpected_reply", "Missing final transcript.");
+        return text;
+      },
+      async cancel() { await exchange("cancel"); },
+    };
+  }
+
   /** Runtime identity, route catalog, protocol metadata, and a live health check. */
   async runtimeCommand(sessionId: string, command: RuntimeCommand, args: string[] = []): Promise<{
     session_id: string; command: RuntimeCommand; data: unknown; message: string;
@@ -1254,6 +1480,45 @@ export class JcodeClient extends EventEmitter {
         : { req: "invalidate_usage", provider, account_label: accountLabel },
       "ok",
     );
+  }
+
+  /** Local attachment only. Listing never connects to a configured server. */
+  async projectMcp(sessionId: string, action: ProjectMcpAction): Promise<ProjectMcpCatalog> {
+    if (!this.supports(PROJECT_MCP)) throw new HarnessError("unsupported", "Project server controls unavailable");
+    const frame = await this.expectReply({ req: "project_mcp", session_id: sessionId, action }, "project_mcp");
+    if (frame.session_id !== sessionId) throw new HarnessError("protocol", "Invalid project server reply");
+    return frame.catalog;
+  }
+
+  /** The branch and HEAD of a confirmed session. No worktree status. */
+  async sessionGitHead(sessionId: string): Promise<{ branch: string | null; head: string }> {
+    if (!this.supports(SESSION_GIT_HEAD)) throw new HarnessError("unsupported", "Session Git metadata is unavailable");
+    const frame = await this.expectReply({ req: "session_git_head", session_id: sessionId }, "session_git_head");
+    const { branch, head } = frame;
+    if (frame.session_id !== sessionId || !validGitHead(branch, head)) {
+      throw new HarnessError("protocol", "Invalid session Git HEAD");
+    }
+    return { branch, head };
+  }
+
+  /** Read an attached worktree or mutate one index path. Re-read status after a lost acknowledgement. */
+  async sessionGit(sessionId: string, action: SessionGitAction): Promise<SessionGitResult> {
+    const request = checkedGitAction(sessionId, action);
+    if (!this.supports(SESSION_GIT_VIEW) ||
+      ((request.kind === "stage" || request.kind === "unstage") && !this.supports(SESSION_GIT_INDEX))) {
+      throw new HarnessError("unsupported", "Session Git action is unavailable");
+    }
+    const frame = await this.expectReply({ req: "session_git", session_id: sessionId, action: request }, "session_git");
+    if (frame.session_id !== sessionId || !validGitReply(request, frame.result)) {
+      throw new HarnessError("unexpected_reply", "Invalid session Git reply");
+    }
+    return frame.result;
+  }
+
+  /** Omit content for a dry run. Re-read before retrying a save after any lost acknowledgement. */
+  async replaceSessionFile(sessionId: string, path: string, expectedSha256: string, content?: string): Promise<void> {
+    if (!this.supports(SESSION_FILE_REPLACE)) throw new HarnessError("unsupported", "Session file editing is not enabled");
+    await this.expectReply({ req: "replace_session_file", session_id: sessionId, path, expected_sha256: expectedSha256, content }, "ok");
   }
 
   async readFile(sessionId: string, path: string, maxBytes?: number): Promise<FileContent> {
@@ -1532,6 +1797,17 @@ export class JcodeClient extends EventEmitter {
       action,
       state,
       source_key: sourceKey,
+    });
+  }
+
+  async appletActionWithAttachments(
+    sessionId: string, instance: string, revision: number, action: AppletAction,
+    state: Record<string, unknown>, sourceKey: string | undefined, attachments: ReplyAttachment[],
+  ): Promise<void> {
+    if (!attachments.length) return this.appletAction(sessionId, instance, action, state, sourceKey);
+    await this.requestOk({
+      req: "reply_with_attachments", session_id: sessionId, attachments,
+      reply: { kind: "applet", instance, revision, action, state, source_key: sourceKey },
     });
   }
 
@@ -1824,7 +2100,7 @@ export class JcodeClient extends EventEmitter {
         await child?.close();
         if (
           !stopped &&
-          !(error instanceof HarnessError && error.code === "unknown_session")
+          !(error instanceof HarnessError && (error.code === "unknown_session" || error.code === "session_busy"))
         ) {
           void finish(error instanceof Error ? error : new Error(String(error)));
         }

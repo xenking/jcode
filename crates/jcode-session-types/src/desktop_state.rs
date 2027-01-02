@@ -11,6 +11,10 @@ use serde_json::Value;
 
 /// `Pong`/`hello_ok` capability of daemons that serve Desktop state.
 pub const DESKTOP_STATE_CAPABILITY: &str = "desktop_state_v1";
+/// Ordered tabs with nested horizontal or vertical splits.
+pub const DESKTOP_SPLITS_CAPABILITY: &str = "desktop_splits_v1";
+/// Push active watched session IDs over the Desktop state connection.
+pub const DESKTOP_ACTIVITY_CAPABILITY: &str = "desktop_activity_v1";
 /// Value of the `v` field every entry must carry.
 pub const DESKTOP_STATE_SCHEMA: u32 = 1;
 pub const MAX_SPACE_ID_LEN: usize = 64;
@@ -84,6 +88,66 @@ pub struct LayoutSlot {
     pub panel: String,
     /// Fraction of the viewport width.
     pub width: f32,
+}
+
+/// Optional companion to `layout` for clients with two-dimensional split panes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitLayout {
+    pub v: u32,
+    pub trees: Vec<Split>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Split {
+    Leaf {
+        id: String,
+    },
+    Row {
+        children: Vec<Split>,
+        shares: Vec<f32>,
+    },
+    Col {
+        children: Vec<Split>,
+        shares: Vec<f32>,
+    },
+}
+
+impl Split {
+    fn validate<'a>(
+        &'a self,
+        depth: usize,
+        seen: &mut std::collections::HashSet<&'a str>,
+    ) -> Result<(), DesktopStateViolation> {
+        let invalid = || DesktopStateViolation::invalid("invalid split geometry");
+        if depth >= 6 {
+            return Err(invalid());
+        }
+        match self {
+            Self::Leaf { id } => {
+                identifier(id, MAX_SPACE_ID_LEN, "split panel")?;
+                if !seen.insert(id) {
+                    return Err(invalid());
+                }
+            }
+            Self::Row { children, shares } | Self::Col { children, shares } => {
+                if !(2..=6).contains(&children.len())
+                    || children.len() != shares.len()
+                    || !shares
+                        .iter()
+                        .all(|w| w.is_finite() && *w > 0.0 && *w <= 1.0)
+                    || (shares.iter().sum::<f32>() - 1.0).abs() > 0.001
+                {
+                    return Err(invalid());
+                }
+                for child in children {
+                    child.validate(depth + 1, seen)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `focus`: where the user last was. Each Desktop keeps its own live focus;
@@ -222,6 +286,18 @@ pub fn validate_entry(key: &str, value: &Value) -> Result<Value, DesktopStateVio
                 }
                 value
             }
+            "splits" => {
+                let (doc, value) = parse::<SplitLayout>(value, key, |doc| doc.v)?;
+                let mut seen = std::collections::HashSet::new();
+                for tree in &doc.trees {
+                    let start = seen.len();
+                    tree.validate(0, &mut seen)?;
+                    if seen.len() - start > 6 || seen.len() > MAX_ENTRIES_PER_SPACE {
+                        return Err(DesktopStateViolation::invalid("too many split panels"));
+                    }
+                }
+                value
+            }
             "focus" => {
                 let (doc, value) = parse::<FocusDoc>(value, key, |doc| doc.v)?;
                 if let Some(panel) = &doc.panel {
@@ -287,6 +363,30 @@ mod tests {
 
     fn rejection(key: &str, value: Value) -> DesktopStateRejection {
         validate_entry(key, &value).unwrap_err().rejection
+    }
+
+    #[test]
+    fn splits_validate_orientation_identifiers_and_proportions() {
+        let a = json!({"kind":"leaf","id":"a"});
+        let b = json!({"kind":"leaf","id":"b"});
+        let column = json!({"kind":"col","children":[a,b],"shares":[0.25,0.75]});
+        let tree =
+            json!({"kind":"row","children":[column,{"kind":"leaf","id":"c"}],"shares":[0.5,0.5]});
+        let doc = json!({"v":1,"trees":[tree]});
+        assert_eq!(validate_entry("splits", &doc).unwrap(), doc);
+        for bad in [
+            json!([tree, a]),
+            json!([{"kind":"leaf","id":"../escape"}]),
+            json!([{"kind":"leaf","id":"p","env":{}}]),
+            json!([{"kind":"col","children":[a,b],"shares":[1]}]),
+            json!([{"kind":"row","children":[a,b],"shares":[1,0]}]),
+            json!([{"kind":"row","children":[a,b],"shares":[0.4,0.4]}]),
+        ] {
+            assert_eq!(
+                rejection("splits", json!({"v":1,"trees":bad})),
+                DesktopStateRejection::Invalid
+            );
+        }
     }
 
     #[test]

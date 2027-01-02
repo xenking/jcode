@@ -1,5 +1,43 @@
 use super::*;
 
+impl Session {
+    pub fn add_tool_result(
+        &mut self,
+        content: impl Into<crate::message::SharedContent>,
+        duration_ms: u64,
+        codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+        ask: Option<Box<jcode_session_types::AskRecord>>,
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
+    ) -> String {
+        self.add_tool_result_with_start(content, duration_ms, None, codemode, ask, memory)
+    }
+
+    /// A wall-clock start belongs to the same execution as the monotonic duration.
+    /// Imported results and handoffs without a measured boundary leave it unset.
+    pub fn add_tool_result_with_start(
+        &mut self,
+        content: impl Into<crate::message::SharedContent>,
+        duration_ms: u64,
+        tool_started_at_ms: Option<i64>,
+        codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
+        ask: Option<Box<jcode_session_types::AskRecord>>,
+        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
+    ) -> String {
+        self.push_message(
+            Role::User,
+            content,
+            MessageMeta {
+                tool_started_at_ms,
+                tool_duration_ms: Some(duration_ms),
+                codemode,
+                ask,
+                memory,
+                ..MessageMeta::default()
+            },
+        )
+    }
+}
+
 pub(super) fn is_internal_system_reminder_message(message: &StoredMessage) -> bool {
     message
         .content

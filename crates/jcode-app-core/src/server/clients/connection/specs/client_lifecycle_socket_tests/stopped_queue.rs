@@ -120,11 +120,44 @@ async fn a_prompt_queued_after_stop_starts_a_turn() {
     assert!(crate::turn_activity::session_is_stopped(&session_id));
     reject_conflicting_prompt(&mut reader, &mut writer, "held").await;
     assert!(crate::turn_activity::session_is_stopped(&session_id));
-    send(&mut writer, json!({"type":"queue_prompt","id":3,"client_id":"after-stop","content":"continue","mode":"after_yield"})).await;
+    let original = "continue after Stop";
+    let prompt = |id, content: &str| {
+        json!({
+            "type":"queue_prompt", "id":id, "client_id":"after-stop",
+            "content":content, "mode":"after_yield"
+        })
+    };
+    send(&mut writer, prompt(3, original)).await;
     until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 3 })).await;
     tokio::time::timeout(Duration::from_secs(10), provider.first_started.notified())
         .await
         .expect("the queued prompt did not start a turn");
+    let first = provider.messages.lock().unwrap()[0].join("\n");
+    assert!(first.contains(original) && !first.contains("held before Stop"));
+    assert!(!crate::turn_activity::session_is_stopped(&session_id));
+    send(&mut writer, json!({"type":"cancel","id":4})).await;
+    until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 4 })).await;
+    assert!(crate::turn_activity::session_is_stopped(&session_id));
+    for (id, content) in [(5, original), (6, "replacement")] {
+        send(&mut writer, prompt(id, content)).await;
+        until(&mut reader, |event| {
+            matches!(event, ServerEvent::SoftInterruptInjected { point, client_ids, .. }
+                if point == "already_delivered" && client_ids == &["after-stop"])
+        })
+        .await;
+        assert!(crate::turn_activity::session_is_stopped(&session_id));
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    let pending = crate::soft_interrupt_store::load(&session_id).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].client_id.as_deref(), Some("held"));
+    let session = crate::session::Session::load(&session_id).unwrap();
+    let mut receipts = session
+        .iter_messages()
+        .filter(|row| row.id == r#"queued:["after-stop"]"#);
+    let text = receipts.next().unwrap().content_preview();
+    assert!(text.contains(original) && !text.contains("replacement"));
+    assert!(receipts.next().is_none());
     provider.finish_first.notify_one();
     drop(writer);
     drop(reader);

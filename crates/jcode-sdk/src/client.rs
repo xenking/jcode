@@ -20,7 +20,7 @@ use jcode_harness_api::{
 };
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
@@ -85,68 +85,8 @@ pub struct CreateSessionOptions {
     pub followup_policy: Option<jcode_harness_api::SessionFollowupPolicy>,
 }
 
-/// A duplex byte transport. Lets tests and future WebSockets plug in.
-pub trait Transport: Send {
-    /// A handle which interrupts both halves after `split`. Custom transports
-    /// may omit this; native sockets provide it so Drop closes promptly.
-    fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        None
-    }
-
-    fn split(self: Box<Self>) -> Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)>;
-}
-
-/// A Unix-domain socket transport, the default.
-type PlatformUnixStream = jcode_transport::SyncStream;
-
-pub struct UnixTransport(PlatformUnixStream);
-
-impl UnixTransport {
-    pub fn connect(path: &std::path::Path) -> Result<Self> {
-        // A bare `No such file or directory` names the syscall and hides the
-        // cause: the bridge is not running. Connecting is the first thing
-        // anyone does with this SDK, so say what to do about it.
-        let stream = PlatformUnixStream::connect(path).map_err(|cause| {
-            Error::new(
-                ErrorKind::ConnectFailed,
-                match cause.kind() {
-                    std::io::ErrorKind::NotFound => format!(
-                        "harness not running (no socket at {}). Start `jcode-harness-api-bridge` \
-                         or connect with ensure_runtime.",
-                        path.display()
-                    ),
-                    std::io::ErrorKind::ConnectionRefused => format!(
-                        "harness refused the connection at {}. It may be restarting or stopped.",
-                        path.display()
-                    ),
-                    std::io::ErrorKind::PermissionDenied => format!(
-                        "permission denied on {}. The socket belongs to another user.",
-                        path.display()
-                    ),
-                    _ => format!("could not connect to {}: {cause}", path.display()),
-                },
-            )
-        })?;
-        Ok(Self(stream))
-    }
-}
-
-impl Transport for UnixTransport {
-    fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        let stream = self.0.try_clone().ok()?;
-        Some(Arc::new(move || {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }))
-    }
-
-    fn split(self: Box<Self>) -> Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
-        let writer = self
-            .0
-            .try_clone()
-            .map_err(|e| Error::new(ErrorKind::Transport, e.to_string()))?;
-        Ok((Box::new(BufReader::new(self.0)), Box::new(writer)))
-    }
-}
+mod transport;
+pub use transport::{Transport, UnixTransport};
 
 /// A subscription to the event stream.
 ///
@@ -194,12 +134,7 @@ impl EventStream {
         client: &JcodeClient,
         session_id: &str,
     ) -> Result<HistorySnapshot> {
-        if !Arc::ptr_eq(&self.inner, &client.inner) {
-            return Err(Error::new(
-                ErrorKind::InvalidOption,
-                "history and events must use the same connection",
-            ));
-        }
+        self.require_same_client(client)?;
         let (reply, boundary) = client.request_ordered(
             ApiRequest::GetHistory {
                 session_id: session_id.to_owned(),
@@ -217,6 +152,39 @@ impl EventStream {
             }
             other => return Err(unexpected("history for the requested session", &other)),
         };
+        let preceding = self.take_through(boundary);
+        Ok(HistorySnapshot {
+            messages,
+            images,
+            preceding,
+        })
+    }
+
+    /// Read the newest bounded page and only events preceding its first reply.
+    /// While an oversized row is reassembled, newer events remain live. If any
+    /// fragment fails validation the stream is unchanged.
+    pub fn history_page_snapshot(
+        &self,
+        client: &JcodeClient,
+        session_id: &str,
+    ) -> Result<(crate::HistoryPage, Vec<ApiEvent>)> {
+        self.require_same_client(client)?;
+        let (page, boundary) =
+            crate::bounded_history::page(client, session_id, None, false, false, None)?;
+        Ok((page, self.take_through(boundary)))
+    }
+
+    fn require_same_client(&self, client: &JcodeClient) -> Result<()> {
+        if !Arc::ptr_eq(&self.inner, &client.inner) {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "history and events must use the same connection",
+            ));
+        }
+        Ok(())
+    }
+
+    fn take_through(&self, boundary: u64) -> Vec<ApiEvent> {
         let mut preceding = Vec::new();
         while let Some((order, event)) = self.lookahead.take().or_else(|| self.rx.try_recv().ok()) {
             if order > boundary {
@@ -225,11 +193,7 @@ impl EventStream {
             }
             preceding.push(event);
         }
-        Ok(HistorySnapshot {
-            messages,
-            images,
-            preceding,
-        })
+        preceding
     }
 }
 
@@ -243,7 +207,7 @@ impl Iterator for EventStream {
 impl Drop for EventStream {
     fn drop(&mut self) {
         if let Ok(mut subs) = self.inner.subscribers.lock() {
-            subs.retain(|(id, _, _)| *id != self.id);
+            subs.retain(|sub| sub.id != self.id);
         }
     }
 }
@@ -387,8 +351,13 @@ fn stop_global_stream(control: &GlobalEventControl, error: Option<Error>) {
     drop(children);
 }
 
-/// A live subscription: (id, session filter, sink).
-type Subscriber = (u64, Option<String>, Sender<(u64, ApiEvent)>);
+struct Subscriber {
+    id: u64,
+    session: Option<String>,
+    /// Include uncorrelated events, but ignore late replies to other requests.
+    request: Option<u64>,
+    sink: Sender<(u64, ApiEvent)>,
+}
 
 struct Inner {
     writer: Mutex<Box<dyn Write + Send>>,
@@ -415,6 +384,7 @@ struct Inner {
 /// without one is a stream event and goes to every subscriber.
 pub struct JcodeClient {
     inner: Arc<Inner>,
+    local_session_daemon: Option<(u32, u64)>,
     ssh_options: Option<SshConnectOptions>,
     instance: Option<Arc<LaunchedInstance>>,
     /// State directory of the private instance this client owns, if any.
@@ -432,6 +402,7 @@ impl Clone for JcodeClient {
         self.inner.client_handles.fetch_add(1, Ordering::Relaxed);
         Self {
             inner: Arc::clone(&self.inner),
+            local_session_daemon: self.local_session_daemon,
             ssh_options: self.ssh_options.clone(),
             instance: self.instance.clone(),
             instance_home: self.instance_home.clone(),
@@ -453,6 +424,12 @@ impl Drop for JcodeClient {
 }
 
 impl JcodeClient {
+    /// PID and generation of the daemon running tools, distinct from the API bridge.
+    /// Only a direct, peer-verified Unix connection can supply this identity.
+    pub fn local_session_daemon(&self) -> Option<(u32, u64)> {
+        self.local_session_daemon.filter(|_| !self.is_closed())
+    }
+
     /// OpenRig identity reported by the connected daemon, absent for older peers.
     pub fn openrig_self_host_id(&self) -> Option<&str> {
         let mut ids = self
@@ -599,6 +576,10 @@ impl JcodeClient {
             Some((options, process)) => (Some(options), Some(process)),
             None => (None, None),
         };
+        #[cfg(unix)]
+        let peer = transport
+            .local_socket()
+            .and_then(jcode_build_support::runtime_generation::socket_peer_pid);
         let shutdown = transport.shutdown_handle();
         let (reader, writer) = transport.split()?;
         let inner = Arc::new(Inner {
@@ -621,6 +602,7 @@ impl JcodeClient {
 
         let mut client = Self {
             inner,
+            local_session_daemon: None,
             ssh_options,
             instance: None,
             instance_home: None,
@@ -636,10 +618,19 @@ impl JcodeClient {
                 supports_tool_output_delta: true,
                 supports_user_response: options.supports_user_response,
                 supports_applets: Some(options.supports_applets),
+                supports_session_busy: true,
                 supports_inline_html: options.supports_inline_html,
             },
             hello_timeout,
         )?;
+        if frame.v != API_VERSION_MAJOR
+            || matches!(&frame.event, ApiEvent::HelloOk { version, .. } if *version != API_VERSION_MAJOR)
+        {
+            return Err(Error::new(
+                ErrorKind::Harness(jcode_harness_api::ErrorCode::UnsupportedVersion),
+                "Incompatible Harness protocol version",
+            ));
+        }
         match frame.event {
             ApiEvent::HelloOk {
                 server,
@@ -647,6 +638,11 @@ impl JcodeClient {
                 runtime_identity,
                 ..
             } => {
+                #[cfg(unix)]
+                {
+                    client.local_session_daemon =
+                        transport::verified_owner(peer, runtime_identity.as_ref(), &capabilities);
+                }
                 client.server = server;
                 client.runtime_identity = runtime_identity;
                 client.capabilities = capabilities;
@@ -675,20 +671,49 @@ impl JcodeClient {
         self.capabilities.iter().any(|c| c == capability)
     }
 
+    fn request_id(&self, request: &ApiRequest) -> u64 {
+        let seq = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let private = matches!(
+            request,
+            ApiRequest::TranscribeAudio { .. }
+                | ApiRequest::TranscribeStream(_)
+                | ApiRequest::ProjectMcp { .. }
+                | ApiRequest::SessionGit { .. }
+                | ApiRequest::SessionGitHead { .. }
+                | ApiRequest::ReplaceSessionFile { .. }
+                | ApiRequest::ReadFile { .. }
+                | ApiRequest::ResolveFileReferences { .. }
+                | ApiRequest::OpenFileReference { .. }
+                | ApiRequest::ListDirectory { .. }
+                | ApiRequest::FindFiles { .. }
+                | ApiRequest::SearchText { .. }
+                | ApiRequest::FileStatus { .. }
+        );
+        seq * 2 - 1 + u64::from(private)
+    }
+
     /// Send a raw request and wait for its reply frame.
     pub fn request(&self, request: ApiRequest) -> Result<ServerFrame> {
+        self.request_with_order(request).map(|(frame, _)| frame)
+    }
+
+    pub(crate) fn request_with_order(&self, request: ApiRequest) -> Result<(ServerFrame, u64)> {
         let timeout = match request {
             ApiRequest::GetHistory { .. } => self
                 .inner
                 .request_timeout
                 .map(|t| t.max(HISTORY_REPLY_TIMEOUT)),
+            ApiRequest::ProjectMcp { .. } => self
+                .inner
+                .request_timeout
+                .map(|t| t.max(Duration::from_secs(25))),
             ApiRequest::GetAccountUsage => self
                 .inner
                 .request_timeout
                 .map(|t| t.max(Duration::from_secs(135))),
             _ => self.inner.request_timeout,
         };
-        self.request_with_timeout(request, timeout)
+        self.request_ordered(request, timeout)
     }
 
     fn request_with_timeout(
@@ -705,6 +730,16 @@ impl JcodeClient {
         request: ApiRequest,
         timeout: Option<Duration>,
     ) -> Result<(ServerFrame, u64)> {
+        if let ApiRequest::ReplyWithAttachments { attachments, .. } = &request {
+            if !self.supports(jcode_harness_api::REPLY_ATTACHMENTS_CAPABILITY) {
+                return Err(Error::new(
+                    ErrorKind::UnsupportedCapability,
+                    "This server cannot receive reply attachments. Your reply has not been sent.",
+                ));
+            }
+            jcode_harness_api::ReplyAttachment::validate_batch(attachments)
+                .map_err(|message| Error::new(ErrorKind::InvalidOption, message))?;
+        }
         if let ApiRequest::AskResponse { response, .. } = &request
             && response.answers.as_ref().is_some_and(|answers| {
                 answers.iter().any(|answer| {
@@ -749,9 +784,10 @@ impl JcodeClient {
             ));
         }
         let (tx, rx) = channel();
-        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.request_id(&request);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
-        if let Err(error) = self.write(ClientFrame::new(id, request.clone())) {
+        let frame = ClientFrame::new(id, request);
+        if let Err(error) = self.write(&frame) {
             self.inner.pending.lock().map_err(poisoned)?.remove(&id);
             return Err(error);
         }
@@ -759,7 +795,10 @@ impl JcodeClient {
             Some(timeout) => rx.recv_timeout(timeout).map_err(|error| match error {
                 RecvTimeoutError::Timeout => Error::new(
                     ErrorKind::Timeout,
-                    format!("no reply to {} within {timeout:?}", request_name(&request)),
+                    format!(
+                        "no reply to {} within {timeout:?}",
+                        request_name(&frame.request)
+                    ),
                 ),
                 RecvTimeoutError::Disconnected => self.disconnect_error(),
             }),
@@ -773,16 +812,16 @@ impl JcodeClient {
 
     /// Write a request without expecting a request-level reply.
     pub fn notify(&self, request: ApiRequest) -> Result<()> {
-        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        self.write(ClientFrame::new(id, request))
+        let id = self.request_id(&request);
+        self.write(&ClientFrame::new(id, request))
     }
 
-    fn write(&self, frame: ClientFrame) -> Result<()> {
+    fn write(&self, frame: &ClientFrame) -> Result<()> {
         if self.inner.closed.load(Ordering::Relaxed) {
             return Err(self.disconnect_error());
         }
         let mut writer = self.inner.writer.lock().map_err(poisoned)?;
-        write_frame(&mut *writer, &frame).map_err(|error| {
+        write_frame(&mut *writer, frame).map_err(|error| {
             if let Some(process) = &self.inner.ssh_process {
                 process.shutdown();
                 Error::new(
@@ -832,10 +871,19 @@ impl JcodeClient {
     /// Frames that arrive between reads are buffered, so a consumer that does
     /// slow work in the loop body does not silently drop deltas.
     pub fn events(&self, session_id: Option<&str>) -> EventStream {
+        self.subscribe(session_id, None)
+    }
+
+    fn subscribe(&self, session_id: Option<&str>, request: Option<u64>) -> EventStream {
         let (tx, rx) = channel();
         let id = self.inner.next_sub.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut subs) = self.inner.subscribers.lock() {
-            subs.push((id, session_id.map(str::to_string), tx));
+            subs.push(Subscriber {
+                id,
+                session: session_id.map(str::to_string),
+                request,
+                sink: tx,
+            });
         }
         EventStream {
             rx,
@@ -891,16 +939,7 @@ impl JcodeClient {
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>> {
-        match self
-            .request_ok(ApiRequest::ListSessions {
-                include_archived: false,
-                limit: None,
-            })?
-            .event
-        {
-            ApiEvent::Sessions { sessions, .. } => Ok(sessions),
-            other => Err(unexpected("sessions", &other)),
-        }
+        self.list_sessions_with_options(false, None)
     }
 
     /// Search every stored session's titles and transcripts.
@@ -939,10 +978,19 @@ impl JcodeClient {
     /// Select up to `limit` persisted sessions, prioritizing bookmarks and
     /// then recency. Connected user sessions are included separately.
     pub fn list_sessions_limited(&self, limit: u32) -> Result<Vec<SessionInfo>> {
+        self.list_sessions_with_options(false, Some(limit))
+    }
+
+    /// Include reversible archives when presenting a restore picker.
+    pub fn list_sessions_with_options(
+        &self,
+        include_archived: bool,
+        limit: Option<u32>,
+    ) -> Result<Vec<SessionInfo>> {
         match self
             .request_ok(ApiRequest::ListSessions {
-                include_archived: false,
-                limit: Some(limit),
+                include_archived,
+                limit,
             })?
             .event
         {
@@ -1090,7 +1138,8 @@ impl JcodeClient {
     /// acknowledges by emitting `message_accepted` once the agent has the
     /// message. Waiting for a reply here would always time out, so the frame
     /// is written and the acknowledgement event is awaited instead. Pass a
-    /// `None` timeout for pure fire-and-forget.
+    /// `None` timeout for pure fire-and-forget. If the wait expires the
+    /// result is ambiguous. Check the conversation before resending.
     pub fn send_message(
         &self,
         session_id: &str,
@@ -1169,10 +1218,7 @@ impl JcodeClient {
         system_reminder: Option<&str>,
         wait_for_accept: Option<Duration>,
     ) -> Result<()> {
-        // Subscribe *before* writing: an ack that lands between the write and
-        // the subscribe would otherwise be missed and time out a healthy turn.
-        let stream = wait_for_accept.map(|_| self.events(Some(session_id)));
-        self.notify(ApiRequest::SendMessage {
+        let request = ApiRequest::SendMessage {
             session_id: session_id.to_string(),
             content: content.to_string(),
             system_reminder: system_reminder
@@ -1183,16 +1229,32 @@ impl JcodeClient {
             attachments,
             no_reply: false,
             resume_cache_pause: false,
-        })?;
+        };
+        let id = self.request_id(&request);
+        // Install the listener before writing so a fast ack cannot race us.
+        let stream = wait_for_accept.map(|_| self.subscribe(Some(session_id), Some(id)));
+        self.write(&ClientFrame::new(id, request))?;
         if let (Some(stream), Some(timeout)) = (stream, wait_for_accept) {
             let deadline = std::time::Instant::now() + timeout;
             while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
                 match stream.next_timeout(remaining) {
                     None => break,
-                    Some(ApiEvent::MessageAccepted { .. }) => break,
+                    Some(ApiEvent::MessageAccepted {
+                        session_id: accepted,
+                    }) if accepted == session_id => return Ok(()),
+                    Some(ApiEvent::Error { code, message }) => {
+                        return Err(Error::new(ErrorKind::Harness(code), message));
+                    }
                     Some(_) => continue,
                 }
             }
+            if self.inner.closed.load(Ordering::Relaxed) {
+                return Err(self.disconnect_error());
+            }
+            return Err(Error::new(
+                ErrorKind::Timeout,
+                "Message acceptance not confirmed. Check the conversation before resending.",
+            ));
         }
         Ok(())
     }
@@ -1943,10 +2005,13 @@ mod drafts;
 #[path = "client/global_session_workers.rs"]
 mod global_session_workers;
 mod queued_prompts;
+mod reply_attachments;
 mod routing;
 mod session_policy;
 mod side_questions;
+mod transcription;
 use global_session_workers::discover_global_sessions;
+pub use transcription::TranscriptionStream;
 
 #[path = "client_reader.rs"]
 mod reader;
@@ -1975,6 +2040,9 @@ fn unexpected(want: &str, got: &ApiEvent) -> Error {
 
 /// The wire name of a request, for error text.
 fn request_name(request: &ApiRequest) -> String {
+    if matches!(request, ApiRequest::TranscribeStream(_)) {
+        return "transcribe_stream".to_owned();
+    }
     serde_json::to_value(request)
         .ok()
         .and_then(|value| {

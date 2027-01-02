@@ -2,11 +2,23 @@
 
 use super::*;
 use crate::server::SessionControlHandle;
+use jcode_provider_core::{SpeedMode, SpeedOption};
 
-pub(super) fn busy_provider(session_id: &str, connection: &Arc<dyn Provider>) -> Arc<dyn Provider> {
-    SessionControlHandle::provider_for_session(session_id)
-        .filter(|provider| provider.name() == "serverless")
-        .unwrap_or_else(|| Arc::clone(connection))
+pub(super) fn service_tiers(provider: &dyn Provider) -> Vec<String> {
+    provider
+        .available_service_tiers()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+// A new connection can have a different speed even on the same model and
+// account. Never advertise a premium mode from its unrelated provider fork.
+pub(super) fn session_speed(provider: Option<&dyn Provider>) -> (SpeedMode, Vec<SpeedOption>) {
+    match provider {
+        Some(p) => (p.speed_mode(), p.speed_options(&p.model())),
+        None => (SpeedMode::Standard, vec![SpeedOption::standard()]),
+    }
 }
 
 pub(super) fn snapshot_model(provider: &dyn Provider, persisted: Option<String>) -> String {

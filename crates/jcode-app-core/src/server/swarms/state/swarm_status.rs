@@ -216,6 +216,7 @@ pub(super) async fn monitor_wait_status(
 ) {
     let mut changes = crate::wait_registry::subscribe_changes();
     let mut live_changes = super::live_status::subscribe_changes();
+    let mut revision = *live_changes.borrow_and_update();
     // Transitions are pushed by the watch channels above. The tick only ages
     // displayed wait/elapsed counters, and each tick fans a full swarm status
     // out to every attached client, so keep it coarse to let clients sleep.
@@ -225,7 +226,22 @@ pub(super) async fn monitor_wait_status(
     loop {
         tokio::select! {
             result = changes.changed() => if result.is_err() { return; },
-            result = live_changes.changed() => if result.is_err() { return; },
+            result = live_changes.changed() => {
+                if result.is_err() { return; }
+                let next = *live_changes.borrow_and_update();
+                let changed = super::live_status::changed_sessions(revision, next);
+                revision = next;
+                let affected: HashSet<_> = {
+                    let members = swarm_members.read().await;
+                    changed.iter()
+                        .filter_map(|id| members.get(id)?.swarm_id.clone())
+                        .collect()
+                };
+                for id in affected {
+                    broadcast_swarm_status(&id, &swarm_members, &swarms_by_id).await;
+                }
+                continue;
+            },
             _ = interval.tick() => {},
         }
         let current: HashSet<_> = crate::wait_registry::session_ids().into_iter().collect();

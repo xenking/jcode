@@ -84,13 +84,12 @@ impl Spill {
 
     /// Stop writing. A successful dictation deletes its recording.
     pub(crate) async fn finish(mut self, keep: bool) {
-        if let Some(writer) = self.writer.take() {
-            if tokio::time::timeout(Duration::from_secs(2), writer)
+        if let Some(writer) = self.writer.take()
+            && tokio::time::timeout(Duration::from_secs(2), writer)
                 .await
                 .is_err()
-            {
-                jcode_base::logging::warn("dictation recovery writer did not stop in time");
-            }
+        {
+            jcode_base::logging::warn("dictation recovery writer did not stop in time");
         }
         if !keep || self.audio_bytes.load(Ordering::Relaxed) == 0 {
             remove_recording(&self.path);

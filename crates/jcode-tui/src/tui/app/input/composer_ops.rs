@@ -555,6 +555,7 @@ impl App {
             self.push_display_message(DisplayMessage::user(text.to_string()));
             return;
         }
+        self.start_poke_request();
         let notice = crate::todo::auto_poke_display_summary(text)
             .map(str::to_string)
             .unwrap_or_else(|| {

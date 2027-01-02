@@ -2,15 +2,26 @@
 
 use super::*;
 
+pub(super) enum QueueWake {
+    Recheck,
+    Resume,
+    Interrupt,
+}
+
 impl ClientConnection {
     pub(super) async fn dispatch_after_queue_change(
         &mut self,
-        interrupt: bool,
-        dispatch_if_idle: bool,
+        wake: QueueWake,
         id: u64,
         request_decoded_at: Instant,
     ) {
-        if interrupt
+        if matches!(wake, QueueWake::Resume | QueueWake::Interrupt)
+            && let Err(error) =
+                crate::turn_activity::global().resume_after_exit(&self.client_session_id)
+        {
+            crate::logging::warn(&format!("Explicit send left the session stopped: {error}"));
+        }
+        if matches!(wake, QueueWake::Interrupt)
             && (self.client_is_processing
                 || crate::turn_cancel_registry::has_active_turn(&self.client_session_id))
         {
@@ -58,30 +69,53 @@ impl ClientConnection {
                 },
             )
             .await;
-            dispatch_queued_prompt!(self, true);
-        } else if interrupt || dispatch_if_idle {
-            // After a Stop or failure the queue stays held: only
-            // prompts the user explicitly sends now may start.
-            dispatch_queued_prompt!(
-                self,
-                interrupt
-                    || !super::super::state::turn_stop_log::last_turn_yielded(
-                        &self.client_session_id
-                    )
-            );
         }
+
+        match wake {
+            QueueWake::Recheck => self.recheck_queued_prompt().await,
+            QueueWake::Resume | QueueWake::Interrupt => {
+                dispatch_queued_prompt!(self, true);
+            }
+        }
+    }
+
+    // Match direct sends. Existing pins survive registry refreshes, but
+    // never persist a new, unknown mode in the queue during an update.
+    pub(super) async fn known_queued_skill(&self, name: &str) -> anyhow::Result<bool> {
+        if self.agent.try_lock().is_ok_and(|agent| {
+            agent
+                .session_for_history()
+                .pinned_skill_names()
+                .iter()
+                .any(|pin| pin == name)
+        }) {
+            return Ok(true);
+        }
+        let dir = queued_skill_working_dir(&self.client_session_id, &self.initial_working_dir)?;
+        let skills = self.registry.skills();
+        let global = skills.read().await;
+        let registry = crate::skill::SkillRegistry::effective_for_working_dir(
+            &global,
+            Some(std::path::Path::new(&dir)),
+        );
+        Ok(registry.get(name).is_some())
     }
 
     /// While a runtime update drains, a message for an idle session waits in the
     /// durable prompt queue instead of starting a turn the drain would have to
     /// wait for. The release, or a new daemon after the client reconnects,
     /// delivers it exactly once. Returns whether the message was taken.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserve the message payload during handoff"
+    )]
     async fn park_behind_update(
         &mut self,
         id: u64,
         content: &str,
         images: &[(String, String)],
         system_reminder: Option<String>,
+        active_skill: Option<String>,
         client_id: Option<String>,
         attachments: Vec<jcode_session_types::Attachment>,
     ) -> bool {
@@ -89,23 +123,52 @@ impl ClientConnection {
         if !crate::turn_activity::global().new_turns_paused(&self.client_session_id) {
             return false;
         }
+        if let Some(name) = active_skill.as_deref() {
+            let error = match self.known_queued_skill(name).await {
+                Ok(true) => None,
+                Ok(false) => Some(crate::skill::unknown_skill_message(name)),
+                Err(error) => Some(format!("Cannot validate queued skill: {error}")),
+            };
+            if let Some(message) = error {
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    ServerEvent::Error {
+                        id,
+                        message,
+                        retry_after_secs: None,
+                    },
+                    "client_lifecycle: held skill",
+                );
+                return true;
+            }
+            // A registry read may yield until after the admission release.
+            if !crate::turn_activity::global().new_turns_paused(&self.client_session_id) {
+                return false;
+            }
+        }
         let client_id = client_id.unwrap_or_else(|| crate::id::new_id("held"));
         let queued = self
             .session_control
             .enqueue_user_prompt_with_skill(
-                client_id.clone(),
+                client_id,
                 content.to_owned(),
                 images.to_vec(),
                 AfterYield,
                 system_reminder,
-                None,
+                active_skill,
                 attachments,
                 None,
-                false,
+                !crate::todo::is_auto_poke_message(content),
             )
             .and_then(|_| {
-                self.session_control
-                    .set_user_prompt_mode(&client_id, AfterYield, true)
+                // Explicit fresh input is already armed at insertion. Only an
+                // observed yield allows the pre-existing FIFO to follow it.
+                if super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id)
+                    == Some(true)
+                {
+                    self.session_control.park_for_update()?;
+                }
+                Ok(())
             });
         if let Err(error) = queued {
             send_client_event_best_effort(
@@ -189,11 +252,15 @@ impl ClientConnection {
         {
             Ok(check) => check,
             Err(message) => {
-                let _ = self.client_event_tx.send(ServerEvent::Error {
-                    id: request.id(),
-                    message: message.into(),
-                    retry_after_secs: None,
-                });
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    ServerEvent::Error {
+                        id: request.id(),
+                        message: message.into(),
+                        retry_after_secs: None,
+                    },
+                    "client_lifecycle: Error",
+                );
                 return Ok(Outcome::SkipEpilogue);
             }
         };
@@ -237,6 +304,7 @@ impl ClientConnection {
                             &content,
                             &images,
                             system_reminder.clone(),
+                            active_skill.clone(),
                             None,
                             queued,
                         )
@@ -329,11 +397,15 @@ impl ClientConnection {
                 if pending_check.is_some()
                     && let Some(Err(error)) = &start_reservation
                 {
-                    let _ = self.client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: error.to_string(),
-                        retry_after_secs: None,
-                    });
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: error.to_string(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: Error",
+                    );
                     return Ok(Outcome::SkipEpilogue);
                 }
                 if pending_check.is_none()
@@ -344,6 +416,7 @@ impl ClientConnection {
                             &content,
                             &images,
                             system_reminder.clone(),
+                            active_skill.clone(),
                             None,
                             Vec::new(),
                         )
@@ -596,11 +669,15 @@ impl ClientConnection {
                     match crate::turn_activity::global().admit_turn(&self.client_session_id) {
                         Ok(reservation) => Some(reservation),
                         Err(error) => {
-                            let _ = self.client_event_tx.send(ServerEvent::Error {
-                                id,
-                                message: error.to_string(),
-                                retry_after_secs: None,
-                            });
+                            send_client_event_best_effort(
+                                &self.client_event_tx,
+                                ServerEvent::Error {
+                                    id,
+                                    message: error.to_string(),
+                                    retry_after_secs: None,
+                                },
+                                "client_lifecycle: Error",
+                            );
                             return Ok(Outcome::SkipEpilogue);
                         }
                     }
@@ -632,6 +709,7 @@ impl ClientConnection {
                             id,
                             &content,
                             &images,
+                            None,
                             None,
                             client_id.clone(),
                             Vec::new(),
@@ -709,11 +787,15 @@ impl ClientConnection {
                         }
                     }
                 } else if pending_check.is_some() {
-                    let _ = self.client_event_tx.send(ServerEvent::Error {
-                        id,
-                        message: crate::serverless_client::UNVERIFIED.into(),
-                        retry_after_secs: None,
-                    });
+                    send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: crate::serverless_client::UNVERIFIED.into(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: Error",
+                    );
                 } else {
                     queue_soft_interrupt(
                         id,

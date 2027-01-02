@@ -1,24 +1,11 @@
 //! Per-session edit accounting. Never consults the shared worktree or git.
-use crate::SessionInfo;
-use serde::{Deserialize, Serialize};
+use crate::{SessionEditStats, SessionInfo};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
-
-/// Cumulative changed lines, not the net diff. A replacement adds and removes
-/// a line. Covers built-in write/edit/multiedit/patch/apply_patch only, not shell,
-/// MCP or external changes. Repeated edits count again. Forks do not inherit
-/// exact counters. Legacy transcript estimates may be incomplete or truncated.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SessionEditStats {
-    pub added: u64,
-    pub removed: u64,
-    #[serde(default)]
-    pub approximate: bool,
-}
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()

@@ -4,12 +4,14 @@ use super::tree::{open_dir, read_file, same_directory};
 use crate::remote::rig_skill::{
     Refusal,
     projection::{Receipt, sha256_hex},
+    root::report_cleanup,
 };
 use jcode_sys::{geteuid, read_dir_names};
 use std::{
     collections::BTreeMap,
     ffi::{CStr, CString},
     fs::File,
+    io,
     os::unix::fs::MetadataExt,
 };
 
@@ -30,24 +32,28 @@ enum Entry {
 }
 
 impl Manifest {
-    pub(super) fn from_receipt(receipt: Receipt) -> Self {
+    pub(super) fn from_receipt(receipt: Receipt) -> io::Result<Self> {
         let mut entries = Directory::new();
         for file in &receipt.files {
-            insert(&mut entries, &file.path, file.sha256.clone());
+            insert(&mut entries, &file.path, file.sha256.clone())?;
         }
         entries.insert(
             RECEIPT.to_owned(),
-            Entry::File(sha256_hex(&receipt.to_bytes())),
+            Entry::File(sha256_hex(&receipt.to_bytes()?)),
         );
-        Self { receipt, entries }
+        Ok(Self { receipt, entries })
     }
 
-    pub(super) fn load_legacy(dir: &File) -> Option<Self> {
-        let bytes = read_file(dir, RECEIPT, MAX_MANIFEST, false).ok()?;
-        let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
-        receipt.scope.validate(None).ok()?;
-        receipt.validate().ok()?;
-        Some(Self::from_receipt(receipt))
+    pub(super) fn load_legacy(dir: &File) -> io::Result<Self> {
+        let bytes = read_file(dir, RECEIPT, MAX_MANIFEST, false)?;
+        let receipt: Receipt =
+            serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        receipt
+            .scope
+            .validate(None)
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        receipt.validate().map_err(|_| io::ErrorKind::InvalidData)?;
+        Self::from_receipt(receipt)
     }
 
     pub(super) fn belongs_to_install(&self, wanted: &Receipt) -> bool {
@@ -70,25 +76,27 @@ impl Manifest {
     /// The caller owns this hidden stage or has just verified its manifest.
     /// Unrelated entries are never recursively deleted.
     pub(super) fn discard(&self, parent: &File, stage: &CStr) {
-        if let Ok(dir) = open_dir(parent, stage) {
-            remove(&dir, &self.entries);
-            let _ = jcode_sys::unlinkat(parent, stage, libc::AT_REMOVEDIR);
-        }
+        report_cleanup(remove_directory(parent, stage, &self.entries));
     }
 }
 
-fn insert(directory: &mut Directory, path: &str, digest: String) {
+fn insert(directory: &mut Directory, path: &str, digest: String) -> io::Result<()> {
     if let Some((parent, tail)) = path.split_once('/') {
         let entry = directory
-            .entry(super::tree::c_name(parent))
+            .entry(super::tree::c_name(parent)?)
             .or_insert_with(|| Entry::Directory(Directory::new()));
         let Entry::Directory(child) = entry else {
-            unreachable!("validated layout has no file/directory clashes")
+            return Err(io::ErrorKind::InvalidData.into());
         };
-        insert(child, tail, digest);
-    } else {
-        directory.insert(super::tree::c_name(path), Entry::File(digest));
+        return insert(child, tail, digest);
     }
+    if directory
+        .insert(super::tree::c_name(path)?, Entry::File(digest))
+        .is_some()
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
 }
 
 fn check(dir: &File, expected: &Directory, scoped: bool) -> bool {
@@ -116,17 +124,15 @@ fn check(dir: &File, expected: &Directory, scoped: bool) -> bool {
         })
 }
 
-fn remove(dir: &File, entries: &Directory) {
+fn remove_directory(parent: &File, stage: &CStr, entries: &Directory) -> io::Result<()> {
+    let dir = open_dir(parent, stage)?;
     for (name, entry) in entries {
-        if let Entry::Directory(children) = entry {
-            if let Ok(child) = open_dir(dir, name) {
-                remove(&child, children);
-                let _ = jcode_sys::unlinkat(dir, name, libc::AT_REMOVEDIR);
-            }
-        } else {
-            let _ = jcode_sys::unlinkat(dir, name, 0);
-        }
+        report_cleanup(match entry {
+            Entry::Directory(children) => remove_directory(&dir, name, children),
+            Entry::File(_) => jcode_sys::unlinkat(&dir, name, 0),
+        });
     }
+    jcode_sys::unlinkat(parent, stage, libc::AT_REMOVEDIR)
 }
 
 pub(super) fn modified(name: &str, reason: &str) -> Refusal {

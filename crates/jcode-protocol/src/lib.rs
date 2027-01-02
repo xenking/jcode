@@ -485,10 +485,23 @@ impl AuthChanged {
 
 pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 
+mod reply_attachments;
 mod wire;
-pub use wire::{
-    AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent, SpawnPlacement,
+pub use reply_attachments::{
+    AttachedReply, REPLY_ATTACHMENTS_CAPABILITY, ReplyAttachment, ReplyTarget,
 };
+
+/// Self-reported process image and exec generation, never a channel selection.
+pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
+pub use wire::account_usage::{AccountUsageSnapshot, AccountUsageWindow};
+pub use wire::mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
+pub use wire::queued_prompt::{
+    QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
+    QueuedPromptRemovalOutcome,
+};
+pub use wire::session_tools::{SessionToolConfig, SessionToolDefinition};
+pub use wire::spawn_placement::SpawnPlacement;
+pub use wire::{Request, ServerEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -504,11 +517,6 @@ pub struct TurnIdentity {
     pub runtime_generation: String,
     pub turn_id: u64,
 }
-pub use wire::{
-    QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
-    QueuedPromptRemovalOutcome, SessionMcpServer, SessionMcpSetting, SessionMcpTransport,
-    SessionToolConfig, SessionToolDefinition,
-};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -943,6 +951,7 @@ impl Request {
             Request::RefreshAuth { id, .. } => *id,
             Request::StdinResponse { id, .. } => *id,
             Request::AskUserResponse { id, .. } => *id,
+            Request::ReplyWithAttachments { id, .. } => *id,
             Request::ClientAskOpen { id, .. }
             | Request::ClientAskUpdate { id, .. }
             | Request::ClientAskWithdraw { id, .. }
@@ -953,6 +962,7 @@ impl Request {
             Request::SetRoutingMultiplier { id, .. } => *id,
             Request::ListSkills { id, .. } => *id,
             Request::DesktopStateGet { id, .. }
+            | Request::DesktopStateWatchActivity { id, .. }
             | Request::DesktopStateSubscribe { id, .. }
             | Request::DesktopStatePut { id, .. } => *id,
             Request::AgentRegister { id, .. } => *id,
@@ -996,6 +1006,7 @@ impl Request {
         matches!(
             self,
             Request::DesktopStateGet { .. }
+                | Request::DesktopStateWatchActivity { .. }
                 | Request::DesktopStateSubscribe { .. }
                 | Request::DesktopStatePut { .. }
         )

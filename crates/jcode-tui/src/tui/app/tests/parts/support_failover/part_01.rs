@@ -742,6 +742,39 @@ fn test_handle_turn_error_failover_prompt_countdown_can_switch_and_retry() {
 }
 
 #[test]
+fn test_cancel_pending_provider_failover_clears_countdown() {
+    with_temp_jcode_home(|| {
+        write_test_config(
+            "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
+        );
+        let (mut app, _active_provider) = create_switchable_test_app("claude");
+        let prompt = crate::provider::ProviderFailoverPrompt {
+            from_provider: "claude".to_string(),
+            from_label: "Anthropic".to_string(),
+            to_provider: "openai".to_string(),
+            to_label: "OpenAI".to_string(),
+            target_route: Some("openai-oauth@openai-fox:gpt-5.4".to_string()),
+            reason: "OAuth usage exhausted".to_string(),
+            estimated_input_chars: 16_000,
+            estimated_input_tokens: 4_000,
+        };
+
+        app.handle_turn_error(failover_error_message(&prompt));
+        assert!(app.pending_provider_failover.is_some());
+
+        app.pending_turn = true;
+        app.cancel_pending_provider_failover("Provider auto-switch canceled");
+
+        assert!(app.pending_provider_failover.is_none());
+        assert!(!app.pending_turn);
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "system");
+        assert!(last.content.contains("Auto-switch canceled"));
+        assert!(!last.content.contains("cross_provider_failover"));
+    });
+}
+
+#[test]
 fn test_first_failure_immediate_switch_and_manual_safety() {
     for (mode, enabled, reason, immediate) in [
         ("countdown", true, "OAuth usage exhausted", true),

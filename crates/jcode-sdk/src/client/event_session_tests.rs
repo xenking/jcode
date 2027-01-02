@@ -10,6 +10,29 @@ fn peer_message_is_scoped_to_its_session() {
 }
 
 #[test]
+fn images_and_queued_inputs_are_scoped_to_their_session() {
+    for event in [
+        ApiEvent::UserImageIds {
+            session_id: "s1".into(),
+            original_content: "Review".into(),
+            content: "Review [#img_test]".into(),
+            image_ids: vec!["img_test".into()],
+            image_ordinals: vec![7],
+        },
+        ApiEvent::SidePaneImages {
+            session_id: "s1".into(),
+            images: vec![],
+        },
+        ApiEvent::QueuedPrompts {
+            session_id: "s1".into(),
+            prompts: vec![],
+        },
+    ] {
+        assert_eq!(event_session(&event), Some("s1"));
+    }
+}
+
+#[test]
 fn persistent_fallback_is_scoped_to_its_session() {
     let event = ApiEvent::PersistentTurn {
         session_id: "session-b".into(),

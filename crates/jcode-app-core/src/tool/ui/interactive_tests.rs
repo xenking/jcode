@@ -2,6 +2,9 @@ use super::*;
 use crate::protocol::{ApprovalChoice, AskAnswer};
 use tokio::sync::mpsc;
 
+#[path = "interactive/client_ask_tests.rs"]
+mod client_asks;
+
 type Waiter = tokio::task::JoinHandle<Result<AskResponse, AskFailure>>;
 
 fn question(text: &str) -> AskQuestion {
@@ -513,10 +516,10 @@ async fn checkpointed_wait_receives_the_original_answer_once() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let session = crate::id::new_id("session");
     let call = "granted-mcp-call";
     let approval = jcode_tool_core::McpApprovalRequest {
@@ -974,30 +977,6 @@ async fn an_owner_approval_is_shown_only_to_the_owner_terminal() {
 }
 
 #[tokio::test]
-async fn the_pending_snapshot_lists_what_each_attachment_may_answer() {
-    let session = "snapshot-session";
-    let (owner, mut owner_rx) = client(session, true);
-    let (peer, mut peer_rx) = client(session, false);
-    let (unrelated, _unrelated_rx) = client("snapshot-other-session", false);
-    let normal = spawn_ask(request(session, "snapshot-normal"));
-    let premium = spawn_ask(AskRequest {
-        kind: AskKind::PremiumSpawn,
-        ..request(session, "snapshot-premium")
-    });
-    next(&mut owner_rx).await;
-    next(&mut owner_rx).await;
-    next(&mut peer_rx).await;
-    assert_eq!(
-        owner.pending_ask_ids(),
-        ["ask-snapshot-normal", "ask-snapshot-premium"]
-    );
-    assert_eq!(peer.pending_ask_ids(), ["ask-snapshot-normal"]);
-    assert!(unrelated.pending_ask_ids().is_empty());
-    withdraw(session);
-    let _ = (normal.await, premium.await);
-}
-
-#[tokio::test]
 async fn the_newest_live_client_is_the_one_stdin_requests_go_to() {
     let (first, _first_rx) = mpsc::unbounded_channel();
     let (second, second_rx) = mpsc::unbounded_channel();
@@ -1025,179 +1004,16 @@ async fn the_newest_live_client_is_the_one_stdin_requests_go_to() {
     assert!(sender("latest-client-session").is_none());
 }
 
-#[tokio::test]
-async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_it() {
-    let session = "client-ask-session";
-    let opener = AskOpener {
-        client: "Review hub".into(),
-        key: "merge:batch-1".into(),
-    };
-    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
-    let (event_tx, mut desktop) = mpsc::unbounded_channel();
-    let first = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
-    let (legacy_tx, _paired_legacy_rx) = mpsc::unbounded_channel();
-    let (event_tx, mut paired) = mpsc::unbounded_channel();
-    let _second = attach_connection(session, legacy_tx, false, "Paired".into(), Some(event_tx));
-
-    let opened = open_client(session, opener.clone(), vec![question("Merge?")], None)
-        .await
-        .unwrap();
-    let answer = opened.answer.expect("a new ask has a waiter");
-    for queue in [&mut desktop, &mut paired] {
-        let Ok(ServerEvent::AskUserRequest {
-            request_id,
-            requester_label,
-            opened_by,
-            ..
-        }) = queue.try_recv()
-        else {
-            panic!("client ask card")
-        };
-        assert_eq!(request_id, opened.request_id);
-        assert_eq!(requester_label.as_deref(), Some("Review hub"));
-        assert_eq!(opened_by.as_ref(), Some(&opener));
-    }
-
-    let again = open_client(session, opener.clone(), vec![question("Other?")], None)
-        .await
-        .unwrap();
-    assert_eq!(again.request_id, opened.request_id);
-    assert!(again.answer.is_none());
-    assert!(desktop.try_recv().is_err());
-
-    assert!(!answer_with_text(session, "Go", Vec::new()));
-    assert!(pending_for(session).is_empty());
-    assert!(withdraw_ask(session, &opened.request_id, "agent".into()).is_err());
-    assert!(
-        update(
-            session,
-            &opened.request_id,
-            Some(vec![question("x?")]),
-            None
-        )
-        .is_err()
-    );
-    assert_eq!(list_client(session).len(), 1);
-
-    assert_eq!(
-        update_client(
-            session,
-            &opened.request_id,
-            Some(vec![question("Merge now?")]),
-            None
-        )
-        .unwrap(),
-        1
-    );
-    assert!(matches!(
-        paired.try_recv(),
-        Ok(ServerEvent::AskUserRequest {
-            revision: Some(1),
-            ..
-        })
-    ));
-    let _ = desktop.try_recv();
-    first
-        .answer(
-            &opened.request_id,
-            AskResponse {
-                revision: Some(1),
-                answers: Some(vec![AskAnswer {
-                    selected: vec!["B".into()],
-                    ..AskAnswer::default()
-                }]),
-                fields: None,
-            },
-        )
-        .unwrap();
-    let answered = answer.await.unwrap().unwrap();
-    assert_eq!(answered.by, "Desktop");
-    assert_eq!(answered.questions[0].question, "Merge now?");
-    assert!(matches!(
-        paired.try_recv(),
-        Ok(ServerEvent::AskClosed { closure: AskClosure::Answered { by }, .. }) if by == "Desktop"
-    ));
-    assert!(list_client(session).is_empty());
-
-    let withdrawn = open_client(session, opener, vec![question("Again?")], None)
-        .await
-        .unwrap();
-    withdraw_client(session, &withdrawn.request_id, "Batch changed".into()).unwrap();
-    assert!(matches!(
-        withdrawn.answer.unwrap().await,
-        Ok(Err(AskFailure::WithdrawnWithReason(reason))) if reason == "Batch changed"
-    ));
-}
-
-#[tokio::test]
-async fn a_stopped_session_drops_its_client_asks_so_the_opener_hears_session_gone() {
-    let session = "client-ask-stopped-session";
-    let (legacy_tx, _legacy_rx) = mpsc::unbounded_channel();
-    let (event_tx, mut desktop) = mpsc::unbounded_channel();
-    let _client = attach_connection(session, legacy_tx, false, "Desktop".into(), Some(event_tx));
-    let opened = open_client(
-        session,
-        AskOpener {
-            client: "Review hub".into(),
-            key: "merge:gone".into(),
-        },
-        vec![question("Merge?")],
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        desktop.try_recv(),
-        Ok(ServerEvent::AskUserRequest { .. })
-    ));
-    withdraw(session);
-    assert!(matches!(
-        desktop.try_recv(),
-        Ok(ServerEvent::AskClosed {
-            closure: AskClosure::Withdrawn { .. },
-            ..
-        })
-    ));
-    assert!(opened.answer.unwrap().await.is_err());
-    assert!(list_client(session).is_empty());
-}
-
-struct StopHome {
-    previous: Option<std::ffi::OsString>,
-    _temp: tempfile::TempDir,
-}
-
-impl StopHome {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let previous = jcode_env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", temp.path());
-        Self {
-            previous,
-            _temp: temp,
-        }
-    }
-}
-
-impl Drop for StopHome {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => crate::env::set_var("JCODE_HOME", value),
-            None => crate::env::remove_var("JCODE_HOME"),
-        }
-    }
-}
-
 fn stop_marker(session: &str) {
     drop(crate::turn_activity::global().stop(session).unwrap());
 }
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let session = crate::id::new_id("session");
     crate::server::harness_listener::federation::register_bound_session(
         &crate::storage::jcode_dir().unwrap(),
@@ -1225,10 +1041,10 @@ async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn an_unreadable_binding_rejects_bound_consent_routing() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let session = crate::id::new_id("session");
     let dir = crate::storage::jcode_dir().unwrap().join("federation");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1254,10 +1070,10 @@ async fn an_unreadable_binding_rejects_bound_consent_routing() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let (parent, worker) = ("stopped-parent-live", "stopped-parent-worker");
     stop_marker(parent);
     let (_owner, mut shown) = client(parent, true);
@@ -1272,10 +1088,10 @@ async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_bring_them_back() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let (parent, worker) = ("stop-then-restart-parent", "stop-then-restart-worker");
     let (owner, mut shown) = client(parent, true);
     let waiter = spawn_ask(chained(worker, "approve-before-stop", &[parent]));
@@ -1299,10 +1115,10 @@ async fn a_stop_moves_open_cards_off_the_stopped_session_and_a_restart_does_not_
 }
 
 #[tokio::test]
-#[allow(clippy::await_holding_lock)]
 async fn an_open_card_of_a_session_stopped_before_restart_is_not_restored() {
-    let _env = crate::storage::lock_test_env();
-    let _home = StopHome::new();
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
     let (stopped, live) = ("restart-open-stopped", "restart-open-live");
     let mut ids = Vec::new();
     for session in [stopped, live] {

@@ -168,13 +168,12 @@
 
 mod auth;
 mod bounded_history;
-pub mod bundle_bridge;
+pub use jcode_sdk_core::{bundle_bridge, desktop_control};
 mod client;
 /// Jcode Cloud account sign-in and managed host connection (feature `cloud`).
 #[cfg(feature = "cloud")]
 pub mod cloud;
 pub mod collections;
-pub mod desktop_control;
 pub mod desktop_state;
 mod diagnostics;
 mod errors;
@@ -183,6 +182,8 @@ mod iroh;
 mod launch;
 #[cfg(feature = "local-bridge")]
 mod local_bridge;
+#[cfg(all(unix, feature = "local-bridge"))]
+pub use jcode_harness_api_server::workspace_git;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
 mod paired_harness;
@@ -200,16 +201,17 @@ pub use auth::{
     AuthClient, AuthFlow, AuthInputKind, AuthOptions, AuthPrompt, AuthResult, LoginMethod,
     LoginProvider,
 };
-pub use bounded_history::HistoryPage;
+pub use bounded_history::{HistoryPage, TracedHistoryPage};
 pub use client::{
     AssistantTextMessage, ConnectOptions, CreateSessionOptions, EventStream, FileContent,
     FileStatus, GlobalEventStream, GlobalEventsOptions, HistorySnapshot, JcodeClient, RunOptions,
-    RuntimeInfo, SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
+    RuntimeInfo, SearchTextOptions, ToolCall, TranscriptionStream, Transport, TurnResult,
+    UnixTransport, Usage,
 };
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, PairedFailure, Result};
 #[cfg(feature = "iroh")]
-pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohIdentity, IrohTransport};
+pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohEndpoint, IrohIdentity, IrohTransport};
 pub use jcode_applet_types as applet;
 pub use jcode_harness_api::{
     ApprovalChoice, AskAnswer, AskOption, AskQuestion, AskResponse, PendingAwait, SessionEditStats,
@@ -219,6 +221,7 @@ pub use jcode_harness_api::{
     worker_ids, worker_meta, worker_meta_for,
 };
 pub use jcode_harness_api::{MAX_PROMPT_PREVIEWS, PromptPreview};
+pub use jcode_session_types::HistoryAttachment;
 /// Auto-poke and todo quality-gate policy, identical to the TUI's. Fetch a
 /// snapshot with [`JcodeClient::todo_state`], run
 /// [`todo::FollowUpPolicy::decide`] at turn end, send the follow-up, and apply
@@ -266,5 +269,9 @@ pub use jcode_harness_api::{
     RoutingGateModelChoice, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
     RoutingIntentAction, RoutingKeyView, RoutingRoutePin, RoutingRoutePinScope, RoutingView,
     RoutingWindowView,
+};
+pub use jcode_harness_api::{
+    SESSION_GIT_HEAD, SESSION_GIT_INDEX, SESSION_GIT_VIEW, SessionGitAction, SessionGitChange,
+    SessionGitResult,
 };
 pub use jcode_harness_api::{SIDE_QUESTIONS_CAPABILITY, SideQuestionTopic};

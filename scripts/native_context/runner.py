@@ -199,8 +199,12 @@ def run_one(manifest_file, manifest, out, binary, arm, split, repeat):
             process = subprocess.Popen([binary], cwd=root, env=env, stdin=subprocess.PIPE,
                                        stdout=out_file, stderr=errors)
             try:
-                process.stdin.write(payload)
-                process.stdin.close()
+                try:
+                    with process.stdin:
+                        process.stdin.write(payload)
+                except BrokenPipeError:
+                    # The probe already exited. Preserve its status and diagnostic.
+                    pass
                 pid, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
             finally:

@@ -265,11 +265,10 @@ pub(super) async fn handle_live_turn(
                 .plain(stream, "403 Forbidden", "hosted provider required")
                 .await;
         }
-        let verified = (auth.verify)(auth.account.expose().to_owned()).await.ok();
-        if !workspace_access::authenticated(
-            ctx.tenant_id().as_key(),
-            verified.as_ref().map(TenantId::as_key),
-        ) {
+        let verified = (auth.verify)(auth.account.expose().to_owned()).await;
+        if !verified.as_ref().is_ok_and(|tenant| {
+            workspace_access::authenticated(ctx.tenant_id().as_key(), Some(tenant.as_key()))
+        }) {
             return errors
                 .plain(stream, "403 Forbidden", "cloud account mismatch")
                 .await;

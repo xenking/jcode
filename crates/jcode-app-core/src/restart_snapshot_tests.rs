@@ -4,43 +4,11 @@ use super::{
 };
 use crate::session::Session;
 use chrono::Utc;
-use std::ffi::OsString;
-
-struct TestEnvGuard {
-    prev_home: Option<OsString>,
-    _temp_home: tempfile::TempDir,
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
-
-impl TestEnvGuard {
-    fn new() -> anyhow::Result<Self> {
-        let lock = crate::storage::lock_test_env();
-        let temp_home = tempfile::Builder::new()
-            .prefix("jcode-restart-snapshot-test-home-")
-            .tempdir()?;
-        let prev_home = jcode_env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", temp_home.path());
-        Ok(Self {
-            prev_home,
-            _temp_home: temp_home,
-            _lock: lock,
-        })
-    }
-}
-
-impl Drop for TestEnvGuard {
-    fn drop(&mut self) {
-        if let Some(prev_home) = &self.prev_home {
-            crate::env::set_var("JCODE_HOME", prev_home);
-        } else {
-            crate::env::remove_var("JCODE_HOME");
-        }
-    }
-}
-
 #[test]
 fn capture_current_snapshot_includes_active_sessions_only() {
-    let _guard = TestEnvGuard::new().expect("setup test env");
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
 
     let mut active = Session::create(None, Some("Active".to_string()));
     active.apply_workspace(crate::session::Workspace {
@@ -62,7 +30,9 @@ fn capture_current_snapshot_includes_active_sessions_only() {
 
 #[test]
 fn save_and_load_snapshot_round_trip() {
-    let _guard = TestEnvGuard::new().expect("setup test env");
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
 
     let mut active = Session::create(None, Some("Restore Me".to_string()));
     active.mark_active_with_pid(std::process::id());
@@ -78,7 +48,9 @@ fn save_and_load_snapshot_round_trip() {
 
 #[test]
 fn set_auto_restore_updates_saved_snapshot() {
-    let _guard = TestEnvGuard::new().expect("setup test env");
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
 
     let mut active = Session::create(None, Some("Auto Restore".to_string()));
     active.mark_active_with_pid(std::process::id());
@@ -92,7 +64,9 @@ fn set_auto_restore_updates_saved_snapshot() {
 
 #[test]
 fn clear_snapshot_removes_saved_file() {
-    let _guard = TestEnvGuard::new().expect("setup test env");
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
 
     let mut active = Session::create(None, Some("Clear Me".to_string()));
     active.mark_active_with_pid(std::process::id());
@@ -105,7 +79,9 @@ fn clear_snapshot_removes_saved_file() {
 
 #[test]
 fn arm_auto_restore_from_recent_crashes_captures_dead_active_sessions() {
-    let _guard = TestEnvGuard::new().expect("setup test env");
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
 
     let mut child = jcode_env::command("sh")
         .arg("-c")
@@ -148,7 +124,9 @@ fn arm_auto_restore_from_recent_crashes_captures_dead_active_sessions() {
 
 #[test]
 fn arm_auto_restore_from_recent_crashes_ignores_old_crashes() {
-    let _guard = TestEnvGuard::new().expect("setup test env");
+    if crate::isolated_test::ran_in_child() {
+        return;
+    }
 
     let mut child = jcode_env::command("sh")
         .arg("-c")

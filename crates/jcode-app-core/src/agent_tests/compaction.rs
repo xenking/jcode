@@ -627,6 +627,7 @@ async fn deduplicated_tool_guidance_survives_compaction_of_its_first_copy() {
             None,
             None,
             None,
+            None,
         );
     }
     agent.add_message(

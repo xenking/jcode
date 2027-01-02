@@ -155,6 +155,3 @@ remain useful without making remote requests.
 - [TypeSafe HTTP API](https://docs.typesafe.ai/api)
 - [OpenRouter Jev](https://openrouter.ai/~typesafe/jev-latest)
 - [AI/ML API Jev](https://docs.aimlapi.com/api-references/decision-models/typesafe/jev)
-
-Historical graph-cascade proposals in `docs/plans/MEMORY_GRAPH_PLAN.md` describe
-the previous architecture, not the current recall path.

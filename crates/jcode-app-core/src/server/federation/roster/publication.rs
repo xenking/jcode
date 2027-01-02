@@ -187,10 +187,10 @@ async fn sample_hosts(roster: &Roster, handles: &ServerHandles, refresh: bool) {
     for (binding, status) in samples {
         let session = binding.executor.as_str();
         if status.as_deref() == Some("stopped") {
-            if !crate::turn_cancel_registry::has_active_turn(session) {
-                if let Err(error) = roster.record_local_completion(&[session.to_owned()]) {
-                    crate::logging::warn(&format!("federation roster local stop proof: {error:#}"));
-                }
+            if !crate::turn_cancel_registry::has_active_turn(session)
+                && let Err(error) = roster.record_local_completion(&[session.to_owned()])
+            {
+                crate::logging::warn(&format!("federation roster local stop proof: {error:#}"));
             }
             continue;
         }

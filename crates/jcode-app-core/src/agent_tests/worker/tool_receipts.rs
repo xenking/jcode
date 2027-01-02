@@ -464,6 +464,12 @@ async fn duplicate_or_failed_stream_cannot_erase_a_receipt() {
 #[tokio::test]
 async fn native_callback_and_user_interleave_reset_auto_poke_but_notifications_do_not() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        check_auto_poke_progress(streaming).await;
+    }
+}
+
+async fn check_auto_poke_progress(streaming: bool) {
     let (sender, mut results) = tokio_mpsc::channel(1);
     let (mut agent, tx, log) = setup_with(Some(sender), true).await;
     agent.start_auto_poke_tracking(true);
@@ -480,7 +486,12 @@ async fn native_callback_and_user_interleave_reset_auto_poke_but_notifications_d
         tx.send(Ok(event)).await.unwrap();
     }
     drop(tx);
-    agent.run_turn(false).await.unwrap();
+    if streaming {
+        let (events, _rx) = tokio_mpsc::unbounded_channel();
+        agent.run_turn_streaming_mpsc(events).await.unwrap();
+    } else {
+        agent.run_turn(false).await.unwrap();
+    }
     assert_eq!(results.try_recv().unwrap().request_id, "callback");
     assert_eq!(log.lock().unwrap().len(), 1);
     assert!(!agent.auto_poke_stopped());
@@ -581,4 +592,102 @@ async fn incomplete_duplicate_and_late_drafts_never_execute() {
                 .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
         );
     }
+}
+
+#[tokio::test]
+async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effects() {
+    exercise_before_first_tool(jcode_agent_runtime::QueuedMessageMode::Steer).await;
+}
+
+#[tokio::test]
+async fn send_now_after_steer_blocks_new_tools_before_the_cancel_signal_arrives() {
+    exercise_before_first_tool(jcode_agent_runtime::QueuedMessageMode::Interrupt).await;
+}
+
+#[tokio::test]
+async fn parked_update_does_not_stop_tools_or_steer_the_current_turn() {
+    exercise_before_first_tool(jcode_agent_runtime::QueuedMessageMode::AfterYield).await;
+}
+
+async fn exercise_before_first_tool(mode: jcode_agent_runtime::QueuedMessageMode) {
+    let steering = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
+    let parked = mode == jcode_agent_runtime::QueuedMessageMode::AfterYield;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (mut agent, provider, effects) = setup().await;
+    let queue = agent.soft_interrupt_queue();
+    let (events, mut rx) = tokio_mpsc::unbounded_channel();
+    for id in ["a", "b"] {
+        for event in [start(id), delta(id, "{}"), end(id)] {
+            provider.try_send(Ok(event)).unwrap();
+        }
+    }
+    let interleave = async {
+        while !matches!(next_tool_event(&mut rx).await, ServerEvent::ToolExec { .. }) {}
+        queue.lock().unwrap().push(SoftInterruptMessage {
+            content: "change course".into(),
+            images: vec![],
+            urgent: true,
+            source: SoftInterruptSource::User,
+            client_id: Some("steering-id".into()),
+            attachments: vec![],
+            system_reminder: None,
+            author: None,
+            active_skill: None,
+            editing_by: None,
+            mode,
+        });
+        provider.try_send(Ok(finish())).unwrap();
+        drop(provider);
+    };
+    let (turn, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(agent.run_turn_streaming_mpsc(events), interleave)
+    })
+    .await
+    .unwrap();
+    turn.unwrap();
+    assert_eq!(effects.lock().unwrap().len(), if parked { 2 } else { 0 });
+    let pending: Vec<_> = queue
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m.client_id.clone())
+        .collect();
+    if !steering {
+        assert_eq!(pending, [Some("steering-id".to_owned())]);
+    } else {
+        assert!(pending.is_empty());
+    }
+    let mut closed = Vec::new();
+    let mut delivered = 0;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            ServerEvent::ToolDone { id, .. } => closed.push(id),
+            ServerEvent::SoftInterruptInjected {
+                client_ids,
+                tools_skipped,
+                ..
+            } => {
+                assert_eq!(closed, ["a", "b"]);
+                assert_eq!(client_ids, ["steering-id"]);
+                assert_eq!(tools_skipped, Some(2));
+                delivered += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(delivered, usize::from(steering));
+    assert_eq!(closed, ["a", "b"]);
+    let mut results = Vec::new();
+    for message in agent.session.iter_messages() {
+        for block in &message.content {
+            if let ContentBlock::ToolResult { tool_use_id, .. } = block {
+                results.push(tool_use_id.to_owned());
+            }
+        }
+        if message.id.starts_with("queued:") {
+            assert!(steering);
+            assert_eq!(results, ["a", "b"]);
+        }
+    }
+    assert_eq!(results, ["a", "b"]);
 }

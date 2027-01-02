@@ -68,6 +68,26 @@ class NativeContextRollbackTests(unittest.TestCase):
 
 
 class VerificationSafetyTests(unittest.TestCase):
+    def test_terminal_journey_distinguishes_agent_retries_from_background_transcripts(self):
+        turn = {"agent": True, "messages": [{"role": "user", "content": "[e2e:stream:fresh]"}]}
+        memory = {"agent": False, "messages": [{"role": "user", "content": "User: [e2e:stream:fresh]"}]}
+        HELPER.check_journey_request([turn, memory], "fresh")
+        for records in ([memory], [turn, memory, turn]):
+            with self.assertRaises(RuntimeError):
+                HELPER.check_journey_request(records, "fresh")
+
+    def test_wait_for_prompt_ignores_an_incomplete_frame_or_stale_onboarding(self):
+        frames = ["1>", "Welcome to jcode", " jcode · client\n /model to switch\n1>"]
+        with patch.object(self.harness, "tmux", side_effect=frames) as tmux:
+            self.harness.wait_for_prompt(None)
+        self.assertEqual(tmux.call_count, len(frames))
+        self.assertTrue(all(call.args[0] == "capture-pane" for call in tmux.call_args_list))
+
+    def test_resumed_conversation_waits_for_ack(self):
+        with patch.object(self.harness, "tmux", side_effect=["Ready to use", HELPER.ACK]) as tmux:
+            self.harness.wait_for_prompt("fixture")
+        self.assertEqual(tmux.call_count, 2)
+
     def test_only_the_verified_startup_version_is_dynamic(self):
         text = "<system-reminder>\n# Session Context\nJcode version: v1.0 (abc)\n"
         manifest = {"runtime": "/tmp/jv-case", "binary_version": "jcode v1.0 (abc)"}

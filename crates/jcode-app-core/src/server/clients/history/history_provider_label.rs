@@ -3,6 +3,16 @@
 use super::*;
 use crate::provider_identity::provider_label_for_key;
 
+pub(super) fn agent_identity(agent: &Agent, provider: &dyn Provider) -> SessionIdentity {
+    if agent.needs_model_selection() {
+        Agent::read_session(agent, |session| {
+            session_identity(Some(session), None, provider)
+        })
+    } else {
+        session_identity(None, Some(provider), provider)
+    }
+}
+
 pub(super) fn serving_account_label(
     provider: &dyn Provider,
     oauth_label: Option<&str>,

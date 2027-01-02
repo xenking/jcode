@@ -5,7 +5,8 @@
 use crate::provider::Provider;
 use anyhow::Context;
 use jcode_agent_runtime::{
-    InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
+    InterruptSignal, QueuedMessageMode, SoftInterruptMessage, SoftInterruptQueue,
+    SoftInterruptSource,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
@@ -15,6 +16,16 @@ use super::state::*;
 
 #[path = "session_control/queue_delivery.rs"]
 mod queue_delivery;
+
+fn require_edit_owner(item: &SoftInterruptMessage, connection: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        item.editing_by
+            .as_deref()
+            .is_none_or(|owner| owner == connection),
+        "Another client is editing this message"
+    );
+    Ok(())
+}
 
 /// Handles created while the agent is locked still need its background-tool
 /// signal. Register it when building a full handle so cancel-only handles can
@@ -320,8 +331,13 @@ impl SessionControlHandle {
             self.queue_available,
             "session queue unavailable while reconnecting"
         );
-        let queue = self
-            .soft_interrupt_queue
+        Self::queue_snapshot(&self.soft_interrupt_queue)
+    }
+
+    pub(super) fn queue_snapshot(
+        queue: &SoftInterruptQueue,
+    ) -> anyhow::Result<Vec<crate::protocol::QueuedPrompt>> {
+        let queue = queue
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         Ok(queue
@@ -344,7 +360,7 @@ impl SessionControlHandle {
                         jcode_agent_runtime::QueuedMessageMode::Steer => {
                             crate::protocol::QueuedPromptMode::Steer
                         }
-                        jcode_agent_runtime::QueuedMessageMode::AfterYield => {
+                        QueuedMessageMode::AfterYield | QueuedMessageMode::Interrupt => {
                             crate::protocol::QueuedPromptMode::AfterYield
                         }
                         jcode_agent_runtime::QueuedMessageMode::Queue => {
@@ -386,16 +402,11 @@ impl SessionControlHandle {
             !item.mode.is_in_flight(),
             "queued prompt was already claimed for delivery"
         );
-        if editing {
-            item.editing_by = Some(holder.to_owned());
-        } else if item
-            .editing_by
-            .as_deref()
-            .is_some_and(|owner| owner == holder)
-        {
-            item.editing_by = None;
-        }
+        require_edit_owner(item, holder)?;
+        let resume = !editing && item.editing_by.is_some() && item.mode == QueuedMessageMode::Steer;
+        item.editing_by = editing.then(|| holder.to_owned());
         drop(queue);
+        self.wake_blocking_waits(resume, SoftInterruptSource::User);
         Ok(())
     }
 
@@ -405,6 +416,7 @@ impl SessionControlHandle {
     pub(super) fn edit_user_prompt(
         &self,
         prompt_id: &str,
+        connection: &str,
         content: String,
         images: Vec<(String, String)>,
         attachments: Vec<jcode_session_types::Attachment>,
@@ -434,36 +446,28 @@ impl SessionControlHandle {
         if queue[index].mode.is_in_flight() {
             return Ok(Outcome::InFlight);
         }
+        require_edit_owner(&queue[index], connection)?;
         let previous_content = std::mem::replace(&mut queue[index].content, content);
         let previous_images = std::mem::replace(&mut queue[index].images, images);
         let previous_attachments = std::mem::replace(&mut queue[index].attachments, attachments);
-        queue[index].editing_by = None;
+        let previous_editor = queue[index].editing_by.take();
         if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
+            queue[index].editing_by = previous_editor;
             queue[index].content = previous_content;
             queue[index].images = previous_images;
             queue[index].attachments = previous_attachments;
             return Err(error);
         }
+        let resume = previous_editor.is_some() && queue[index].mode == QueuedMessageMode::Steer;
+        drop(queue);
+        self.wake_blocking_waits(resume, SoftInterruptSource::User);
         Ok(Outcome::Edited)
-    }
-
-    /// Release every editing hold owned by a connection that went away, so a
-    /// dropped client can never strand a queued prompt.
-    #[cfg(test)]
-    pub(crate) fn release_user_prompt_edits(&self, holder: &str) {
-        let Ok(mut queue) = self.soft_interrupt_queue.lock() else {
-            return;
-        };
-        for item in queue.iter_mut() {
-            if item.editing_by.as_deref() == Some(holder) {
-                item.editing_by = None;
-            }
-        }
     }
 
     pub(super) fn remove_user_prompt(
         &self,
         prompt_id: &str,
+        connection: &str,
     ) -> anyhow::Result<crate::protocol::QueuedPromptRemovalOutcome> {
         use crate::protocol::QueuedPromptRemovalOutcome as Outcome;
         let mut queue = self
@@ -476,6 +480,7 @@ impl SessionControlHandle {
             if queue[index].mode.is_in_flight() {
                 return Ok(Outcome::InFlight);
             }
+            require_edit_owner(&queue[index], connection)?;
             let removed = queue.remove(index);
             if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
                 queue.insert(index, removed);
@@ -535,12 +540,14 @@ impl SessionControlHandle {
         Ok(())
     }
 
+    /// Return true only when a user explicitly steers an unheld prompt
+    /// into a stopped session. Editing or delaying must not resume it.
     pub(super) fn set_user_prompt_mode(
         &self,
         client_id: &str,
         mode: jcode_agent_runtime::QueuedMessageMode,
-        prioritize: bool,
-    ) -> anyhow::Result<()> {
+        connection: &str,
+    ) -> anyhow::Result<bool> {
         anyhow::ensure!(
             self.queue_available,
             "session queue unavailable while reconnecting"
@@ -558,9 +565,17 @@ impl SessionControlHandle {
                     && !message.mode.is_in_flight()
             })
             .ok_or_else(|| anyhow::anyhow!("queued prompt not found"))?;
-        queue[index].mode = mode;
-        if prioritize {
-            queue[index].urgent = true;
+        let steer = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
+        require_edit_owner(&queue[index], connection)?;
+        let held = queue[index].editing_by.is_some();
+        let resume = steer && !held && crate::turn_activity::session_is_stopped(&self.session_id);
+        queue[index].mode = if resume {
+            jcode_agent_runtime::QueuedMessageMode::AfterYield
+        } else {
+            mode
+        };
+        queue[index].urgent = steer;
+        if resume {
             let selected = queue.remove(index);
             queue.insert(0, selected);
         }
@@ -569,10 +584,10 @@ impl SessionControlHandle {
             return Err(error);
         }
         drop(queue);
-        if mode == jcode_agent_runtime::QueuedMessageMode::Steer {
+        if steer && !held && !resume {
             self.wake_blocking_waits(true, SoftInterruptSource::User);
         }
-        Ok(())
+        Ok(resume)
     }
 
     /// Return whether any selected prompt still needs to interrupt the turn.
@@ -600,6 +615,10 @@ impl SessionControlHandle {
             if let Some(id) = item.client_id.as_deref()
                 && missing.remove(id)
             {
+                anyhow::ensure!(
+                    item.editing_by.is_none(),
+                    "Resume the held prompt before sending"
+                );
                 pending |= !item.mode.is_in_flight();
             }
         }
@@ -623,7 +642,7 @@ impl SessionControlHandle {
                 && item.source == SoftInterruptSource::User
                 && !item.mode.is_in_flight()
         }) {
-            item.mode = jcode_agent_runtime::QueuedMessageMode::AfterYield;
+            item.mode = QueuedMessageMode::Interrupt;
             item.urgent = true;
         }
         if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
@@ -646,11 +665,19 @@ impl SessionControlHandle {
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         let mut batch = Vec::new();
+        // Only explicit interrupts can jump a FIFO entry, including a parked
+        // one. Never combine an interrupt with unrelated waiting prompts.
+        let interrupt = queue
+            .iter()
+            .any(|item| item.mode == QueuedMessageMode::Interrupt && item.editing_by.is_none());
         for item in queue.iter_mut() {
-            if !interrupted_only
-                && item.source == SoftInterruptSource::User
+            if interrupt && item.mode != QueuedMessageMode::Interrupt {
+                continue;
+            }
+            if item.source == SoftInterruptSource::User
                 && item.mode == jcode_agent_runtime::QueuedMessageMode::Queue
                 && item.editing_by.is_some()
+                && (!interrupted_only || item.starts_after_stop())
             {
                 break;
             }
@@ -658,9 +685,7 @@ impl SessionControlHandle {
                 && item.client_id.is_some()
                 && item.editing_by.is_none()
                 && !item.mode.is_in_flight()
-                && (!interrupted_only
-                    || (item.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield
-                        && item.urgent))
+                && (!interrupted_only || item.starts_after_stop())
             {
                 if item.mode == jcode_agent_runtime::QueuedMessageMode::Queue {
                     if !batch.is_empty() {
@@ -695,9 +720,7 @@ impl SessionControlHandle {
                 && message.client_id.is_some()
                 && message.editing_by.is_none()
                 && !message.mode.is_in_flight()
-                && (!interrupted_only
-                    || (message.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield
-                        && message.urgent))
+                && (!interrupted_only || message.starts_after_stop())
         }) else {
             return Ok(None);
         };

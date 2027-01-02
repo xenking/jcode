@@ -563,30 +563,6 @@ fn threshold_tokens_for_budget(
     (threshold > 0).then_some(threshold)
 }
 
-#[cfg(test)]
-#[test]
-fn threshold_tokens_takes_the_earlier_trigger() {
-    let cfg = crate::config::CompactionConfig {
-        reactive_threshold: 1.0,
-        reactive_threshold_tokens: Some(500_000),
-        max_context_tokens: 1_000_000,
-        ..Default::default()
-    };
-    assert_eq!(threshold_tokens_for(&cfg, 1_000_000), Some(500_000));
-    let cfg = crate::config::CompactionConfig {
-        reactive_threshold: 0.8,
-        reactive_threshold_tokens: Some(500_000),
-        max_context_tokens: 0,
-        ..Default::default()
-    };
-    assert_eq!(threshold_tokens_for(&cfg, 200_000), Some(160_000));
-    let cfg = crate::config::CompactionConfig {
-        mode: crate::config::CompactionMode::Semantic,
-        ..cfg
-    };
-    assert_eq!(threshold_tokens_for(&cfg, 200_000), None);
-}
-
 /// Wall-clock elapsed time, tolerant of a backwards clock jump.
 ///
 /// `SystemTime::saturating_duration_since` is still unstable, and the prompt

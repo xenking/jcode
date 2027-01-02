@@ -123,7 +123,7 @@ impl Agent {
             SchemaNotice::Terminal(true) => crate::terminal_println!("{content}"),
             SchemaNotice::Terminal(false) => {}
             SchemaNotice::Stream(tx) => {
-                let _ = tx.send(ServerEvent::SoftInterruptInjected {
+                let event = ServerEvent::SoftInterruptInjected {
                     content,
                     display_role: Some("system".into()),
                     author: None,
@@ -135,7 +135,10 @@ impl Agent {
                     point: "context".into(),
                     tools_skipped: None,
                     client_ids: Vec::new(),
-                });
+                };
+                if tx.send(event).is_err() {
+                    logging::debug("MCP schema notice receiver disconnected");
+                }
             }
         }
         true

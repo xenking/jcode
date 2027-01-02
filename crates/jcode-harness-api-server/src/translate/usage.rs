@@ -102,7 +102,9 @@ pub(super) fn response_stats(value: &Value) -> Option<ResponseStats> {
         duration_secs: value["duration_secs"].as_f64(),
         input_tokens,
         output_tokens,
-        prompt_tokens: value["prompt_tokens"].as_u64().filter(|_| complete),
+        // This is a stored daemon row, not a public API ResponseStats.
+        // Its prompt_tokens describes only the final provider request.
+        prompt_tokens: value["turn_prompt_tokens"].as_u64().filter(|_| complete),
         metered_cost_nanos: value["metered_cost_nanos"].as_u64().filter(|_| complete),
         cache_read_tokens: value["cache_read_tokens"].as_u64(),
         cache_creation_tokens: value["cache_creation_tokens"].as_u64(),

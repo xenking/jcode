@@ -76,7 +76,7 @@ fn reply_frames(outbound: Vec<Outbound>) -> Vec<ServerFrame> {
 
 #[test]
 fn search_request_round_trips_through_the_bridge() {
-    let _guard = crate::translate::jcode_home_test_lock();
+    let _guard = jcode_base::storage::lock_test_env();
     let dir = test_dir("roundtrip");
     write_session(
         &dir,
@@ -147,7 +147,7 @@ fn search_request_round_trips_through_the_bridge() {
 
 #[test]
 fn search_needs_no_attachment_and_rejects_an_empty_query() {
-    let _guard = crate::translate::jcode_home_test_lock();
+    let _guard = jcode_base::storage::lock_test_env();
     let dir = test_dir("guard");
     write_session(&dir, "session_beta", "Beta", "walrus again", "sure");
     install_corpus(&dir);
@@ -172,7 +172,7 @@ fn search_needs_no_attachment_and_rejects_an_empty_query() {
 
 #[test]
 fn search_reports_an_empty_corpus_honestly() {
-    let _guard = crate::translate::jcode_home_test_lock();
+    let _guard = jcode_base::storage::lock_test_env();
     let dir = test_dir("empty");
     install_corpus(&dir);
     let mut state = BridgeState::with_crash_on_disconnect(false);

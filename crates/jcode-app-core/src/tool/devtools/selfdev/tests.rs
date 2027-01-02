@@ -2,6 +2,14 @@ use super::*;
 use crate::bus::BackgroundTaskStatus;
 use std::ffi::OsStr;
 
+#[path = "tests/build_lock.rs"]
+mod build_lock;
+mod reconcile_bootstrap;
+mod reload_manifest;
+mod reload_timeout;
+mod repo_resolver;
+mod working_dir_resolver;
+
 struct EnvVarGuard {
     key: &'static str,
     original: Option<std::ffi::OsString>,
@@ -355,12 +363,6 @@ fn test_recovery_directive_returns_none_when_no_reload_recovery_needed() {
     assert!(ReloadContext::recovery_directive(None, false, "", None).is_none());
 }
 
-#[path = "reload_manifest_tests.rs"]
-mod reload_manifest;
-
-#[path = "reload_timeout_tests.rs"]
-mod reload_timeout;
-
 #[test]
 fn selfdev_schema_advertises_fork_actions_without_discord_export() {
     let schema = SelfDevTool::schema_for(true);
@@ -492,9 +494,6 @@ async fn do_reload_returns_after_ack_in_direct_mode() {
         .expect("ack should be received");
     assert_eq!(ack.hash, "direct-hash");
 }
-
-#[path = "working_dir_resolver_tests.rs"]
-mod working_dir_resolver;
 
 #[tokio::test]
 async fn enter_creates_selfdev_session_in_test_mode() {
@@ -1376,12 +1375,3 @@ fn reconcile_pending_state_maps_superseded_background_status() {
             .contains("source changed before activation")
     );
 }
-
-#[path = "reconcile_bootstrap_tests.rs"]
-mod reconcile_bootstrap;
-
-#[path = "repo_resolver_tests.rs"]
-mod repo_resolver;
-
-#[path = "tests_additional_tests.rs"]
-mod additional_build_lock_is_removed_on_drop_and_can_be_reacquired;

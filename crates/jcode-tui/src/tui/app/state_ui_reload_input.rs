@@ -160,6 +160,7 @@ impl App {
                 rate_limit_reset_in_ms.or_else(|| resume_prompt.map(|_| 0));
             let data = serde_json::json!({
                 "stashed_input": self.stashed_input,
+                "numbered_pastes": true,
                 "cursor": resume_input.map(|input| input.len()).unwrap_or(self.cursor_pos),
                 "input": resume_input.unwrap_or(self.input.as_str()),
                 "pending_images": resume_images.unwrap_or(self.pending_images.as_slice()).iter().map(|(media_type, data)| serde_json::json!({
@@ -210,4 +211,24 @@ impl App {
             }
         }
     }
+}
+
+pub(super) fn reload_field<T: serde::de::DeserializeOwned + Default>(
+    value: &serde_json::Value,
+    field: &str,
+) -> serde_json::Result<T> {
+    match value.get(field) {
+        None | Some(serde_json::Value::Null) => Ok(T::default()),
+        Some(value) => serde_json::from_value(value.clone()),
+    }
+}
+
+pub(super) fn reload_strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }

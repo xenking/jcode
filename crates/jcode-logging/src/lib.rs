@@ -10,6 +10,7 @@
 #![deny(unsafe_code)]
 
 mod log_file;
+pub mod redact;
 pub mod watchdog;
 
 use chrono::{DateTime, Local};

@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 struct Route {
     hosted: bool,
     credential: Option<ResolvedCredential>,
-    served: Option<&'static str>,
-    pinned: Option<&'static str>,
+    served: Option<String>,
+    pinned: Option<String>,
     executor: Option<&'static str>,
     environments: Option<Vec<ExecutionEnvironment>>,
 }
@@ -45,10 +45,10 @@ impl Provider for Route {
         self.environments.clone()
     }
     fn serving_account_key(&self) -> Option<String> {
-        self.served.map(str::to_owned)
+        self.served.clone()
     }
     fn active_route_api_method(&self) -> Option<String> {
-        self.pinned.map(str::to_owned)
+        self.pinned.clone()
     }
     fn active_resolved_credential(&self) -> Option<ResolvedCredential> {
         self.credential
@@ -269,31 +269,32 @@ fn local_identity_is_only_the_effective_oauth_credential() {
 #[test]
 fn hosted_receipt_beats_pin_and_never_uses_unrelated_active_login() -> Result<()> {
     let _sandbox = AuthTestSandbox::new()?;
-    let account = |label: &str, email: &str| codex::OpenAiAccount {
-        label: label.into(),
-        email: Some(email.into()),
-        access_token: "fixture".into(),
-        refresh_token: "fixture".into(),
-        id_token: None,
-        account_id: None,
-        expires_at: None,
+    let account = |name: &str| {
+        codex::upsert_account(codex::OpenAiAccount {
+            label: name.into(),
+            email: Some(format!("{name}@example.test")),
+            access_token: format!("fixture-access-{name}"),
+            refresh_token: format!("fixture-refresh-{name}"),
+            id_token: None,
+            account_id: None,
+            expires_at: None,
+        })
     };
-    codex::save_auth_file(&codex::JcodeOpenAiAuthFile {
-        openai_accounts: vec![
-            account("openai-1", "unrelated@example.test"),
-            account("openai-2", "configured@example.test"),
-            account("openai-3", "failover@example.test"),
-        ],
-        active_openai_account: Some("openai-1".into()),
-    })?;
+    let unrelated = account("unrelated")?;
+    let configured = account("configured")?;
+    let failover = account("failover")?;
+    assert_eq!(
+        codex::load_auth_file()?.active_openai_account.as_ref(),
+        Some(&unrelated)
+    );
     let _keys = jcode_env::EnvVarGuard::set(
         crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV,
-        "openai:openai-2,openai:openai-3",
+        format!("openai:{configured},openai:{failover}"),
     );
     let mut route = Route {
         hosted: true,
         credential: Some(Oauth),
-        pinned: Some("openai-oauth@openai-2"),
+        pinned: Some(format!("openai-oauth@{configured}")),
         ..Default::default()
     };
     assert_eq!(
@@ -302,23 +303,23 @@ fn hosted_receipt_beats_pin_and_never_uses_unrelated_active_login() -> Result<()
         "model":"gpt-future", "auth_method":"oauth", "account_masked_email":"c***d@example.test"})
     );
     route.executor = Some("jcode-cloud");
-    route.served = Some("openai:openai-3");
+    route.served = Some(format!("openai:{failover}"));
     assert_eq!(
         context(route.clone()),
         json!({"runtime":"serverless", "execution_machine":"Jcode Cloud",
         "model":"gpt-future", "auth_method":"oauth", "account_masked_email":"f***r@example.test"})
     );
     for key in [
-        "openai",
-        "openai:openai-1",
-        "claude:openai-2",
-        "openai:missing",
+        "openai".to_owned(),
+        format!("openai:{unrelated}"),
+        format!("claude:{configured}"),
+        "openai:missing".to_owned(),
     ] {
         route.served = Some(key);
         assert!(context(route.clone()).get("account_masked_email").is_none());
     }
     route.credential = Some(ApiKey);
-    route.served = Some("openai-api");
+    route.served = Some("openai-api".into());
     assert_eq!(
         context(route),
         json!({"runtime":"serverless", "execution_machine":"Jcode Cloud",

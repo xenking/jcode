@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
 
 mod attempt_timing;
-pub use attempt_timing::{AttemptClock, AttemptTiming, output_tps_milli};
+pub use attempt_timing::{AttemptClock, AttemptIdentity, AttemptTiming, output_tps_milli};
 use chrono::{DateTime, Utc};
 use jcode_message_types::{ContentBlock, Role, SharedContent};
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,9 @@ pub use usage::StoredTokenUsage;
 
 mod attachments;
 pub use attachments::{
-    Attachment, MessageAttachments, StoredAttachment, paste_label, paste_marker,
+    Attachment, HISTORY_ATTACHMENT_LIMIT, HISTORY_ATTACHMENT_PREFIX,
+    HISTORY_ATTACHMENTS_CAPABILITY, HistoryAttachment, MessageAttachments, StoredAttachment,
+    expand_pastes, expand_stored_pastes, paste_label, paste_marker,
 };
 
 /// Identifies a local or imported session to resume.
@@ -336,9 +338,14 @@ pub struct StoredMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_usage: Option<StoredTokenUsage>,
+    /// Local attempts for an assistant response without a provider usage report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts_without_usage: Option<Box<[AttemptTiming]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode: Option<Box<CodemodeSummary>>,
     /// The typed answer of an `ask` result; the result text is derived from it.
@@ -1093,6 +1100,21 @@ fn ceil_char_boundary(s: &str, i: usize) -> usize {
     idx.min(s.len())
 }
 
+/// Why a turn stopped abnormally. Natural completion has no stop reason.
+/// Unknown future reasons remain decodable by older clients.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStopReason {
+    Interrupted,
+    Failure,
+    /// A caught runtime panic, not an inference from a lost connection.
+    Crash,
+    ProviderGuardrail,
+    LimitReached,
+    #[serde(other)]
+    Unknown,
+}
+
 #[cfg(test)]
 mod session_search_tests {
     use super::*;
@@ -1219,19 +1241,4 @@ mod session_search_tests {
         assert!(fenced.starts_with("````text\n"));
         assert!(fenced.ends_with("\n````"));
     }
-}
-
-/// Why a turn stopped abnormally. Natural completion has no stop reason.
-/// Unknown future reasons remain decodable by older clients.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnStopReason {
-    Interrupted,
-    Failure,
-    /// A caught runtime panic, not an inference from a lost connection.
-    Crash,
-    ProviderGuardrail,
-    LimitReached,
-    #[serde(other)]
-    Unknown,
 }

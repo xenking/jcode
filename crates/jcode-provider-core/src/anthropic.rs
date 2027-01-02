@@ -178,7 +178,10 @@ pub fn is_legacy_claude(model: &str) -> bool {
 }
 
 pub fn is_native_route(provider: &str) -> bool {
-    crate::AuthRoute::parse(provider.split('@').next().unwrap_or_default())
+    let route = provider
+        .split_once('@')
+        .map_or(provider, |(route, _)| route);
+    crate::AuthRoute::parse(route)
         .is_some_and(|route| route.provider == crate::DualAuthProvider::Anthropic)
 }
 

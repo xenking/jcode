@@ -126,12 +126,12 @@ pub fn latest(session: &str) -> Option<ScreenSnapshot> {
         .latest(session, Instant::now(), now_ms())
 }
 
-pub(crate) fn remove_owner(owner: &str) {
+pub(crate) fn release_owner_sessions(owner: &str, keep_session: Option<&str>) {
     STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .leases
-        .retain(|_, lease| lease.owner != owner);
+        .retain(|session, lease| lease.owner != owner || Some(session.as_str()) == keep_session);
 }
 pub(crate) fn remove_session(session: &str) {
     STORE
@@ -369,6 +369,13 @@ mod tests {
     fn passive_screen_disconnect_clears_only_owner() {
         let session = "screen-disconnect-test";
         let owner = "screen-disconnect-owner";
+        apply(session, owner, ScreenContextAction::Enable).unwrap();
+        apply(session, owner, update(1, now_ms())).unwrap();
+        assert!(latest(session).is_some());
+        crate::tool::sdk::release_other_sessions(owner, session);
+        assert!(latest(session).is_some());
+        crate::tool::sdk::release_other_sessions(owner, "other-screen-session");
+        assert!(latest(session).is_none());
         apply(session, owner, ScreenContextAction::Enable).unwrap();
         apply(session, owner, update(1, now_ms())).unwrap();
         assert!(latest(session).is_some());

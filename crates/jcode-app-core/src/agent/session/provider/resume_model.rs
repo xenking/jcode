@@ -9,7 +9,10 @@ fn release(model: &str) -> Option<(&str, u16, u16)> {
     if major.len() > 2 || minor.len() > 2 {
         return None;
     }
-    Some((family, major.parse().ok()?, minor.parse().ok()?))
+    match (major.parse(), minor.parse()) {
+        (Ok(major), Ok(minor)) => Some((family, major, minor)),
+        _ => None,
+    }
 }
 
 impl Agent {
@@ -48,7 +51,12 @@ impl Agent {
             })
             .max_by_key(|(version, _)| *version)?;
         let selection = crate::provider::RouteSelection::from_model_route(next);
-        self.provider.set_route_selection(&selection).ok()?;
+        if let Err(error) = self.provider.set_route_selection(&selection) {
+            logging::debug(&format!(
+                "Cannot select a newer model on the saved route: {error}"
+            ));
+            return None;
+        }
         let next = &selection.model;
         if self.provider.model() != *next
             || selection

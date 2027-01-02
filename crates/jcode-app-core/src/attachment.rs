@@ -1,12 +1,15 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use jcode_session_types::{Attachment, StoredAttachment, paste_marker};
+use jcode_session_types::{Attachment, StoredAttachment, expand_pastes};
 use std::{
     io::{Read, Write},
     path::Path,
 };
 
-const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) mod history;
+pub(crate) mod reply;
+
+const MAX_FILE_BYTES: usize = jcode_session_types::HISTORY_ATTACHMENT_LIMIT;
 const MAX_TOTAL_BYTES: usize = 20 * 1024 * 1024;
 /// Text above this size reaches the model as a saved-file reference, which it
 /// reads in slices with its tools. Inlining is only for content small enough
@@ -22,24 +25,12 @@ pub(crate) struct PreparedAttachments {
 
 impl PreparedAttachments {
     pub fn apply_to(&self, content: &mut String) {
-        let mut replacements: Vec<(usize, usize, &str)> = Vec::new();
-        let mut unplaced = Vec::new();
-        for (anchor, block) in &self.positioned {
-            let marker = paste_marker(*anchor);
-            match content.find(&marker) {
-                Some(start) if !replacements.iter().any(|(at, ..)| *at == start) => {
-                    replacements.push((start, marker.len(), block));
-                }
-                _ => unplaced.push(block),
-            }
-        }
-        replacements.sort_unstable_by_key(|(start, ..)| *start);
-        for (start, width, block) in replacements.into_iter().rev() {
-            content.replace_range(start..start + width, block);
-        }
-        for block in unplaced {
-            content.push_str(block);
-        }
+        expand_pastes(
+            content,
+            self.positioned
+                .iter()
+                .map(|(id, block)| (Some(*id), block.as_str())),
+        );
         content.push_str(&self.text);
     }
 }
@@ -52,94 +43,22 @@ enum DecodedAttachment {
 /// Snapshot path-based files before acknowledging a queued prompt, so later
 /// changes or removal of a client-local file cannot change its contents.
 pub(super) fn normalize(attachments: Vec<Attachment>) -> Result<Vec<Attachment>> {
-    let mut total = 0usize;
-    let mut normalized = Vec::with_capacity(attachments.len());
-    for attachment in attachments {
-        match attachment {
-            Attachment::File {
+    Ok(decode(attachments)?
+        .into_iter()
+        .map(|item| match item {
+            DecodedAttachment::File(name, mime, bytes) => Attachment::File {
                 name,
                 mime,
-                size,
-                data,
-                path,
-            } => {
-                ensure!(
-                    !name.is_empty() && !name.chars().any(char::is_control),
-                    "Invalid attachment name"
-                );
-                ensure!(
-                    !mime.is_empty() && !mime.chars().any(char::is_control),
-                    "Invalid attachment MIME type"
-                );
-                ensure!(
-                    size <= MAX_FILE_BYTES as u64,
-                    "Attachment exceeds size limit"
-                );
-                let bytes = match (data, path) {
-                    (Some(data), None) => {
-                        ensure!(
-                            data.len() <= MAX_FILE_BYTES.div_ceil(3) * 4,
-                            "Attachment exceeds size limit"
-                        );
-                        STANDARD.decode(data).context("Invalid attachment base64")?
-                    }
-                    (None, Some(path)) => {
-                        ensure!(
-                            std::fs::metadata(&path)?.is_file(),
-                            "Attachment path is not a file"
-                        );
-                        let mut options = std::fs::OpenOptions::new();
-                        options.read(true);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::OpenOptionsExt;
-                            options.custom_flags(libc::O_NONBLOCK);
-                        }
-                        let file = options.open(path).context("Cannot open attachment")?;
-                        ensure!(file.metadata()?.is_file(), "Attachment path is not a file");
-                        let mut bytes = Vec::new();
-                        file.take(MAX_FILE_BYTES as u64 + 1)
-                            .read_to_end(&mut bytes)?;
-                        bytes
-                    }
-                    _ => anyhow::bail!("Attachment needs exactly one of data or path"),
-                };
-                ensure!(
-                    bytes.len() == size as usize,
-                    "Attachment size does not match content"
-                );
-                total = total
-                    .checked_add(bytes.len())
-                    .context("Attachment size overflow")?;
-                ensure!(
-                    total <= MAX_TOTAL_BYTES,
-                    "Attachments exceed total size limit"
-                );
-                normalized.push(Attachment::File {
-                    name,
-                    mime,
-                    size,
-                    data: Some(STANDARD.encode(bytes)),
-                    path: None,
-                });
-            }
-            Attachment::PastedText { text, anchor } => {
-                total = total
-                    .checked_add(text.len())
-                    .context("Attachment size overflow")?;
-                ensure!(
-                    total <= MAX_TOTAL_BYTES,
-                    "Attachments exceed total size limit"
-                );
-                normalized.push(Attachment::PastedText { text, anchor });
-            }
-            Attachment::Unknown => {}
-        }
-    }
-    Ok(normalized)
+                size: bytes.len() as u64,
+                data: Some(STANDARD.encode(bytes)),
+                path: None,
+            },
+            DecodedAttachment::Paste { text, anchor } => Attachment::PastedText { text, anchor },
+        })
+        .collect())
 }
 
-pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<PreparedAttachments> {
+fn decode(attachments: Vec<Attachment>) -> Result<Vec<DecodedAttachment>> {
     let mut total = 0usize;
     let mut decoded = Vec::new();
     for attachment in attachments {
@@ -218,6 +137,11 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
             Attachment::Unknown => {}
         }
     }
+    Ok(decoded)
+}
+
+pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<PreparedAttachments> {
+    let decoded = decode(attachments)?;
     let mut result = PreparedAttachments {
         text: String::new(),
         images: Vec::new(),
@@ -259,11 +183,22 @@ pub(crate) fn prepare(dir: &Path, attachments: Vec<Attachment>) -> Result<Prepar
             && bytes.len() <= MAX_INLINE_TEXT_BYTES
             && std::str::from_utf8(&bytes).is_ok()
         {
-            result.text.push_str(&format!(
-                "\n\n[Attachment: {name} ({mime}, {} bytes)]\n{}",
-                bytes.len(),
-                std::str::from_utf8(&bytes)?
-            ));
+            let body = std::str::from_utf8(&bytes)?;
+            let inline = format!(
+                "\n\n[Attachment: {name} ({mime}, {} bytes)]\n{body}",
+                bytes.len()
+            );
+            if ["[#image ", "[image ", "[#img_"]
+                .iter()
+                .any(|marker| inline.contains(marker))
+                || inline.ends_with(&format!(
+                    "\n\n{}",
+                    crate::prompt::SWARM_USER_MESSAGE_REMINDER
+                ))
+            {
+                saved_path = Some(save(dir, &bytes)?.to_string_lossy().into_owned());
+            }
+            result.text.push_str(&inline);
         } else {
             let path = save(dir, &bytes)?;
             let hint = if bytes.len() > MAX_INLINE_TEXT_BYTES && std::str::from_utf8(&bytes).is_ok()

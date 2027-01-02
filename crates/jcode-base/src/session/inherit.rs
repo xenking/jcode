@@ -74,6 +74,23 @@ impl std::ops::BitOr for Inherit {
 }
 
 impl Session {
+    /// Recovery assigns a fresh ID, so move the gap and timings with the surviving row.
+    pub fn add_recovered_message(&mut self, source: &Self, msg: super::StoredMessage) {
+        let id = self.push_message(
+            msg.role,
+            msg.content,
+            super::MessageMeta {
+                tool_duration_ms: msg.tool_duration_ms,
+                token_usage: msg.token_usage,
+                attempts_without_usage: msg.attempts_without_usage,
+                ..Default::default()
+            },
+        );
+        if source.has_omitted_response_after(&msg.id) {
+            self.omitted_response_after.insert(id);
+        }
+    }
+
     /// Copy the transcript and the immutable display snapshots it references.
     pub fn inherit_messages(&mut self, parent: &Session) -> anyhow::Result<()> {
         super::render::todo_receipt::link_inherited_snapshots(parent, self)?;

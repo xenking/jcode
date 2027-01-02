@@ -98,16 +98,8 @@ async fn eof_cleanup_cancels_and_archives_only_opted_in_owned_session() {
 async fn named_and_legacy_usage_match_published_wire_fixtures() {
     use serde_json::json;
     for supported in [false, true] {
-        let root = std::env::temp_dir().join(format!(
-            "jcode-tools-{}-{}-{supported}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let socket = root.join("daemon.sock");
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("daemon.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let (client, bridge) = tokio::io::duplex(8192);
         let (bridge_read, bridge_write) = tokio::io::split(bridge);
@@ -339,6 +331,6 @@ async fn named_and_legacy_usage_match_published_wire_fixtures() {
         write.shutdown().await.unwrap();
         task.await.unwrap().unwrap();
         drop(listener);
-        std::fs::remove_dir_all(root).unwrap();
+        root.close().unwrap();
     }
 }

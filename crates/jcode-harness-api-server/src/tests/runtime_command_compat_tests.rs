@@ -361,3 +361,88 @@ async fn runtime_commands_keep_older_daemons_connected_and_explain_safe_upgrade(
 async fn runtime_commands_distinguish_probe_failure_from_unsupported_runtime() {
     runtime_capability_case(false, None).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_result_is_not_advertised_on_remote_handoff_or_older_live_socket() {
+    for mode in [
+        BridgeMode::OwnerDevice,
+        BridgeMode::Standard,
+        BridgeMode::CleanupOnEof,
+        BridgeMode::LiveHandoff,
+        BridgeMode::LocalSocket,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("daemon.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (client, bridge) = tokio::io::duplex(8192);
+        let (input, output) = tokio::io::split(bridge);
+        let task = tokio::spawn(run_bridge_stream_in_mode(
+            input, output, socket, None, None, mode,
+        ));
+        let (read, mut write) = tokio::io::split(client);
+        let mut replies = BufReader::new(read);
+        write_json_line(&mut write, &json!({
+            "v":1, "id":1, "req":"hello", "min_version":1, "max_version":1, "client":"jcode-desktop"
+        })).await.unwrap();
+        let mut daemon = BufReader::new(listener.accept().await.unwrap().0);
+        let mut probe = BufReader::new(listener.accept().await.unwrap().0);
+        assert_eq!(next_json(&mut probe).await["type"], "ping");
+        let mut pong = json!({
+            "type":"pong","id":0,
+            "daemon_identity":{"pid":std::process::id(),"generation":7,"binary_path":"/test/jcode","git_hash":"abc123"},
+            "capabilities":["runtime_commands", "live_attach", "openrig_host_identity_v1", "stored_result_v1"]
+        });
+        write_json_line(probe.get_mut(), &pong).await.unwrap();
+        assert_eq!(
+            next_json(&mut daemon).await["type"],
+            "openrig_host_identity"
+        );
+        if mode == BridgeMode::LocalSocket {
+            pong["capabilities"].as_array_mut().unwrap().pop();
+        }
+        write_json_line(daemon.get_mut(), &pong).await.unwrap();
+        let hello = reply_to(&mut replies, 1).await;
+        assert_eq!(hello["ev"], "hello_ok");
+        let caps = hello["capabilities"].as_array().unwrap();
+        assert!(caps.contains(&json!("runtime_commands")));
+        assert!(!caps.contains(&json!("stored_result_v1")));
+        write_json_line(
+            &mut write,
+            &json!({"v":1,"id":4,"req":"attach_session","session_id":"s1"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next_json(&mut daemon).await["type"], "subscribe");
+        let state = next_json(&mut daemon).await;
+        assert_eq!(state["type"], "state");
+        assert_eq!(next_json(&mut daemon).await["type"], "get_model_catalog");
+        write_json_line(
+            daemon.get_mut(),
+            &json!({"type":"state","id":state["id"],"session_id":"s1"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply_to(&mut replies, 4).await["ev"], "attached");
+        write_json_line(
+            &mut write,
+            &json!({
+                "v":1,"id":2,"req":"runtime_command","command":"stored_result",
+                "session_id":"s1","args":["call",format!("result:{}", "c".repeat(64))]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply_to(&mut replies, 2).await["code"], "unknown_request");
+        write_json_line(&mut write, &json!({"v":1,"id":3,"req":"ping"}))
+            .await
+            .unwrap();
+        let health = next_json(&mut daemon).await;
+        assert_eq!(health["type"], "ping");
+        write_json_line(daemon.get_mut(), &json!({"type":"pong","id":health["id"]}))
+            .await
+            .unwrap();
+        assert_eq!(reply_to(&mut replies, 3).await["ev"], "pong");
+        write.shutdown().await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+}

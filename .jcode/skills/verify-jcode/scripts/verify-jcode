@@ -275,10 +275,9 @@ class TerminalJourney:
             check_journey_capture(text, self.first, True)
             check_journey_capture(text, self.cancelled, False)
             require(text.count(reply) == 1, "Subsequent response missing or duplicated")
+            records = h.records()[self.start:]
             for token in (self.first, self.cancelled, self.next):
-                matching = [r for r in h.records()[self.start:] if r.get("messages") and
-                            token in json.dumps(r["messages"][-1])]
-                require(len(matching) == 1, f"Expected one provider request for {token}, got {len(matching)}")
+                check_journey_request(records, token)
             require("STAGEB_" + self.first in json.dumps(saved["messages"]), "Completed stream not persisted")
             require("STAGEB_" + self.cancelled not in json.dumps(saved["messages"]), "Cancelled output was persisted late")
             dump(h.evidence / (self.label + "-session.json"), saved)
@@ -286,6 +285,14 @@ class TerminalJourney:
         finally:
             for token in (self.first, self.cancelled):
                 (control / (token + ".release")).write_text("release\n")
+
+
+def check_journey_request(records, token):
+    # The memory extractor and session watcher also quote the transcript.
+    # Count every agent attempt for this turn, including retries.
+    matching = [r for r in records if r["agent"] and r.get("messages") and
+                token in json.dumps(r["messages"][-1])]
+    require(len(matching) == 1, f"Expected one agent request for {token}, got {len(matching)}")
 
 
 def check_journey_capture(text, token, completed):
@@ -1041,22 +1048,25 @@ class Harness:
         self.state["processes"]["client"] = {"pid": client_pid, "identity": identity(client_pid)}
         self.save()
 
-        def ready():
-            text = self.pane()
-            if "Welcome to jcode" in text:
-                self.event(action="onboarding", keys=["Right", "Enter"], purpose="skip optional setup")
-                self.tmux("send-keys", "-t", "verify", "Right", "Enter")
-            return (not resume and startup_prompt(text)) or (resume and ACK in text)
+        self.wait_for_prompt(resume)
+
         def attached():
             try:
-                return bool(self.observe("state").get("remote_session_id"))
+                session = self.observe("state").get("remote_session_id")
+                return session == resume if resume else bool(session)
             except RuntimeError as error:
                 if "No TUI client connected" not in str(error):
                     raise
                 return False
-        wait_for(ready, "usable TUI prompt")
         wait_for(attached, "TUI daemon attachment")
         self.frame("launch" if not resume else "launch-resume-" + uuid.uuid4().hex[:8])
+
+    def wait_for_prompt(self, resume):
+        def ready():
+            text = self.tmux("capture-pane", "-p", "-t", "verify")
+            return ACK in text if resume else startup_prompt(text)
+
+        wait_for(ready, "resumed conversation" if resume else "usable TUI prompt")
 
     def doctor(self):
         require(not self.state.get("cleaned"), "Instance has been cleaned. Launch a new run.")

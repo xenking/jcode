@@ -472,6 +472,7 @@ discovery pass only.
 | `cancelSoftInterruptsById(id, clientIds)` / `cancelSoftInterrupt(id, clientId)` | Retract specific queued messages, with an exact "too late?" answer |
 | `backgroundTool(id)` / `backgroundToolResult(id)` | Move the running tool call to the background, optionally reporting what moved |
 | `transcribeAudio(wav, language?)` | Transcribe a recording with the daemon's configured dictation backend (needs `transcribe_v1`; at most 5 minutes and 10 MiB, 16 kHz mono PCM16 WAV) |
+| `transcribeStreamStart()` | Start private Soniox dictation on a host with `transcribe_stream_v1`. Await each `push(Int16Array)` with 1–16,000 mono samples at 16 kHz. Replace the entire preview when `push` or `poll()` returns a string. Call `finish()` for the final text or `cancel()` to discard. |
 | `ping()` | Liveness |
 
 ## Models
@@ -665,6 +666,7 @@ try {
 | `unexpected_reply` | A reply was valid protocol data but not the event kind required by that SDK method. | Upgrade both sides and report the server/client versions with the error. |
 | `protocol` | The peer returned a malformed or discontinuous history or image fragment. | Reconnect and report the client and server versions if it recurs. |
 | `unknown_request` | The bridge does not implement that request tag. | Upgrade jcode, or stop using that newer SDK method with this bridge. |
+| `session_busy` | Another owner holds the session or a turn is using it. The server refused the operation before applying it. | Wait for the session to become idle. Retry the attachment or refresh the current settings before sending a change. |
 | `unknown_session` | The session no longer exists, is not available to this instance, or the connection is not attached where attachment is required. | Refresh `listSessions()`, use the right private/shared instance, and attach when the method requires it. |
 | `unknown_skill` | The queued skill name is not installed for the session. | Install the skill or choose an available name before retrying. |
 | `invalid_request` | Arguments or current state violate the operation's contract (for example an invalid model, retry count, path, or compaction request). | Correct the caller input. The message contains the rejected constraint; do not blindly retry. |

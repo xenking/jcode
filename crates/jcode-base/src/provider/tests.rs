@@ -1058,4 +1058,5 @@ include!("tests/fallback_failover.rs");
 include!("tests/account_failover.rs");
 include!("tests/catalog_subscription.rs");
 
+mod pool_order;
 mod route_identity;

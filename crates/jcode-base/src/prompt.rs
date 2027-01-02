@@ -406,13 +406,27 @@ pub fn is_swarm_mode_effort(effort: &str) -> bool {
 /// Append the swarm reminder to a user message when swarm mode is active.
 /// No-op otherwise, and idempotent.
 pub fn with_swarm_user_message_reminder(message: &str, effort: Option<&str>) -> String {
+    with_swarm_input_reminder(message, effort, false)
+}
+
+/// Inline file receipts refer to exact UTF-8 byte lengths in this message.
+pub fn with_swarm_input_reminder(
+    message: &str,
+    effort: Option<&str>,
+    preserve_tail: bool,
+) -> String {
     if !effort.is_some_and(is_swarm_effort) || message.contains(SWARM_USER_MESSAGE_REMINDER) {
         return message.to_string();
     }
     if message.trim().is_empty() {
         return SWARM_USER_MESSAGE_REMINDER.to_string();
     }
-    format!("{}\n\n{}", message.trim_end(), SWARM_USER_MESSAGE_REMINDER)
+    let body = if preserve_tail {
+        message
+    } else {
+        message.trim_end()
+    };
+    format!("{body}\n\n{SWARM_USER_MESSAGE_REMINDER}")
 }
 
 /// Mission-continuation template (embedded at compile time). Consumed by the

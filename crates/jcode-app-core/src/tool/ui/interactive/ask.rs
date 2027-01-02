@@ -130,16 +130,6 @@ async fn prepare(
     }))
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct AnsweredAsk {
-    pub questions: Vec<AskQuestion>,
-    pub response: AskResponse,
-    /// Where the person answered, as a noun phrase.
-    pub by: String,
-}
-
-pub(crate) type AnswerRx = oneshot::Receiver<Result<AnsweredAsk, AskFailure>>;
-
 pub(super) struct Deferred {
     pub(super) requester: String,
     generation: u64,
@@ -235,9 +225,16 @@ pub(crate) struct ClientAskOpened {
     pub answer: Option<AnswerRx>,
 }
 
-/// The registry id of a client-opened ask: one per key per session.
-fn client_ask_id(session_id: &str, key: &str) -> String {
-    format!("client-ask:{session_id}:{key}")
+/// A key identifies an open card only. A later use of the same key must
+/// never accept replies, edits or withdrawals addressed to the closed card.
+fn pending_client_ask<'a>(state: &'a State, session_id: &str, key: &str) -> Option<&'a Pending> {
+    state.pending.values().find(|pending| {
+        pending.requester == session_id
+            && pending
+                .opener
+                .as_ref()
+                .is_some_and(|opener| opener.key == key)
+    })
 }
 
 /// Put a client's ask in front of a person in `session_id`, on the same card
@@ -258,10 +255,9 @@ pub(crate) async fn open_client(
             ));
         }
     }
-    let request_id = client_ask_id(session_id, &opener.key);
-    if let Some(pending) = state().pending.get(&request_id) {
+    if let Some(pending) = pending_client_ask(&state(), session_id, &opener.key) {
         return Ok(ClientAskOpened {
-            request_id,
+            request_id: pending.request_id.clone(),
             revision: pending.revision,
             answer: None,
         });
@@ -331,7 +327,7 @@ pub(super) async fn register(
     let chain = chain.unwrap_or(info.ancestors);
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let request_id = match &opener {
-        Some(opener) => client_ask_id(&requester, &opener.key),
+        Some(_) => format!("client-ask:{}", crate::id::new_id("ask")),
         None if deferred => crate::id::new_id("ask"),
         None => format!("ask-{call}"),
     };
@@ -340,14 +336,13 @@ pub(super) async fn register(
     {
         let mut state = state();
         // Two opens of one key race only to the first; the second returns it.
-        if opener.is_some()
-            && let Some(existing) = state.pending.get(&request_id)
+        if let Some(opener) = &opener
+            && let Some(existing) = pending_client_ask(&state, &requester, &opener.key)
         {
-            let generation = existing.generation;
             return Ok((
                 Entry {
-                    request_id,
-                    generation,
+                    request_id: existing.request_id.clone(),
+                    generation: existing.generation,
                     withdraw_on_drop: false,
                     remote: false,
                 },

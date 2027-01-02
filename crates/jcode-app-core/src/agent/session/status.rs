@@ -277,6 +277,28 @@ impl Agent {
         self.provider.reasoning_effort()
     }
 
+    pub(crate) fn persistent_minutes(
+        &mut self,
+        minutes: Option<u16>,
+    ) -> anyhow::Result<Option<u16>> {
+        let supported = self.unavailable_model.is_none()
+            && !self.session.is_swarm_worker()
+            && self.provider.name().eq_ignore_ascii_case("openai")
+            && self.provider.active_resolved_credential()
+                == Some(jcode_provider_core::ResolvedCredential::Oauth)
+            && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
+            && self.provider.available_efforts().contains(&"persistent");
+        if let Some(minutes) = minutes {
+            anyhow::ensure!(supported, "Persistent duration requires ChatGPT Astra");
+            anyhow::ensure!(
+                !crate::turn_cancel_registry::has_active_turn(self.session.id()),
+                "Session is busy. Change the duration after the current turn."
+            );
+            self.session.set_persistent_minutes(minutes)?;
+        }
+        Ok(supported.then(|| self.session.persistent_minutes()))
+    }
+
     pub fn provider_model(&self) -> String {
         self.unavailable_model
             .clone()

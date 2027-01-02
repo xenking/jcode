@@ -17,8 +17,10 @@ mod existing_key_notice;
 mod google;
 mod jcode_device;
 mod next_step;
+mod pending;
 mod scriptable;
 use google::*;
+use pending::*;
 use scriptable::*;
 
 #[derive(Debug, Clone, Default)]
@@ -123,105 +125,6 @@ enum ProvidedAuthInput {
 enum LoginFlowOutcome {
     Completed,
     Deferred,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "provider", rename_all = "snake_case")]
-enum PendingScriptableLogin {
-    Claude {
-        account_label: String,
-        /// The person picked `account_label`, so it may be renewed when the
-        /// login's identity cannot be checked.
-        #[serde(default)]
-        named: bool,
-        verifier: String,
-        redirect_uri: String,
-    },
-    Openai {
-        account_label: String,
-        /// The person picked `account_label`, so it may be renewed when the
-        /// login's identity cannot be checked.
-        #[serde(default)]
-        named: bool,
-        verifier: String,
-        state: String,
-        redirect_uri: String,
-    },
-    /// Device-code login (`--device-code`): no callback URL, resume with `--complete`.
-    OpenaiDevice {
-        account_label: String,
-        /// The person picked `account_label`, so it may be renewed when the
-        /// login's identity cannot be checked.
-        #[serde(default)]
-        named: bool,
-        device: auth::oauth::OpenAiDeviceCode,
-    },
-    Gemini {
-        verifier: String,
-        redirect_uri: String,
-    },
-    Antigravity {
-        verifier: String,
-        state: String,
-        redirect_uri: String,
-    },
-    Google {
-        verifier: String,
-        state: String,
-        redirect_uri: String,
-        tier: auth::google::GmailAccessTier,
-        /// Missing in pending files written by older builds, which only
-        /// requested Gmail.
-        #[serde(default = "default_pending_google_services")]
-        services: Vec<auth::google::GoogleService>,
-    },
-    Copilot {
-        device_code: String,
-        user_code: String,
-        verification_uri: String,
-        interval: u64,
-    },
-    /// Cursor browser login: no callback, resume with `--complete`.
-    Cursor {
-        account_label: Option<String>,
-        challenge: auth::cursor::login::CursorLoginChallenge,
-    },
-    MuseSubscription {
-        device_code: String,
-        user_code: String,
-        verification_uri: String,
-        interval: u64,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PendingScriptableLoginRecord {
-    expires_at_ms: i64,
-    login: PendingScriptableLogin,
-}
-
-impl PendingScriptableLogin {
-    fn key(&self) -> &'static str {
-        match self {
-            Self::Claude { .. } => "claude",
-            Self::Openai { .. } => "openai",
-            Self::OpenaiDevice { .. } => "openai",
-            Self::Gemini { .. } => "gemini",
-            Self::Antigravity { .. } => "antigravity",
-            Self::Google { .. } => "google",
-            Self::Copilot { .. } => "copilot",
-            Self::Cursor { .. } => "cursor",
-            Self::MuseSubscription { .. } => "muse-subscription",
-        }
-    }
-
-    fn pending_path(&self, flow_id: Option<&str>) -> Result<PathBuf> {
-        pending_login_path(self.key(), flow_id)
-    }
-
-    fn default_expires_at_ms(&self) -> i64 {
-        current_time_ms() + 30 * 60 * 1000
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]

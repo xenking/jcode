@@ -15,6 +15,15 @@ pub(super) fn copy_viewport_state() -> &'static Mutex<CopyViewportSnapshots> {
     LAST_COPY_VIEWPORT.get_or_init(|| Mutex::new(CopyViewportSnapshots::default()))
 }
 
+#[cfg(not(test))]
+fn copy_viewport_snapshots() -> Option<CopyViewportSnapshots> {
+    let Ok(snapshots) = copy_viewport_state().lock() else {
+        crate::logging::debug("Copy viewport snapshot unavailable after a poisoned lock");
+        return None;
+    };
+    Some(snapshots.clone())
+}
+
 pub(super) fn copy_snapshot_slot_mut(
     snapshots: &mut CopyViewportSnapshots,
     pane: crate::tui::CopySelectionPane,
@@ -42,7 +51,7 @@ pub(super) fn copy_snapshot_for_pane(
     }
     #[cfg(not(test))]
     {
-        let snapshots = copy_viewport_state().lock().ok()?.clone();
+        let snapshots = copy_viewport_snapshots()?;
         match pane {
             crate::tui::CopySelectionPane::Chat => snapshots.chat,
             crate::tui::CopySelectionPane::SidePane => snapshots.side,
@@ -409,7 +418,7 @@ pub(crate) fn copy_point_from_screen(
     }
     #[cfg(not(test))]
     {
-        let snapshots = copy_viewport_state().lock().ok()?.clone();
+        let snapshots = copy_viewport_snapshots()?;
         snapshots
             .chat
             .as_ref()

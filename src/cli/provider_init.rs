@@ -20,6 +20,7 @@ use crate::external_auth::{
 };
 
 mod choice;
+mod oauth_consent;
 #[cfg(test)]
 use choice::login_provider_choice_mappings;
 pub use choice::{
@@ -292,439 +293,6 @@ fn maybe_enable_external_api_key_auth_for_auto(has_other_provider: bool) -> Resu
         return Ok(false);
     }
 
-    Ok(false)
-}
-
-fn maybe_prompt_for_generic_oauth_source(
-    provider_name: &str,
-    source: Option<auth::external::ExternalAuthSource>,
-    login_hint: &str,
-    auto: bool,
-    validation: impl Fn() -> bool,
-) -> Result<bool> {
-    let Some(source) = source else {
-        return Ok(false);
-    };
-    let path = source.path()?;
-    if !can_prompt_for_external_auth() {
-        if auto {
-            crate::logging::warn(&external_auth_blocked_message(
-                provider_name,
-                source.display_name(),
-                &path,
-                login_hint,
-            ));
-            return Ok(false);
-        }
-        anyhow::bail!(external_auth_blocked_message(
-            provider_name,
-            source.display_name(),
-            &path,
-            login_hint,
-        ));
-    }
-    if prompt_to_trust_external_auth(provider_name, source.display_name(), &path)? {
-        auth::external::trust_external_auth_source(source)?;
-        return Ok(if auto { validation() } else { true });
-    }
-    Ok(false)
-}
-
-fn ensure_openai_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::codex::load_credentials().is_ok() {
-        return Ok(());
-    }
-
-    if maybe_prompt_for_generic_oauth_source(
-        "OpenAI/Codex",
-        auth::external::preferred_unconsented_openai_oauth_source(),
-        "jcode login --provider openai",
-        false,
-        || auth::codex::load_credentials().is_ok(),
-    )? {
-        return Ok(());
-    }
-
-    if !auth::codex::has_unconsented_legacy_credentials() {
-        return Ok(());
-    }
-
-    let path = auth::codex::legacy_auth_file_path()?;
-
-    if !can_prompt_for_external_auth() {
-        anyhow::bail!(external_auth_blocked_message(
-            "OpenAI/Codex",
-            "Codex",
-            &path,
-            "jcode login --provider openai"
-        ));
-    }
-
-    if prompt_to_trust_external_auth("OpenAI/Codex", "Codex", &path)? {
-        auth::codex::trust_legacy_auth_for_future_use()?;
-        return Ok(());
-    }
-
-    anyhow::bail!(
-        "Skipped trusting existing ~/.codex/auth.json credentials. Run `jcode login --provider openai` to authenticate jcode directly."
-    )
-}
-
-fn maybe_enable_legacy_codex_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    if auth::codex::load_credentials().is_ok() {
-        return Ok(true);
-    }
-
-    if let Some(source) = auth::external::preferred_unconsented_openai_oauth_source() {
-        if has_other_provider {
-            return Ok(false);
-        }
-        return maybe_prompt_for_generic_oauth_source(
-            "OpenAI/Codex",
-            Some(source),
-            "jcode login --provider openai",
-            true,
-            || auth::codex::load_credentials().is_ok(),
-        );
-    }
-
-    if !auth::codex::has_unconsented_legacy_credentials() {
-        return Ok(false);
-    }
-
-    if has_other_provider {
-        return Ok(false);
-    }
-
-    let path = auth::codex::legacy_auth_file_path()?;
-
-    if !can_prompt_for_external_auth() {
-        crate::logging::warn(&external_auth_blocked_message(
-            "OpenAI/Codex",
-            "Codex",
-            &path,
-            "jcode login --provider openai",
-        ));
-        return Ok(false);
-    }
-
-    if prompt_to_trust_external_auth("OpenAI/Codex", "Codex", &path)? {
-        auth::codex::trust_legacy_auth_for_future_use()?;
-        return Ok(auth::codex::load_credentials().is_ok());
-    }
-
-    Ok(false)
-}
-
-fn ensure_claude_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::claude::load_credentials().is_ok() {
-        return Ok(());
-    }
-
-    if maybe_prompt_for_generic_oauth_source(
-        "Claude",
-        auth::external::preferred_unconsented_anthropic_oauth_source(),
-        "jcode login --provider claude",
-        false,
-        || auth::claude::load_credentials().is_ok(),
-    )? {
-        return Ok(());
-    }
-
-    let Some(source) = auth::claude::has_unconsented_external_auth() else {
-        return Ok(());
-    };
-    let path = source.path()?;
-    if !can_prompt_for_external_auth() {
-        anyhow::bail!(external_auth_blocked_message(
-            "Claude",
-            source.display_name(),
-            &path,
-            "jcode login --provider claude"
-        ));
-    }
-    if prompt_to_trust_external_auth("Claude", source.display_name(), &path)? {
-        auth::claude::trust_external_auth_source(source)?;
-        return Ok(());
-    }
-    anyhow::bail!(
-        "Skipped trusting external Claude credentials. Run `jcode login --provider claude` to authenticate jcode directly."
-    )
-}
-
-fn maybe_enable_claude_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    if auth::claude::load_credentials().is_ok() {
-        return Ok(true);
-    }
-
-    if let Some(source) = auth::external::preferred_unconsented_anthropic_oauth_source() {
-        if has_other_provider {
-            return Ok(false);
-        }
-        return maybe_prompt_for_generic_oauth_source(
-            "Claude",
-            Some(source),
-            "jcode login --provider claude",
-            true,
-            || auth::claude::load_credentials().is_ok(),
-        );
-    }
-
-    let Some(source) = auth::claude::has_unconsented_external_auth() else {
-        return Ok(false);
-    };
-    if has_other_provider {
-        return Ok(false);
-    }
-    let path = source.path()?;
-    if !can_prompt_for_external_auth() {
-        crate::logging::warn(&external_auth_blocked_message(
-            "Claude",
-            source.display_name(),
-            &path,
-            "jcode login --provider claude",
-        ));
-        return Ok(false);
-    }
-    if prompt_to_trust_external_auth("Claude", source.display_name(), &path)? {
-        auth::claude::trust_external_auth_source(source)?;
-        return Ok(auth::claude::load_credentials().is_ok());
-    }
-    Ok(false)
-}
-
-fn ensure_gemini_auth_allowed_for_explicit_choice() -> Result<()> {
-    // An official Gemini Developer API key (GEMINI_API_KEY) authenticates
-    // directly against generativelanguage.googleapis.com and needs no OAuth
-    // consent flow, so allow it without further prompting.
-    if auth::gemini::has_api_key() {
-        return Ok(());
-    }
-    if auth::gemini::load_tokens().is_ok() {
-        return Ok(());
-    }
-
-    if maybe_prompt_for_generic_oauth_source(
-        "Gemini",
-        auth::external::preferred_unconsented_gemini_oauth_source(),
-        "jcode login --provider gemini",
-        false,
-        || auth::gemini::load_tokens().is_ok(),
-    )? {
-        return Ok(());
-    }
-
-    if !auth::gemini::has_unconsented_cli_auth() {
-        return Ok(());
-    }
-    let path = auth::gemini::gemini_cli_oauth_path()?;
-    if !can_prompt_for_external_auth() {
-        anyhow::bail!(external_auth_blocked_message(
-            "Gemini",
-            "Gemini CLI",
-            &path,
-            "jcode login --provider gemini"
-        ));
-    }
-    if prompt_to_trust_external_auth("Gemini", "Gemini CLI", &path)? {
-        auth::gemini::trust_cli_auth_for_future_use()?;
-        return Ok(());
-    }
-    anyhow::bail!(
-        "Skipped trusting Gemini CLI credentials. Run `jcode login --provider gemini` to authenticate jcode directly."
-    )
-}
-
-fn maybe_enable_gemini_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    // A configured Gemini Developer API key is sufficient on its own.
-    if auth::gemini::has_api_key() {
-        return Ok(true);
-    }
-    if auth::gemini::load_tokens().is_ok() {
-        return Ok(true);
-    }
-
-    if let Some(source) = auth::external::preferred_unconsented_gemini_oauth_source() {
-        if has_other_provider {
-            return Ok(false);
-        }
-        return maybe_prompt_for_generic_oauth_source(
-            "Gemini",
-            Some(source),
-            "jcode login --provider gemini",
-            true,
-            || auth::gemini::load_tokens().is_ok(),
-        );
-    }
-
-    if !auth::gemini::has_unconsented_cli_auth() {
-        return Ok(false);
-    }
-    if has_other_provider {
-        return Ok(false);
-    }
-    let path = auth::gemini::gemini_cli_oauth_path()?;
-    if !can_prompt_for_external_auth() {
-        crate::logging::warn(&external_auth_blocked_message(
-            "Gemini",
-            "Gemini CLI",
-            &path,
-            "jcode login --provider gemini",
-        ));
-        return Ok(false);
-    }
-    if prompt_to_trust_external_auth("Gemini", "Gemini CLI", &path)? {
-        auth::gemini::trust_cli_auth_for_future_use()?;
-        return Ok(auth::gemini::load_tokens().is_ok());
-    }
-    Ok(false)
-}
-
-fn ensure_antigravity_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::antigravity::uses_official_cli() {
-        anyhow::ensure!(
-            auth::antigravity::official_cli_available(),
-            "Official Antigravity CLI not found. Check JCODE_ANTIGRAVITY_CLI."
-        );
-        return Ok(());
-    }
-    if !auth::antigravity::has_cached_auth() {
-        maybe_prompt_for_generic_oauth_source(
-            "Antigravity",
-            auth::external::preferred_unconsented_antigravity_oauth_source(),
-            "jcode login --provider antigravity",
-            false,
-            auth::antigravity::has_cached_auth,
-        )?;
-    }
-    Ok(())
-}
-
-fn ensure_copilot_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::copilot::load_github_token().is_ok() {
-        return Ok(());
-    }
-    let Some(source) = auth::copilot::has_unconsented_external_auth() else {
-        return Ok(());
-    };
-    let path = source.path();
-    if !can_prompt_for_external_auth() {
-        anyhow::bail!(external_auth_blocked_message(
-            "GitHub Copilot",
-            source.display_name(),
-            &path,
-            "jcode login --provider copilot"
-        ));
-    }
-    if prompt_to_trust_external_auth("GitHub Copilot", source.display_name(), &path)? {
-        auth::copilot::trust_external_auth_source(source)?;
-        return Ok(());
-    }
-    anyhow::bail!(
-        "Skipped trusting external Copilot credentials. Run `jcode login --provider copilot` to authenticate jcode directly."
-    )
-}
-
-fn maybe_enable_copilot_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    if auth::copilot::load_github_token().is_ok() {
-        return Ok(true);
-    }
-    let Some(source) = auth::copilot::has_unconsented_external_auth() else {
-        return Ok(false);
-    };
-    if has_other_provider {
-        return Ok(false);
-    }
-    let path = source.path();
-    if !can_prompt_for_external_auth() {
-        crate::logging::warn(&external_auth_blocked_message(
-            "GitHub Copilot",
-            source.display_name(),
-            &path,
-            "jcode login --provider copilot",
-        ));
-        return Ok(false);
-    }
-    if prompt_to_trust_external_auth("GitHub Copilot", source.display_name(), &path)? {
-        auth::copilot::trust_external_auth_source(source)?;
-        return Ok(auth::copilot::load_github_token().is_ok());
-    }
-    Ok(false)
-}
-
-fn ensure_grok_build_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::grok_build::has_cached_login() {
-        return Ok(());
-    }
-    let Some(path) = auth::grok_build::auth_json_path().filter(|path| path.exists()) else {
-        return Ok(());
-    };
-    if !can_prompt_for_external_auth() {
-        anyhow::bail!(external_auth_blocked_message(
-            "Grok Build",
-            "Grok CLI",
-            &path,
-            "jcode login --provider grok-build"
-        ));
-    }
-    if prompt_to_trust_external_auth("Grok Build", "Grok CLI", &path)? {
-        auth::grok_build::trust_cli_auth_for_future_use()?;
-        return Ok(());
-    }
-    anyhow::bail!(
-        "Skipped trusting Grok CLI credentials. Run `jcode login --provider grok-build` to authenticate jcode directly."
-    )
-}
-
-fn ensure_cursor_auth_allowed_for_explicit_choice() -> Result<()> {
-    if auth::cursor::has_cursor_native_auth() {
-        return Ok(());
-    }
-    let Some(source) = auth::cursor::has_unconsented_external_auth() else {
-        return Ok(());
-    };
-    let path = source.path()?;
-    if !can_prompt_for_external_auth() {
-        anyhow::bail!(external_auth_blocked_message(
-            "Cursor",
-            source.display_name(),
-            &path,
-            "jcode login --provider cursor"
-        ));
-    }
-    if prompt_to_trust_external_auth("Cursor", source.display_name(), &path)? {
-        auth::cursor::trust_external_auth_source(source)?;
-        return Ok(());
-    }
-    anyhow::bail!(
-        "Skipped trusting external Cursor credentials. Run `jcode login --provider cursor` to authenticate jcode directly."
-    )
-}
-
-fn maybe_enable_cursor_auth_for_auto(has_other_provider: bool) -> Result<bool> {
-    if auth::cursor::has_cursor_native_auth() {
-        return Ok(true);
-    }
-    let Some(source) = auth::cursor::has_unconsented_external_auth() else {
-        return Ok(false);
-    };
-    if has_other_provider {
-        return Ok(false);
-    }
-    let path = source.path()?;
-    if !can_prompt_for_external_auth() {
-        crate::logging::warn(&external_auth_blocked_message(
-            "Cursor",
-            source.display_name(),
-            &path,
-            "jcode login --provider cursor",
-        ));
-        return Ok(false);
-    }
-    if prompt_to_trust_external_auth("Cursor", source.display_name(), &path)? {
-        auth::cursor::trust_external_auth_source(source)?;
-        return Ok(auth::cursor::has_cursor_native_auth());
-    }
     Ok(false)
 }
 
@@ -1069,7 +637,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Claude => {
             disable_subscription_runtime_mode();
-            ensure_claude_auth_allowed_for_explicit_choice()?;
+            oauth_consent::claude(oauth_consent::Selection::Explicit)?;
             init_notice("Using Claude as the initial provider (use /model to switch)");
             select_initial_model_provider("claude");
             Arc::new(provider::MultiProvider::with_preference_fast(false))
@@ -1083,7 +651,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Openai => {
             disable_subscription_runtime_mode();
-            ensure_openai_auth_allowed_for_explicit_choice()?;
+            oauth_consent::openai(oauth_consent::Selection::Explicit)?;
             init_notice("Using OpenAI as the initial provider (use /model to switch)");
             select_initial_model_provider("openai");
             Arc::new(provider::MultiProvider::with_preference_fast(true))
@@ -1097,7 +665,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Cursor => {
             disable_subscription_runtime_mode();
-            ensure_cursor_auth_allowed_for_explicit_choice()?;
+            oauth_consent::cursor(oauth_consent::Selection::Explicit)?;
             init_notice("Using Cursor native HTTPS provider (experimental)");
             clear_initial_model_provider();
             crate::env::set_var("JCODE_ACTIVE_PROVIDER", "cursor");
@@ -1105,14 +673,14 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Copilot => {
             disable_subscription_runtime_mode();
-            ensure_copilot_auth_allowed_for_explicit_choice()?;
+            oauth_consent::copilot(oauth_consent::Selection::Explicit)?;
             init_notice("Using GitHub Copilot API as the initial provider (use /model to switch)");
             select_initial_model_provider("copilot");
             Arc::new(provider::MultiProvider::new_fast())
         }
         ProviderChoice::Gemini => {
             disable_subscription_runtime_mode();
-            ensure_gemini_auth_allowed_for_explicit_choice()?;
+            oauth_consent::gemini(oauth_consent::Selection::Explicit)?;
             if auth::gemini::has_api_key() {
                 init_notice(
                     "Using Gemini provider (official Gemini Developer API key, generativelanguage.googleapis.com)",
@@ -1125,7 +693,7 @@ async fn init_provider_with_model_policy(
             Arc::new(jcode_provider_gemini_runtime::GeminiProvider::new())
         }
         ProviderChoice::GrokBuild => {
-            ensure_grok_build_auth_allowed_for_explicit_choice()?;
+            oauth_consent::ensure_grok_build_auth_allowed_for_explicit_choice()?;
             disable_subscription_runtime_mode();
             init_notice("Using Grok Build subscription (Grok CLI login, direct HTTPS)");
             clear_initial_model_provider();
@@ -1204,7 +772,7 @@ async fn init_provider_with_model_policy(
         }
         ProviderChoice::Antigravity => {
             disable_subscription_runtime_mode();
-            ensure_antigravity_auth_allowed_for_explicit_choice()?;
+            oauth_consent::ensure_antigravity_auth_allowed_for_explicit_choice()?;
             init_notice("Using Antigravity provider (experimental)");
             clear_initial_model_provider();
             crate::env::set_var("JCODE_ACTIVE_PROVIDER", "antigravity");
@@ -1248,81 +816,38 @@ async fn init_provider_with_model_policy(
                 let mut has_gemini = availability.has_gemini;
                 let mut has_cursor = availability.has_cursor;
                 let mut has_openrouter = availability.has_openrouter;
-                let mut has_other_provider = has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
 
-                if !has_openai {
-                    has_openai = maybe_enable_legacy_codex_auth_for_auto(has_other_provider)?;
-                }
-                has_other_provider = has_openai
+                let mut configured = has_openai
                     || has_claude
                     || has_copilot
                     || has_antigravity
                     || has_gemini
                     || has_cursor
                     || has_openrouter;
-
-                if !has_claude {
-                    has_claude =
-                        maybe_enable_claude_auth_for_auto(has_other_provider && !has_claude)?;
-                }
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_copilot {
-                    has_copilot =
-                        maybe_enable_copilot_auth_for_auto(has_other_provider && !has_copilot)?;
-                }
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_gemini {
-                    has_gemini =
-                        maybe_enable_gemini_auth_for_auto(has_other_provider && !has_gemini)?;
-                }
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_cursor {
-                    has_cursor =
-                        maybe_enable_cursor_auth_for_auto(has_other_provider && !has_cursor)?;
+                // Only ask for consent until a usable provider has been found.
+                // Configured credentials still count without prompting.
+                use oauth_consent::{self as consent, Selection};
+                for (ready, enable) in [
+                    (
+                        &mut has_openai,
+                        consent::openai as fn(Selection) -> Result<bool>,
+                    ),
+                    (&mut has_claude, consent::claude),
+                    (&mut has_copilot, consent::copilot),
+                    (&mut has_gemini, consent::gemini),
+                    (&mut has_cursor, consent::cursor),
+                ] {
+                    if !*ready {
+                        *ready = enable(Selection::Auto {
+                            has_other_provider: configured,
+                        })?;
+                        configured |= *ready;
+                    }
                 }
 
                 if !has_openrouter {
-                    has_openrouter = maybe_enable_compat_provider_for_auto()?;
-                }
-
-                has_other_provider = has_openai
-                    || has_claude
-                    || has_copilot
-                    || has_antigravity
-                    || has_gemini
-                    || has_cursor
-                    || has_openrouter;
-
-                if !has_openrouter {
-                    has_openrouter = maybe_enable_external_api_key_auth_for_auto(
-                        has_other_provider && !has_openrouter,
-                    )?;
+                    has_openrouter = maybe_enable_compat_provider_for_auto()?
+                        || maybe_enable_external_api_key_auth_for_auto(configured)?;
                 }
 
                 availability = AutoProviderAvailability {

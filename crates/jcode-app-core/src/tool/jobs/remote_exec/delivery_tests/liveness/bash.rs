@@ -49,6 +49,21 @@ pub(super) fn clean(task: &str) {
     let _ = std::fs::remove_file(manager.output_path_for(task));
 }
 
+// Advancing the virtual clock can wake a waiter before the receipt has
+// reached disk. Keep one real deadline across all such notifications.
+async fn terminal_receipt(task: &str) -> Result<crate::background::TaskStatusFile> {
+    let manager = crate::background::global();
+    Ok(timeout(LIMIT, async {
+        loop {
+            let saved = manager.wait(task, LIMIT, false).await.unwrap().task;
+            if saved.status != crate::bus::BackgroundTaskStatus::Running {
+                return saved;
+            }
+        }
+    })
+    .await?)
+}
+
 #[tokio::test]
 async fn promotion_keeps_original_worker_and_exit_status() -> Result<()> {
     let session = "transport::bash-promote-exit";
@@ -80,21 +95,12 @@ async fn promotion_does_not_reset_deadline_or_wake_on_loss() -> Result<()> {
     advance(TOOL_REPLY_TIMEOUT - Duration::from_secs(119)).await;
     assert!(matches!(read(&mut peer).await, Frame::Cancel{id:i} if i == id));
     tokio::time::resume();
-    let manager = crate::background::global();
-    timeout(LIMIT, async {
-        loop {
-            let saved = manager.wait(&task, LIMIT, false).await.unwrap().task;
-            if saved.status != crate::bus::BackgroundTaskStatus::Running {
-                assert!(
-                    saved.outcome_unknown() && saved.notify && !saved.wake,
-                    "{saved:?}"
-                );
-                assert!(saved.error.unwrap().contains("deadline"));
-                break;
-            }
-        }
-    })
-    .await?;
+    let saved = terminal_receipt(&task).await?;
+    assert!(
+        saved.outcome_unknown() && saved.notify && !saved.wake,
+        "{saved:?}"
+    );
+    assert!(saved.error.unwrap().contains("deadline"));
     assert_eq!(client.pending_count(), 0);
     clean(&task);
     unregister_session_worker(session).await;
@@ -285,9 +291,8 @@ async fn long_budget_survives_rotation_but_does_not_follow_the_replacement() -> 
     tokio::time::resume();
     assert_eq!(client.pending_count(), 1);
     send(&mut peer, result(id, Some(json!({"exit_code":0})))).await;
-    let manager = crate::background::global();
-    let saved = manager.wait(&task, LIMIT, false).await.unwrap().task;
-    assert_eq!(saved.exit_code, Some(0));
+    let saved = terminal_receipt(&task).await?;
+    assert_eq!(saved.exit_code, Some(0), "{saved:?}");
     clean(&task);
     // Same selected slot, different peer. A model field cannot opt in and
     // neither the extended timer nor a bogus gateway task should appear.

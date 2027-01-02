@@ -76,6 +76,7 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     assert_eq!(estimate.input_price_per_mtok_micros, Some(MTOK));
     assert_eq!(estimate.output_price_per_mtok_micros, Some(2 * MTOK));
     assert_eq!(estimate.cache_read_price_per_mtok_micros, Some(MTOK / 2));
+    assert_eq!(estimate.cache_write_price_per_mtok_micros, Some(4 * MTOK));
     let first = usage(source).expect("priced");
     assert!((first - 7.5).abs() < 1e-9, "{first}");
 
@@ -112,6 +113,36 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     assert!(crate::provider_activity::spend_snapshot(source).is_some());
 
     crate::config::invalidate_config_cache();
+}
+
+#[test]
+fn cache_write_override_distinguishes_a_free_write_from_an_unknown_rate() {
+    for (catalog, override_usd, expected) in [
+        (None, None, None),
+        (Some(MTOK), None, Some(MTOK)),
+        (Some(MTOK), Some(-1.0), Some(MTOK)),
+        (Some(MTOK), Some(f64::NAN), Some(MTOK)),
+        (Some(MTOK), Some(0.0), Some(0)),
+        (Some(MTOK), Some(0.5), Some(MTOK / 2)),
+    ] {
+        let mut base = RouteCheapnessEstimate::metered(
+            RouteCostSource::ModelsDevCatalog,
+            RouteCostConfidence::High,
+            MTOK,
+            2 * MTOK,
+            None,
+            None,
+        );
+        base.cache_write_price_per_mtok_micros = catalog;
+        let cost = crate::config::ApiKeyModelCost {
+            output: Some(3.0),
+            cache_write: override_usd,
+            ..Default::default()
+        };
+        let estimate = apply_cost_override(Some(base), cost).unwrap();
+        assert_eq!(estimate.cache_write_price_per_mtok_micros, expected);
+        assert_eq!(estimate.output_price_per_mtok_micros, Some(3 * MTOK));
+    }
 }
 
 #[test]

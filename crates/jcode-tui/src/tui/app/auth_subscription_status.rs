@@ -1,6 +1,72 @@
 use super::*;
 
 impl App {
+    pub(in crate::tui::app) fn open_jcode_account_management(&mut self) {
+        self.push_display_message(DisplayMessage::system(
+            "Jcode Account Management\n\nRun `jcode account manage` to open the management \
+             page your configured JCODE_API_BASE advertises."
+                .to_string(),
+        ));
+        self.set_status_notice("Jcode account management");
+    }
+
+    pub(in crate::tui::app) fn start_jcode_account_logout(&mut self) {
+        self.set_status_notice("Jcode account: logging out");
+        let session_id = self.session.id().to_string();
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let result = crate::subscription_catalog::clear_account_credentials();
+            match result {
+                Ok(()) => self.push_display_message(DisplayMessage::system(
+                    "Jcode account credentials and cache were cleared locally. Remote revocation could not be attempted without the async runtime."
+                        .to_string(),
+                )),
+                Err(error) => self.push_display_message(DisplayMessage::error(format!(
+                    "Failed to clear local Jcode account credentials: {error}"
+                ))),
+            }
+            return;
+        };
+        handle.spawn(async move {
+            let api_key = crate::subscription_catalog::configured_api_key();
+            let remote = if let Some(api_key) = api_key.as_deref() {
+                match crate::subscription_api::configured_api_base() {
+                    Some(api_base) => {
+                        crate::subscription_api::revoke_current_key(
+                            &crate::provider::shared_http_client(),
+                            &api_base,
+                            api_key,
+                        )
+                        .await
+                    }
+                    None => Ok(()),
+                }
+            } else {
+                Ok(())
+            };
+            let local = crate::subscription_catalog::clear_account_credentials();
+            crate::auth::AuthStatus::invalidate_cache();
+            let message = match local {
+                Err(error) => format!(
+                    "Jcode Account Logout\n\nFailed to securely clear local credentials: {error}"
+                ),
+                Ok(()) => match (api_key.is_some(), remote) {
+                    (false, _) => "Jcode Account Logout\n\nNo local credential was present. Local account cache is clear.".to_string(),
+                    (true, Ok(())) => "Jcode Account Logout\n\nThe current key was revoked. Local credentials and account cache were securely cleared.".to_string(),
+                    (true, Err(crate::subscription_api::AccountApiError::Unauthorized)) => "Jcode Account Logout\n\nThe key was already revoked. Local credentials and account cache were securely cleared.".to_string(),
+                    (true, Err(crate::subscription_api::AccountApiError::Offline(_))) => "Jcode Account Logout\n\nLocal credentials and account cache were securely cleared. The API was offline, so remote revocation could not be confirmed.".to_string(),
+                    (true, Err(error)) => format!("Jcode Account Logout\n\nLocal credentials and account cache were securely cleared. Remote revocation could not be confirmed: {error}"),
+                },
+            };
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::UiActivity(
+                crate::bus::UiActivity::background(
+                    Some(session_id),
+                    message,
+                    Some("Jcode account logout complete"),
+                ),
+            ));
+        });
+    }
+
     pub(in crate::tui::app) fn show_jcode_subscription_status(&mut self) {
         let configured_key = crate::subscription_catalog::configured_api_key().is_some();
         let configured_base = crate::subscription_catalog::configured_api_base();

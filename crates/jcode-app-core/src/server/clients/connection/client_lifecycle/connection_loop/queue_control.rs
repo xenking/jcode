@@ -1,3 +1,4 @@
+use super::super::turn_requests::QueueWake;
 use super::*;
 
 impl ClientConnection {
@@ -6,12 +7,17 @@ impl ClientConnection {
         request: Request,
         request_decoded_at: Instant,
     ) {
-        let mut interrupt = false;
-        let mut dispatch_if_idle = false;
-        let mut explicit_send = false;
+        let mut wake = None;
         let mut already_delivered = None;
         let mut removal = None;
         let mut edit_outcome = None;
+        let request = match request {
+            Request::InterruptQueuedPrompt { id, client_id } => Request::InterruptQueuedPrompts {
+                id,
+                ids: vec![client_id],
+            },
+            other => other,
+        };
         let (id, result) = match request {
             Request::QueuePrompt {
                 id,
@@ -65,41 +71,24 @@ impl ClientConnection {
                         }
                     }
                 } else if let Some(name) = active_skill.as_deref() {
-                    let working_dir = match queued_skill_working_dir(
-                        &self.client_session_id,
-                        &self.initial_working_dir,
-                    ) {
-                        Ok(working_dir) => working_dir,
-                        Err(error) => {
-                            if let Err(delivery_error) =
-                                self.client_event_tx.send(ServerEvent::Error {
-                                    id,
-                                    message: format!("Cannot validate queued skill: {error}"),
-                                    retry_after_secs: None,
-                                })
-                            {
-                                crate::logging::debug(&format!(
-                                    "Queue validation error receiver closed: {delivery_error}"
-                                ));
-                            }
-                            return;
-                        }
+                    let event = match self.known_queued_skill(name).await {
+                        Ok(true) => None,
+                        Ok(false) => Some(ServerEvent::QueuedPromptRejected {
+                            id,
+                            reason: crate::protocol::QueuedPromptRejection::UnknownSkill,
+                            skill: name.to_owned(),
+                        }),
+                        Err(error) => Some(ServerEvent::Error {
+                            id,
+                            message: format!("Cannot validate queued skill: {error}"),
+                            retry_after_secs: None,
+                        }),
                     };
-                    let skills = self.registry.skills();
-                    let global = skills.read().await;
-                    let effective = crate::skill::SkillRegistry::effective_for_working_dir(
-                        &global,
-                        Some(std::path::Path::new(&working_dir)),
-                    );
-                    if effective.get(name).is_none() {
+                    if let Some(event) = event {
                         send_client_event_best_effort(
                             &self.client_event_tx,
-                            ServerEvent::QueuedPromptRejected {
-                                id,
-                                reason: crate::protocol::QueuedPromptRejection::UnknownSkill,
-                                skill: name.to_owned(),
-                            },
-                            "client_lifecycle: QueuedPromptRejected",
+                            event,
+                            "client_lifecycle: queued skill",
                         );
                         return;
                     }
@@ -123,7 +112,6 @@ impl ClientConnection {
                     }
                     other => other,
                 };
-                dispatch_if_idle = true;
                 let result = self
                     .session_control
                     .enqueue_user_prompt_with_skill(
@@ -148,6 +136,8 @@ impl ClientConnection {
                         }
                         if delivered {
                             already_delivered = Some((vec![client_id], content));
+                        } else {
+                            wake = Some(QueueWake::Recheck);
                         }
                     });
                 (id, result)
@@ -168,36 +158,22 @@ impl ClientConnection {
                         jcode_agent_runtime::QueuedMessageMode::Queue
                     }
                 };
-                dispatch_if_idle = true;
-                explicit_send = crate::turn_activity::session_is_stopped(&self.client_session_id);
-                let (mode, prioritize) = if explicit_send {
-                    (jcode_agent_runtime::QueuedMessageMode::AfterYield, true)
-                } else {
-                    (mode, false)
-                };
-                (
-                    id,
-                    self.session_control
-                        .set_user_prompt_mode(&client_id, mode, prioritize),
-                )
-            }
-            Request::InterruptQueuedPrompt { id, client_id } => {
-                interrupt = true;
-                explicit_send = true;
-                (
-                    id,
-                    self.session_control.set_user_prompt_mode(
-                        &client_id,
-                        jcode_agent_runtime::QueuedMessageMode::AfterYield,
-                        true,
-                    ),
-                )
+                let result = self
+                    .session_control
+                    .set_user_prompt_mode(&client_id, mode, &self.client_connection_id)
+                    .map(|resume| {
+                        wake = Some(if resume {
+                            QueueWake::Resume
+                        } else {
+                            QueueWake::Recheck
+                        })
+                    });
+                (id, result)
             }
             Request::InterruptQueuedPrompts { id, ids } => {
                 let result = self.session_control.interrupt_user_prompts(&ids).map(
                     |(pending, delivered)| {
-                        interrupt = pending;
-                        explicit_send = pending;
+                        wake = pending.then_some(QueueWake::Interrupt);
                         if !delivered.is_empty() {
                             already_delivered = Some((delivered, String::new()));
                         }
@@ -205,10 +181,9 @@ impl ClientConnection {
                 );
                 (id, result)
             }
-            Request::GetQueuedPrompts { id } => {
-                dispatch_if_idle = true;
-                (id, Ok(()))
-            }
+            // Reading the queue during attach must never resume work left
+            // behind by a failed turn. Subscribe handles durable handoffs.
+            Request::GetQueuedPrompts { id } => (id, Ok(())),
             Request::RemoveQueuedPrompt {
                 id,
                 client_id: _,
@@ -216,7 +191,7 @@ impl ClientConnection {
             } => {
                 let result = self
                     .session_control
-                    .remove_user_prompt(&prompt_id)
+                    .remove_user_prompt(&prompt_id, &self.client_connection_id)
                     .map(|outcome| {
                         removal = Some((prompt_id, outcome));
                     });
@@ -232,14 +207,19 @@ impl ClientConnection {
                 client_id: _,
                 prompt_id,
                 editing,
-            } => (
-                id,
-                self.session_control.set_user_prompt_editing(
-                    &prompt_id,
-                    &self.client_connection_id,
-                    editing,
-                ),
-            ),
+            } => {
+                // A turn can finish while the editor owns the prompt. Cancel
+                // releases the original input under the same stop fence as Save.
+                wake = (!editing).then_some(QueueWake::Recheck);
+                (
+                    id,
+                    self.session_control.set_user_prompt_editing(
+                        &prompt_id,
+                        &self.client_connection_id,
+                        editing,
+                    ),
+                )
+            }
             Request::EditQueuedPrompt {
                 id,
                 client_id: _,
@@ -265,10 +245,16 @@ impl ClientConnection {
                 };
                 // A saved edit is an ordinary queued prompt again: if the
                 // turn that was running has already ended, deliver it now.
-                dispatch_if_idle = true;
+                wake = Some(QueueWake::Recheck);
                 let result = self
                     .session_control
-                    .edit_user_prompt(&prompt_id, content, images, attachments)
+                    .edit_user_prompt(
+                        &prompt_id,
+                        &self.client_connection_id,
+                        content,
+                        images,
+                        attachments,
+                    )
                     .map(|outcome| edit_outcome = Some((prompt_id, outcome)));
                 (id, result)
             }
@@ -335,21 +321,10 @@ impl ClientConnection {
                     )
                     .await;
                 }
-                if explicit_send
-                    && let Err(error) =
-                        crate::turn_activity::global().resume_after_exit(&self.client_session_id)
-                {
-                    crate::logging::warn(&format!(
-                        "Explicit send left the session stopped: {error}"
-                    ));
+                if let Some(wake) = wake {
+                    self.dispatch_after_queue_change(wake, id, request_decoded_at)
+                        .await;
                 }
-                self.dispatch_after_queue_change(
-                    interrupt,
-                    dispatch_if_idle,
-                    id,
-                    request_decoded_at,
-                )
-                .await;
             }
             Err(error) => {
                 send_client_event_best_effort(

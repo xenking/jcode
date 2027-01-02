@@ -284,7 +284,9 @@ impl McpClient {
         Self::connect_inner(name, config, working_dir, false, false).await
     }
 
-    pub(super) async fn connect_for_attachment(
+    /// Connect to the selected server without interactive login or a fallback
+    /// to the process directory. Discard child stderr and redact configured values.
+    pub async fn connect_for_attachment(
         name: String,
         config: &McpServerConfig,
         working_dir: &std::path::Path,

@@ -1,6 +1,95 @@
 use super::*;
 
 #[test]
+fn bounded_catalog_fields_preserve_first_last_and_partial_utf8() {
+    let window = b"\xa9\",\"title\":\"first\",\"absent\":false,\"title\":\"last\",\"text\":\"\xf0";
+    let value = |last| BridgeState::metadata_string(window, "title", last);
+    assert_eq!(value(false).as_deref(), Some("first"));
+    assert_eq!(value(true).as_deref(), Some("last"));
+    assert_eq!(BridgeState::metadata_value(window, "hidden", true), None);
+    assert_eq!(
+        BridgeState::metadata_value(b"\"title\":", "title", false),
+        Some(&[][..])
+    );
+    assert_eq!(BridgeState::metadata_value(b"\"tit", "title", true), None);
+}
+
+#[test]
+fn resolve_sessions_wire_shape() {
+    let request = jcode_harness_api::ApiRequest::ResolveSessions {
+        session_ids: vec!["old".into(), "current".into()],
+    };
+    let frame = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        frame,
+        json!({"req":"resolve_sessions", "session_ids":["old","current"]})
+    );
+    assert_eq!(
+        serde_json::from_value::<jcode_harness_api::ApiRequest>(frame).unwrap(),
+        request
+    );
+}
+
+#[test]
+fn resolve_sessions_only_returns_requested_visible_records_outside_the_recent_page() {
+    let home = ScopedJcodeHome::new("resolve-sessions");
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    for id in ["old", "archived", "hidden", "side", "other", "attached"] {
+        let record =
+            json!({"id":id,"title":format!("{id} name"),"hidden":id=="hidden","messages":[]});
+        std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    let visibility = home
+        .path
+        .join("state")
+        .join(jcode_session_types::SIDE_QUESTION_VISIBILITY_DIR);
+    std::fs::create_dir_all(&visibility).unwrap();
+    std::fs::write(visibility.join("side.json"), b"true").unwrap();
+    let mut bridge = BridgeState::default();
+    assert!(matches!(
+        only_reply_event(bridge.api_request_to_legacy(&json!({
+            "req": "archive_session", "id": 1, "session_id": "archived"
+        }))),
+        ApiEvent::Ok
+    ));
+    bridge.session_id = Some("attached".into());
+    bridge.user_connected_sessions.insert("other".into());
+    let req = json!({"id":2, "req":"resolve_sessions", "include_archived":true, "limit":0,
+        "session_ids":["old","old","archived","missing","hidden","side"]});
+    let ApiEvent::Sessions { sessions, .. } = only_reply_event(bridge.api_request_to_legacy(&req))
+    else {
+        panic!("expected catalog");
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session_id, "old");
+    assert_eq!(sessions[0].title.as_deref(), Some("old name"));
+    assert_eq!(bridge.session_id.as_deref(), Some("attached"));
+}
+
+#[test]
+fn resolve_sessions_rejects_invalid_ids_before_touching_the_catalog() {
+    for session_ids in [
+        json!(null),
+        json!(["valid", "../bad"]),
+        json!(["paired://x"]),
+        json!([1]),
+        json!(vec!["one"; 257]),
+    ] {
+        let event = only_reply_event(BridgeState::default().api_request_to_legacy(
+            &json!({"req":"resolve_sessions","id":1,"session_ids":session_ids}),
+        ));
+        assert!(matches!(
+            event,
+            ApiEvent::Error {
+                code: ErrorCode::InvalidRequest,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn session_list_reports_agent_origin_and_latest_reply_from_legacy_records() {
     let home = ScopedJcodeHome::new("session-catalog-activity");
     let sessions = home.path.join("sessions");
@@ -597,4 +686,81 @@ fn appended_worker_ancestors_take_ownership_from_the_swarm_snapshot() {
     ] {
         assert_eq!(lineage(request.clone()), expected, "{request}");
     }
+}
+
+#[test]
+fn session_list_recovers_save_label_missing_from_older_index_rows() {
+    let home = ScopedJcodeHome::new("save-label-fallback");
+    let sessions_dir = home.path.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::write(
+        sessions_dir.join("session_labelled.json"),
+        json!({
+            "title": "Fundraising catch-up",
+            "messages": [{"role": "user", "content": "hello"}],
+            "saved": true,
+            "save_label": "investor catch up work",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(BridgeState::recent_session_index_entries().is_empty());
+    let connection = Connection::open(home.path.join("session-metadata-v1.sqlite3")).unwrap();
+    connection
+        .execute(
+            "INSERT INTO recent_sessions (session_id, generated_title, saved, updated_at_ms)
+             VALUES ('session_labelled', 'Fundraising catch-up', 1, 5)",
+            [],
+        )
+        .unwrap();
+
+    let event = only_reply_event(
+        BridgeState::default().api_request_to_legacy(&json!({"req": "list_sessions", "id": 1})),
+    );
+    let ApiEvent::Sessions { sessions, .. } = event else {
+        panic!("expected sessions reply, got {event:?}");
+    };
+    let labelled = sessions
+        .iter()
+        .find(|session| session.session_id == "session_labelled")
+        .expect("labelled session listed");
+    assert!(labelled.saved);
+    assert_eq!(
+        labelled.save_label.as_deref(),
+        Some("investor catch up work")
+    );
+}
+
+#[test]
+fn limited_session_list_always_includes_saved_sessions() {
+    let home = ScopedJcodeHome::new("saved-beyond-limit");
+    assert!(BridgeState::recent_session_index_entries().is_empty());
+    let connection = Connection::open(home.path.join("session-metadata-v1.sqlite3")).unwrap();
+    for index in 0..5 {
+        connection
+            .execute(
+                "INSERT INTO recent_sessions (session_id, saved, save_label, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    format!("indexed_{index}"),
+                    index == 0,
+                    (index == 0).then_some("old bookmark"),
+                    index,
+                ],
+            )
+            .unwrap();
+    }
+
+    let event = only_reply_event(
+        BridgeState::default()
+            .api_request_to_legacy(&json!({"req": "list_sessions", "id": 1, "limit": 2})),
+    );
+    let ApiEvent::Sessions { sessions, .. } = event else {
+        panic!("expected sessions reply, got {event:?}");
+    };
+    let saved = sessions
+        .iter()
+        .find(|session| session.session_id == "indexed_0")
+        .expect("saved session beyond the limit is listed");
+    assert_eq!(saved.save_label.as_deref(), Some("old bookmark"));
 }

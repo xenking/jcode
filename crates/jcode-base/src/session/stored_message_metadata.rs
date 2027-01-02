@@ -19,9 +19,13 @@ struct Metadata<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     timestamp: &'a Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tool_started_at_ms: &'a Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     tool_duration_ms: &'a Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     token_usage: &'a Option<StoredTokenUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempts_without_usage: &'a Option<Box<[jcode_session_types::AttemptTiming]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codemode: &'a Option<Box<jcode_session_types::CodemodeSummary>>,
 }
@@ -33,8 +37,10 @@ fn metadata(message: &StoredMessage) -> Metadata<'_> {
         content: &[],
         display_role: &message.display_role,
         timestamp: &message.timestamp,
+        tool_started_at_ms: &message.tool_started_at_ms,
         tool_duration_ms: &message.tool_duration_ms,
         token_usage: &message.token_usage,
+        attempts_without_usage: &message.attempts_without_usage,
         codemode: &message.codemode,
     }
 }

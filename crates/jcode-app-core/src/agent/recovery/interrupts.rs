@@ -1,11 +1,12 @@
 use super::Agent;
 use crate::logging;
-use crate::message::{ContentBlock, Role, ToolDefinition};
+use crate::message::{ContentBlock, Role, ToolCall, ToolDefinition};
 use crate::protocol::ServerEvent;
 use crate::session::StoredDisplayRole;
 use jcode_agent_runtime::{
     InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
 };
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -366,10 +367,7 @@ impl Agent {
     pub fn has_urgent_interrupt(&self) -> bool {
         self.soft_interrupt_queue
             .lock()
-            .map(|q| {
-                q.iter()
-                    .any(|m| m.mode == jcode_agent_runtime::QueuedMessageMode::Steer && m.urgent)
-            })
+            .map(|q| q.iter().any(|m| m.urgent && self.can_inject_steer(m)))
             .unwrap_or(false)
     }
 
@@ -498,9 +496,30 @@ impl Agent {
         self.inject_soft_interrupts().len()
     }
 
-    /// Inject all pending soft interrupt messages into the conversation.
-    /// Returns the combined message content and clears the queue.
+    fn can_inject_steer(&self, message: &SoftInterruptMessage) -> bool {
+        message.editing_by.is_none()
+            && message.mode == jcode_agent_runtime::QueuedMessageMode::Steer
+            && message
+                .active_skill
+                .as_ref()
+                .is_none_or(|name| self.current_skills_snapshot().get(name).is_some())
+    }
+
     pub(super) fn inject_soft_interrupts(&mut self) -> Vec<InjectedSoftInterrupt> {
+        match self.inject_before_tools(&[]) {
+            Continue(groups) => groups,
+            Break(()) => Vec::new(),
+        }
+    }
+
+    /// Check priority, close unstarted tool calls and record the steering
+    /// message in one queue transaction. Send now, Delay and Hold can race
+    /// the boundary. Break leaves delivery to the next turn. Continue
+    /// carries only the inputs actually committed to this turn.
+    pub(super) fn inject_before_tools(
+        &mut self,
+        unstarted: &[ToolCall],
+    ) -> ControlFlow<(), Vec<InjectedSoftInterrupt>> {
         // A cancelled turn never makes another request. Injecting now would
         // put the user's next prompt into history with no reply, and the
         // client would treat it as delivered. Esc after typing a follow-up
@@ -514,7 +533,7 @@ impl Agent {
                     self.soft_interrupt_count()
                 ));
             }
-            return Vec::new();
+            return Break(());
         }
         let queue_handle = self.soft_interrupt_queue.clone();
         let mut queue = match queue_handle.lock() {
@@ -524,17 +543,31 @@ impl Agent {
                     "AGENT_SOFT_INTERRUPT_INJECT_LOCK_FAILED session={}",
                     self.session_id()
                 ));
-                return Vec::new();
+                return Continue(Vec::new());
             }
         };
+        // Send now commits the new mode before signalling cancellation.
+        // A tool boundary between the two must not launch new work or
+        // consume the selected prompt as ordinary steering.
+        if self.is_graceful_shutdown()
+            || queue.iter().any(|m| {
+                m.mode == jcode_agent_runtime::QueuedMessageMode::Interrupt
+                    && m.editing_by.is_none()
+            })
+        {
+            return Break(());
+        }
+        if queue.is_empty()
+            || (!unstarted.is_empty()
+                && !queue.iter().any(|m| m.urgent && self.can_inject_steer(m)))
+        {
+            return Continue(Vec::new());
+        }
         let previous_queue = queue.clone();
         let initial_message_count = self.session.message_count();
         let initial_active_skill = self.active_skill.clone();
         let initial_pinned_skills = self.session.pinned_skill_names().to_vec();
         let messages: Vec<SoftInterruptMessage> = {
-            if queue.is_empty() {
-                return Vec::new();
-            }
             logging::info(&format!(
                 "AGENT_SOFT_INTERRUPT_INJECT_DRAIN session={} pending_count={} urgent_count={} total_content_bytes={}",
                 self.session_id(),
@@ -546,16 +579,24 @@ impl Agent {
                     .sum::<usize>()
             ));
             let (steering, waiting): (Vec<_>, Vec<_>) = queue.drain(..).partition(|message| {
-                message.editing_by.is_none()
-                    && message.mode == jcode_agent_runtime::QueuedMessageMode::Steer
-                    && message
-                        .active_skill
-                        .as_ref()
-                        .is_none_or(|name| self.current_skills_snapshot().get(name).is_some())
+                (unstarted.is_empty() || message.urgent) && self.can_inject_steer(message)
             });
             *queue = waiting;
             steering
         };
+        if messages.is_empty() {
+            return Continue(Vec::new());
+        }
+        for call in unstarted {
+            self.add_message(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: call.id.clone(),
+                    content: "[Skipped before starting to apply user guidance]".to_owned(),
+                    is_error: Some(true),
+                }],
+            );
+        }
 
         let mut injected = Vec::new();
         let mut current_source: Option<SoftInterruptSource> = None;
@@ -781,18 +822,25 @@ impl Agent {
             );
         }
 
-        if let Err(err) = self.session.save() {
+        let save_error = if injected.is_empty() {
+            None
+        } else {
+            self.session.save().err()
+        };
+        if injected.is_empty() || save_error.is_some() {
             self.session.truncate_messages(initial_message_count);
             self.active_skill = initial_active_skill;
             self.session.set_pinned_skill_names(initial_pinned_skills);
             self.refresh_profile_tool_policy();
             *queue = previous_queue;
-            logging::warn(&format!(
-                "Failed to persist soft interrupt injection for {}: {}",
-                self.session_id(),
-                err
-            ));
-            return Vec::new();
+            if let Some(err) = save_error {
+                logging::warn(&format!(
+                    "Failed to persist soft interrupt injection for {}: {}",
+                    self.session_id(),
+                    err
+                ));
+            }
+            return Continue(Vec::new());
         }
         if !self.session.is_ephemeral()
             && let Err(err) = crate::soft_interrupt_store::overwrite(self.session_id(), &queue)
@@ -813,7 +861,7 @@ impl Agent {
                 .map(|interrupt| interrupt.content.len())
                 .sum::<usize>()
         ));
-        injected
+        Continue(injected)
     }
 
     /// Both delivery confirmation and persistence must agree on provenance.

@@ -187,7 +187,7 @@ impl Agent {
         Ok(true)
     }
 
-    pub(crate) fn worker_model_changed_event(&self) -> ServerEvent {
+    pub(crate) fn current_model_changed_event(&self) -> ServerEvent {
         ServerEvent::ModelChanged {
             id: 0,
             model: self.provider_model(),
@@ -262,7 +262,7 @@ impl Agent {
                     .apply_worker_model(&model, effort.as_deref())
                     .map(|changed| {
                         if changed {
-                            send(event_tx, self.worker_model_changed_event());
+                            send(event_tx, self.current_model_changed_event());
                         }
                     }),
                 SwarmWorkerControl::Compact => {

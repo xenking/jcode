@@ -160,12 +160,12 @@ struct FakeBridge {
     alive: bool,
     exit_on_term: bool,
     exit_at: Option<Duration>,
-    request: Option<jcode_sdk::Error>,
+    request: Option<jcode_sdk_core::Error>,
     exits_during_inspection: bool,
 }
 
 impl BridgeRetirement for FakeBridge {
-    fn request(&mut self) -> jcode_sdk::Result<()> {
+    fn request(&mut self) -> jcode_sdk_core::Result<()> {
         match &self.request {
             Some(error) => Err(error.clone()),
             None => Ok(()),
@@ -226,8 +226,8 @@ fn fake_bridge(
             alive: true,
             exit_on_term,
             exit_at: None,
-            request: Some(jcode_sdk::Error::new(
-                jcode_sdk::ErrorKind::UnsupportedCapability,
+            request: Some(jcode_sdk_core::Error::new(
+                jcode_sdk_core::ErrorKind::UnsupportedCapability,
                 "fixture",
             )),
             exits_during_inspection: false,
@@ -418,7 +418,7 @@ fn failed_identity_never_sends_retirement_or_signal() {
         fake: FakeBridge,
     }
     impl BridgeRetirement for Inconclusive<'_> {
-        fn request(&mut self) -> jcode_sdk::Result<()> {
+        fn request(&mut self) -> jcode_sdk_core::Result<()> {
             panic!("identity not established")
         }
         fn alive(&mut self) -> Result<bool> {
@@ -527,13 +527,13 @@ fn vanished_listener_only_allows_rollout_after_bridge_exits() {
 
     drop(listener);
     std::fs::remove_file(&socket).unwrap();
-    let error = jcode_sdk::bundle_bridge::retire_bridge_if_pid(
+    let error = jcode_sdk_core::bundle_bridge::retire_bridge_if_pid(
         &socket,
         process.pid,
         Duration::from_secs(1),
     )
     .unwrap_err();
-    assert_eq!(error.kind, jcode_sdk::ErrorKind::Transport);
+    assert_eq!(error.kind, jcode_sdk_core::ErrorKind::Transport);
 
     for exit_at in [None, Some(Duration::from_millis(200))] {
         let mut fake = FakeBridge {
@@ -630,7 +630,7 @@ fn orphan_selection_sends_real_retirement_request() {
         devices: vec![],
     };
     retire_foreign_bridges(&[process], Path::new("/fixture/new/jcode"), |bridge| {
-        jcode_sdk::bundle_bridge::retire_bridge_if_pid(
+        jcode_sdk_core::bundle_bridge::retire_bridge_if_pid(
             &bridge.sockets[0],
             bridge.pid,
             Duration::from_secs(2),
@@ -892,7 +892,7 @@ fn successor_on_the_listener_path_waits_for_the_discovered_bridge_to_drain() {
     let socket = dir.path().join("jcode-api.sock");
     let successor = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let (process, _) = fake_bridge(&[], false);
-    let changed = jcode_sdk::bundle_bridge::retire_bridge_if_pid(
+    let changed = jcode_sdk_core::bundle_bridge::retire_bridge_if_pid(
         &socket,
         std::process::id() + 1,
         Duration::from_secs(1),

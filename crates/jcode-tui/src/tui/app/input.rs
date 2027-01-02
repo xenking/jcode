@@ -206,6 +206,7 @@ impl App {
     }
 }
 
+use terminal_reports::strip_osc_color_replies;
 pub(super) use terminal_reports::strip_terminal_control_sequences;
 
 /// Remove late OSC 10/11 color replies that the terminal delivered as keys.
@@ -226,88 +227,6 @@ fn scrub_osc_color_replies(app: &mut App) {
     };
     app.input = cleaned;
     app.cursor_pos = cursor;
-}
-
-/// Strip complete OSC color reply bodies from `input`, returning the cleaned
-/// text and the cursor remapped onto it, or `None` when nothing matched.
-///
-/// A body only matches once it is complete: `1N;rgb:` (or `rgba:`) followed by
-/// three (or four for `rgba`) `/`-separated hex components that all share the
-/// first component's width. Requiring equal widths keeps a half-arrived reply
-/// from matching early and leaving its tail behind. An adjacent `]` or `\` (surviving pieces of the OSC
-/// introducer and string terminator) is removed with it.
-fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)> {
-    let bytes = input.as_bytes();
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut search = 0usize;
-    while let Some(found) = input[search..].find(";rgb") {
-        let semi = search + found;
-        search = semi + 1;
-        // `1` then one digit before the `;`: OSC 10..=19 color reports.
-        if semi < 2 || bytes[semi - 2] != b'1' || !bytes[semi - 1].is_ascii_digit() {
-            continue;
-        }
-        let mut start = semi - 2;
-        let follows_reply = ranges.last().is_some_and(|&(_, end)| end == start);
-        if start > 0 && bytes[start - 1].is_ascii_digit() && !follows_reply {
-            continue;
-        }
-        let mut pos = semi + 4;
-        let mut wanted = 3;
-        if bytes.get(pos) == Some(&b'a') {
-            pos += 1;
-            wanted = 4;
-        }
-        if bytes.get(pos) != Some(&b':') {
-            continue;
-        }
-        pos += 1;
-        let hex_run = |from: usize| {
-            bytes[from..]
-                .iter()
-                .take_while(|byte| byte.is_ascii_hexdigit())
-                .count()
-        };
-        let width = hex_run(pos);
-        if !(1..=4).contains(&width) {
-            continue;
-        }
-        pos += width;
-        let mut components = 1;
-        while components < wanted && bytes.get(pos) == Some(&b'/') && hex_run(pos + 1) >= width {
-            pos += 1 + width;
-            components += 1;
-        }
-        if components < wanted {
-            continue;
-        }
-        if start > 0 && bytes[start - 1] == b']' {
-            start -= 1;
-        }
-        if bytes.get(pos) == Some(&b'\\') {
-            pos += 1;
-        }
-        ranges.push((start, pos));
-        search = pos;
-    }
-    if ranges.is_empty() {
-        return None;
-    }
-
-    let mut cleaned = String::with_capacity(input.len());
-    let mut new_cursor = cursor;
-    let mut last = 0usize;
-    for (start, end) in ranges {
-        cleaned.push_str(&input[last..start]);
-        if cursor >= end {
-            new_cursor -= end - start;
-        } else if cursor > start {
-            new_cursor -= cursor - start;
-        }
-        last = end;
-    }
-    cleaned.push_str(&input[last..]);
-    Some((cleaned, new_cursor))
 }
 
 pub(super) fn insert_input_text(app: &mut App, text: &str) {
@@ -758,6 +677,52 @@ pub(super) struct ComposerDraft {
 }
 
 impl ComposerDraft {
+    // Old live drafts expanded equal-sized pastes right-to-left. A deleted
+    // marker left its payload behind, so align surviving markers to the last
+    // slots. Walk back through edits so survivors keep their bindings until
+    // we undo the insertion of a marker with that line count.
+    pub(super) fn number_pastes(&mut self) {
+        let mut slots = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (slot, paste) in self.pasted_contents.iter().enumerate() {
+            slots
+                .entry(paste_placeholder(paste, 0))
+                .or_default()
+                .push(slot);
+        }
+        for (marker, group) in &slots {
+            let mut available = group.len();
+            let mut newer_count: usize = 0;
+            let live = (&mut self.input, &mut self.cursor_pos);
+            for (text, cursor) in std::iter::once(live).chain(
+                self.undo
+                    .iter_mut()
+                    .rev()
+                    .map(|(text, cursor)| (text, cursor)),
+            ) {
+                let hits: Vec<_> = text
+                    .rmatch_indices(marker)
+                    .take(group.len())
+                    .map(|(i, _)| i + marker.len() - 1)
+                    .collect();
+                // A smaller earlier snapshot predates some pastes. An earlier
+                // deletion, by contrast, did not free any payload slots.
+                available = available
+                    .saturating_sub(newer_count.saturating_sub(hits.len()))
+                    .max(hits.len());
+                newer_count = hits.len();
+                for (end, slot) in hits.into_iter().zip(group[..available].iter().rev()) {
+                    if *slot != 0 {
+                        let suffix = format!(" #{}", slot + 1);
+                        text.insert_str(end, &suffix);
+                        if *cursor > end {
+                            *cursor = cursor.saturating_add(suffix.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn has_content(&self) -> bool {
         !self.input.is_empty() || !self.pending_images.is_empty()
     }
@@ -854,13 +819,29 @@ pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
 
 fn expand_paste_placeholders_with(pasted_contents: &[String], input: &str) -> String {
     let mut result = input.to_string();
-    for content in pasted_contents.iter().rev() {
-        let placeholder = paste_placeholder(content);
-        if let Some(pos) = result.rfind(&placeholder) {
-            result.replace_range(pos..pos + placeholder.len(), content);
-        }
+    for (range, content) in paste_spans(input, pasted_contents).into_iter().rev() {
+        result.replace_range(range, content);
     }
     result
+}
+
+// Locate each slot in the original input before replacing anything. A marker
+// inside a pasted file is literal text, never a reference to another paste.
+fn paste_spans<'a>(input: &str, pastes: &'a [String]) -> Vec<(std::ops::Range<usize>, &'a str)> {
+    let mut spans: Vec<_> = pastes
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, text)| {
+            if text.is_empty() {
+                return None;
+            }
+            let marker = paste_placeholder(text, slot);
+            let start = input.rfind(&marker)?;
+            Some((start..start + marker.len(), text.as_str()))
+        })
+        .collect();
+    spans.sort_unstable_by_key(|(range, _)| range.start);
+    spans
 }
 
 /// Run commands queued with Ctrl+Enter in a local (non-remote) session. Stops
@@ -1478,138 +1459,22 @@ impl App {
     }
 }
 
-fn paste_placeholder(content: &str) -> String {
-    let line_count = content.lines().count().max(1);
-    format!(
-        "[pasted {} line{}]",
-        line_count,
-        if line_count == 1 { "" } else { "s" }
-    )
+fn paste_placeholder(content: &str, slot: usize) -> String {
+    let count = content.lines().count().max(1);
+    let unit = if count == 1 { "line" } else { "lines" };
+    if slot == 0 {
+        format!("[pasted {count} {unit}]")
+    } else {
+        format!("[pasted {count} {unit} #{}]", slot + 1)
+    }
 }
 
 #[cfg(test)]
-mod paste_attachment_tests {
-    #[test]
-    fn wire_preserves_same_sized_pastes_and_ignores_deleted_placeholders() {
-        use jcode_session_types::Attachment;
-        let pastes = vec![
-            "one\ntwo".into(),
-            "three\nfour".into(),
-            "stale\ntext\nignored".into(),
-        ];
-        let (content, attachments) = super::paste_attachment_payload(
-            "A [pasted 2 lines] B [pasted 2 lines]",
-            "expanded",
-            &pastes,
-            true,
-        );
-        assert_eq!(content, "A [Pasted text] B [Pasted text]");
-        assert_eq!(
-            attachments,
-            vec![
-                Attachment::PastedText {
-                    text: "one\ntwo".into(),
-                    anchor: None,
-                },
-                Attachment::PastedText {
-                    text: "three\nfour".into(),
-                    anchor: None,
-                }
-            ]
-        );
-    }
-
-    #[test]
-    fn older_daemon_receives_expanded_text() {
-        let (content, attachments) = super::paste_attachment_payload(
-            "[pasted 2 lines]",
-            "one\ntwo",
-            &["one\ntwo".into()],
-            false,
-        );
-        assert_eq!(content, "one\ntwo");
-        assert!(attachments.is_empty());
-    }
-}
+#[path = "input/tests/paste_attachment_tests.rs"]
+mod paste_attachment_tests;
 
 #[path = "input/submission.rs"]
 mod submission;
-
-impl App {
-    /// Remove reasoning display messages at the given (pre-removal) indices.
-    /// Returns how many were removed.
-    fn remove_reasoning_trace_messages(&mut self, indices: impl Iterator<Item = usize>) -> usize {
-        let mut sorted: Vec<usize> = indices.collect();
-        sorted.sort_unstable();
-        let mut removed = 0usize;
-        for idx in sorted {
-            let idx = idx.saturating_sub(removed);
-            if idx < self.display_messages.len() && self.display_messages[idx].role == "reasoning" {
-                self.display_messages.remove(idx);
-                removed += 1;
-            }
-        }
-        removed
-    }
-
-    pub(in self::super) fn append_streaming_text(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        // Invariant: answer text is never appended *into* an open reasoning
-        // region. If a region is still open when real (non-whitespace) answer
-        // text arrives, close it first so the next `open_reasoning_region` still
-        // inserts its blank-line separator. Without this, a stale
-        // `reasoning_streaming` flag makes `open_reasoning_region` early-return
-        // and the answer tail gets glued directly onto the next reasoning run
-        // (e.g. `...patch + build.Ah, I see...`). Whitespace-only appends (the
-        // separators emitted by the reasoning helpers themselves) never trip
-        // this. `open_reasoning_region` only appends its separator *before*
-        // setting the flag, so this cannot recurse.
-        if self.reasoning_streaming && !text.trim().is_empty() {
-            self.close_reasoning_region(None);
-        }
-        // A whitespace-only append skips the close above, so it pushes text
-        // *past* the live reasoning tail while `reasoning_partial_len` still
-        // claims the tail sits at the end of the buffer. That offset then no
-        // longer describes the buffer, which is the same desync class as
-        // #632/#633/#635. The tail is only rebuildable while it is still the
-        // suffix, so drop it here rather than leave a stale length behind.
-        if self.reasoning_partial_len > 0 {
-            self.reasoning_partial_len = 0;
-        }
-        self.streaming.streaming_text_mut().push_str(text);
-        self.refresh_split_view_if_needed();
-    }
-
-    /// In `current` reasoning display mode, reasoning is shown live but collapsed
-    /// once the assistant commits a message or runs a tool. Strip any
-    /// reasoning-marked lines (identified by [`REASONING_SENTINEL`]) from text
-    /// about to be committed to the transcript. Other modes pass through.
-    pub(in self::super) fn collapse_reasoning_for_commit(&self, content: String) -> String {
-        if !matches!(
-            crate::config::config().display.reasoning_display(),
-            crate::config::ReasoningDisplayMode::Current
-        ) {
-            return content;
-        }
-        strip_reasoning_lines(&content)
-    }
-
-    pub(in self::super) fn take_streaming_text(&mut self) -> String {
-        let content = std::mem::take(self.streaming.streaming_text_mut());
-        self.stream_message_ended = false;
-        self.deferred_stream_done_id = None;
-        self.reasoning_streaming = false;
-        self.reasoning_pending_line.clear();
-        self.reasoning_partial_len = 0;
-        self.reasoning_block_start = None;
-        self.refresh_split_view_if_needed();
-        self.streaming_md_renderer.borrow_mut().reset();
-        crate::tui::mermaid::clear_streaming_preview_diagram();
-        content
-    }
-}
 
 #[path = "input/streaming_text.rs"]
 mod streaming_text;

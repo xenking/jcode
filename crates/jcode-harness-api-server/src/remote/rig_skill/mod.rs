@@ -2,8 +2,8 @@
 //! transport identity, answers mutations itself against current daemon grants,
 //! and passes ordinary harness traffic through to the bridge.
 
-use super::AbortOnDrop;
-use crate::{read_frame_bytes, run_bridge_stream};
+use super::{AbortOnDrop, run_owner_stream};
+use crate::read_frame_bytes;
 use anyhow::{Context, Result};
 use jcode_harness_api::{
     API_VERSION_MAJOR, ApiEvent, ErrorCode, RIG_AGENTS_MERGE_CAPABILITY,
@@ -85,7 +85,7 @@ where
 {
     let (gate_end, bridge_end) = tokio::io::duplex(64 * 1024);
     let (bridge_read, bridge_write) = tokio::io::split(bridge_end);
-    let mut bridge = AbortOnDrop(tokio::spawn(run_bridge_stream(
+    let mut bridge = AbortOnDrop(tokio::spawn(run_owner_stream(
         bridge_read,
         bridge_write,
         legacy_socket,
@@ -124,7 +124,7 @@ where
                 let access = Arc::clone(&access);
                 let answer = tokio::task::spawn_blocking(move || request.answer(&access))
                     .await
-                    .context("OpenRig mutation task")?;
+                    .context("OpenRig mutation task")??;
                 if answers.send(answer).await.is_err() {
                     break;
                 }
@@ -156,8 +156,11 @@ where
                 let hello_answered = hello_ready.is_some() && advertise(&mut frame, &access).await?;
                 peer_out.write_all(&frame).await?;
                 peer_out.flush().await?;
-                if hello_answered && let Some(ready) = hello_ready.take() {
-                    let _ = ready.send(());
+                if hello_answered
+                    && let Some(ready) = hello_ready.take()
+                    && ready.send(()).is_err()
+                {
+                    break;
                 }
                 frame.clear();
             }
@@ -205,7 +208,7 @@ enum DirectRequest {
 }
 
 impl DirectRequest {
-    fn answer(self, access: &RigSkillAccess) -> Vec<u8> {
+    fn answer(self, access: &RigSkillAccess) -> Result<Vec<u8>> {
         match self {
             Self::Skill(request) => answer(access, request),
             Self::Guidance { id, bytes } => reply_line(id, guidance::EVENT, merge(access, &bytes)),
@@ -225,7 +228,11 @@ fn mutation_request(frame: &[u8]) -> Option<DirectRequest> {
     {
         return None;
     }
-    let request: Value = serde_json::from_slice(frame).ok()?;
+    let Ok(request) = serde_json::from_slice::<Value>(frame) else {
+        // A substring match alone cannot identify a mutation. The bridge
+        // handles malformed frames in the ordinary protocol error path.
+        return None;
+    };
     match request.get("req").and_then(Value::as_str)? {
         INSTALL_REQUEST => Some(DirectRequest::Skill(request)),
         guidance::REQUEST => Some(DirectRequest::Guidance {
@@ -241,26 +248,29 @@ fn mutation_request(frame: &[u8]) -> Option<DirectRequest> {
 }
 
 /// The reply line for one install request.
-fn answer(access: &RigSkillAccess, request: Value) -> Vec<u8> {
+fn answer(access: &RigSkillAccess, request: Value) -> Result<Vec<u8>> {
     let id = request.get("id").and_then(Value::as_u64).unwrap_or(0);
     reply_line(id, INSTALLED_EVENT, install(access, request))
 }
 
-fn reply_line(id: u64, event: &str, result: Result<impl serde::Serialize, Refusal>) -> Vec<u8> {
-    let reply = match result {
-        Ok(receipt) => {
-            let mut reply = serde_json::to_value(receipt).expect("a receipt always serializes");
-            reply["v"] = API_VERSION_MAJOR.into();
-            reply["reply_to"] = id.into();
-            reply["ev"] = event.into();
-            reply
+fn reply_line(id: u64, event: &str, result: Result<Value, Refusal>) -> Result<Vec<u8>> {
+    let receipt = result.and_then(|value| match value {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(Refusal::Internal("invalid mutation receipt shape".into())),
+    });
+    let reply = match receipt {
+        Ok(mut fields) => {
+            fields.insert("v".into(), API_VERSION_MAJOR.into());
+            fields.insert("reply_to".into(), id.into());
+            fields.insert("ev".into(), event.into());
+            Value::Object(fields)
         }
         Err(refusal) => serde_json::to_value(ServerFrame::reply(id, refusal.into_event()))
-            .expect("an error frame always serializes"),
+            .context("encode OpenRig mutation error")?,
     };
-    let mut line = reply.to_string().into_bytes();
+    let mut line = serde_json::to_vec(&reply).context("encode OpenRig mutation reply")?;
     line.push(b'\n');
-    line
+    Ok(line)
 }
 
 #[cfg(unix)]

@@ -271,20 +271,32 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
         }
     }
 
+    if let Some(deadline) = app.remote_queue_retry_not_before {
+        if Instant::now() < deadline {
+            return needs_redraw;
+        }
+        app.remote_queue_retry_not_before = None;
+        // No further server event is guaranteed after a deferred reload.
+        // The ordinary tick only handles the visible and hidden queues.
+        if !app.is_processing
+            && remote.has_loaded_history()
+            && (app.pending_prompt_before_history.is_some()
+                || app.pending_prompt_after_model_switch.is_some()
+                || app.submit_input_on_startup)
+        {
+            app.pending_queued_dispatch = true;
+            return true;
+        }
+    }
+
+    // The timer can independently drain these queues. A future retry on its
+    // own must not cause a receipt read on every frame before its deadline.
     if dispatch_due_remote_retry(app, remote).await
         || ((!app.queued_commands.is_empty() || app.has_queued_followups())
             && server_events::hold_for_hosted_receipt(app, remote))
     {
         return true;
     }
-
-    if app
-        .remote_queue_retry_not_before
-        .is_some_and(|deadline| Instant::now() < deadline)
-    {
-        return needs_redraw;
-    }
-    app.remote_queue_retry_not_before = None;
 
     // Esc redirect hold. On timeout this arms pending_queued_dispatch, which
     // the next check hands to the normal follow-up path.
@@ -435,6 +447,7 @@ pub(in super::super) async fn dispatch_due_remote_retry(
     if app
         .rate_limit_reset
         .is_none_or(|deadline| Instant::now() < deadline)
+        || app.held_network_deadline().is_some()
     {
         return false;
     }
@@ -477,16 +490,6 @@ pub(in super::super) async fn dispatch_due_remote_retry(
     }
     let pending = pending.clone();
     app.rate_limit_reset = None;
-    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
-        && !crate::network_retry::is_probably_online().await
-    {
-        app.schedule_pending_remote_network_wait("network probe still failing");
-        return true;
-    }
-    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
-        app.status = ProcessingStatus::Idle;
-        app.status_detail = None;
-    }
     let status = if pending.auto_retry {
         "✓ Retrying continuation..."
     } else {

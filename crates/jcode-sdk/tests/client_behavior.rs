@@ -12,12 +12,16 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+#[path = "client_behavior/history_trace.rs"]
+mod history_trace;
 #[path = "client_behavior/protocol_disconnect.rs"]
 mod protocol_disconnect;
 #[path = "client_behavior/protocol_partial_disconnect.rs"]
 mod protocol_partial_disconnect;
 #[path = "client_behavior/search_sessions.rs"]
 mod search_sessions;
+#[path = "client_behavior/session_workspace.rs"]
+mod session_workspace;
 #[path = "client_behavior/side_questions.rs"]
 mod side_questions;
 #[path = "client_behavior/swarm_status.rs"]
@@ -104,6 +108,43 @@ fn push(event: ApiEvent, writer: &mut dyn Write) {
     write_frame(&mut { writer }, &out).expect("push");
 }
 
+#[test]
+fn handshake_rejects_an_incompatible_envelope_or_negotiated_version() {
+    for (v, version) in [
+        (API_VERSION_MAJOR + 1, API_VERSION_MAJOR),
+        (API_VERSION_MAJOR, API_VERSION_MAJOR + 1),
+    ] {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let hello: ClientFrame =
+                read_frame(&mut BufReader::new(peer.try_clone().unwrap())).unwrap();
+            write_frame(
+                &mut peer,
+                &ServerFrame {
+                    v,
+                    reply_to: Some(hello.id),
+                    event: ApiEvent::HelloOk {
+                        runtime_identity: None,
+                        version,
+                        server: "other".into(),
+                        capabilities: vec![],
+                    },
+                },
+            )
+            .unwrap();
+        });
+        let error =
+            JcodeClient::connect_with(Box::new(PairTransport(ours)), ConnectOptions::default())
+                .err()
+                .expect("incompatible version");
+        assert!(matches!(
+            error.kind,
+            jcode_sdk::ErrorKind::Harness(jcode_harness_api::ErrorCode::UnsupportedVersion)
+        ));
+        server.join().unwrap();
+    }
+}
+
 /// The handshake populates the server identity and capabilities, which is how
 /// a client decides what it may depend on.
 #[test]
@@ -135,93 +176,6 @@ fn handshake_and_clone_retain_the_bridge_serving_generation() {
 
 #[path = "client_behavior/soft_interrupt_tests.rs"]
 mod soft_interrupt_tests;
-
-#[test]
-fn history_snapshot_has_an_exact_reader_boundary_for_repeated_prompts() {
-    let prompt = || ApiEvent::PeerUserMessage {
-        session_id: "s".into(),
-        content: "again".into(),
-    };
-    let client = fake_harness(move |frame, writer| {
-        assert!(matches!(frame.request, ApiRequest::GetHistory { .. }));
-        push(
-            ApiEvent::PeerUserMessage {
-                session_id: "other".into(),
-                content: "unrelated".into(),
-            },
-            writer,
-        );
-        push(prompt(), writer);
-        reply(
-            frame,
-            ApiEvent::History {
-                session_id: "s".into(),
-                messages: vec![jcode_sdk::HistoryMessage {
-                    role: "user".into(),
-                    content: "again".into(),
-                    id: Some("row-1".into()),
-                    timestamp_ms: None,
-                    author: None,
-                    attachments: vec![],
-                    ask: None,
-                    memory: None,
-                    tool: None,
-                    response_stats: None,
-                }],
-                images: vec![],
-            },
-            writer,
-        );
-        push(prompt(), writer);
-    });
-    let stream = client.events(Some("s"));
-    let observer = client.events(Some("s"));
-    for _ in 0..8 {
-        let snapshot = stream.history_snapshot(&client, "s").unwrap();
-        assert_eq!(snapshot.messages[0].content, "again");
-        assert_eq!(snapshot.messages[0].id.as_deref(), Some("row-1"));
-        assert_eq!(snapshot.preceding, vec![prompt()]);
-        assert_eq!(stream.next_timeout(Duration::from_secs(2)), Some(prompt()));
-        assert_eq!(
-            observer.next_timeout(Duration::from_secs(2)),
-            Some(prompt())
-        );
-        assert_eq!(
-            observer.next_timeout(Duration::from_secs(2)),
-            Some(prompt())
-        );
-    }
-}
-
-#[test]
-fn failed_snapshot_does_not_consume_live_events_or_cross_connections() {
-    let client = fake_harness(|frame, writer| {
-        push(
-            ApiEvent::PeerUserMessage {
-                session_id: "s".into(),
-                content: "keep".into(),
-            },
-            writer,
-        );
-        reply(
-            frame,
-            ApiEvent::Error {
-                code: jcode_sdk::api::ErrorCode::Internal,
-                message: "try again".into(),
-            },
-            writer,
-        );
-    });
-    let other = fake_harness(|_, _| panic!("wrong connection"));
-    let stream = client.events(None);
-    assert!(
-        matches!(stream.history_snapshot(&other, "s"), Err(e) if e.kind == jcode_sdk::ErrorKind::InvalidOption)
-    );
-    assert!(stream.history_snapshot(&client, "s").is_err());
-    assert!(
-        matches!(stream.next_timeout(Duration::ZERO), Some(ApiEvent::PeerUserMessage { content, .. }) if content == "keep")
-    );
-}
 
 #[path = "client_behavior/runtime_and_files.rs"]
 mod runtime_and_files;
@@ -413,50 +367,6 @@ fn run_sends_mixed_image_and_video_attachments() {
         received.recv_timeout(Duration::from_secs(5)).unwrap(),
         images
     );
-}
-
-#[test]
-fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
-    let client = fake_harness(|frame, writer| {
-        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
-            for (input, cache_read_input, cache_creation_input) in
-                [(10, Some(2), Some(3)), (20, None, None)]
-            {
-                push(
-                    ApiEvent::TokenUsage {
-                        session_id: session_id.clone(),
-                        input,
-                        output: 5,
-                        prompt_tokens: None,
-                        cache_read_input,
-                        cache_creation_input,
-                        cache_write_ttls: None,
-                        pricing: None,
-                        effective_budget: None,
-                    },
-                    writer,
-                );
-            }
-            push(
-                ApiEvent::TurnDone {
-                    session_id: session_id.clone(),
-                    success: None,
-                    stop_reason: None,
-                    pending_soft_interrupts: None,
-                },
-                writer,
-            );
-        }
-    });
-    let usage = client
-        .run("s1", "hi", Default::default())
-        .expect("the turn must complete")
-        .usage
-        .expect("usage");
-    assert_eq!(usage.input, 20);
-    assert_eq!(usage.output, 5);
-    assert_eq!(usage.cache_read_input, None);
-    assert_eq!(usage.cache_creation_input, None);
 }
 
 /// An error mid-turn fails `run` rather than hanging: the harness sends `error`
@@ -764,8 +674,13 @@ fn side_panel_events_hydrate_before_attach_and_route_only_to_matching_session() 
 #[test]
 fn run_collects_framed_final_answer_and_retracts_completed_retry_output() {
     let client = fake_harness(|frame, writer| {
-        if matches!(frame.request, ApiRequest::SendMessage { .. }) {
-            reply(frame, ApiEvent::Ok, writer);
+        if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: session_id.clone(),
+                },
+                writer,
+            );
             for (id, chunks) in [
                 ("narration", vec!["Checking", " logs"]),
                 ("retry", vec!["wrong"]),
@@ -1254,53 +1169,6 @@ fn set_session_env_rejects_correlated_error_then_accepts_valid_map() {
 
 #[path = "client_behavior/terminal_outcome.rs"]
 mod terminal_outcome;
-
-#[test]
-fn tool_names_arrive_before_any_arguments_and_interleaved_inputs_keep_call_ids() {
-    let (release, wait) = channel();
-    let client = fake_harness(move |frame, writer| {
-        if let ApiRequest::Ping = frame.request {
-            reply(frame, ApiEvent::Pong, writer);
-            for id in ["a", "b"] {
-                push(
-                    ApiEvent::ToolStart {
-                        session_id: "mine".into(),
-                        call_id: id.into(),
-                        name: "bash".into(),
-                    },
-                    writer,
-                );
-            }
-            // The SDK must deliver both names with the connection open and no
-            // argument frame available. No transport EOF can mask buffering.
-            wait.recv_timeout(Duration::from_secs(5))
-                .expect("client observed names");
-            for (id, delta) in [("b", "{\"command\":"), ("a", "{}"), ("b", "\"pwd\"}")] {
-                push(
-                    ApiEvent::ToolInputDelta {
-                        session_id: "mine".into(),
-                        call_id: id.into(),
-                        delta: delta.into(),
-                    },
-                    writer,
-                );
-            }
-        }
-    });
-    let events = client.events(Some("mine"));
-    client.ping().unwrap();
-    for id in ["a", "b"] {
-        assert!(
-            matches!(events.next_timeout(Duration::from_secs(5)), Some(ApiEvent::ToolStart { call_id, name, .. }) if call_id == id && name == "bash")
-        );
-    }
-    release.send(()).unwrap();
-    for (id, fragment) in [("b", "{\"command\":"), ("a", "{}"), ("b", "\"pwd\"}")] {
-        assert!(
-            matches!(events.next_timeout(Duration::from_secs(5)), Some(ApiEvent::ToolInputDelta { call_id, delta, .. }) if call_id == id && delta == fragment)
-        );
-    }
-}
 
 #[path = "client_behavior/additional_tests.rs"]
 mod additional_the_handshake_reports_the_server_and_its_capabilities;

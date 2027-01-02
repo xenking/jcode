@@ -7,6 +7,17 @@
 use crate::agent::{Agent, MobileReceipts, TurnObserver};
 use crate::provider::Provider;
 
+#[derive(Debug)]
+pub(super) struct SessionOwned(String);
+
+impl std::fmt::Display for SessionOwned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Session {} still has a runtime owner", self.0)
+    }
+}
+
+impl std::error::Error for SessionOwned {}
+
 /// Server-owned handles for lazy restoration, scoped to the publication authority.
 pub(super) struct WorkerReviveContext {
     pub provider: Arc<dyn crate::provider::Provider>,
@@ -104,6 +115,8 @@ pub(crate) struct SessionManager {
     unloaded: StdMutex<HashSet<String>>,
     idle_eviction_count: AtomicU64,
     revive: OnceLock<WorkerReviveContext>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) before_relay_lock: OnceLock<tokio::sync::Notify>,
     // Idle EOF removes both the Agent and the swarm member. Keep diagnostics
     // separate from their lifetimes, never from the lifetime of this daemon.
     turn_failures: StdMutex<HashMap<String, last_turn_failure::Record>>,
@@ -457,6 +470,10 @@ impl SessionReservation<'_> {
         daemon_pool::launch_provider(&crate::server::socket_path())?;
         let cwd = std::path::Path::new(working_dir.context(UNVERIFIED)?);
         let lease = owner.claim_runtime_mutation()?;
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(gate) = self.manager.before_relay_lock.get() {
+            gate.notified().await;
+        }
         let (mut reader, session, digest) =
             super::run_blocking_io(|| Recovery::for_relay_reload(&self.session_id, cwd))?;
         ensure!(
@@ -529,7 +546,7 @@ impl SessionReservation<'_> {
             .and_then(Weak::upgrade)
             .is_some()
         {
-            bail!("Session {} still has a runtime owner", self.session_id);
+            bail!(SessionOwned(self.session_id.clone()));
         }
         Ok(())
     }
@@ -604,7 +621,7 @@ impl SessionReservation<'_> {
             if owner.try_lock().is_ok_and(|closed| closed.is_closed()) {
                 owners.remove(&self.session_id);
             } else {
-                bail!("Session {} still has a runtime owner", self.session_id);
+                bail!(SessionOwned(self.session_id.clone()));
             }
         }
         if let Some(owner) = agents.get(&self.session_id)

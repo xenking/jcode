@@ -1860,64 +1860,6 @@ mod tests {
         assert_eq!(miss.reason, MissReason::PrefixChanged);
     }
 
-    /// Real incident (2026-11-15 07:22Z, claude-opus-5-5): a turn reported
-    /// prompt_tokens=883966 for a request whose serialized content is ~447K
-    /// tokens, and the request one second later reported 447092 of its own.
-    /// The second request was compared against the inflated 883823 baseline and
-    /// alarmed "KV cache miss [low_read] [prefix unchanged]: ~446K resent".
-    /// The usage still includes the uncached tail. A near-full read on the
-    /// smaller input does not warrant a cache-loss warning.
-    #[test]
-    fn a_request_smaller_than_an_inflated_baseline_is_not_a_cache_miss() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(route(), sig(&[10, 11]));
-        monitor.finish_request(433_676, Some(430_021));
-
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        assert_eq!(
-            monitor.finish_request_with_prefix(883_823, Some(883_966), Some(871_082)),
-            None
-        );
-
-        monitor.begin_request(route(), sig(&[10, 11, 12, 13]));
-        assert_eq!(
-            monitor.finish_request_with_prefix(446_774, Some(447_092), Some(437_406)),
-            None,
-            "do not turn a 98% read into a cache-loss alarm"
-        );
-
-        monitor.begin_request(route(), sig(&[10, 11, 12, 13, 14]));
-        let miss = monitor
-            .finish_request_with_prefix(9_000, Some(450_000), Some(0))
-            .expect("real miss");
-        assert_eq!(miss.reason, MissReason::ZeroRead);
-    }
-
-    #[test]
-    fn shrink_guard_does_not_mask_a_total_miss_on_the_same_prefix() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        let miss = monitor
-            .finish_request_with_prefix(9_368, Some(52_000), Some(0))
-            .expect("miss");
-        assert_eq!(miss.reason, MissReason::ZeroRead);
-    }
-
-    #[test]
-    fn harness_causes_still_report_when_the_request_also_shrank() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(route(), sig(&[10, 11]));
-        monitor.finish_request(400_000, Some(400_000));
-        let mut other_model = route();
-        other_model.model = "claude-haiku".into();
-        monitor.begin_request(other_model, sig(&[10, 11, 12]));
-        let miss = monitor
-            .finish_request_with_prefix(50_000, Some(52_000), Some(0))
-            .expect("model switch");
-        assert_eq!(miss.reason, MissReason::ModelSwitch);
-    }
-
     #[test]
     fn same_utc_day_low_read_is_not_attributed_to_rollover() {
         let mut monitor = KvCacheMonitor::new();

@@ -249,14 +249,12 @@ fn get_image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     }
 
     if data.len() > 30 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        if &data[12..16] == b"VP8 " && data.len() > 30 {
-            if data[23] == 0x9D && data[24] == 0x01 && data[25] == 0x2A {
-                let width = (u16::from_le_bytes([data[26], data[27]]) & 0x3FFF) as u32;
-                let height = (u16::from_le_bytes([data[28], data[29]]) & 0x3FFF) as u32;
-                return Some((width, height));
-            }
+        if &data[12..16] == b"VP8 " && data[23..26] == [0x9D, 0x01, 0x2A] {
+            let width = (u16::from_le_bytes([data[26], data[27]]) & 0x3FFF) as u32;
+            let height = (u16::from_le_bytes([data[28], data[29]]) & 0x3FFF) as u32;
+            return Some((width, height));
         }
-        if &data[12..16] == b"VP8L" && data.len() > 25 {
+        if &data[12..16] == b"VP8L" {
             let bits = u32::from_le_bytes([data[21], data[22], data[23], data[24]]);
             let width = (bits & 0x3FFF) + 1;
             let height = ((bits >> 14) & 0x3FFF) + 1;

@@ -71,8 +71,9 @@ pub struct RenderedMessage {
     /// Display-only memory entries of a memory call or injection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<Box<MemoryDisplay>>,
-    /// Present only on the final visible assistant row of a completed stored
-    /// user turn. Tool-only intermediate rounds contribute to these totals.
+    /// Present only on the final visible answer of a completed stored turn,
+    /// including a confirmed user_response receipt. Intermediate tool rounds
+    /// contribute to these totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<ResponseStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

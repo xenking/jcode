@@ -200,6 +200,7 @@ async fn follow(
             opened_by,
             resolution,
         },
+        None,
     );
 }
 

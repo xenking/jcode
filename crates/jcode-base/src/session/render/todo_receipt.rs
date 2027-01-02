@@ -245,7 +245,7 @@ impl<'a> SkillReceipt<'a> {
     }
 
     fn load(&self, session: &str) -> Result<String> {
-        let text = read_artifact(session, self.digest, self.bytes, Some(self.bytes))?;
+        let text = verified_result(session, self.digest, self.bytes)?;
         ensure!(
             text.strip_prefix("## Skill: ")
                 .and_then(|text| text.split_once("\n\n**Base directory**: "))
@@ -254,6 +254,18 @@ impl<'a> SkillReceipt<'a> {
         );
         Ok(text)
     }
+}
+
+pub(in crate::session) fn verified_result(
+    session: &str,
+    digest: &str,
+    size: u64,
+) -> Result<String> {
+    ensure!(
+        valid_digest(digest) && (1..=MAX_SNAPSHOT_BYTES).contains(&size),
+        "invalid result receipt"
+    );
+    read_artifact(session, digest, size, Some(size))
 }
 
 #[cfg(unix)]

@@ -1,4 +1,3 @@
-
 use super::onboarding_flow::{ExternalCli, OnboardingFlow, OnboardingPhase};
 
 #[derive(Clone)]
@@ -1101,13 +1100,14 @@ fn onboarding_state_is_escapable(app: &App) -> bool {
     if app.inline_interactive_state.is_some() || app.session_picker_overlay.is_some() {
         return true;
     }
-    match app.onboarding_phase() {
-        None => true,
-        Some(OnboardingPhase::Suggestions) => true,
-        Some(OnboardingPhase::StartChoice { .. }) => true,
-        Some(OnboardingPhase::Done) => true,
-        _ => false,
-    }
+    matches!(
+        app.onboarding_phase(),
+        None | Some(
+            OnboardingPhase::Suggestions
+                | OnboardingPhase::StartChoice { .. }
+                | OnboardingPhase::Done
+        )
+    )
 }
 
 #[test]
@@ -1611,7 +1611,7 @@ fn import_summary_choose_pill_opens_checkbox_list() {
     });
 }
 
-include!("onboarding_recent_project_tests.rs");
+include!("parts/onboarding/recent_projects.rs");
 
 #[test]
 fn starting_recent_project_review_queues_remote_turn_without_stuck_sending() {
@@ -1658,7 +1658,7 @@ fn recent_project_review_falls_back_cleanly_when_no_repo_is_known() {
     );
 }
 
-include!("onboarding_flow_telemetry.rs");
+include!("parts/onboarding/telemetry.rs");
 
 #[test]
 fn import_less_enter_on_row_toggles_instead_of_committing() {

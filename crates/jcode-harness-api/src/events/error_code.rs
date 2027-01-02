@@ -6,6 +6,9 @@ pub enum ErrorCode {
     UnsupportedVersion,
     UnknownRequest,
     UnknownSession,
+    /// The requested session is held by another owner or processing a turn.
+    /// Only opt-in clients receive this refusal. No mutation was applied.
+    SessionBusy,
     /// The requested queued skill is absent from the daemon's registry.
     UnknownSkill,
     InvalidRequest,

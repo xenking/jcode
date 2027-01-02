@@ -3,6 +3,8 @@ use crate::server::client_writer::send_client_event_best_effort;
 use crate::server::session_manager::FailureCategory;
 #[path = "../../client_account_retry.rs"]
 pub(super) mod account_retry;
+#[path = "queued_media.rs"]
+mod queued_media;
 
 // A client request ID is not a turn identity: clients can reuse it after cancel.
 pub(super) type ProcessingCompletion = (
@@ -180,11 +182,15 @@ impl QueuedPromptClaimGuard {
         }
         Ok(())
     }
-}
 
-impl Drop for QueuedPromptClaimGuard {
-    fn drop(&mut self) {
+    // Committed IDs are already gone. A rejected input must stay editable,
+    // but neither completion nor a restart should retry it without a new send.
+    fn restore(&mut self, failed: bool) {
+        if self.client_ids.is_empty() {
+            return;
+        }
         if let Ok(mut queue) = self.queue.lock() {
+            let mut disarmed = false;
             for item in queue.iter_mut().filter(|item| {
                 item.source == jcode_agent_runtime::SoftInterruptSource::User
                     && item
@@ -193,13 +199,29 @@ impl Drop for QueuedPromptClaimGuard {
                         .is_some_and(|id| self.client_ids.contains(id))
                     && item.mode.is_in_flight()
             }) {
+                if failed && item.urgent {
+                    item.urgent = false;
+                    disarmed = true;
+                }
                 item.mode = if item.mode == jcode_agent_runtime::QueuedMessageMode::InFlightQueue {
                     jcode_agent_runtime::QueuedMessageMode::Queue
                 } else {
                     jcode_agent_runtime::QueuedMessageMode::AfterYield
                 };
             }
+            if disarmed
+                && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
+            {
+                crate::logging::error(&format!("Could not persist failed prompt hold: {error}"));
+            }
+            self.client_ids.clear();
         }
+    }
+}
+
+impl Drop for QueuedPromptClaimGuard {
+    fn drop(&mut self) {
+        self.restore(false);
     }
 }
 
@@ -210,17 +232,19 @@ fn keep_startable_after_update(
     session_id: &str,
     control: &SessionControlHandle,
     agent: &Arc<Mutex<Agent>>,
+    armed_only: bool,
 ) {
-    let marked = control.queued_user_prompts().and_then(|prompts| {
-        let ids: Vec<String> = prompts
-            .into_iter()
-            .filter(|prompt| !prompt.editing)
-            .map(|prompt| prompt.client_id)
-            .collect();
-        if ids.is_empty() {
+    // Even a fresh CLI session needs its first snapshot for the replacement
+    // daemon to attach. Persist it without promoting an unarmed backlog.
+    let ready = if armed_only {
+        Ok(true)
+    } else {
+        control.park_for_update()
+    };
+    let marked = ready.and_then(|parked| {
+        if !parked {
             return Ok(());
         }
-        control.interrupt_user_prompts(&ids)?;
         match agent.try_lock() {
             Ok(mut agent) => agent.persist_session_now(),
             Err(_) => Ok(()),
@@ -250,7 +274,7 @@ pub(super) async fn start_next_queued_prompt(
     server_failover: bool,
     inline_html: bool,
 ) {
-    if *state.client_is_processing || crate::turn_cancel_registry::has_active_turn(session_id) {
+    if *state.client_is_processing || crate::turn_cancel_registry::turn_in_progress(session_id) {
         return;
     }
     let activity = crate::turn_activity::global();
@@ -263,11 +287,11 @@ pub(super) async fn start_next_queued_prompt(
         .queued_user_prompts()
         .map_or(0, |queued| queued.len());
     if start_reservation.is_err() {
-        if !interrupted_only
+        if queued > 0
             && activity.new_turns_paused(session_id)
             && !crate::turn_activity::session_is_stopped(session_id)
         {
-            keep_startable_after_update(session_id, control, agent);
+            keep_startable_after_update(session_id, control, agent, interrupted_only);
         }
         if queued > 0
             && let Some(announce) = activity.defer_if_held(session_id, queued)
@@ -290,6 +314,13 @@ pub(super) async fn start_next_queued_prompt(
     {
         return;
     }
+    let markers = match queued_media::Markers::get() {
+        Ok(markers) => markers,
+        Err(error) => {
+            crate::logging::error(&format!("Invalid queued media marker: {error}"));
+            return;
+        }
+    };
     let prompts = match control.take_user_prompt_batch(interrupted_only) {
         Ok(prompts) if !prompts.is_empty() => prompts,
         Ok(_) => return,
@@ -301,26 +332,11 @@ pub(super) async fn start_next_queued_prompt(
         }
     };
     let client_ids: Vec<String> = prompts.iter().filter_map(|p| p.client_id.clone()).collect();
-    let mut content_parts = Vec::new();
-    let mut images = Vec::new();
-    let mut reminders = Vec::new();
-    for prompt in &prompts {
-        let mut content = prompt.content.clone();
-        let offset = images.len();
-        if offset != 0 {
-            for n in (1..=prompt.images.len()).rev() {
-                content = content.replace(
-                    &format!("[#image {n}]"),
-                    &format!("[#image {}]", n + offset),
-                );
-                content =
-                    content.replace(&format!("[image {n}]"), &format!("[image {}]", n + offset));
-            }
-        }
-        content_parts.push(content);
-        images.extend(prompt.images.clone());
-        reminders.extend(prompt.system_reminder.clone());
-    }
+    let (content, images) = markers.join_queued_media(&prompts);
+    let reminders: Vec<_> = prompts
+        .iter()
+        .filter_map(|p| p.system_reminder.as_deref())
+        .collect();
     {
         let mut connections = connections.write().await;
         if let Some(info) = connections.get_mut(connection_id) {
@@ -337,7 +353,7 @@ pub(super) async fn start_next_queued_prompt(
             attachment_data: None,
             id: QUEUED_TURN_REQUEST_ID,
             queued_client_id: Some(client_ids),
-            content: content_parts.join("\n\n"),
+            content,
             images,
             system_reminder: (!reminders.is_empty()).then(|| reminders.join("\n\n")),
             active_skill: None,
@@ -637,11 +653,15 @@ pub(super) async fn start_processing_message_with_retry(
     let mut agent_guard = match owner {
         Ok(owner) => owner,
         Err(error) => {
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: error.to_string(),
-                retry_after_secs: None,
-            });
+            send_client_event_best_effort(
+                client_event_tx,
+                ServerEvent::Error {
+                    id,
+                    message: error.to_string(),
+                    retry_after_secs: None,
+                },
+                "client_processing: Error",
+            );
             return false;
         }
     };
@@ -752,6 +772,10 @@ pub(super) async fn start_processing_message_with_retry(
     }
     let sessions = sessions.map(Arc::downgrade);
     let status_title = agent_guard.session_display_title_or_name();
+    // Publish acceptance to peer writers before yielding or releasing the agent.
+    let (force_handle, force_registration) = futures::future::AbortHandle::new_pair();
+    let force_guard =
+        crate::turn_cancel_registry::register_force_stop(client_session_id, force_handle);
     drop(agent_guard);
 
     for message in deferred {
@@ -830,12 +854,9 @@ pub(super) async fn start_processing_message_with_retry(
         client_ids: queued_client_id.clone().unwrap_or_default(),
         session_id: client_session_id.to_owned(),
     };
-    let (force_handle, force_registration) = futures::future::AbortHandle::new_pair();
-    let force_guard =
-        crate::turn_cancel_registry::register_force_stop(client_session_id, force_handle);
     *state.task = crate::runtime_activity::spawn_session(client_session_id, async move {
-        let _force_guard = force_guard;
-        let queued_claim = queued_claim;
+        let mut force_guard = Some(force_guard);
+        let mut queued_claim = queued_claim;
         let event_tx = tx.clone();
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let outcome = std::panic::AssertUnwindSafe(futures::future::Abortable::new(
@@ -862,6 +883,7 @@ pub(super) async fn start_processing_message_with_retry(
         ))
         .catch_unwind()
         .await;
+        let aborted = matches!(&outcome, Ok(Err(_)));
         let mut result = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_aborted)) => {
@@ -911,6 +933,7 @@ pub(super) async fn start_processing_message_with_retry(
                 "Could not remove the cancelled prompt from the queue; it remains queued",
             ));
         }
+        queued_claim.restore(result.is_err());
         match &result {
             Ok(()) => crate::logging::info(&format!(
                 "Processing task completed OK for message id={}",
@@ -1057,6 +1080,11 @@ pub(super) async fn start_processing_message_with_retry(
         {
             crate::logging::debug("Client disconnected before account retry catalog delivery");
         }
+        // A peer can enqueue immediately upon seeing the terminal. Release
+        // the startup guard before fanout, except during force-stop cleanup.
+        if !aborted {
+            drop(force_guard.take());
+        }
         // Keep the terminal event on the same ordered fanout channel as the
         // stream. Sending it later from the owning client's event loop could
         // race ahead of the final MessageEnd for newly attached clients.
@@ -1092,69 +1120,39 @@ pub(super) async fn start_processing_message_with_retry(
         // The actor owns final status publication after this task finishes.
         // Retain the reservation in its completion queue, so another connection
         // cannot start work before old ready/failed bookkeeping is settled.
-        let _ = done_tx.send((
-            id,
-            result,
-            completion_report,
-            tokio::task::id(),
-            Some(turn_lease.publication_pin()),
-        ));
+        let yielded = result.is_ok();
+        let owner_gone = done_tx
+            .send((
+                id,
+                result,
+                completion_report,
+                tokio::task::id(),
+                Some(turn_lease.publication_pin()),
+            ))
+            .is_err();
+        // Shutdown can drop the owning connection before this turn finishes.
+        // Only a successful handoff may arm the next prompt for Subscribe.
+        if owner_gone
+            && yielded
+            && pending > 0
+            && let Ok(queue) = pending_queue.lock()
+            && let Err(error) =
+                SessionControlHandle::checkpoint_after_yield(&push_session_id, &queue)
+        {
+            crate::logging::warn(&format!(
+                "Could not checkpoint pending prompts after shutdown: {error}"
+            ));
+        }
         let _ = tx.send(terminal_event);
         events.finish().await;
         // A cancel can land while this turn is still cleaning up, after its own
         // signal was unregistered and reset. Nothing else would disarm it, and
         // the next turn on this agent would then end before its first request.
         stop_signal.reset();
+        drop(force_guard);
         drop(turn_lease);
     });
     reuse
-}
-
-/// Wraps a terminal event in the identity of the session's current (or latest)
-/// turn, so a stale confirmation cannot be mistaken for a newer turn's.
-pub(super) fn turn_scope(
-    sessions: Option<&SessionAgents>,
-    session_id: &str,
-) -> impl Fn(ServerEvent) -> ServerEvent + Send + 'static {
-    let identity = sessions
-        .and_then(|sessions| sessions.turn_observer(session_id))
-        .and_then(|observer| {
-            let (latest, active) = observer.snapshot();
-            active.or_else(|| {
-                (latest > 0).then(|| crate::protocol::TurnIdentity {
-                    runtime_generation: observer.runtime_generation().to_owned(),
-                    turn_id: latest,
-                })
-            })
-        });
-    move |event| match &identity {
-        Some(identity) => ServerEvent::TurnEvent {
-            identity: identity.clone(),
-            text_frames: None,
-            event: Box::new(event),
-        },
-        None => event,
-    }
-}
-
-/// A turn owned by another (possibly dead) connection publishes its terminal
-/// events there, so the requester of the stop would never see one. Send the
-/// requester `event` once the session has no running turn. Never earlier:
-/// a detached stop is only confirmed when the turn has actually exited.
-pub(super) fn confirm_detached_stop(
-    session_id: &str,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-    event: ServerEvent,
-) {
-    let session_id = session_id.to_owned();
-    let tx = client_event_tx.clone();
-    tokio::spawn(async move {
-        let idle = crate::turn_activity::global().wait_until_idle(&session_id);
-        tokio::select! {
-            () = idle => send_client_event_best_effort(&tx, event, "detached stop: Interrupted"),
-            () = tx.closed() => {}
-        }
-    });
 }
 
 /// Tells the client its message waits for a runtime update, not for nothing.
@@ -1172,212 +1170,6 @@ pub(super) fn held_for_update_notice() -> ServerEvent {
         },
         message: "Your message is queued behind a runtime update and will run when it finishes."
             .into(),
-    }
-}
-
-pub(super) async fn cancel_processing_message(
-    state: &mut ProcessingState<'_>,
-    session_control: &SessionControlHandle,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-    swarm: &SwarmStatusRefs<'_>,
-    request_id: Option<u64>,
-    request_decoded_at: Option<Instant>,
-    sessions: Option<&SessionAgents>,
-) {
-    if let Err(error) = super::super::reload_recovery::cancel(&session_control.session_id) {
-        crate::logging::warn(&format!(
-            "Cannot persist recovery Stop for {}: {error}",
-            session_control.session_id
-        ));
-    }
-    // Capture before cancellation releases the reservation. Modern clients
-    // reject unscoped terminal events to protect newer turns from stale ones.
-    let scoped = turn_scope(sessions, &session_control.session_id);
-    let cancel_start = Instant::now();
-    let session_label = state
-        .session_id
-        .as_deref()
-        .unwrap_or(session_control.session_id.as_str())
-        .to_string();
-    // Stop can race reporting after the stream's guard has gone. Only discard
-    // this turn's record, never a successor's failure.
-    let identity = sessions
-        .and_then(|sessions| sessions.turn_observer(&session_label))
-        .and_then(|observer| observer.snapshot().1);
-    let forget_cancelled_failure = || {
-        if let (Some(sessions), Some(owner)) = (sessions, identity.as_ref()) {
-            sessions.forget_turn_failure(&session_label, Some(owner));
-        }
-    };
-    // Cancel only the addressed session. Workers have independent turns.
-    crate::logging::info(&format!(
-        "SERVER_INTERRUPT_CANCEL_RECEIVED request_id={:?} session={} control_session={} client_processing={} message_id={:?} has_task={} decoded_age_ms={:?}",
-        request_id,
-        session_label,
-        session_control.session_id,
-        *state.client_is_processing,
-        *state.message_id,
-        state.task.is_some(),
-        request_decoded_at.map(|instant| instant.elapsed().as_millis())
-    ));
-    if let Some(mut handle) = state.task.take() {
-        if handle.is_finished() {
-            crate::logging::info(&format!(
-                "SERVER_INTERRUPT_CANCEL_IGNORED_FINISHED request_id={:?} session={} message_id={:?} total_ms={}",
-                request_id,
-                session_label,
-                *state.message_id,
-                cancel_start.elapsed().as_millis()
-            ));
-            *state.task = Some(handle);
-            return;
-        }
-        let cancel_epoch = session_control.request_cancel();
-        crate::logging::info(&format!(
-            "SERVER_INTERRUPT_CANCEL_SIGNALLED request_id={:?} session={} message_id={:?} wait_ms=500",
-            request_id, session_label, *state.message_id
-        ));
-        match tokio::time::timeout(std::time::Duration::from_millis(500), &mut handle).await {
-            Ok(_) => {
-                crate::logging::info(&format!(
-                    "SERVER_INTERRUPT_CANCEL_COOPERATIVE_DONE request_id={:?} session={} message_id={:?} elapsed_ms={}",
-                    request_id,
-                    session_label,
-                    *state.message_id,
-                    cancel_start.elapsed().as_millis()
-                ));
-            }
-            Err(_) => {
-                crate::logging::warn(&format!(
-                    "SERVER_INTERRUPT_CANCEL_COOPERATIVE_TIMEOUT request_id={:?} session={} message_id={:?} elapsed_ms={} action=abort_task",
-                    request_id,
-                    session_label,
-                    *state.message_id,
-                    cancel_start.elapsed().as_millis()
-                ));
-                crate::turn_cancel_registry::force_stop(&session_label);
-                match tokio::time::timeout(std::time::Duration::from_millis(500), &mut handle).await
-                {
-                    Ok(_) => crate::logging::info(&format!(
-                        "SERVER_INTERRUPT_CANCEL_ABORT_RELEASED request_id={:?} session={} elapsed_ms={}",
-                        request_id,
-                        session_label,
-                        cancel_start.elapsed().as_millis()
-                    )),
-                    Err(_) => {
-                        *state.task = Some(handle);
-                        return;
-                    }
-                }
-            }
-        }
-        forget_cancelled_failure();
-        // Only clear the cancel we fired: a newer cancel (repeated Esc, jade
-        // relay, another connection) must not be erased before its target
-        // observes it (issue #428).
-        session_control.reset_cancel_if_epoch(cancel_epoch);
-        *state.task = None;
-        *state.client_is_processing = false;
-        if let Some(session_id) = state.session_id.take() {
-            update_member_status(
-                &session_id,
-                "stopped",
-                Some("cancelled".to_string()),
-                swarm.members,
-                swarm.swarms_by_id,
-                Some(swarm.event_history),
-                Some(swarm.event_counter),
-                Some(swarm.event_tx),
-            )
-            .await;
-        }
-        if let Some(message_id) = state.message_id.take() {
-            send_client_event_best_effort(
-                client_event_tx,
-                scoped(ServerEvent::Interrupted),
-                "client_processing: Interrupted",
-            );
-            send_client_event_best_effort(
-                client_event_tx,
-                scoped(ServerEvent::Done { id: message_id }),
-                "client_processing: Done",
-            );
-            crate::logging::info(&format!(
-                "SERVER_INTERRUPT_CANCEL_EVENTS_EMITTED request_id={:?} session={} interrupted=true done_id={} total_ms={}",
-                request_id,
-                session_label,
-                message_id,
-                cancel_start.elapsed().as_millis()
-            ));
-        }
-    } else {
-        crate::logging::warn(&format!(
-            "SERVER_INTERRUPT_CANCEL_NO_LOCAL_TASK request_id={:?} session={} control_session={} client_processing={} message_id={:?}; signalling session cancel handle anyway",
-            request_id,
-            session_label,
-            session_control.session_id,
-            *state.client_is_processing,
-            *state.message_id
-        ));
-        // Nothing is running anywhere for this session, so there is no turn to
-        // interrupt and arming the signal can only harm the *next* one: the
-        // deferred reset below runs 500ms later, and a message sent inside
-        // that window starts with the cancel flag already set and dies
-        // immediately, with no reply and no error. Report the interrupt and
-        // stop. Sessions whose turn is owned by another connection still take
-        // the signalling path, since the registry sees those turns.
-        if !crate::turn_cancel_registry::has_active_turn(&session_control.session_id) {
-            crate::logging::info(&format!(
-                "SERVER_INTERRUPT_CANCEL_IDLE_NOOP request_id={:?} session={}",
-                request_id, session_label
-            ));
-            *state.client_is_processing = false;
-            send_client_event_best_effort(
-                client_event_tx,
-                scoped(ServerEvent::Interrupted),
-                "client_processing: Interrupted",
-            );
-            if let Some(message_id) = state.message_id.take() {
-                send_client_event_best_effort(
-                    client_event_tx,
-                    scoped(ServerEvent::Done { id: message_id }),
-                    "client_processing: Done",
-                );
-            }
-            return;
-        }
-        let cancel_epoch = session_control.request_cancel();
-        forget_cancelled_failure();
-        let reset_control = session_control.clone();
-        tokio::spawn(async move {
-            // The running turn is not owned by this connection (post-reload
-            // recovery, server-initiated turn, or attach), so we cannot await
-            // it. Clear the flag later so the *next* turn is not aborted by a
-            // stale cancel, but only if no newer cancel fired in the meantime:
-            // an unconditional reset here used to erase rapid repeated Esc
-            // cancels before the busy turn observed them (issue #428).
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            // A reattached client may share the actual active turn's signal.
-            // Clearing it here can erase an unobserved cancellation while a
-            // long-running tool is still returning. The active-turn guard
-            // resets that signal when the turn really exits. Detached signals
-            // still need the bounded reset to avoid poisoning the next turn.
-            let control_signal = reset_control.stop_current_turn_signal();
-            let owned_by_active_turn =
-                crate::turn_cancel_registry::active_turn_signals(&reset_control.session_id)
-                    .iter()
-                    .any(|signal| signal.same_instance(&control_signal));
-            if !owned_by_active_turn {
-                reset_control.reset_cancel_if_epoch(cancel_epoch);
-            }
-        });
-        // The owning connection may be gone (reconnect), so confirm to the
-        // requester once the turn has actually exited, never earlier.
-        confirm_detached_stop(
-            &session_control.session_id,
-            client_event_tx,
-            scoped(ServerEvent::Interrupted),
-        );
     }
 }
 

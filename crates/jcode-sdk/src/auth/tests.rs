@@ -144,7 +144,8 @@ if '--print-auth-url' in args:
         user_code='ABCD-1234', expires_at_ms=9999999999999)))
     sys.exit(0)
 if mode == 'hang':
-    (home / 'pid').write_text(str(os.getpid()))
+    (home / 'pid.tmp').write_text(str(os.getpid()))
+    (home / 'pid.tmp').replace(home / 'pid')
     time.sleep(60)
     sys.exit(1)
 if mode == 'exchange-error':

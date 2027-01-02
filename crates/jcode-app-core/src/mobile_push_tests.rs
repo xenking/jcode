@@ -583,6 +583,18 @@ fn mobile_push_prompt_is_latest_human_input_not_internal_continuation() {
         ),
         None
     );
+    let caption = "Attached session images: a diagram and a screenshot";
+    session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::attachment("image/png".into(), "AA==".into()),
+            text(caption),
+        ],
+    );
+    assert_eq!(
+        turn_prompt(session.iter_messages_from(start).as_slice(), "").as_deref(),
+        Some(caption)
+    );
     assert_eq!(
         turn_prompt(&[], "Early failure").as_deref(),
         Some("Early failure")

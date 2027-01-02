@@ -13,6 +13,12 @@ pub(super) enum SimpleKind {
     QueueRemoval,
     QueueEdit,
     RuntimeCommand,
+    PersistentBudget(String),
+    StoredResult {
+        session: String,
+        call: String,
+        handle: String,
+    },
     Detach,
     Tools,
     ToolControl,
@@ -97,6 +103,8 @@ impl BridgeState {
                             | SimpleKind::SessionImage
                             | SimpleKind::ContextBreakdown
                             | SimpleKind::ShakeTools
+                            | SimpleKind::StoredResult { .. }
+                            | SimpleKind::PersistentBudget(_)
                             | SimpleKind::ClientAsk
                             | SimpleKind::ClientAskList
                     )

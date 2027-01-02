@@ -238,6 +238,23 @@ impl Session {
         }
     }
 
+    pub fn record_worker_standard_speed(&mut self, reason: &str) {
+        if let Some(speed) = &mut self.worker_speed
+            && speed.effective != jcode_message_types::SpeedMode::Standard
+        {
+            speed.effective = jcode_message_types::SpeedMode::Standard;
+            speed.reason = Some(reason.into());
+        }
+    }
+
+    pub fn persistent_minutes(&self) -> u16 {
+        self.persistent_budgets.current()
+    }
+
+    pub fn persistent_budget_snapshot(&self) -> jcode_message_types::PersistentBudgets {
+        self.persistent_budgets.clone()
+    }
+
     /// Forget the speed the user picked, so the session runs at Standard.
     pub fn clear_speed_selection(&mut self) {
         self.speed_selection = None;

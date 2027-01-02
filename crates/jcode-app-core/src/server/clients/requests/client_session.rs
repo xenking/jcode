@@ -1469,11 +1469,10 @@ pub(super) async fn handle_resume_session(
     // different session into that published Arc: doing so silently changes
     // every observer's runtime beneath its still-old session ID.
     let source_agent = agent;
-    let mut detached =
+    // The saved target supplies its own debug flag. Calling set_debug on
+    // this placeholder can persist a second, empty session during attach.
+    let detached =
         Agent::new_provisional_with_initial_working_dir(provider.fork(), registry.clone(), None);
-    if let Ok(source) = source_agent.try_lock() {
-        detached.set_debug(source.is_debug());
-    }
     let pre_lock_ms = resume_start.elapsed().as_millis();
     crate::logging::info(&format!(
         "[TIMING] resume pre-restore: session={}, pre_lock={}ms",
@@ -1753,7 +1752,9 @@ pub(super) async fn handle_resume_session(
                         "Failed to restore session: {}",
                         crate::util::format_error_chain(&error)
                     ),
-                    retry_after_secs: None,
+                    retry_after_secs: error
+                        .is::<crate::server::session_manager::SessionOwned>()
+                        .then_some(1),
                 });
             }
             crate::logging::event_warn(

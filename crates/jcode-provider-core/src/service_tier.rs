@@ -9,6 +9,8 @@
 //! - `priority`: Fast mode (normalize the `fast` UI alias before sending upstream)
 //! - `ultrafast`: OpenAI Ultrafast, only for models that support it
 
+use crate::{SpeedAvailability, SpeedMode, SpeedOption};
+
 /// Standard processing.
 pub const SPEED_TIER_STANDARD: &str = "off";
 /// Fast mode (formerly OpenAI Priority processing).
@@ -172,6 +174,105 @@ pub fn step_speed_tier(
     Some((next, ladder[next], at_end))
 }
 
+pub fn anthropic_fast_mode(model: &str, oauth: bool) -> bool {
+    match base_model(model).as_str() {
+        "claude-fable-5-2" => true,
+        "claude-mythos-5-2" => !oauth,
+        _ => false,
+    }
+}
+
+/// OAuth support comes from the specific account's Codex catalog, never from
+/// the platform API model list. A catalog advertises models, not rate limits.
+pub fn openai_speed_options(
+    model: &str,
+    oauth: bool,
+    advertised: Option<&[String]>,
+) -> Vec<SpeedOption> {
+    let model = crate::model_id::canonical(model);
+    let model = model.strip_suffix("[1m]").unwrap_or(&model);
+    let model = crate::model_id::slash_base(model);
+    let public_fast_models = [
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra",
+        "gpt-5.6-luna",
+        "gpt-5.5",
+        "gpt-5.4",
+        "gpt-5.3-codex",
+    ];
+    let matches_model = |family: &str| {
+        model == family
+            || model.strip_prefix(family).is_some_and(|suffix| {
+                suffix.len() == 11 && suffix.bytes().all(|c| c == b'-' || c.is_ascii_digit())
+            })
+    };
+    let public_ultrafast = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"];
+    let mut options = vec![SpeedOption::standard()];
+    for (mode, ids, api_support) in [
+        (
+            SpeedMode::Fast,
+            &["priority", "fast"][..],
+            public_fast_models.into_iter().any(matches_model),
+        ),
+        (
+            SpeedMode::Ultrafast,
+            &["ultrafast"][..],
+            public_ultrafast.into_iter().any(matches_model),
+        ),
+    ] {
+        let (availability, reason) = if oauth {
+            match advertised {
+                Some(tiers) if tiers.iter().any(|tier| ids.contains(&tier.as_str())) => {
+                    (SpeedAvailability::Available, None)
+                }
+                Some(_) => (
+                    SpeedAvailability::Unavailable,
+                    Some(
+                        "The Codex catalog for this account does not advertise this speed for the model",
+                    ),
+                ),
+                None => (
+                    SpeedAvailability::Unknown,
+                    Some(
+                        "This account's Codex catalog did not report speeds for this model. Refresh the model list to check",
+                    ),
+                ),
+            }
+        } else if !api_support {
+            (
+                SpeedAvailability::Unavailable,
+                Some("The OpenAI API does not document this speed for the model"),
+            )
+        } else if mode == SpeedMode::Ultrafast
+            && ["gpt-6-astra", "gpt-6.1-sol"]
+                .into_iter()
+                .any(matches_model)
+        {
+            (SpeedAvailability::Available, None)
+        } else {
+            (
+                SpeedAvailability::Unknown,
+                Some(
+                    "Uses premium OpenAI API rates. Project access and quota have not been verified",
+                ),
+            )
+        };
+        options.push(SpeedOption {
+            mode,
+            availability,
+            reason: reason.map(str::to_owned),
+        });
+    }
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,104 +420,4 @@ mod tests {
             assert_eq!(ultrafast.reason.is_some(), expected != Available);
         }
     }
-}
-use crate::{SpeedAvailability, SpeedMode, SpeedOption};
-
-pub fn anthropic_fast_mode(model: &str, oauth: bool) -> bool {
-    match base_model(model).as_str() {
-        "claude-fable-5-2" => true,
-        "claude-mythos-5-2" => !oauth,
-        _ => false,
-    }
-}
-
-/// OAuth support comes from the specific account's Codex catalog, never from
-/// the platform API model list. A catalog advertises models, not rate limits.
-pub fn openai_speed_options(
-    model: &str,
-    oauth: bool,
-    advertised: Option<&[String]>,
-) -> Vec<SpeedOption> {
-    let model = crate::model_id::canonical(model);
-    let model = model.strip_suffix("[1m]").unwrap_or(&model);
-    let model = crate::model_id::slash_base(model);
-    let public_fast_models = [
-        "gpt-6.2-astra",
-        "gpt-6.2-sol",
-        "gpt-6.1-terra",
-        "gpt-6.1-sol",
-        "gpt-6-astra",
-        "gpt-6-sol",
-        "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
-        "gpt-5.5",
-        "gpt-5.4",
-        "gpt-5.3-codex",
-    ];
-    let matches_model = |family: &str| {
-        model == family
-            || model.strip_prefix(family).is_some_and(|suffix| {
-                suffix.len() == 11 && suffix.bytes().all(|c| c == b'-' || c.is_ascii_digit())
-            })
-    };
-    let public_ultrafast = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"];
-    let mut options = vec![SpeedOption::standard()];
-    for (mode, ids, api_support) in [
-        (
-            SpeedMode::Fast,
-            &["priority", "fast"][..],
-            public_fast_models.into_iter().any(matches_model),
-        ),
-        (
-            SpeedMode::Ultrafast,
-            &["ultrafast"][..],
-            public_ultrafast.into_iter().any(matches_model),
-        ),
-    ] {
-        let (availability, reason) = if oauth {
-            match advertised {
-                Some(tiers) if tiers.iter().any(|tier| ids.contains(&tier.as_str())) => {
-                    (SpeedAvailability::Available, None)
-                }
-                Some(_) => (
-                    SpeedAvailability::Unavailable,
-                    Some(
-                        "The Codex catalog for this account does not advertise this speed for the model",
-                    ),
-                ),
-                None => (
-                    SpeedAvailability::Unknown,
-                    Some(
-                        "This account's Codex catalog did not report speeds for this model. Refresh the model list to check",
-                    ),
-                ),
-            }
-        } else if !api_support {
-            (
-                SpeedAvailability::Unavailable,
-                Some("The OpenAI API does not document this speed for the model"),
-            )
-        } else if mode == SpeedMode::Ultrafast
-            && ["gpt-6-astra", "gpt-6.1-sol"]
-                .into_iter()
-                .any(matches_model)
-        {
-            (SpeedAvailability::Available, None)
-        } else {
-            (
-                SpeedAvailability::Unknown,
-                Some(
-                    "Uses premium OpenAI API rates. Project access and quota have not been verified",
-                ),
-            )
-        };
-        options.push(SpeedOption {
-            mode,
-            availability,
-            reason: reason.map(str::to_owned),
-        });
-    }
-    options
 }

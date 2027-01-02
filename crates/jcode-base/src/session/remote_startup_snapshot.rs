@@ -51,6 +51,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) reasoning_effort: Option<String>,
     #[serde(default)]
     pub(super) speed_selection: Option<StoredSpeedSelection>,
+    #[serde(default)]
+    pub(super) persistent_budgets: jcode_message_types::PersistentBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     #[serde(default)]
@@ -156,6 +158,7 @@ impl Session {
         session.allow_model_fallback = snapshot.allow_model_fallback;
         session.reasoning_effort = snapshot.reasoning_effort;
         session.speed_selection = snapshot.speed_selection;
+        session.persistent_budgets = snapshot.persistent_budgets;
         session.worker_speed = snapshot.worker_speed;
         session.is_swarm_worker = snapshot.is_swarm_worker;
         session.agent_started = snapshot.agent_started;

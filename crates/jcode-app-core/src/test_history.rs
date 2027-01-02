@@ -35,3 +35,26 @@ pub(crate) fn without_image_annotations(messages: &[Message]) -> Vec<Message> {
         })
         .collect()
 }
+
+pub(crate) fn stored(
+    id: impl Into<String>,
+    role: crate::message::Role,
+    content: Vec<ContentBlock>,
+) -> crate::session::StoredMessage {
+    crate::session::StoredMessage {
+        id: id.into(),
+        role,
+        content: content.into(),
+        author: None,
+        memory: None,
+        codemode: None,
+        ask: None,
+        attachment_data: None,
+        display_role: None,
+        timestamp: None,
+        tool_started_at_ms: None,
+        tool_duration_ms: None,
+        attempts_without_usage: None,
+        token_usage: None,
+    }
+}

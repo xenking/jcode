@@ -630,6 +630,7 @@ impl TurnEventChannel {
                 active_workers_for_root(&members, &session_id)
             }
         });
+        let mut snapshots = lease.text_snapshot_requests();
         let publication = lease.publication_pin();
         let identity = lease.identity().clone();
         let task = tokio::spawn(async move {
@@ -655,12 +656,31 @@ impl TurnEventChannel {
             {
                 crate::logging::debug("Turn started without connected event receivers");
             }
+            // A late reader needs the prefix even during a burst. Alternate
+            // when both queues stay ready so a crowd of readers cannot hold
+            // up the turn either. Closing still drains all accepted events.
+            let mut served_snapshot = false;
             loop {
                 let event = tokio::select! {
                     biased;
                     _ = &mut closed => { rx.close(); break; }
+                    Some(connection) = snapshots.recv(), if !served_snapshot || rx.is_empty() => {
+                        served_snapshot = true;
+                        let target = members.read().await.get(&session_id)
+                            .and_then(|member| member.event_txs.get(&connection))
+                            .filter(|tx| !tx.is_closed())
+                            .cloned();
+                        if let Some(target) = target
+                            && let Some(frame) = assistant_text.snapshot(&identity)
+                            && target.send(frame).is_err()
+                        {
+                            crate::logging::debug("Text snapshot receiver disconnected during delivery");
+                        }
+                        continue;
+                    }
                     event = rx.recv() => event,
                 };
+                served_snapshot = false;
                 let Some(event) = event else {
                     break;
                 };

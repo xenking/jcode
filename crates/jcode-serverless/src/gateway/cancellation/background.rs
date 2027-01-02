@@ -109,12 +109,13 @@ mod tests {
             assert!(capture("outer").requested(SCOPE, "nested").await.is_none());
             let request = capture("cmd").requested(SCOPE, "cmd");
             assert!(ask("cmd").is_none());
-            let (ack, mut confirmation) = tokio::join!(biased; request, async {
+            let mut confirmation = None;
+            let (ack, ()) = tokio::join!(biased; request, async {
                 assert!(ask("nested").is_none());
-                let confirmed = ask("cmd").unwrap();
+                confirmation = ask("cmd");
                 assert!(ask("cmd").is_none());
-                confirmed
             });
+            let mut confirmation = confirmation.unwrap();
             let ack = ack.unwrap();
             assert_eq!(
                 confirmation.try_recv(),
@@ -125,10 +126,10 @@ mod tests {
             assert!(capture("cmd").requested(SCOPE, "cmd").await.is_none());
 
             let request = capture("finishing").requested(SCOPE, "finishing");
-            let (ack, confirmation) =
-                tokio::join!(biased; request, async { ask("finishing").unwrap() });
+            let mut finishing = None;
+            let (ack, ()) = tokio::join!(biased; request, async { finishing = ask("finishing"); });
             drop(ack);
-            assert!(confirmation.await.is_err());
+            assert!(finishing.unwrap().await.is_err());
         })
         .await;
     }

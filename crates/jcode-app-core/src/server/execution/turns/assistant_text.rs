@@ -88,6 +88,23 @@ impl AssistantText {
         })
     }
 
+    pub(super) fn snapshot(&self, identity: &TurnIdentity) -> Option<ServerEvent> {
+        let block = self
+            .blocks
+            .last()
+            .filter(|b| self.open && !b.text.is_empty())?;
+        Some(ServerEvent::TurnEvent {
+            identity: identity.clone(),
+            text_frames: Some(vec![AssistantTextFrame::Replace {
+                message_id: block.id.clone(),
+                text: block.text.clone(),
+            }]),
+            event: Box::new(ServerEvent::TextReplace {
+                text: block.text.clone(),
+            }),
+        })
+    }
+
     fn new_response(&mut self) {
         self.open = false;
         self.response_ended = false;

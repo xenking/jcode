@@ -235,7 +235,13 @@ async fn submit(
         .await?
         .expect("provider submission");
     let prompt = stored_prompt(prompt, images)?;
-    let expected = Message::user_with_images(&prompt, images.to_vec());
+    let mut expected = Message::user(&prompt);
+    for (media_type, data) in images {
+        expected.content.push(ContentBlock::Image {
+            media_type: media_type.clone(),
+            data: data.clone(),
+        });
+    }
     assert_eq!(submitted, prompt);
     assert_eq!(current["content"], json!(expected.content));
     Ok(started)
@@ -243,9 +249,17 @@ async fn submit(
 
 async fn cancel(reader: &mut Reader, writer: &mut crate::transport::WriteHalf, id: u64) {
     send(writer, json!({"type":"cancel", "id":id})).await;
+    let mut interrupted = false;
     loop {
         match turn_payload(receive(reader).await) {
-            ServerEvent::Interrupted => return,
+            ServerEvent::Interrupted => interrupted = true,
+            ServerEvent::Ack { id: reply } if reply == id => {
+                assert!(
+                    interrupted,
+                    "cancel acknowledged while the turn was still active"
+                );
+                return;
+            }
             event @ (ServerEvent::Error { .. } | ServerEvent::TurnStarted { .. }) => {
                 panic!("unexpected {event:?}")
             }

@@ -143,7 +143,7 @@ fn model_header_line(
     provider_label: &str,
     upstream: Option<&str>,
     width: usize,
-    placeholder: bool,
+    hide_controls: bool,
     chip: Option<&crate::tui::RoutingChip>,
 ) -> Line<'static> {
     use unicode_width::UnicodeWidthStr;
@@ -152,14 +152,14 @@ fn model_header_line(
     let mut budget = width.saturating_sub(4);
     // The routed account outranks the hint, provider and upstream text, so it
     // is sized first and they give way to it. It never displaces the model.
-    let chip_spans = chip.filter(|_| !placeholder).and_then(|chip| {
+    let chip_spans = chip.filter(|_| !hide_controls).and_then(|chip| {
         let sep = routing_chip::CHIP_SEPARATOR.width();
         routing_chip::fit(chip, budget.saturating_sub(used + sep))
     });
     if let Some(chip_spans) = &chip_spans {
         budget -= routing_chip::CHIP_SEPARATOR.width() + routing_chip::spans_width(chip_spans);
     }
-    if !placeholder && !nice_model.is_empty() {
+    if !hide_controls && !nice_model.is_empty() {
         let hint = "/model to switch · ";
         if used + hint.width() <= budget {
             used += hint.width();

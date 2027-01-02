@@ -84,8 +84,8 @@ fn mermaid_gate_accepts_native_protocol_and_rejects_halfblock_fallback() {
 fn rejected_mermaid_preserves_copyable_source_in_full_and_lazy_markdown() {
     mermaid::with_image_protocol_override(Some(true), || {
         for source in [
-            "sequenceDiagram\n    Alice->>Bob: Hello",
-            "graph LR\n    A[開始] --> B[完了]",
+            "flowchart LR\n    A[unclosed --> B",
+            "graph LR\n    A[開始] -->",
             "flowchart TD\n    A -->",
         ] {
             let md = format!("Before\n\n```mermaid\n{source}\n```\n\nAfter");
@@ -120,17 +120,25 @@ fn rejected_mermaid_preserves_copyable_source_in_full_and_lazy_markdown() {
 #[cfg(feature = "mermaid-renderer")]
 #[test]
 fn supported_mermaid_graph_keeps_image_output_in_full_and_lazy_markdown() {
-    let source = "graph LR\n    Input --> Output\n";
-    let md = format!("```mermaid\n{source}```");
     with_mermaid_rendering_override(Some(true), || {
         mermaid::with_image_protocol_override(Some(true), || {
-            let result = mermaid::render_mermaid_untracked(source, None);
-            assert!(matches!(result, mermaid::RenderResult::Image { .. }));
-            // With no real picker the renderer emits a size label instead of an
-            // inline marker. Preserve its output in either environment.
-            let expected = mermaid::result_to_lines(result, None);
-            assert_eq!(render_markdown(&md), expected);
-            assert_eq!(render_markdown_lazy(&md, None, 0..80), expected);
+            for source in [
+                "graph LR\n    Input --> Output\n",
+                "sequenceDiagram\n    Alice->>Bob: Hello\n",
+                "graph LR\n    A[開始] --> B[完了]\n",
+            ] {
+                let md = format!("```mermaid\n{source}```");
+                let result = mermaid::render_mermaid_untracked(source, None);
+                let mermaid::RenderResult::Image { hash, .. } = result else {
+                    panic!("expected a diagram for {source:?}");
+                };
+                // Terminals without a picker emit a size label instead of an image marker.
+                let expected = mermaid::result_to_lines(result, None);
+                assert_eq!(render_markdown(&md), expected);
+                assert_eq!(render_markdown_lazy(&md, None, 0..80), expected);
+                let original = mermaid::mermaid_source_for_hash(hash).expect("diagram source");
+                assert_eq!(original.trim_end(), source.trim_end());
+            }
         });
     });
 }

@@ -90,19 +90,32 @@ fn rehearsal_keys_drive_the_real_import_summary() {
         let mut app = create_test_app();
         app.start_onboarding_simulator();
 
-        let continue_focused = |app: &App| match app.onboarding_phase() {
+        use crate::tui::app::onboarding_flow::SummaryPill;
+        let focused = |app: &App| match app.onboarding_phase() {
             Some(OnboardingPhase::Login {
                 import: Some(review),
-            }) if !review.choosing => review.continue_focused,
+            }) if !review.choosing => {
+                assert_eq!(
+                    review.continue_focused,
+                    review.summary_pill == SummaryPill::Continue
+                );
+                review.summary_pill
+            }
             other => panic!("expected import summary, got {other:?}"),
         };
-        assert!(continue_focused(&app));
-        app.handle_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
-        assert!(!continue_focused(&app));
-        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert!(continue_focused(&app));
-
-        app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(focused(&app), SummaryPill::Continue);
+        for (key, pill) in [
+            (KeyCode::Right, SummaryPill::ImportLess),
+            (KeyCode::Down, SummaryPill::Telemetry),
+            (KeyCode::Tab, SummaryPill::Serverless),
+            (KeyCode::Right, SummaryPill::Continue),
+            (KeyCode::Up, SummaryPill::Serverless),
+            (KeyCode::Left, SummaryPill::Telemetry),
+            (KeyCode::BackTab, SummaryPill::ImportLess),
+        ] {
+            app.handle_key(key, KeyModifiers::NONE).unwrap();
+            assert_eq!(focused(&app), pill);
+        }
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(matches!(
             app.onboarding_phase(),

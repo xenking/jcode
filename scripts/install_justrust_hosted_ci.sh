@@ -13,7 +13,11 @@ archive="justrust-${target}.tar.gz"
 base="https://github.com/1jehuang/justrust/releases/latest/download"
 curl -fsSL --retry 3 --connect-timeout 15 -o "$work/$archive" "$base/$archive"
 curl -fsSL --retry 3 --connect-timeout 15 -o "$work/$archive.sha256" "$base/$archive.sha256"
-(cd "$work" && sha256sum --check "$archive.sha256")
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$work" && sha256sum --check "$archive.sha256")
+else
+  (cd "$work" && shasum -a 256 --check "$archive.sha256")
+fi
 tar -xzf "$work/$archive" -C "$work/install/bin" --strip-components=1 "justrust-${target}/justrust"
 chmod +x "$work/install/bin/justrust"
 "$work/install/bin/justrust" --version

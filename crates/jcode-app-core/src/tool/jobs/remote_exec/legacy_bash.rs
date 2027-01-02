@@ -292,7 +292,7 @@ impl Watch {
                     interval = (interval * 2).min(Duration::from_secs(15));
                 }
                 BackgroundTaskStatus::Completed if row.exit_code == Some(0) => {
-                    confirmed_completion(&row).ok_or(Missing::Status)?;
+                    confirmed_completion(&row)?;
                     let output = self
                         .read(client, session, files.output, OUTPUT_LINES)
                         .await?;
@@ -323,29 +323,30 @@ impl Watch {
 // adoption wrapper. The wrapper may have completed in between. Only recognize
 // that specific race: the measurement predates adoption, the append follows
 // completion, and the final status and its recorded progress still agree.
-fn confirmed_completion(row: &TaskStatusFile) -> Option<()> {
+fn confirmed_completion(row: &TaskStatusFile) -> Result<(), Missing> {
     use BackgroundTaskEventKind::{Checkpoint, Completed, Progress};
-    use chrono::DateTime;
-    let done = DateTime::parse_from_rfc3339(row.completed_at.as_deref()?).ok()?;
-    let started = DateTime::parse_from_rfc3339(&row.started_at).ok()?;
+    let timestamp =
+        |text: &str| chrono::DateTime::parse_from_rfc3339(text).map_err(|_| Missing::Status);
+    let done = timestamp(row.completed_at.as_deref().ok_or(Missing::Status)?)?;
+    let started = timestamp(&row.started_at)?;
     if done < started {
-        return None;
+        return Err(Missing::Status);
     }
-    let (last, earlier) = row.event_history.split_last()?;
+    let (last, earlier) = row.event_history.split_last().ok_or(Missing::Status)?;
     let terminal = if matches!(last.kind, Progress | Checkpoint) {
-        let progress = last.progress.as_ref()?;
-        let (terminal, _) = earlier.split_last()?;
-        let appended = DateTime::parse_from_rfc3339(&last.timestamp).ok()?;
-        let recorded = DateTime::parse_from_rfc3339(&terminal.timestamp).ok()?;
+        let progress = last.progress.as_ref().ok_or(Missing::Status)?;
+        let (terminal, _) = earlier.split_last().ok_or(Missing::Status)?;
+        let appended = timestamp(&last.timestamp)?;
+        let recorded = timestamp(&terminal.timestamp)?;
         if last.status != Some(BackgroundTaskStatus::Running)
             || last.exit_code.is_some()
             || last.message != progress.message
             || row.progress.as_ref() != Some(progress)
-            || DateTime::parse_from_rfc3339(&progress.updated_at).ok()? > started
+            || timestamp(&progress.updated_at)? > started
             || recorded < done
             || appended < recorded
         {
-            return None;
+            return Err(Missing::Status);
         }
         terminal
     } else {
@@ -363,6 +364,7 @@ fn confirmed_completion(row: &TaskStatusFile) -> Option<()> {
             .count()
             == 1)
         .then_some(())
+        .ok_or(Missing::Status)
 }
 
 struct Files<'a> {

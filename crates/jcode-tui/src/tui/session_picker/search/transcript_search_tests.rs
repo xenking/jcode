@@ -773,6 +773,7 @@ fn native_picker_finds_middle_omitted_from_real_list_index() {
     super::super::loading::invalidate_session_list_cache();
     let id = "session_middleprobe_1770000000000_aaaaaaaaaaaaaaaa";
     let mut session = crate::session::Session::create_with_id(id.into(), None, None);
+    session.set_debug(false);
     let text = format!(
         "{} nativesearchmiddleplatypus {}",
         "head ".repeat(30_000),

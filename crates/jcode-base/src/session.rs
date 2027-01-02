@@ -10,6 +10,7 @@ pub use crate::storage::{
 mod streaming;
 mod window_closures;
 use chrono::{DateTime, Utc};
+use jcode_message_types::PersistentBudgets;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -68,6 +69,8 @@ mod reload_handoff;
 mod render;
 mod snapshot_reader;
 mod storage_paths;
+mod stored_result;
+pub use stored_result::StoredResult;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod usage;
@@ -223,6 +226,8 @@ pub struct Session {
     reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speed_selection: Option<StoredSpeedSelection>,
+    #[serde(default, skip_serializing_if = "PersistentBudgets::is_empty")]
+    persistent_budgets: PersistentBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     /// This session was spawned as a swarm worker, not a user-started session.
@@ -415,6 +420,8 @@ struct SessionStartupStub {
     reasoning_effort: Option<String>,
     #[serde(default)]
     speed_selection: Option<StoredSpeedSelection>,
+    #[serde(default)]
+    persistent_budgets: PersistentBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     #[serde(default)]
@@ -508,8 +515,10 @@ fn is_zero_u64(value: &u64) -> bool {
 
 #[derive(Default)]
 struct MessageMeta {
+    tool_started_at_ms: Option<i64>,
     tool_duration_ms: Option<u64>,
     token_usage: Option<StoredTokenUsage>,
+    attempts_without_usage: Option<Box<[jcode_session_types::AttemptTiming]>>,
     display_role: Option<StoredDisplayRole>,
     codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
     ask: Option<Box<jcode_session_types::AskRecord>>,
@@ -550,15 +559,6 @@ impl Session {
         })
     }
 
-    pub fn record_worker_standard_speed(&mut self, reason: &str) {
-        if let Some(speed) = &mut self.worker_speed
-            && speed.effective != jcode_message_types::SpeedMode::Standard
-        {
-            speed.effective = jcode_message_types::SpeedMode::Standard;
-            speed.reason = Some(reason.into());
-        }
-    }
-
     pub fn is_worker_model_approved(
         &self,
         model: &str,
@@ -596,6 +596,7 @@ impl Session {
         session.allow_model_fallback = stub.allow_model_fallback;
         session.reasoning_effort = stub.reasoning_effort;
         session.speed_selection = stub.speed_selection;
+        session.persistent_budgets = stub.persistent_budgets;
         session.worker_speed = stub.worker_speed;
         session.is_swarm_worker = stub.is_swarm_worker;
         session.agent_started = stub.agent_started;
@@ -1056,6 +1057,7 @@ impl Session {
             allow_model_fallback: false,
             reasoning_effort: None,
             speed_selection: None,
+            persistent_budgets: Default::default(),
             worker_speed: None,
             is_swarm_worker: false,
             agent_started: false,
@@ -1469,27 +1471,6 @@ impl Session {
         )
     }
 
-    pub fn add_tool_result(
-        &mut self,
-        content: impl Into<crate::message::SharedContent>,
-        duration_ms: u64,
-        codemode: Option<Box<jcode_session_types::CodemodeSummary>>,
-        ask: Option<Box<jcode_session_types::AskRecord>>,
-        memory: Option<Box<jcode_session_types::MemoryDisplay>>,
-    ) -> String {
-        self.push_message(
-            Role::User,
-            content,
-            MessageMeta {
-                tool_duration_ms: Some(duration_ms),
-                codemode,
-                ask,
-                memory,
-                ..MessageMeta::default()
-            },
-        )
-    }
-
     fn push_message(
         &mut self,
         role: Role,
@@ -1497,8 +1478,10 @@ impl Session {
         meta: MessageMeta,
     ) -> String {
         let MessageMeta {
+            tool_started_at_ms,
             tool_duration_ms,
             token_usage,
+            attempts_without_usage,
             display_role,
             codemode,
             ask,
@@ -1513,8 +1496,10 @@ impl Session {
             display_role,
             author: None,
             timestamp: Some(Utc::now()),
+            tool_started_at_ms,
             tool_duration_ms,
             token_usage,
+            attempts_without_usage,
             codemode,
             ask,
             memory,
@@ -1680,14 +1665,6 @@ impl Session {
     pub fn inherit_history(&mut self, parent: &Self) {
         self.copy_inherited_transcript(parent);
         self.compaction = parent.compaction.clone();
-    }
-
-    /// Recovery assigns a fresh ID, so move the gap with the surviving row.
-    pub fn add_recovered_message(&mut self, source: &Self, msg: StoredMessage) {
-        let id = self.add_message_ext(msg.role, msg.content, msg.tool_duration_ms, msg.token_usage);
-        if source.has_omitted_response_after(&msg.id) {
-            self.omitted_response_after.insert(id);
-        }
     }
 
     pub fn truncate_messages(&mut self, len: usize) {

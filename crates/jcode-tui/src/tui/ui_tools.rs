@@ -11,10 +11,19 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 mod codemode;
 pub(super) use codemode::codemode_call_rows;
 
-pub(super) use jcode_tui_tool_display::parse_tool_failure;
 pub(crate) use jcode_tui_tool_display::{
     canonical_tool_name, edit_render_name, is_edit_tool_name, resolve_display_tool_name,
 };
+
+pub(super) fn spawned_session_id(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("[swarm] ").unwrap_or(line);
+        line.strip_prefix("Spawned new agent: ")
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+    })
+}
 
 pub(super) fn tool_failure_reason(tool: Option<&ToolCall>, content: &str) -> Option<String> {
     let name = tool.map_or("", |tc| tc.name.as_str());

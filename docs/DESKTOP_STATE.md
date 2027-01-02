@@ -19,9 +19,17 @@ each entry remembers the revision at which it last changed.
 | Key | Value |
 | --- | --- |
 | `layout` | rows of `{panel, width}` slots, any number of rows |
+| `splits` | optional ordered split trees for clients advertising `desktop_splits_v1` |
 | `focus` | the row and panel where the user last was |
 | `panel/<id>` | `{kind: session\|compose, session_id?, title?, working_dir?}` (`working_dir` only on `compose`: an absolute path on this daemon's own machine) |
 | `draft/<panel id>` | `{text, cursor, model?, reasoning_effort?, attachments[]}` |
+
+Clients that need vertical or nested panes store `splits` alongside `layout` in
+one put when the host advertises `desktop_splits_v1`. The `trees` array has one
+tree per tab. Each leaf has `kind: leaf` and a panel `id`. A group has `kind: row`
+or `kind: col`, two to six `children`, and matching positive `shares` adding up
+to one. Each tab can hold up to six distinct panels. Clients fall back to
+`layout` when the trees and ordered panel IDs disagree.
 
 Every value carries `v: 1`. The daemon stores each value by deserializing it
 into the types in `jcode-session-types/src/desktop_state.rs` and serializing it
@@ -62,6 +70,37 @@ change is `{key, value}`; a missing `value` deletes the entry.
   subscriber that fell behind receives an unsolicited `desktop_state` (no
   request id) and replaces what it holds.
 
+## Resolving open sessions
+
+A client with `resolve_sessions_v1` in the harness API handshake can send
+`{"req":"resolve_sessions","session_ids":["session_a","session_b"]}` with a
+request ID. The reply has the same catalog rows as `list_sessions`, even for
+older chats outside its recency window. Match rows by ID to preserve panel
+order. Missing, hidden and archived records are omitted. Each request accepts
+up to 256 native IDs and does not attach to sessions or fetch history.
+
+## Session activity
+
+On daemons advertising `desktop_activity_v1`, a full-access client can send
+`desktop_state_watch_activity` with `session_ids` on the same connection
+after a successful subscription. A request replaces the previous set of up to
+256 native session IDs. An empty list stops the watch. An invalid replacement
+leaves the previous watch intact. Inspect-only connections have no access.
+
+The reply is a `desktop_state_activity` snapshot containing `active` and
+`revision`. Each change to the active subset produces an unsolicited snapshot
+with a higher revision. Execution, tool work and parked questions count as
+activity. Merely checking an empty queue does not. This watch carries no text,
+history or deltas. It runs in memory, independently of the document revision,
+and recovers from a slow reader by resampling the active set.
+
+Rust clients call `DesktopStateStream::watch_activity` and read both kinds of
+updates via `next_message_timeout`. Ignore activity revisions older than or
+equal to the latest snapshot on that connection. Replace the watch after a
+reconnect. Treat an unavailable watch as unknown activity and keep any
+required streams open. Reopen a sleeping session through the normal attach
+path, which restores history even if a whole turn finished between snapshots.
+
 ## Storage and durability
 
 `$JCODE_HOME/desktop-state-v1.sqlite3`, mode 0600 (SQLite, WAL), the same kind
@@ -90,7 +129,15 @@ and reports a fresh snapshot after every reconnect; its `writer()` handle puts
 from another thread. A daemon without the
 capability fails with `UnsupportedCapability` ("Update Jcode on that machine").
 
-## Not yet done
+## Transport limits
+
+The native Rust Iroh endpoint reuses a live QUIC connection to the same
+peer within the endpoint. A bidirectional QUIC stream carries one API
+connection. Tabs that have no attached session can still share a single
+Desktop state subscription and a single activity watch.
+
+The following limitations apply to the WebSocket gateway and its Desktop
+client.
 
 - Desktop client: one `Space` per machine, push/pull, draft lease. See the
   Desktop repository's remote-workspaces plan.

@@ -38,7 +38,9 @@ async fn assert_busy_attach_identity() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save session");

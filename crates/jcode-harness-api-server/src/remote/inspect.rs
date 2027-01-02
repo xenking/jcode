@@ -197,6 +197,11 @@ impl Gate {
         };
         let id = reply.get("reply_to")?.as_u64()?;
         let limit = self.expected.remove(&id)?;
+        if let Some(Value::Array(caps)) = reply.get_mut("capabilities") {
+            // Inspection supports listing published sessions only. New daemon
+            // capabilities must not surface here without a matching admission rule.
+            caps.retain(|cap| cap.as_str() == Some("sessions"));
+        }
         if reply.get("ev").and_then(Value::as_str) == Some("sessions") {
             let published = Arc::clone(&self.published.borrow());
             keep_published(&mut reply, &published, limit);

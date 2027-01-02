@@ -238,7 +238,9 @@ impl App {
         };
 
         let provider_from_hint = WidgetProviderKind::from_provider_key(provider_name);
-        let provider = if provider_from_hint != WidgetProviderKind::Unknown {
+        let provider = if provider_name == Some("serverless") {
+            WidgetProviderKind::from_provider_key(self.hosted_family(model))
+        } else if provider_from_hint != WidgetProviderKind::Unknown {
             provider_from_hint
         } else {
             WidgetProviderKind::from_provider_key(
@@ -290,8 +292,7 @@ impl App {
             // Never guess from the provider family alone: doing so made an
             // unresolved OpenAI API session render cached subscription limits.
             return self
-                .session
-                .route_api_method()
+                .remote_credential_route_hint()
                 .and_then(jcode_provider_core::AuthRoute::parse)
                 .filter(|auth_route| auth_route.active_provider() == provider)
                 .map(|auth_route| auth_route.resolved_credential().into());

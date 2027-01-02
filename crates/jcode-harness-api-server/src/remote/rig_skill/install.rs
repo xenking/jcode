@@ -23,7 +23,8 @@ pub(super) fn install(
 ) -> Result<(), Refusal> {
     let wanted = &request.receipt;
     let scoped = wanted.scope.rig().is_some();
-    let name = tree::c_name(&wanted.name);
+    let name =
+        tree::c_name(&wanted.name).map_err(|_| Refusal::Invalid("invalid skill name".into()))?;
     if scoped
         && let Some(legacy) = SkillTree::open(root, tree::LEGACY, false)?
         && exists_at_nofollow(legacy.skills(), &name)
@@ -46,12 +47,13 @@ pub(super) fn install(
         .open_skill(&name)
         .map_err(|_| modified(&wanted.name, "not a plain directory"))?;
     let previous = if let Some(dir) = &existing {
+        let invalid = || modified(&wanted.name, "not a managed skill or unreadable manifest");
         let previous = if scoped {
-            recorded.cloned().map(Manifest::from_receipt)
+            Manifest::from_receipt(recorded.cloned().ok_or_else(invalid)?)
         } else {
             Manifest::load_legacy(dir)
         }
-        .ok_or_else(|| modified(&wanted.name, "not a managed skill or unreadable manifest"))?;
+        .map_err(|_| invalid())?;
         if !scoped && !previous.belongs_to_install(wanted) {
             return Err(modified(&wanted.name, "managed by another scope or name"));
         }
@@ -78,8 +80,10 @@ pub(super) fn install(
         None
     };
 
-    let stage = stage_name(".rig-skill-stage-");
-    let staged = Manifest::from_receipt(wanted.clone());
+    let stage =
+        stage_name(".rig-skill-stage-").map_err(|error| internal("prepare skill stage", error))?;
+    let staged = Manifest::from_receipt(wanted.clone())
+        .map_err(|error| internal("prepare skill manifest", error))?;
     mkdirat(tree.base(), &stage, 0o700)
         .map_err(|error| internal("create the staging directory", error))?;
     let mut cleanup = Some(&staged);

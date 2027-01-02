@@ -311,13 +311,8 @@ fn select_available_session_name(
 /// Try to extract the memorable name from a session ID
 /// e.g., "session_fox_1234567890_deadbeefcafebabe" -> Some("fox")
 pub fn extract_session_name(session_id: &str) -> Option<&str> {
-    if let Some(rest) = session_id.strip_prefix("session_") {
-        if let Some(pos) = rest.find('_') {
-            let name = &rest[..pos];
-            return Some(name.strip_prefix("exec-").unwrap_or(name));
-        }
-    }
-    None
+    let (name, _) = session_id.strip_prefix("session_")?.split_once('_')?;
+    Some(name.strip_prefix("exec-").unwrap_or(name))
 }
 
 /// True when `value` has the exact shape of a generated storage session id:

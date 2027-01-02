@@ -1398,17 +1398,6 @@ impl App {
                 credits.display_value()
             ));
         }
-        if let Some(credits) = &provider.openai_reset_credits {
-            let marker = if credits.available_count > 0 {
-                '+'
-            } else {
-                ':'
-            };
-            details.push(format!(
-                "{marker} Banked resets\t{} available",
-                credits.available_count
-            ));
-        }
         if let Some(offer) = &provider.anthropic_limit_reset {
             let next = offer
                 .next_available_at
@@ -1437,7 +1426,10 @@ impl App {
             }
             lines.extend(details);
         }
-        if lines.len() == 1 {
+        if lines.len() == 1
+            && provider.openai_reset_credits.is_none()
+            && provider.anthropic_banked_resets.is_none()
+        {
             lines.push("- No usage data reported for this account.".to_string());
         }
         lines.join("\n")
@@ -1496,134 +1488,6 @@ impl App {
         } else {
             "*ok\tconnected".to_string()
         }
-    }
-
-    pub(super) fn run_fix_command(&mut self) {
-        let mut actions: Vec<String> = Vec::new();
-        let mut notes: Vec<String> = Vec::new();
-        let last_error = self.last_stream_error.clone();
-        let context_error = last_error
-            .as_deref()
-            .map(is_context_limit_error)
-            .unwrap_or(false);
-
-        let repaired = self.repair_missing_tool_outputs();
-        if repaired > 0 {
-            actions.push(format!("Recovered {} missing tool output(s).", repaired));
-        }
-
-        if self.summarize_tool_results_missing().is_some() {
-            self.recover_session_without_tools();
-            actions.push("Created a recovery session with text-only history.".to_string());
-        }
-
-        if self.provider_session_id.is_some() || self.session.provider_session_id().is_some() {
-            self.provider_session_id = None;
-            self.session.forget_provider_session();
-            actions.push("Reset provider session resume state.".to_string());
-        }
-
-        if !self.is_remote && self.provider.supports_compaction() {
-            let observed_tokens = self
-                .current_stream_context_tokens()
-                .or_else(|| context_error.then_some(self.context_limit));
-            let compaction = self.registry.compaction();
-            match compaction.try_write() {
-                Ok(mut manager) => {
-                    let mut provider_messages = self.materialized_provider_messages();
-                    let before_recovery = provider_messages.clone();
-                    if let Some(tokens) = observed_tokens {
-                        manager.update_observed_input_tokens(tokens);
-                    }
-                    let usage = manager.context_usage_with(&provider_messages);
-                    if usage > 1.5 {
-                        let recovery = match manager
-                            .recover_within_budget(&mut provider_messages, |text| {
-                                crate::agent::store_recovery_original(self.session.id(), text)
-                            }) {
-                            Ok(recovery) => recovery,
-                            Err(error) => {
-                                self.push_display_message(DisplayMessage::error(format!(
-                                    "Recovery could not store originals: {error:#}"
-                                )));
-                                return;
-                            }
-                        };
-                        match recovery.dropped {
-                            Some(dropped) if dropped > 0 => {
-                                self.sync_session_compaction_state_from_manager(&manager);
-                                actions.push(format!(
-                                    "Emergency compaction: dropped {} old messages (context was at {:.0}%).",
-                                    dropped,
-                                    usage * 100.0
-                                ));
-                            }
-                            Some(_) => {}
-                            None => {
-                                notes.push("Hard compaction failed.".to_string());
-                            }
-                        }
-                        if recovery.shaken_tokens > 0 || recovery.truncated > 0 {
-                            self.persist_recovery_messages(&before_recovery, &provider_messages);
-                        }
-                        if recovery.truncated > 0 {
-                            actions.push(format!(
-                                "Emergency truncation: shortened {} large tool result(s) to fit context.",
-                                recovery.truncated
-                            ));
-                        }
-                    } else {
-                        match manager.force_compact_with(&provider_messages, self.provider.clone())
-                        {
-                            Ok(()) => {
-                                actions.push("Started background context compaction.".to_string())
-                            }
-                            Err(reason) => match manager.hard_compact_with(&provider_messages) {
-                                Ok(dropped) => {
-                                    self.sync_session_compaction_state_from_manager(&manager);
-                                    actions.push(format!(
-                                            "Emergency compaction: dropped {} old messages (normal compaction failed: {}).",
-                                            dropped, reason
-                                        ));
-                                }
-                                Err(hard_reason) => {
-                                    notes.push(format!(
-                                        "Compaction not started: {}. Emergency fallback: {}",
-                                        reason, hard_reason
-                                    ));
-                                }
-                            },
-                        }
-                    }
-                }
-                Err(_) => notes.push("Could not access compaction manager (busy).".to_string()),
-            };
-        } else {
-            notes.push("Compaction is unavailable for this provider.".to_string());
-        }
-
-        self.context_warning_shown = false;
-        self.last_stream_error = None;
-        self.set_status_notice("Fix applied");
-
-        let mut content = String::from("Fix Results:\n");
-        if actions.is_empty() {
-            content.push_str("• No structural issues detected.\n");
-        } else {
-            for action in &actions {
-                content.push_str(&format!("• {}\n", action));
-            }
-        }
-        for note in &notes {
-            content.push_str(&format!("• {}\n", note));
-        }
-        if let Some(last_error) = &last_error {
-            content.push_str(&format!(
-                "\nLast error: {}",
-                crate::util::truncate_str(last_error, 200)
-            ));
-        }
-        self.push_display_message(DisplayMessage::system(content));
     }
 }
 

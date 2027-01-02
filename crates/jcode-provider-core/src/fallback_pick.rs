@@ -67,7 +67,10 @@ fn frontier_claude_version(model: &str) -> Option<(usize, usize)> {
     {
         return None;
     }
-    bounded_version(major.parse().ok()?, minor.parse().ok()?)
+    let (Ok(major), Ok(minor)) = (major.parse(), minor.parse()) else {
+        return None;
+    };
+    bounded_version(major, minor)
 }
 
 fn bounded_version(major: u64, minor: u64) -> Option<(usize, usize)> {

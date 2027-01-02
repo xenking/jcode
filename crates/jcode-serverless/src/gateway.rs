@@ -83,7 +83,7 @@ mod vault_exchange;
 pub use vault_exchange::{AuthExchangeRequest, validate_byok_snapshot};
 mod vault_routes;
 mod worker;
-use admin_session::{admin_awaiting_admission, admin_session_path};
+use admin_session::admin_session_path;
 pub use cancellation::{
     InterleaveRequest, LiveBashHandoff, LiveInterleaves, LiveTurnEvent, LiveTurnProgress,
     LiveVaultSync, live_event_reporter, live_execution_reporter, live_interleave_receiver,
@@ -141,89 +141,6 @@ pub fn byok_default_model(provider: &str) -> String {
         )
     };
     jcode_env::var(key).unwrap_or_else(|_| fallback.to_owned())
-}
-
-/// Saved transcripts are only written when a turn completes. Merge the turn
-/// checkpoint so sessions whose first (or latest) turn is still running, or
-/// died mid-turn, still show their conversation including the pending prompt.
-fn admin_transcript_view(
-    (tenant, session): (&str, &str),
-    transcript: Option<Vec<u8>>,
-    checkpoint: Option<Vec<u8>>,
-    progress: Option<LiveTurnProgress>,
-    view: Option<client_view::ClientView>,
-) -> Option<Vec<u8>> {
-    let checkpoint: Option<serde_json::Value> =
-        checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
-    let unfinished = checkpoint
-        .as_ref()
-        .and_then(|c| c.get("unfinished").or_else(|| c.get("in_flight")))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or_default();
-    let pending = checkpoint
-        .as_ref()
-        .filter(|_| unfinished || transcript.is_none());
-    let mut saved: serde_json::Value = match &transcript {
-        Some(bytes) => serde_json::from_slice(bytes).ok()?,
-        None => serde_json::json!({ "turns": [] }),
-    };
-    if let Some(obj) = saved.as_object_mut() {
-        session_file::remove_receipts(obj);
-        // A user-supplied session file cannot stand in for a client report.
-        obj.remove("client_view");
-        if let Some(view) = &view {
-            obj.insert("client_view".into(), serde_json::to_value(view).ok()?);
-        }
-        let awaiting_admission =
-            pending.is_some_and(|cp| admin_awaiting_admission(tenant, session, cp));
-        // Saved transcripts can be uploaded by clients. Never trust queue fields there.
-        obj.remove("pending_dispatch");
-        obj.remove("pending_turn_id");
-        obj.insert("awaiting_admission".into(), awaiting_admission.into());
-    }
-    let encode = |mut view| {
-        session_index::redact_replay(&mut view);
-        serde_json::to_vec(&view).ok()
-    };
-    let Some(cp) = pending else {
-        return (transcript.is_some() || view.is_some())
-            .then(|| encode(saved))
-            .flatten();
-    };
-    let prompt = cp["prompt"].as_str().unwrap_or_default();
-    let mut history = cp["context"]["history"]
-        .as_array()
-        .cloned()
-        .or_else(|| {
-            saved["context"]["history"]
-                .as_array()
-                .filter(|h| !h.is_empty())
-                .cloned()
-        })
-        .or_else(|| saved["relay_history"].as_array().cloned())
-        .unwrap_or_default();
-    match &cp["context"]["current_message"] {
-        serde_json::Value::Null if !prompt.is_empty() => history.push(serde_json::json!({
-            "role": "user",
-            "content": [{"type": "text", "text": prompt}],
-        })),
-        serde_json::Value::Null => {}
-        message => history.push(message.clone()),
-    }
-    if history.is_empty() {
-        return (transcript.is_some() || view.is_some())
-            .then(|| encode(saved))
-            .flatten();
-    }
-    if let Some(obj) = saved.as_object_mut() {
-        obj.remove("context");
-        obj.insert("relay_history".into(), serde_json::Value::Array(history));
-        obj.insert("in_flight".into(), unfinished.into());
-        // Only this generation's registry can supply live progress.
-        obj.insert("live_progress".into(), serde_json::json!(progress));
-        obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
-    }
-    encode(saved)
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {

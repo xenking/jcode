@@ -869,6 +869,7 @@ impl Agent {
                         }
                     }
                     StreamEvent::ResolvedModel { model } => {
+                        usage.resolve_model(&model);
                         usage.observe_mobile_model(&model, None);
                         usage_recorder.resolve_model(model);
                     }
@@ -1248,13 +1249,12 @@ impl Agent {
             let hosted_reply = hosted.reply_id(&self.session)?;
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
-                let token_usage = self.stored_token_usage(
+                let message_id = self.add_model_response(
+                    content_blocks,
                     &usage,
                     api_elapsed,
                     std::mem::take(&mut attempt_timings),
                 );
-                let message_id =
-                    self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
                 let message_id = hosted.bind_reply(&mut self.session, message_id, hosted_reply);
                 self.push_embedding_snapshot_if_semantic(&text_content);
                 self.session.save()?;
@@ -1449,21 +1449,24 @@ impl Agent {
                         .await;
                 }
 
+                let publish_tool = |session_id: &str, status, title| {
+                    Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
+                        session_id: session_id.to_owned(),
+                        message_id: message_id.clone(),
+                        tool_call_id: tc.id.clone(),
+                        tool_name: tc.name.clone(),
+                        status,
+                        intent: tc.intent.clone(),
+                        title,
+                    }));
+                };
                 if let Some(error_msg) = tc.validation_error() {
                     malformed_calls.push(MalformedToolCallInfo {
                         name: tc.name.clone(),
                         error: error_msg.clone(),
                     });
                     logging::warn(&error_msg);
-                    Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                        session_id: self.session.id().to_owned(),
-                        message_id: message_id.clone(),
-                        tool_call_id: tc.id.clone(),
-                        tool_name: tc.name.clone(),
-                        status: ToolStatus::Error,
-                        intent: tc.intent.clone(),
-                        title: None,
-                    }));
+                    publish_tool(self.session.id(), ToolStatus::Error, None);
                     if print_output {
                         println!("\n  → {}", error_msg);
                     }
@@ -1501,18 +1504,9 @@ impl Agent {
                 if trace {
                     eprintln!("[trace] tool_exec_start name={} id={}", tc.name, tc.id);
                 }
-                Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                    session_id: self.session.id().to_owned(),
-                    message_id: message_id.clone(),
-                    tool_call_id: tc.id.clone(),
-                    tool_name: tc.name.clone(),
-                    status: ToolStatus::Running,
-                    intent: tc.intent.clone(),
-                    title: None,
-                }));
+                publish_tool(self.session.id(), ToolStatus::Running, None);
 
                 logging::debug_lazy(|| format!("Tool starting: {}", tc.name));
-                let tool_start = Instant::now();
 
                 Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                     session_id: self.session.id().to_owned(),
@@ -1520,7 +1514,8 @@ impl Agent {
                     model: Some(self.provider.model()),
                 }));
 
-                let result = if let Some((handle, started)) = parallel_reads.take(&tc.id) {
+                let (pending, tool_clock) = parallel_reads.take(&tc.id);
+                let result = if let Some((handle, started)) = pending {
                     super::tool_handoff::wait_for_started_read(
                         tc.name.clone(),
                         tc.input.clone(),
@@ -1544,7 +1539,7 @@ impl Agent {
                 };
                 crate::telemetry::record_tool_call();
                 self.unlock_tools_if_needed(&tc.name);
-                let tool_elapsed = tool_start.elapsed();
+                let (tool_started_at_ms, tool_elapsed) = tool_clock.finish();
                 logging::debug_lazy(|| {
                     format!(
                         "Tool finished: {} in {:.2}s",
@@ -1565,15 +1560,11 @@ impl Agent {
                         answered = crate::tool::user_response::round_answer(&tool_calls, &output)
                             .map(str::to_owned);
                         let output = self.shape_tool_output_for_history(&tc.name, output);
-                        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id().to_owned(),
-                            message_id: message_id.clone(),
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.name.clone(),
-                            status: ToolStatus::Completed,
-                            intent: tc.intent.clone(),
-                            title: output.title.clone(),
-                        }));
+                        publish_tool(
+                            self.session.id(),
+                            ToolStatus::Completed,
+                            output.title.clone(),
+                        );
 
                         if trace {
                             eprintln!(
@@ -1603,6 +1594,7 @@ impl Agent {
                         self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             codemode,
                             ask,
                             memory,
@@ -1611,15 +1603,7 @@ impl Agent {
                     }
                     Err(mut e) => {
                         crate::telemetry::record_tool_failure();
-                        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id().to_owned(),
-                            message_id: message_id.clone(),
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.name.clone(),
-                            status: ToolStatus::Error,
-                            intent: tc.intent.clone(),
-                            title: None,
-                        }));
+                        publish_tool(self.session.id(), ToolStatus::Error, None);
 
                         let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                         if trace {
@@ -1634,6 +1618,7 @@ impl Agent {
                         self.add_tool_result(
                             blocks,
                             tool_elapsed.as_millis() as u64,
+                            tool_started_at_ms,
                             crate::tool::codemode_ledger::error_summary(&e),
                             None,
                             None,

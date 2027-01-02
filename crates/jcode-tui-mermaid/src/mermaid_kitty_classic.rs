@@ -92,10 +92,8 @@ pub fn begin_terminal_image_frame() {
     let abandoned = !frame.pending.is_empty();
     frame.pending.clear();
     drop(frame);
-    if abandoned {
-        if let Ok(mut cache) = KITTY_VIEWPORT_STATE.lock() {
-            cache.clear();
-        }
+    if abandoned && let Ok(mut cache) = KITTY_VIEWPORT_STATE.lock() {
+        cache.clear();
     }
 }
 

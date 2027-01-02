@@ -97,6 +97,8 @@ pub fn start_daemon_writeback() -> persistence_batch::DaemonWrites {
         kv_cache_monitor::flush_checkpoints();
     })
 }
+#[cfg(any(test, feature = "test-support"))]
+pub mod isolated_test;
 pub mod plan;
 pub mod platform;
 pub mod power_inhibit;

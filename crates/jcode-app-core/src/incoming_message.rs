@@ -78,6 +78,29 @@ pub fn forget(session_id: &str) {
         .remove(session_id);
 }
 
+/// An edit in progress must not wake a wait until its owner releases it.
+pub(crate) fn release_edits(session_id: &str, queue: &SoftInterruptQueue, holder: &str) -> bool {
+    let Ok(mut items) = queue.lock() else {
+        return false;
+    };
+    let mut released = false;
+    let mut wake = false;
+    for item in items
+        .iter_mut()
+        .filter(|i| i.editing_by.as_deref() == Some(holder))
+    {
+        item.editing_by = None;
+        released = true;
+        wake |= item.mode == jcode_agent_runtime::QueuedMessageMode::Steer;
+    }
+    drop(items);
+    if wake {
+        bind(session_id, queue);
+        notify(session_id);
+    }
+    released
+}
+
 fn queue_has_user_message(entry: &Entry) -> bool {
     let queue = entry
         .queue
@@ -91,6 +114,7 @@ fn queue_has_user_message(entry: &Entry) -> bool {
             .map(|queue| {
                 queue.iter().any(|message| {
                     message.source == SoftInterruptSource::User
+                        && message.editing_by.is_none()
                         && message.mode == jcode_agent_runtime::QueuedMessageMode::Steer
                 })
             })

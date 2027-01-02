@@ -170,6 +170,12 @@ async fn dispatch_prepared(
             return Ok(());
         }
         let trimmed = prepared.expanded.trim();
+        if app.pending_login.is_none()
+            && app.pending_account_input.is_none()
+            && app.pending_ssh_remote_name.is_none()
+        {
+            *action = App::builtin_action(trimmed);
+        }
         let first_already_recorded = app_mod::registered_command_names()
             .find(|name| Some(*name) == trimmed.split_whitespace().next());
         if let Some(name) = first_already_recorded {
@@ -229,13 +235,12 @@ async fn dispatch_prepared(
                     app_mod::commands_cloud::CloudCommand::Move { .. }
                         | app_mod::commands_cloud::CloudCommand::MoveSelected { .. }
                 )
-            ) {
-                if let Err(error) = remote.persist_session().await {
-                    app.push_display_message(DisplayMessage::error(format!(
-                        "Could not save this session before moving it: {error}. Nothing moved."
-                    )));
-                    return Ok(());
-                }
+            ) && let Err(error) = remote.persist_session().await
+            {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Could not save this session before moving it: {error}. Nothing moved."
+                )));
+                return Ok(());
             }
             app_mod::commands_cloud::handle_cloud_command(app, trimmed, &session_id);
             return Ok(());
@@ -1650,6 +1655,8 @@ async fn dispatch_prepared(
         }
 
         if trimmed.starts_with('/') {
+            // The fallback records each built-in it handles, including sequences.
+            *action = None;
             if crate::tui::is_ssh_remote() {
                 // Known client commands must never fall through as an agent
                 // prompt. Unknown skills and absolute paths belong to the VM.

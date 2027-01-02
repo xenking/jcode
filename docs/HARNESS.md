@@ -433,6 +433,30 @@ error before sending a frame when the runtime does not advertise `transcribe_v1`
 and with `audio_too_large` before sending an oversized recording, and wait at
 least ten minutes for the reply.
 
+### Live dictation
+
+`transcribe_stream_v1` (API minor 35) uses the same access and per-connection
+limit as WAV uploads. The host advertises it when its configured route selects
+Soniox, including Auto, with a locally valid key and endpoint. Network access
+starts only after an explicit start request. Clients can still choose
+`transcribe_v1` before recording. Never retry recorded audio automatically.
+
+Rust uses `client.transcribe_stream_start()?` and TypeScript uses
+`await client.transcribeStreamStart()`. Call `push` sequentially with 1–16,000
+mono samples at 16 kHz. Both `push` and `poll()` return the latest changed
+preview. Replace the whole preview, including when it becomes empty.
+Call `finish()` to drain the audio and get final text, or `cancel()` to
+discard. Disconnect cancels the stream. No session attachment is needed.
+
+Each `transcribe_stream` request has a fresh recording's positive `stream_id`
+and an `op` of `start`, `push`, `poll`, `finish` or `cancel`. Reuse the same
+ID for that recording only. Only `push` carries `pcm`, standard base64 of
+signed little-endian 16-bit samples. Each private `transcript_stream` reply
+echoes `stream_id` and carries `finished`. An absent `text` leaves the preview
+unchanged. Only successful `finish` returns `finished: true` with final
+`text`. The server stops after 5 minutes of recording or 20 seconds without
+new audio. A full queue fails the recording instead of skipping samples.
+
 ## Token optimization
 
 `agentgrep` is jcode's grep tool, built for agents. Matches include file structure, such as functions and their locations, so an agent can understand the surrounding code without reading an entire file. Results are adaptively trimmed based on what the agent has already seen to reduce repeated context.

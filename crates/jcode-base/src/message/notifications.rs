@@ -182,9 +182,7 @@ pub fn format_background_task_notification_markdown(task: &BackgroundTaskComplet
         {
             message.push_str(&format!("\n\n_Called at:_ `{}`", called_at.to_rfc3339()));
         }
-    }
 
-    if matches!(task.status, BackgroundTaskStatus::Failed) {
         if task.tool_name == "bash" && task.exit_code == Some(127) {
             message.push_str("\n\n_Failure:_ ");
             message.push_str(SHELL_COMMAND_NOT_FOUND);

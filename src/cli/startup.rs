@@ -20,20 +20,18 @@ fn runtime_worker_threads(args: &Args) -> Option<usize> {
     if args.ssh.is_some() || jcode_env::var_os("TOKIO_WORKER_THREADS").is_some() {
         return None;
     }
-    match &args.command {
+    let limit = match &args.command {
+        #[cfg(unix)]
+        Some(Command::ApiBridge { stdio: true, .. }) => 2,
         // The companion handles local socket requests. Blocking desktop work
         // runs outside this pool, so it doesn't need a worker per CPU either.
-        None | Some(Command::SelfDev { build: false }) | Some(Command::Companion { .. }) => {}
+        None | Some(Command::SelfDev { build: false }) | Some(Command::Companion { .. }) => 4,
         Some(Command::Serve {
             temporary_server, ..
-        }) if *temporary_server || crate::server::temporary_server_enabled() => {}
+        }) if *temporary_server || crate::server::temporary_server_enabled() => 4,
         _ => return None,
-    }
-    Some(
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(4),
-    )
+    };
+    Some(std::thread::available_parallelism().map_or(1, |n| n.get().min(limit)))
 }
 
 /// Parse once before creating workers. Global options may precede `serve`,
@@ -675,6 +673,20 @@ mod tests {
             let _override = jcode_env::EnvVarGuard::set("TOKIO_WORKER_THREADS", "12");
             assert_eq!(runtime_worker_threads(&args), None);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_bridge_caps_workers_unless_tokio_is_configured() {
+        let _lock = storage::lock_test_env();
+        let _threads = jcode_env::EnvVarGuard::remove("TOKIO_WORKER_THREADS");
+        let args = parse_args(&["jcode", "--no-update", "api", "--stdio"]);
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(2));
+        assert_eq!(runtime_worker_threads(&args), Some(workers));
+        assert_eq!(runtime_worker_threads(&parse_args(&["jcode", "api"])), None);
+
+        let _override = jcode_env::EnvVarGuard::set("TOKIO_WORKER_THREADS", "12");
+        assert_eq!(runtime_worker_threads(&args), None);
     }
 
     #[test]

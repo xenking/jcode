@@ -196,7 +196,11 @@ fn test_usage_card_openai_credits_are_not_resets_or_api_charges() {
 #[test]
 fn test_usage_card_reset_balances() {
     let mut app = create_test_app();
-    for count in [0, 3] {
+    for (count, expected) in [
+        (0, "*ok\tconnected"),
+        (1, "*ok\tconnected\n✦ 1 reset"),
+        (3, "*ok\tconnected\n✦ 3 resets"),
+    ] {
         app.handle_usage_report(vec![crate::usage::ProviderUsage {
             provider_name: "OpenAI (work)".into(),
             openai_reset_credits: Some(crate::usage::OpenAiResetCredits {
@@ -207,11 +211,17 @@ fn test_usage_card_reset_balances() {
             }),
             ..Default::default()
         }]);
-        let content = &app.display_messages().last().unwrap().content;
-        assert_eq!(content.contains("✦ 3 resets"), count == 3, "{content}");
-        assert!(!content.contains("Banked resets"), "{content}");
-        assert!(!content.contains("no data"));
+        assert_eq!(app.display_messages().last().unwrap().content, expected);
     }
+    app.handle_usage_report(vec![crate::usage::ProviderUsage {
+        provider_name: "Claude (personal)".into(),
+        anthropic_banked_resets: Some(crate::usage::AnthropicBankedResets::default()),
+        ..Default::default()
+    }]);
+    assert_eq!(
+        app.display_messages().last().unwrap().content,
+        "*ok\tconnected"
+    );
     for available in [false, true] {
         app.handle_usage_report(vec![crate::usage::ProviderUsage {
             provider_name: "Claude (personal)".into(),

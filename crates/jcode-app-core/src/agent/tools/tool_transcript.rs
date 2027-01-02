@@ -138,7 +138,9 @@ impl Agent {
                     display_role: None,
                     author: None,
                     timestamp: Some(chrono::Utc::now()),
+                    tool_started_at_ms: None,
                     tool_duration_ms: None,
+                    attempts_without_usage: None,
                     token_usage: None,
                 };
                 self.record_inserted_transcript_message(&stored_message);

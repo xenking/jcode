@@ -17,8 +17,9 @@ directory and set `MODEL` to the local checkpoint directory.
 ```sh
 export VECLIB_MAXIMUM_THREADS=4
 python run.py --model "$MODEL" --compare golden.json --output /tmp/qwen-cpu.json
+# MPS is diagnostic. Near-tied scores can change the exact order.
 PYTORCH_ENABLE_MPS_FALLBACK=0 python run.py --model "$MODEL" --device mps \
-  --compare golden.json --output /tmp/qwen-mps.json
+  --output /tmp/qwen-mps.json
 ```
 
 The runner writes the JSON even when a check fails. It exits nonzero if numeric

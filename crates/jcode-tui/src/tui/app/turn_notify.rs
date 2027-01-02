@@ -320,10 +320,10 @@ fn todo_work_line(todos: &[TodoItem]) -> Option<String> {
     }
     if let Some(next) = in_progress {
         parts.push(format!("→ {}", clip_todo(&next.content)));
-    } else if last_done.is_none() {
-        if let Some(pending) = todos.iter().find(|t| t.status == "pending") {
-            parts.push(format!("→ {}", clip_todo(&pending.content)));
-        }
+    } else if last_done.is_none()
+        && let Some(pending) = todos.iter().find(|t| t.status == "pending")
+    {
+        parts.push(format!("→ {}", clip_todo(&pending.content)));
     }
 
     if parts.is_empty() {

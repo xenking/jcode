@@ -3,7 +3,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jcode_harness_api::{
     API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ErrorCode, MAX_TRANSCRIBE_WAV_BYTES,
-    ServerFrame, TRANSCRIBE_CAPABILITY, read_frame, write_frame,
+    ServerFrame, TRANSCRIBE_CAPABILITY, TRANSCRIBE_STREAM_CAPABILITY, TranscribeOp,
+    TranscriptStream, read_frame, write_frame,
 };
 use jcode_sdk::{ConnectOptions, ErrorKind, JcodeClient, Transport};
 use std::io::{BufRead, BufReader, Write};
@@ -40,14 +41,30 @@ fn bridge(
         write_frame(&mut writer, &ServerFrame::reply(hello.id, ok)).unwrap();
         let mut seen = Vec::new();
         let mut answers = answers.into_iter();
+        let mut last_id = hello.id;
         while let Ok(frame) = read_frame::<_, ClientFrame>(&mut reader) {
+            assert!(frame.id > last_id);
+            last_id = frame.id;
             if matches!(frame.request, ApiRequest::Ping) {
                 write_frame(&mut writer, &ServerFrame::reply(frame.id, ApiEvent::Pong)).unwrap();
                 break;
             }
             seen.push(frame.request);
             let answer = answers.next().expect("one answer per request");
+            if matches!(answer, ApiEvent::TranscriptStream(_)) {
+                write_frame(&mut writer, &ServerFrame::reply(99_999, answer.clone())).unwrap();
+                write_frame(&mut writer, &ServerFrame::event(answer.clone())).unwrap();
+            }
+            let live = matches!(answer, ApiEvent::TranscriptStream(_));
             write_frame(&mut writer, &ServerFrame::reply(frame.id, answer)).unwrap();
+            if live {
+                // The request no longer has a waiter, as after a timeout.
+                let late = ApiEvent::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message: "late dictation failure".into(),
+                };
+                write_frame(&mut writer, &ServerFrame::reply(frame.id, late)).unwrap();
+            }
         }
         seen
     });
@@ -64,10 +81,38 @@ fn bridge(
 }
 
 #[test]
+fn a_late_upload_error_is_private_but_a_turn_error_still_reaches_the_subscriber() {
+    let error = |message: &str| ApiEvent::Error {
+        code: ErrorCode::InvalidRequest,
+        message: message.into(),
+    };
+    let (client, server) = bridge(vec![], vec![error("voice"), error("turn")]);
+    let events = client.events(Some("chat"));
+    client
+        .notify(ApiRequest::TranscribeAudio {
+            wav: "AA==".into(),
+            language: None,
+        })
+        .unwrap();
+    client.send_message("chat", "test", vec![], None).unwrap();
+    client.ping().unwrap();
+    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(
+        events.next_timeout(Duration::from_millis(50)),
+        Some(error("turn"))
+    );
+    assert!(events.next_timeout(Duration::from_millis(25)).is_none());
+}
+
+#[test]
 fn an_old_daemon_is_refused_before_any_audio_is_sent() {
     let (client, server) = bridge(vec!["sessions".into()], vec![]);
     let error = client.transcribe_audio(vec![1; 64], None).unwrap_err();
     assert_eq!(error.kind, ErrorKind::UnsupportedCapability);
+    assert_eq!(
+        client.transcribe_stream_start().unwrap_err().kind,
+        ErrorKind::UnsupportedCapability
+    );
     client.ping().unwrap();
     assert!(server.join().unwrap().is_empty());
 }
@@ -114,4 +159,114 @@ fn an_oversized_recording_never_leaves_the_client() {
     assert_eq!(error.kind, ErrorKind::Harness(ErrorCode::AudioTooLarge));
     client.ping().unwrap();
     assert!(server.join().unwrap().is_empty());
+}
+
+fn live_reply(stream_id: u64, finished: bool, text: Option<&str>) -> ApiEvent {
+    ApiEvent::TranscriptStream(TranscriptStream {
+        stream_id,
+        finished,
+        text: text.map(str::to_string),
+    })
+}
+
+#[test]
+fn streaming_is_private_correlated_pcm16le_and_complete_revisions() {
+    let interim = live_reply(2, false, Some("private preview"));
+    assert!(!format!("{interim:?}").contains("private preview"));
+    let (client, server) = bridge(
+        vec![TRANSCRIBE_STREAM_CAPABILITY.into()],
+        vec![
+            live_reply(2, false, None),
+            interim,
+            live_reply(2, false, None),
+            live_reply(2, false, Some("")),
+            live_reply(2, true, Some("final only")),
+        ],
+    );
+    let events = client.events(None);
+    let mut stream = client.transcribe_stream_start().unwrap();
+    assert_eq!(stream.push(&[]).unwrap_err().kind, ErrorKind::InvalidOption);
+    assert_eq!(
+        stream.push(&vec![0; 16_001]).unwrap_err().kind,
+        ErrorKind::InvalidOption
+    );
+    assert_eq!(
+        stream.push(&[1, -1, -32768, 32767]).unwrap().as_deref(),
+        Some("private preview")
+    );
+    assert_eq!(stream.poll().unwrap(), None);
+    assert_eq!(stream.poll().unwrap().as_deref(), Some(""));
+    assert_eq!(stream.finish().unwrap(), "final only");
+    client.ping().unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 5);
+    let ApiRequest::TranscribeStream(push) = &requests[1] else {
+        panic!("expected PCM")
+    };
+    let pcm = push.pcm.as_ref().unwrap();
+    assert_eq!(
+        STANDARD.decode(pcm).unwrap(),
+        [1, 0, 255, 255, 0, 128, 255, 127]
+    );
+    assert!(!format!("{requests:?}").contains(pcm));
+    assert!(events.next_timeout(Duration::from_millis(25)).is_none());
+}
+
+#[test]
+fn cancelled_or_dropped_handles_release_only_their_recording() {
+    let (client, server) = bridge(
+        vec![TRANSCRIBE_STREAM_CAPABILITY.into()],
+        vec![
+            live_reply(2, false, None),
+            live_reply(2, false, None),
+            live_reply(5, false, None),
+            live_reply(5, false, None),
+        ],
+    );
+    client.transcribe_stream_start().unwrap().cancel().unwrap();
+    drop(client.transcribe_stream_start().unwrap());
+    client.ping().unwrap();
+    let ops: Vec<_> = server
+        .join()
+        .unwrap()
+        .into_iter()
+        .map(|r| match r {
+            ApiRequest::TranscribeStream(op) => (op.stream_id, op.op),
+            _ => panic!("unexpected request"),
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            (2, TranscribeOp::Start),
+            (2, TranscribeOp::Cancel),
+            (5, TranscribeOp::Start),
+            (5, TranscribeOp::Cancel)
+        ]
+    );
+}
+
+#[test]
+fn a_mismatched_or_premature_final_is_never_returned() {
+    for wrong in [
+        live_reply(3, false, Some("wrong stream")),
+        live_reply(2, true, Some("too early")),
+    ] {
+        let (client, server) = bridge(
+            vec![TRANSCRIBE_STREAM_CAPABILITY.into()],
+            vec![
+                live_reply(2, false, None),
+                wrong,
+                live_reply(2, false, None),
+            ],
+        );
+        let mut stream = client.transcribe_stream_start().unwrap();
+        assert_eq!(
+            stream.push(&[1]).unwrap_err().kind,
+            ErrorKind::UnexpectedReply
+        );
+        drop(stream);
+        client.ping().unwrap();
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
 }

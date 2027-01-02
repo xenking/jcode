@@ -20,7 +20,9 @@ fn assistant_message(
         content: Default::default(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: Some(StoredTokenUsage {
             prompt_tokens,
             input_tokens,
@@ -52,7 +54,9 @@ fn sums_assistant_usage_only_from_the_turn_start() {
             content: Default::default(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         },
         assistant_message("first", 10, 2, Some(12), Some(3), None),
@@ -114,7 +118,9 @@ fn returns_none_without_assistant_usage() {
         content: Default::default(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     }];
 

@@ -95,7 +95,7 @@ pub(in crate::server) async fn verify(app: &Path, cli: &str, desktop: &str) -> R
                 app.join("Contents/MacOS/jcode"),
             ),
         )?;
-        let socket = jcode_sdk::bundle_bridge::bundle_bridge_socket(
+        let socket = jcode_sdk_core::bundle_bridge::bundle_bridge_socket(
             &runtime.join("jcode-api.sock"),
             &target,
         );
@@ -104,7 +104,7 @@ pub(in crate::server) async fn verify(app: &Path, cli: &str, desktop: &str) -> R
             if !desktop_uses_bundle_bridge(&app, &home, &runtime, &socket)? {
                 return Ok(false);
             }
-            jcode_sdk::bundle_bridge::verify_bundle_bridge_search(&socket, &target, deadline)?;
+            jcode_sdk_core::bundle_bridge::verify_bundle_bridge_search(&socket, &target, deadline)?;
             Ok(true)
         })? {
             return Ok(());
@@ -127,7 +127,7 @@ fn wait_for_bundle_bridge(
     deadline: std::time::Instant,
     mut check: impl FnMut() -> Result<bool>,
 ) -> Result<bool> {
-    use jcode_sdk::ErrorKind::{Disconnected, Timeout};
+    use jcode_sdk_core::ErrorKind::{Disconnected, Timeout};
     use std::time::Instant;
 
     let mut latest_error = None;
@@ -138,7 +138,7 @@ fn wait_for_bundle_bridge(
             Ok(false) => {}
             Err(error)
                 if error
-                    .downcast_ref::<jcode_sdk::Error>()
+                    .downcast_ref::<jcode_sdk_core::Error>()
                     .is_some_and(|error| matches!(error.kind, Timeout | Disconnected)) =>
             {
                 latest_error = Some(error);
@@ -178,7 +178,7 @@ mod tests {
                 "pid": std::process::id(), "binary_path": target.binary_path,
                 "git_hash": "abcdef123", "generation": 1,
             },
-            "capabilities": jcode_sdk::bundle_bridge::BUNDLE_BRIDGE_CAPABILITIES,
+            "capabilities": jcode_sdk_core::bundle_bridge::BUNDLE_BRIDGE_CAPABILITIES,
         });
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
@@ -230,7 +230,7 @@ mod tests {
         });
         let deadline = Instant::now() + Duration::from_secs(2);
         let ready = wait_for_bundle_bridge(deadline, || {
-            jcode_sdk::bundle_bridge::verify_bundle_bridge_search(&socket, &target, deadline)?;
+            jcode_sdk_core::bundle_bridge::verify_bundle_bridge_search(&socket, &target, deadline)?;
             Ok(true)
         });
         assert!(ready.expect("one transient disconnection must not fail rollout"));

@@ -33,24 +33,29 @@ fn switching_sessions_retires_only_the_departing_sdk_owner() -> Result<()> {
     use crate::tool::sdk;
 
     let source = "sdk_switch_source";
+    let target = "sdk_switch_target";
     let owner = "sdk_switch_owner";
+    let _guard = sdk::ConnectionGuard(owner.into());
     let mut current = source.to_owned();
+    let config = crate::protocol::SessionToolConfig {
+        system_prompt_append: Some("Session-only instructions".into()),
+        ..Default::default()
+    };
     let (tx, rx) = mpsc::unbounded_channel();
-    sdk::configure(
-        source,
-        owner,
-        crate::protocol::SessionToolConfig {
-            system_prompt_append: Some("Session-only instructions".into()),
-            ..Default::default()
-        },
-        tx,
-    )?;
+    sdk::configure(source, owner, config.clone(), tx)?;
     super::switch_client_session(&mut current, owner, source);
     assert!(!rx.is_closed());
-    super::switch_client_session(&mut current, owner, "sdk_switch_target");
-    assert_eq!(current, "sdk_switch_target");
+    let (target_tx, target_rx) = mpsc::unbounded_channel();
+    sdk::configure(target, owner, config, target_tx)?;
+    super::switch_client_session(&mut current, owner, target);
+    assert_eq!(current, target);
     assert!(rx.is_closed());
     assert!(sdk::config(source).is_none());
+    assert!(!target_rx.is_closed());
+    assert_eq!(
+        sdk::config(target).unwrap().system_prompt_append.as_deref(),
+        Some("Session-only instructions")
+    );
     Ok(())
 }
 

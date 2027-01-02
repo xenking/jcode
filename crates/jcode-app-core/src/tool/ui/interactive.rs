@@ -33,14 +33,17 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[path = "interactive/answer.rs"]
+mod answer;
+pub(crate) use answer::{AnswerRx, AnsweredAsk};
 #[path = "interactive/ask.rs"]
 mod ask;
 use ask::Deferred;
 use ask::SavedGrant;
 pub(crate) use ask::{
-    AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
-    mcp_replay_probe, open, open_client, pending_for, prepare_question, update, update_client,
-    wait, withdraw_ask, withdraw_client,
+    MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client, mcp_replay_probe, open,
+    open_client, pending_for, prepare_question, update, update_client, wait, withdraw_ask,
+    withdraw_client,
 };
 pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
@@ -935,27 +938,6 @@ impl Attachment {
         self.session_id == session_id
     }
 
-    pub(crate) fn answer(
-        &self,
-        request_id: &str,
-        response: AskResponse,
-    ) -> Result<(), AskAnswerRejection> {
-        let mut state = state();
-        let pending = state
-            .pending
-            .get(request_id)
-            .filter(|pending| pending.shown_on.contains(&self.id))
-            .filter(|pending| pending.remote.is_none() || self.owner_ui)
-            .ok_or(AskAnswerRejection::NotPending)?;
-        let response = pending.validate_reply(response)?;
-        finish_answer(
-            &mut state,
-            request_id,
-            Ok(response),
-            Answerer::Client(Some(self.id)),
-        )
-    }
-
     /// Name this client for the others and have it told when an ask it shows
     /// closes elsewhere.
     #[cfg(test)]
@@ -1188,9 +1170,13 @@ pub(crate) fn answer_with_text(
     finish_answer(&mut state, &request_id, Ok(response), Answerer::Text).is_ok()
 }
 
-/// Send `event` to every live client attached to `session_id` that takes
-/// events. Returns how many were sent to.
-pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
+/// Notify the live attachments of this session. When one client already
+/// received a correlated reply, exclude that channel from the broadcast.
+pub(crate) fn tell_session(
+    session_id: &str,
+    event: &ServerEvent,
+    except: Option<&EventTx>,
+) -> usize {
     let state = state();
     state
         .clients
@@ -1199,6 +1185,7 @@ pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
         .flatten()
         .filter(|client| client.live())
         .filter_map(|client| client.events.as_ref())
+        .filter(|events| except.is_none_or(|sender| !sender.same_channel(events)))
         .filter(|events| events.send(event.clone()).is_ok())
         .count()
 }

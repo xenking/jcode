@@ -21,7 +21,9 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     };
 

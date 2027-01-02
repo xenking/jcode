@@ -91,14 +91,23 @@ fn inferred_reasoning_efforts_use_provider_specific_order_and_max_semantics() {
         jcode_provider_core::OPENAI_SELECTABLE_EFFORTS,
         "direct compatible routes must preserve OpenAI max instead of aliasing it to xhigh"
     );
+    for model in ["claude-sonnet-4-6", "claude-opus-4-7"] {
+        assert!(inferred_reasoning_efforts(Some("anthropic"), Some(model)).is_empty());
+    }
     assert_eq!(
-        inferred_reasoning_efforts(Some("anthropic"), Some("claude-sonnet-4-6")),
+        inferred_reasoning_efforts(Some("anthropic"), Some("claude-mythos-5-2")),
         vec!["none", "low", "medium", "high", "max", "swarm"]
     );
     assert_eq!(
-        inferred_reasoning_efforts(Some("anthropic"), Some("claude-opus-4-7")),
+        inferred_reasoning_efforts(Some("anthropic"), Some("claude-haiku-5-5")),
         vec!["none", "low", "medium", "high", "xhigh", "max", "swarm"]
     );
+    for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("anthropic"), Some(model)),
+            vec!["low", "medium", "high", "xhigh", "max", "swarm"]
+        );
+    }
     assert_eq!(
         inferred_reasoning_efforts(Some("openrouter"), Some("anthropic/claude-sonnet-4.6")),
         vec!["none", "minimal", "low", "medium", "high", "xhigh", "swarm"]

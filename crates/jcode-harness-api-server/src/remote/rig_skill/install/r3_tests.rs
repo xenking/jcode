@@ -73,7 +73,7 @@ impl Fixture {
 
 fn call(access: &RigSkillAccess, frame: &Value) -> Value {
     let frame = serde_json::to_vec(frame).unwrap();
-    serde_json::from_slice(&mutation_request(&frame).unwrap().answer(access)).unwrap()
+    serde_json::from_slice(&mutation_request(&frame).unwrap().answer(access).unwrap()).unwrap()
 }
 
 fn conflict(reply: &Value, prefix: &str) {
@@ -87,6 +87,23 @@ fn conflict(reply: &Value, prefix: &str) {
 
 fn read(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn malformed_wire_fields_are_rejected_without_echoing_input() {
+    let f = Fixture::new();
+    let access = f.access();
+    for mut frame in [
+        f.install("probe", None, &[("SKILL.md", "a")]),
+        f.merge("merge", Value::Null, "guidance\n"),
+        f.prune(None, &[]),
+    ] {
+        frame["rig_id"] = json!(42424242);
+        let response = call(&access, &frame);
+        assert_eq!(response["code"], "invalid_request");
+        assert!(!response.to_string().contains("42424242"));
+    }
+    assert_eq!(fs::read_dir(&f.root).unwrap().count(), 0);
 }
 
 #[test]
@@ -340,6 +357,13 @@ fn rejects_unsafe_receipts_and_never_touches_the_link_target() {
     assert_eq!(call(&access, &install)["ev"], "error");
     assert!(!f.skill("tool").exists());
     assert_eq!(read(&receipt), "bad JSON");
+
+    let malformed = r#"{"private-marker":true}"#;
+    fs::write(&receipt, malformed).unwrap();
+    let refused = call(&access, &f.prune(None, &[]));
+    assert_eq!(refused["code"], "internal");
+    assert!(!refused.to_string().contains("private-marker"));
+    assert_eq!(read(&receipt), malformed);
 }
 
 #[test]

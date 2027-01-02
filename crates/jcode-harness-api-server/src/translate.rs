@@ -15,6 +15,8 @@ mod request;
 mod search_hooks;
 mod send_refusal;
 mod session_catalog;
+#[cfg(unix)]
+mod session_workspace;
 mod swarm_status;
 mod text_frames;
 mod turn_identity;
@@ -45,12 +47,9 @@ fn context_tokens(value: &Value) -> Option<usize> {
     usize::try_from(value.as_u64()?).ok()
 }
 
-#[cfg(test)]
-pub(crate) fn jcode_home_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+fn session_record_in(home: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    jcode_todo_policy::store::is_safe_session_id(id)
+        .then(|| home.join("sessions").join(format!("{id}.json")))
 }
 
 /// Default number of messages a `peek_session` returns. A preview is a glance,
@@ -110,6 +109,8 @@ static NEXT_TEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Per-connection translation state.
 #[derive(Debug, Default)]
 pub struct BridgeState {
+    #[cfg(unix)]
+    owner_workspace: Option<session_workspace::OwnerWorkspace>,
     turn_fence: turn_identity::TurnFence,
     turn_usage: usage::TurnUsage,
     /// Cleared before every redirect so EOF can never target a borrowed session.
@@ -118,6 +119,8 @@ pub struct BridgeState {
     pub(crate) user_connected_sessions: std::collections::HashSet<String>,
     pub(crate) user_connected_session_dirs: std::collections::BTreeMap<String, String>,
     pub(crate) runtime_commands_supported: bool,
+    stored_result_supported: bool,
+    persistent_budget_supported: bool,
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
@@ -132,6 +135,8 @@ pub struct BridgeState {
     pub(crate) queued_prompts_supported: bool,
     pub(crate) queued_prompt_fifo_supported: bool,
     pub(crate) file_attachments_supported: bool,
+    pub(crate) reply_attachments_supported: bool,
+    history_attachments_supported: bool,
     pub(crate) queued_prompt_batch_interrupt_supported: bool,
     pub(crate) queued_prompt_mutations_supported: bool,
     pub(crate) queued_prompt_editing_supported: bool,
@@ -144,13 +149,14 @@ pub struct BridgeState {
     /// Whether an unannounced transport loss should crash the attached session.
     pub(crate) crash_on_disconnect: bool,
     /// Embedded handoffs must not restore a disconnected target from disk.
-    pub(super) require_live: bool,
+    require_live: bool,
     /// Client-side inline response renderer, negotiated in Hello.
     pub(crate) supports_user_response: bool,
     pub(crate) supports_applets: Option<bool>,
+    pub(crate) supports_session_busy: bool,
     pub(crate) supports_tool_output_delta: bool,
     /// Client name from Hello, forwarded on subscribe (e.g. `jcode-ios/0.3.0`).
-    pub(crate) client_name: Option<String>,
+    client_name: Option<String>,
     /// Session id assigned by the daemon for this connection.
     pub(crate) session_id: Option<String>,
     /// Legacy id of the in-flight `message` request, so `done` maps to
@@ -201,6 +207,7 @@ pub struct BridgeState {
     pub(crate) client_asks_supported: bool,
     /// The daemon serves `desktop_state_*` on a dedicated connection.
     pub(crate) desktop_state_supported: bool,
+    pub(crate) desktop_activity_supported: bool,
     /// Legacy id -> API id of in-flight Desktop state requests.
     pending_desktop_state: Vec<(u64, u64)>,
     /// Legacy id of the unsolicited model-catalog probe sent after attach. Its
@@ -260,57 +267,41 @@ pub struct BridgeState {
 }
 
 impl BridgeState {
+    pub(super) fn jcode_home() -> Option<std::path::PathBuf> {
+        jcode_env::var_os("JCODE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
+            })
+    }
+
+    pub(crate) fn project_mcp_matches(&self, id: &str, root: &std::path::Path) -> bool {
+        self.confirmed_attachment(id)
+            && self
+                .session_dirs
+                .get(id)
+                .is_some_and(|dir| std::path::Path::new(dir) == root)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn project_mcp_root(&self, _: &str) -> Option<crate::project_mcp::ProjectRoot> {
+        None
+    }
+
+    pub(super) fn confirmed_attachment(&self, session_id: &str) -> bool {
+        self.pending_attach_id.is_none()
+            && self.session_id.as_deref() == Some(session_id)
+            && !self
+                .pending_simple
+                .iter()
+                .any(|(_, _, kind)| matches!(kind, SimpleKind::Detach))
+    }
+
     pub fn with_crash_on_disconnect(crash_on_disconnect: bool) -> Self {
         Self {
             crash_on_disconnect,
             ..Self::default()
         }
-    }
-
-    /// Seed a connection from what the daemon advertised and what the client
-    /// said in its Hello.
-    pub fn open(daemon: &DaemonCapabilities, hello: &Value, client_name: &str) -> Self {
-        Self {
-            session_tools_supported: daemon.session_tools(),
-            session_tool_policy_supported: daemon.session_tool_policy(),
-            session_followup_policy_supported: daemon.session_followup_policy(),
-            agent_started_session_supported: daemon.agent_started_session(),
-            side_questions_supported: daemon.side_questions(),
-            routing_supported: daemon.routing(),
-            client_asks_supported: daemon.client_asks(),
-            desktop_state_supported: daemon.desktop_state(),
-            force_stop_turn_supported: daemon.force_stop_turn(),
-            session_close_supported: daemon.session_close(),
-            agent_messages_supported: daemon.agent_messages(),
-            agent_messages_recipient_swarm_supported: daemon.agent_messages_recipient_swarm(),
-            supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
-            supports_applets: hello["supports_applets"].as_bool(),
-            supports_tool_output_delta: hello["supports_tool_output_delta"]
-                .as_bool()
-                .unwrap_or(false),
-            client_name: Some(client_name.to_string()).filter(|n| !n.is_empty()),
-            runtime_commands_supported: daemon.runtime_commands(),
-            soft_interrupt_ids_supported: daemon.soft_interrupt_ids(),
-            queued_prompts_supported: daemon.queued_prompts(),
-            queued_prompt_fifo_supported: daemon.queued_prompt_fifo(),
-            file_attachments_supported: daemon.file_attachments(),
-            queued_prompt_batch_interrupt_supported: daemon.queued_prompt_batch_interrupt(),
-            queued_prompt_mutations_supported: daemon.queued_prompt_mutations(),
-            queued_prompt_editing_supported: daemon.queued_prompt_editing(),
-            queued_prompt_active_skill_supported: daemon.queued_prompt_active_skill(),
-            queued_skill_invocation_supported: daemon.queued_skill_invocation(),
-            bounded_history_supported: daemon.bounded_history(),
-            ..Self::with_crash_on_disconnect(client_name.starts_with("jcode-desktop-"))
-        }
-    }
-
-    pub fn runtime_commands_available(&self) -> bool {
-        self.runtime_commands_supported
-    }
-
-    /// Record a fresh daemon capability probe for runtime commands.
-    pub fn note_runtime_commands(&mut self, advertised: &[String]) {
-        self.runtime_commands_supported = advertised.iter().any(|cap| cap == "runtime_commands");
     }
 
     /// Ask the daemon which sessions have a user attached, for the next list.
@@ -911,19 +902,7 @@ impl BridgeState {
     /// from drifting apart, which is how the first two problems survived
     /// being fixed anywhere else.
     fn session_record_path(session_id: &str) -> Option<std::path::PathBuf> {
-        if session_id.is_empty()
-            || session_id.len() > 128
-            || !session_id
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-        {
-            return None;
-        }
-        let home = match jcode_env::var_os("JCODE_HOME") {
-            Some(home) => std::path::PathBuf::from(home),
-            None => std::path::Path::new(&jcode_env::var_os("HOME")?).join(".jcode"),
-        };
-        Some(home.join("sessions").join(format!("{session_id}.json")))
+        session_record_in(&Self::jcode_home()?, session_id)
     }
 
     /// Metadata of a session, read from its persisted record.
@@ -995,6 +974,7 @@ impl BridgeState {
     /// field with the same name. The head can end in the middle of a value.
     fn head_top_level_value<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\"");
+        memchr::memmem::find(bytes, needle.as_bytes())?;
         let mut depth = 0usize;
         let mut string = false;
         let mut escaped = false;
@@ -1031,6 +1011,7 @@ impl BridgeState {
     /// can find outer fields without loading a long middle transcript.
     fn tail_top_level_value<'a>(bytes: &'a [u8], field: &str) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\"");
+        memchr::memmem::find(bytes, needle.as_bytes())?;
         let mut depth = 0usize;
         let mut string = false;
         for i in (0..bytes.len()).rev() {
@@ -1094,12 +1075,12 @@ impl BridgeState {
     /// The bytes after the first or last `"field":` anywhere in the window.
     fn metadata_value<'a>(bytes: &'a [u8], field: &str, last: bool) -> Option<&'a [u8]> {
         let needle = format!("\"{field}\":");
-        let mut hits = bytes
-            .windows(needle.len())
-            .enumerate()
-            .filter_map(|(at, window)| (window == needle.as_bytes()).then_some(at + needle.len()));
-        let start = if last { hits.next_back() } else { hits.next() };
-        Some(&bytes[start?..])
+        let offset = if last {
+            memchr::memmem::rfind(bytes, needle.as_bytes())
+        } else {
+            memchr::memmem::find(bytes, needle.as_bytes())
+        }?;
+        Some(&bytes[offset + needle.len()..])
     }
 
     fn resolve_working_dir(session_id: &str) -> Option<String> {
@@ -1142,14 +1123,6 @@ impl BridgeState {
             return Err((ErrorCode::InvalidRequest, "invalid session_id".to_string()));
         }
         Self::jcode_home().ok_or_else(|| (ErrorCode::Internal, "no jcode home".to_string()))
-    }
-
-    fn jcode_home() -> Option<std::path::PathBuf> {
-        jcode_env::var_os("JCODE_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                jcode_env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".jcode"))
-            })
     }
 
     fn recent_session_index_path() -> Option<std::path::PathBuf> {

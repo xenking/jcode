@@ -4,6 +4,7 @@ use super::*;
 
 mod archive;
 mod close_session;
+mod runtime_command;
 mod session_policy;
 
 /// Requests the daemon only accepts on an attached (subscribed) connection.
@@ -55,6 +56,7 @@ const REQUIRES_ATTACH: &[&str] = &[
     "compact",
     "rename_session",
     "open_client_ask",
+    "reply_with_attachments",
     "update_client_ask",
     "withdraw_client_ask",
     "list_client_asks",
@@ -106,18 +108,30 @@ impl BridgeState {
             );
         }
 
-        // These requests run immediately, unlike forwarded daemon commands.
+        let history_attachment = req == "get_history_image_chunk"
+            && request["key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with(jcode_session_types::HISTORY_ATTACHMENT_PREFIX));
+        if history_attachment && !self.history_attachments_supported {
+            return Self::error_reply(
+                api_id,
+                ErrorCode::UnknownRequest,
+                "History attachments are not supported.",
+            );
+        }
         // A pending subscription cannot authorize a session's filesystem.
-        if matches!(
-            req,
-            "list_directory"
-                | "read_file"
-                | "find_files"
-                | "search_text"
-                | "file_status"
-                | "resolve_file_references"
-                | "open_file_reference"
-        ) && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
+        if (history_attachment
+            || matches!(
+                req,
+                "list_directory"
+                    | "read_file"
+                    | "find_files"
+                    | "search_text"
+                    | "file_status"
+                    | "resolve_file_references"
+                    | "open_file_reference"
+            ))
+            && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
                 (Some(attached), Some(requested)) if !attached.is_empty() && attached == requested)
         {
             return Self::error_reply(
@@ -182,58 +196,7 @@ impl BridgeState {
         }
 
         if req == "runtime_command" {
-            if !self.runtime_commands_supported {
-                return Self::error_reply(
-                    api_id,
-                    ErrorCode::UnknownRequest,
-                    "The connected daemon does not support structured commands. Updating Desktop alone does not replace a running daemon. When active work has finished, update Jcode on the runtime host, then run `jcode server reload` for a state-preserving upgrade and reconnect Desktop. Do not stop or kill the daemon while sessions are active.",
-                );
-            }
-            let parsed = serde_json::from_value::<jcode_harness_api::ApiRequest>(request.clone());
-            let Ok(jcode_harness_api::ApiRequest::RuntimeCommand {
-                command,
-                args,
-                session_id,
-            }) = parsed
-            else {
-                return Self::error_reply(
-                    api_id,
-                    ErrorCode::InvalidRequest,
-                    "Invalid runtime command request",
-                );
-            };
-            if session_id.is_empty() {
-                return Self::error_reply(
-                    api_id,
-                    ErrorCode::InvalidRequest,
-                    "session_id must not be empty",
-                );
-            }
-            if command == jcode_harness_api::RuntimeCommand::WorkerBudget
-                && (self.session_id.as_deref() != Some(session_id.as_str())
-                    || self.pending_attach_id.is_some())
-            {
-                return Self::error_reply(
-                    api_id,
-                    ErrorCode::UnknownSession,
-                    "worker_budget requires a confirmed attachment to the requested session",
-                );
-            }
-            if command == jcode_harness_api::RuntimeCommand::FollowupPolicy
-                && !self.session_followup_policy_supported
-            {
-                return Self::error_reply(
-                    api_id,
-                    ErrorCode::UnknownRequest,
-                    "Daemon does not support session_followup_policy",
-                );
-            }
-            let id = self.legacy_id();
-            self.pending_simple
-                .push((id, api_id, SimpleKind::RuntimeCommand));
-            return vec![Outbound::Legacy(
-                json!({"type": "runtime_command", "id": id, "command": command, "args": args}),
-            )];
+            return self.runtime_command_request(request, api_id);
         }
         if matches!(req, "configure_tools" | "list_tools" | "tool_result") {
             if let Err(error) =
@@ -718,7 +681,7 @@ impl BridgeState {
                 self.pending_simple.push((id, api_id, SimpleKind::Ping));
                 vec![Outbound::Legacy(json!({"type": "ping", "id": id}))]
             }
-            "list_sessions" => self.list_sessions(api_id, request),
+            "list_sessions" | "resolve_sessions" => self.list_sessions(api_id, request),
             // Answered from the cached catalog. The daemon pushes it on attach
             // and on every change, so asking again would add a round trip to
             // an interaction (opening a picker) that must feel instant.
@@ -852,6 +815,10 @@ impl BridgeState {
                         "auth_method": "remote_tui_paste_api_key"
                     }
                 }))]
+            }
+            #[cfg(unix)]
+            "session_git" | "session_git_head" | "replace_session_file" => {
+                self.session_workspace_request(api_id, request)
             }
             "resolve_file_references" | "open_file_reference" | "read_file" => {
                 Self::file_preview_request(api_id, req, request)
@@ -1290,6 +1257,30 @@ impl BridgeState {
                     "type": "routing_intent",
                     "id": id,
                     "action": action,
+                }))]
+            }
+            "reply_with_attachments" => {
+                if !self.reply_attachments_supported {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::UnknownRequest,
+                        "This runtime cannot receive reply attachments.",
+                    );
+                }
+                if !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
+                    (Some(owner), Some(id)) if !owner.is_empty() && owner == id)
+                {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::UnknownSession,
+                        "A reply must match the attached session.",
+                    );
+                }
+                let id = self.legacy_id();
+                self.pending_simple.push((id, api_id, SimpleKind::OkOnDone));
+                vec![Outbound::Legacy(json!({
+                    "type": "reply_with_attachments", "id": id, "session_id": self.session_id,
+                    "reply": request["reply"], "attachments": request["attachments"]
                 }))]
             }
             "ask_response" => {

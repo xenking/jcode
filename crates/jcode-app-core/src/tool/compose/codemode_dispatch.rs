@@ -14,15 +14,13 @@ tokio::task_local! {
 }
 
 fn deadline() -> Option<Instant> {
-    WAIT_DEADLINE
-        .try_with(|deadline| *deadline)
-        .ok()
-        .map(|deadline| {
-            deadline
-                + mcp_approval::HUMAN_WAIT
-                    .try_with(|clock| clock.paused())
-                    .unwrap_or_default()
-        })
+    let Ok(deadline) = WAIT_DEADLINE.try_with(|deadline| *deadline) else {
+        return None;
+    };
+    match mcp_approval::HUMAN_WAIT.try_with(|clock| clock.paused()) {
+        Ok(paused) => Some(deadline + paused),
+        Err(_) => Some(deadline),
+    }
 }
 
 pub(in crate::tool) fn cap_wait_seconds(seconds: u64) -> u64 {
@@ -43,7 +41,7 @@ pub(in crate::tool) fn bash_start_deadline(required: Duration) -> Result<Option<
 }
 
 pub(in crate::tool) fn record_bash_handoff(id: &str) {
-    let _ = SCRIPT_CALL.try_with(|(dispatch, seq)| {
+    let recorded = SCRIPT_CALL.try_with(|(dispatch, seq)| {
         dispatch
             .state
             .lock()
@@ -51,6 +49,9 @@ pub(in crate::tool) fn record_bash_handoff(id: &str) {
             .handoffs
             .insert(*seq, id.to_owned());
     });
+    if recorded.is_err() {
+        crate::logging::debug("Bash handoff has no active codemode subcall");
+    }
 }
 
 pub(super) fn lost_receipt() -> remote_exec::UnknownToolOutcome {

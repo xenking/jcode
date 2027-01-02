@@ -700,7 +700,7 @@ fn retire_foreign_bridges(
 
 #[cfg(target_os = "macos")]
 trait BridgeRetirement {
-    fn request(&mut self) -> jcode_sdk::Result<()>;
+    fn request(&mut self) -> jcode_sdk_core::Result<()>;
     fn alive(&mut self) -> Result<bool>;
     fn no_clients(&mut self) -> Result<bool>;
     fn signal(&mut self, signal: i32) -> Result<()>;
@@ -751,19 +751,20 @@ fn retire_with_fallback(process: &BridgeProcess, ops: &mut impl BridgeRetirement
         }
         match ops.request() {
             Ok(())
-            | Err(jcode_sdk::Error {
-                kind: jcode_sdk::ErrorKind::Timeout,
+            | Err(jcode_sdk_core::Error {
+                kind: jcode_sdk_core::ErrorKind::Timeout,
                 ..
             }) => {
                 if wait_for_bridge_exit(ops)? {
                     return Ok(());
                 }
             }
-            Err(error) if error.kind == jcode_sdk::ErrorKind::UnsupportedCapability => {}
+            Err(error) if error.kind == jcode_sdk_core::ErrorKind::UnsupportedCapability => {}
             Err(error)
                 if matches!(
                     error.kind,
-                    jcode_sdk::ErrorKind::Transport | jcode_sdk::ErrorKind::HandshakeFailed
+                    jcode_sdk_core::ErrorKind::Transport
+                        | jcode_sdk_core::ErrorKind::HandshakeFailed
                 ) =>
             {
                 // A draining bridge can unlink its listener before exiting, and a
@@ -838,8 +839,8 @@ struct SystemBridgeRetirement<'a> {
 
 #[cfg(target_os = "macos")]
 impl BridgeRetirement for SystemBridgeRetirement<'_> {
-    fn request(&mut self) -> jcode_sdk::Result<()> {
-        jcode_sdk::bundle_bridge::retire_bridge_if_pid(
+    fn request(&mut self) -> jcode_sdk_core::Result<()> {
+        jcode_sdk_core::bundle_bridge::retire_bridge_if_pid(
             self.socket,
             self.process.pid,
             Duration::from_secs(1),

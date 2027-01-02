@@ -167,7 +167,9 @@ fn preview_loading_preserves_live_tool_duration_metadata() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: Some(1250),
+        attempts_without_usage: None,
         token_usage: None,
     });
     let live = crate::tui::display_messages_from_session(&session);
@@ -203,7 +205,9 @@ fn cloud_sessions_are_loaded_outside_the_recent_window_and_grouped_by_host() {
         .into(),
         display_role: None,
         timestamp: None,
+        tool_started_at_ms: None,
         tool_duration_ms: None,
+        attempts_without_usage: None,
         token_usage: None,
     });
     session.save().expect("save snapshot");

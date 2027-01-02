@@ -12,16 +12,9 @@ use super::*;
 use crate::tui::ui::tools_ui;
 use crate::tui::{TuiState, backend};
 use count_format::*;
+use serde::Deserialize;
 
-fn reload_field<T: serde::de::DeserializeOwned + Default>(
-    value: &serde_json::Value,
-    field: &str,
-) -> serde_json::Result<T> {
-    match value.get(field) {
-        None | Some(serde_json::Value::Null) => Ok(T::default()),
-        Some(value) => serde_json::from_value(value.clone()),
-    }
-}
+use reload_input::{reload_field, reload_strings};
 
 #[derive(Default)]
 pub(super) struct RestoredReloadInput {
@@ -359,7 +352,14 @@ impl App {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
             let stashed_input =
                 match reload_field::<Option<input::ComposerDraft>>(&value, "stashed_input") {
-                    Ok(stashed) => stashed,
+                    Ok(mut stashed) => {
+                        if value["numbered_pastes"] != true
+                            && let Some(draft) = &mut stashed
+                        {
+                            draft.number_pastes();
+                        }
+                        stashed
+                    }
                     Err(error) => {
                         crate::logging::warn(&format!(
                             "Invalid reload stashed input for {session_id}: {error}"
@@ -404,16 +404,7 @@ impl App {
                 .get("submit_on_restore")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let queued_messages = value
-                .get("queued_messages")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let queued_messages = reload_strings(&value["queued_messages"]);
             let mut queued_commands = Vec::new();
             let mut queued_command_attachments = Vec::new();
             if let Some(commands) = value.get("queued_commands").and_then(|v| v.as_array()) {
@@ -433,29 +424,19 @@ impl App {
                     };
                     let attachments = match payloads.and_then(|items| items.get(index)) {
                         None => Vec::new(), // Legacy snapshots have no attachment slots.
-                        Some(items) => {
-                            serde::Deserialize::deserialize(items).unwrap_or_else(|error| {
-                                crate::logging::warn(&format!(
-                                    "Cannot restore attachments for queued command {index}: {error}"
-                                ));
-                                Vec::new()
-                            })
-                        }
+                        Some(items) => Deserialize::deserialize(items).unwrap_or_else(|error| {
+                            crate::logging::warn(&format!(
+                                "Cannot restore attachments for queued command {index}: {error}"
+                            ));
+                            Vec::new()
+                        }),
                     };
                     queued_commands.push(text.to_owned());
                     queued_command_attachments.push(attachments);
                 }
             }
-            let hidden_queued_system_messages = value
-                .get("hidden_queued_system_messages")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let hidden_queued_system_messages =
+                reload_strings(&value["hidden_queued_system_messages"]);
             let startup_status_notice = value
                 .get("startup_status_notice")
                 .and_then(|v| v.as_str())
@@ -478,27 +459,10 @@ impl App {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .filter(|s| !s.is_empty());
-            let pending_soft_interrupts = value
-                .get("pending_soft_interrupts")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let pending_soft_interrupt_resend =
-                value.get("pending_soft_interrupt_resend").map(|v| {
-                    v.as_array()
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                });
+            let pending_soft_interrupts = reload_strings(&value["pending_soft_interrupts"]);
+            let pending_soft_interrupt_resend = value
+                .get("pending_soft_interrupt_resend")
+                .map(reload_strings);
             let rate_limit_pending_message = value
                 .get("rate_limit_pending_message")
                 .and_then(|pending| pending.as_object())
@@ -590,8 +554,10 @@ impl App {
                 review_if_hosted: value.get("review_if_hosted").and_then(|v| v.as_bool())
                     == Some(true),
                 hosted_drafts: value.get("hosted_drafts").and_then(|drafts| {
-                    let mut drafts: Vec<hosted_input::Draft> =
-                        serde::Deserialize::deserialize(drafts).ok()?;
+                    let Ok(mut drafts) = Vec::<hosted_input::Draft>::deserialize(drafts) else {
+                        crate::logging::warn("Invalid hosted drafts in reload input");
+                        return None;
+                    };
                     drafts.retain(|d| d.session == session_id);
                     Some(drafts)
                 }),

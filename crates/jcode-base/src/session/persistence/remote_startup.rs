@@ -6,7 +6,8 @@ impl Session {
             .map(|(session, _)| session)
     }
 
-    pub(in crate::session) fn load_for_image_catalog(session_id: &str) -> Result<Self> {
+    /// Attachment selectors need message metadata, without hydrating image bodies.
+    pub fn load_for_image_catalog(session_id: &str) -> Result<Self> {
         Self::load_remote_snapshot(session_id, false, &mut PreviewTracker::default())
             .map(|(session, _)| session)
     }

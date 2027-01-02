@@ -506,7 +506,9 @@ fn test_new_for_remote_restores_display_history_without_retaining_session_transc
             .into(),
             display_role: None,
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save().expect("save remote restore session");
@@ -546,7 +548,9 @@ fn test_remote_startup_restores_swarm_delivery_as_compact_card() {
             .into(),
             display_role: Some(crate::session::StoredDisplayRole::System),
             timestamp: None,
+            tool_started_at_ms: None,
             tool_duration_ms: None,
+            attempts_without_usage: None,
             token_usage: None,
         });
         session.save_prepared().expect("save persisted DM");
@@ -869,6 +873,7 @@ fn test_duplicate_available_models_updated_event_is_a_no_op() {
 
 #[test]
 fn test_remote_final_catalog_replaces_post_login_loading_state_in_place() {
+    let _home = TempJcodeHome::new();
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -877,47 +882,21 @@ fn test_remote_final_catalog_replaces_post_login_loading_state_in_place() {
     app.is_remote = true;
     app.remote_provider_model = Some("gpt-5.4".to_string());
     app.remote_available_entries = vec!["gpt-5.4".to_string()];
-    app.remote_model_options = vec![crate::provider::ModelRoute {
-        speed_options: Vec::new(),
-        reasoning_efforts: None,
-        model: "gpt-5.4".to_string(),
-        provider: "OpenAI".to_string(),
-        api_method: "openai-oauth".to_string(),
-        available: true,
-        detail: String::new(),
-        usage: None,
-        cheapness: None,
-        account: None,
-        icon: None,
-    }];
+    app.remote_model_options = vec![openai_oauth_route("gpt-5.4")];
     app.auth_catalog_refresh_pending = true;
     app.open_model_picker();
 
     let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(
-        picker.entries[0].options[0]
-            .detail
-            .contains("updating model list")
-    );
+    assert!(picker.is_loading_model_picker());
+    assert!(picker.selected_entry().is_none());
+    assert_eq!(app.status_notice().as_deref(), Some("Updating model list…"));
 
     app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
             provider_name: Some("Anthropic".to_string()),
-            provider_model: Some("claude-opus-4.6".to_string()),
-            available_models: vec!["claude-opus-4.6".to_string()],
-            available_model_routes: vec![crate::provider::ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "claude-opus-4.6".to_string(),
-                provider: "Anthropic".to_string(),
-                api_method: "anthropic-oauth".to_string(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            }],
+            provider_model: Some("claude-opus-5-6".to_string()),
+            available_models: vec!["claude-opus-5-6".to_string()],
+            available_model_routes: vec![claude_oauth_route("claude-opus-5-6")],
         },
         &mut remote,
     );
@@ -926,11 +905,9 @@ fn test_remote_final_catalog_replaces_post_login_loading_state_in_place() {
         app.auth_catalog_refresh_pending,
         "an intermediate catalog snapshot must not release queued prompts"
     );
-    assert!(
-        app.inline_interactive_state.as_ref().unwrap().entries[0].options[0]
-            .detail
-            .contains("updating model list")
-    );
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    assert!(picker.is_loading_model_picker());
+    assert!(picker.selected_entry().is_none());
 
     app.handle_server_event(
         crate::protocol::ServerEvent::Notification {
@@ -941,7 +918,7 @@ fn test_remote_final_catalog_replaces_post_login_loading_state_in_place() {
                 channel: None,
                 tldr: None,
             },
-            message: "**Model ready:** `claude-opus-4.6`\nAnthropic catalog changed: models +1/-0, routes +1/-0/~0. Use `/model`.".to_string(),
+            message: "**Model ready:** `claude-opus-5-6`\nAnthropic catalog changed: models +1/-0, routes +1/-0/~0. Use `/model`.".to_string(),
         },
         &mut remote,
     );
@@ -951,19 +928,17 @@ fn test_remote_final_catalog_replaces_post_login_loading_state_in_place() {
         .inline_interactive_state
         .as_ref()
         .expect("server catalog should replace loading picker");
+    assert!(!picker.is_loading_model_picker());
+    let selected = picker.selected_entry().expect("fresh Anthropic model");
+    assert_eq!(selected.name, "claude-opus-5-6");
     assert!(
-        picker
-            .entries
-            .iter()
-            .any(|entry| entry.name.starts_with("claude-opus-4.6")),
-        "fresh Anthropic model should replace the loading state"
-    );
-    assert!(!picker.entries.iter().any(|entry| {
-        entry
+        selected
             .options
             .iter()
-            .any(|option| option.detail.contains("updating model list"))
-    }));
+            .any(|option| option.api_method == "claude-oauth" && option.available)
+    );
+    assert!(picker.entries.iter().all(|entry| entry.name != "gpt-5.4"
+        && !jcode_provider_core::is_model_picker_placeholder(&entry.name)));
 }
 
 #[test]

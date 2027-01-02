@@ -101,20 +101,9 @@ fn cache_path() -> Option<PathBuf> {
     crate::storage::jcode_dir().ok().map(|d| d.join(CACHE_FILE))
 }
 
-// Hold this only across a local read/merge/atomic rename. Discovery and tool
-// calls must never wait behind another server's subprocess handshake here.
 fn writer_lock() -> std::io::Result<std::fs::File> {
     let path = cache_path().ok_or_else(|| std::io::Error::other("no Jcode home"))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("lock"))?;
-    file.lock()?;
-    Ok(file)
+    super::writer_lock(&path)
 }
 
 impl McpSchemaCache {

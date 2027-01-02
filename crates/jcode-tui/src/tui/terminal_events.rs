@@ -322,10 +322,10 @@ impl RuntimeTheme {
     }
 
     fn take_event(&mut self) -> Option<Event> {
-        if self.reports.apply_detected_theme() {
-            if let Ok((width, height)) = crossterm::terminal::size() {
-                return Some(Event::Resize(width, height));
-            }
+        if self.reports.apply_detected_theme()
+            && let Ok((width, height)) = crossterm::terminal::size()
+        {
+            return Some(Event::Resize(width, height));
         }
         let event = self.reports.pop_ready()?;
         self.note_input(&event, Instant::now());

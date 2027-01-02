@@ -102,7 +102,7 @@ fn block_protected_write(
         protected_entry
             || file_commit::target_path(&path)
                 .as_deref()
-                .is_ok_and(&is_protected)
+                .is_ok_and(is_protected)
     }) {
         outcome.decision = GateDecision::Block {
             reason: "Workers may not change their budget, hooks or Jcode config".into(),

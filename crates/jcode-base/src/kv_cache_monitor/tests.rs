@@ -181,8 +181,16 @@ fn zero_read_detail_reports_observations_without_claiming_eviction() {
     monitor.begin_request(route(), sig(&[10, 11, 12]));
     let miss = monitor.finish_request(52_000, Some(0)).expect("miss");
     assert_eq!(miss.reason, MissReason::ZeroRead);
+    assert_eq!(miss.expected_tokens, 50_000);
+    assert_eq!(miss.read_tokens, 0);
+    assert_eq!(miss.missed_tokens, 50_000);
     assert!(
-        miss.detail.contains("read 0 of the 50K-token prefix"),
+        miss.detail
+            .contains("previous cache read 0, observed read drop 0 tokens")
+    );
+    assert!(
+        miss.detail
+            .contains("read 0 against a 50K-token comparison boundary"),
         "{}",
         miss.detail
     );
@@ -285,27 +293,40 @@ fn openai_route() -> RequestRoute {
 
 #[test]
 fn observed_openai_partial_reads_do_not_prove_eviction_and_recover() {
-    for (baseline, input, read, next_input, next_read) in [
-        (19_970, 20_372, 4_352, 27_278, 20_352),
-        (30_379, 30_743, 20_096, 32_143, 30_336),
+    for (baseline, warm_read, input, read, next_input, next_read) in [
+        (19_970, 19_968, 20_372, 4_352, 27_278, 20_352),
+        (30_379, 30_336, 30_743, 20_096, 32_143, 30_336),
     ] {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(openai_route(), sig(&[10]));
-        assert!(monitor.finish_request(baseline, Some(0)).is_none());
-        monitor.begin_request(openai_route(), sig(&[10, 11]));
-        let miss = monitor
-            .finish_request(input, Some(read))
-            .expect("partial read");
-        assert_eq!(miss.reason, MissReason::LowRead);
-        assert_eq!(miss.missed_tokens, baseline - read);
-        assert!(miss.detail.contains("cause unconfirmed"), "{}", miss.detail);
-        assert!(!miss.detail.contains("so the provider"), "{}", miss.detail);
-        monitor.begin_request(openai_route(), sig(&[10, 11, 12]));
-        assert!(
-            monitor
-                .finish_request(next_input, Some(next_read))
-                .is_none()
-        );
+        for previous_read in [0, warm_read] {
+            let mut monitor = KvCacheMonitor::new();
+            monitor.begin_request(openai_route(), sig(&[10]));
+            assert!(
+                monitor
+                    .finish_request(baseline, Some(previous_read))
+                    .is_none()
+            );
+            monitor.begin_request(openai_route(), sig(&[10, 11]));
+            let observed = monitor.finish_request(input, Some(read));
+            if previous_read == 0 {
+                assert_eq!(observed, None, "first follow-on after a cold write");
+            } else {
+                let miss = observed.expect("partial read after a warm request");
+                assert_eq!(miss.reason, MissReason::LowRead);
+                assert_eq!(miss.missed_tokens, baseline - read);
+                assert!(miss.detail.contains(&format!(
+                    "observed read drop {} tokens",
+                    previous_read - read
+                )));
+                assert!(miss.detail.contains("cause unconfirmed"), "{}", miss.detail);
+                assert!(!miss.detail.contains("so the provider"), "{}", miss.detail);
+            }
+            monitor.begin_request(openai_route(), sig(&[10, 11, 12]));
+            assert!(
+                monitor
+                    .finish_request(next_input, Some(next_read))
+                    .is_none()
+            );
+        }
     }
 }
 

@@ -31,6 +31,29 @@ fn tool(name: &str) -> McpToolDef {
     }
 }
 
+#[tokio::test]
+async fn a_removed_server_cannot_return_its_stale_discovery_cache() {
+    use crate::mcp::{McpConfig, McpManager};
+
+    let _guard = crate::storage::lock_test_env();
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", tmp.path());
+    let config = cfg("node", &["stale.js"]);
+    assert!(McpSchemaCache::sync_server(
+        "old",
+        &config,
+        &[tool("ghost")]
+    ));
+    let manager = tokio::sync::RwLock::new(McpManager::with_config(McpConfig::default()));
+    let result = McpManager::discover_tools(&manager, "old", &config).await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("configuration changed")
+    );
+}
+
 #[test]
 fn fingerprint_is_stable_and_sensitive() {
     let a = cfg("node", &["server.js"]);

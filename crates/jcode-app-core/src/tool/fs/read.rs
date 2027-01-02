@@ -320,7 +320,7 @@ impl Tool for ReadTool {
                 "intent": super::intent_schema_property(),
                 "file_path": {
                     "type": "string",
-                    "description": "Path to a file, session-image://<image_id> from any session, or session-image://N from this session."
+                    "description": "File path or session-image://<image_id> (any chat), session-image://N or session-file://<id> (here)."
                 },
                 "start_line": {
                     "type": "integer",
@@ -348,7 +348,10 @@ impl Tool for ReadTool {
             let session_id = ctx.session_id.clone();
             let image = tokio::task::spawn_blocking(move || {
                 let local = crate::session::image_catalog::read_local(&session_id, &selector);
-                if selector.starts_with("img_") {
+                // Worker-backed sessions may resolve only their own attachments.
+                if selector.starts_with("img_")
+                    && !crate::tool::remote_exec::has_remote_worker(&session_id)
+                {
                     match local {
                         Ok(Some(image)) => return Ok(image),
                         Ok(None) => {}
@@ -373,7 +376,13 @@ Image #{ordinal}"
         }
         let range = normalize_read_range(&params)?;
 
-        let path = ctx.resolve_path(Path::new(&params.file_path));
+        let reply = params
+            .file_path
+            .strip_prefix(crate::attachment::reply::PREFIX);
+        let path = match reply {
+            Some(token) => crate::attachment::reply::resolve(&ctx.session_id, token)?,
+            None => ctx.resolve_path(Path::new(&params.file_path)),
+        };
 
         if !path.exists() {
             let suggestions = find_similar_files(&path);
@@ -429,7 +438,11 @@ Image #{ordinal}"
 
         Bus::global().publish(BusEvent::FileTouch(FileTouch {
             session_id: ctx.session_id.clone(),
-            path: path.to_path_buf(),
+            path: if reply.is_some() {
+                params.file_path.clone().into()
+            } else {
+                path.to_path_buf()
+            },
             op: FileOp::Read,
             intent: None,
             added: 0,

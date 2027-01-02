@@ -60,7 +60,6 @@ impl Agent {
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
         crate::telemetry::record_turn();
-        crate::session_metrics::record_turn(self.session.id());
         self.fire_turn_start_hook("run");
         let result = self.run_turn_observed(&lease, print_output, None).await;
         self.finish_transcript_turn(result.as_ref().err());
@@ -268,6 +267,7 @@ impl Agent {
         self.announce_late_skills();
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.message_count();
+        // Reserve a slot even for text-only inputs so equal captions stay distinct.
         let mut image_events = Vec::new();
         let mut queued_author = None;
         let mut queued_live_items = Vec::new();
@@ -345,7 +345,7 @@ impl Agent {
                                         },
                                     )
                                 };
-                                image_events.extend(self.append_user_context_message_unpersisted(
+                                image_events.push(self.append_user_context_message_unpersisted(
                                     &item.content,
                                     item.images,
                                     display_role,
@@ -365,7 +365,7 @@ impl Agent {
                         }
                         result
                     } else {
-                        image_events.extend(self.append_user_context_message_with_display_role(
+                        image_events.push(self.append_user_context_message_with_display_role(
                             &user_message,
                             images,
                             display_role,
@@ -387,6 +387,10 @@ impl Agent {
                 display_role,
                 Some(crate::session::StoredDisplayRole::AutomaticWake(_))
             );
+        let mut image_events = image_events.into_iter();
+        let emit_image = |event| {
+            let _ = event_tx.send(event);
+        };
         if let Some(client_ids) = queued_client_id {
             let mut queue = self
                 .soft_interrupt_queue
@@ -409,13 +413,13 @@ impl Agent {
             if queued_live_items.is_empty() {
                 queued_live_items.push((user_message.to_string(), queued_author, client_ids));
             }
+            let separate = image_events.len() == queued_live_items.len();
             for (content, author, client_ids) in queued_live_items {
                 let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
-                    display_role: if author.is_some() {
-                        Some("system".into())
-                    } else {
-                        display_role.map(crate::session::StoredDisplayRole::wire_name)
-                    },
+                    display_role: author
+                        .as_ref()
+                        .map(|_| "system".into())
+                        .or_else(|| display_role.map(crate::session::StoredDisplayRole::wire_name)),
                     author,
                     content,
                     timestamp_ms,
@@ -423,11 +427,12 @@ impl Agent {
                     tools_skipped: None,
                     client_ids,
                 });
+                if separate && let Some(Some(event)) = image_events.next() {
+                    emit_image(event);
+                }
             }
         }
-        for event in image_events {
-            let _ = event_tx.send(event);
-        }
+        image_events.flatten().for_each(emit_image);
         if !posted_wake && !local_resume {
             let only_context = !continues_turn
                 && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
@@ -701,9 +706,14 @@ impl Agent {
         let text = if continues_turn {
             user_message.to_string()
         } else {
-            crate::prompt::with_swarm_user_message_reminder(
+            crate::prompt::with_swarm_input_reminder(
                 user_message,
                 self.provider.reasoning_effort().as_deref(),
+                attachment_data.as_ref().is_some_and(|data| {
+                    data.items.iter().any(|item| {
+                        matches!(item, jcode_session_types::StoredAttachment::File { .. })
+                    })
+                }),
             )
         };
         let mut warning = None;

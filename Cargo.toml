@@ -40,6 +40,7 @@ members = [
     "crates/jcode-harness-api-server",
     "crates/jcode-mcp-bridge",
     "crates/jcode-sdk",
+    "crates/jcode-sdk-core",
     "crates/jcode-memory-types",
     "crates/jcode-message-types",
     "crates/jcode-overnight-core",

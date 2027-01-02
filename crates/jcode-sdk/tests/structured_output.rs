@@ -270,6 +270,12 @@ fn invalid_schema_fails_before_any_model_turn() {
 fn structured_output_uses_final_message_not_process_narration() {
     let client = fake_harness(|frame, writer| {
         if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: session_id.clone(),
+                },
+                writer,
+            );
             for (id, text) in [
                 ("narration", "I will inspect the logs."),
                 ("answer", "{\"summary\":\"done\",\"count\":2}"),

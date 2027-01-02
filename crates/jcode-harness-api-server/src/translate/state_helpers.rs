@@ -1,6 +1,89 @@
 use super::*;
 
 impl BridgeState {
+    pub(super) fn confirm_session(&mut self, id: String) {
+        #[cfg(unix)]
+        if let Some(workspace) = self.owner_workspace.as_mut() {
+            workspace.reset();
+        }
+        self.session_id = Some(id);
+    }
+
+    /// Seed a connection from what the daemon advertised and what the client
+    /// said in its Hello.
+    pub fn open(daemon: &DaemonCapabilities, hello: &Value, client_name: &str) -> Self {
+        Self {
+            session_tools_supported: daemon.session_tools(),
+            session_tool_policy_supported: daemon.session_tool_policy(),
+            session_followup_policy_supported: daemon.session_followup_policy(),
+            agent_started_session_supported: daemon.agent_started_session(),
+            side_questions_supported: daemon.side_questions(),
+            routing_supported: daemon.routing(),
+            client_asks_supported: daemon.client_asks(),
+            desktop_state_supported: daemon.desktop_state(),
+            desktop_activity_supported: daemon.desktop_activity(),
+            force_stop_turn_supported: daemon.force_stop_turn(),
+            session_close_supported: daemon.session_close(),
+            agent_messages_supported: daemon.agent_messages(),
+            agent_messages_recipient_swarm_supported: daemon.agent_messages_recipient_swarm(),
+            supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
+            supports_applets: hello["supports_applets"].as_bool(),
+            supports_session_busy: hello["supports_session_busy"].as_bool().unwrap_or(false),
+            supports_tool_output_delta: hello["supports_tool_output_delta"]
+                .as_bool()
+                .unwrap_or(false),
+            client_name: Some(client_name.to_string()).filter(|n| !n.is_empty()),
+            runtime_commands_supported: daemon.runtime_commands(),
+            persistent_budget_supported: daemon.persistent_budget(),
+            soft_interrupt_ids_supported: daemon.soft_interrupt_ids(),
+            queued_prompts_supported: daemon.queued_prompts(),
+            queued_prompt_fifo_supported: daemon.queued_prompt_fifo(),
+            file_attachments_supported: daemon.file_attachments(),
+            reply_attachments_supported: daemon.reply_attachments(),
+            history_attachments_supported: daemon.history_attachments(),
+            queued_prompt_batch_interrupt_supported: daemon.queued_prompt_batch_interrupt(),
+            queued_prompt_mutations_supported: daemon.queued_prompt_mutations(),
+            queued_prompt_editing_supported: daemon.queued_prompt_editing(),
+            queued_prompt_active_skill_supported: daemon.queued_prompt_active_skill(),
+            queued_skill_invocation_supported: daemon.queued_skill_invocation(),
+            bounded_history_supported: daemon.bounded_history(),
+            ..Self::with_crash_on_disconnect(client_name.starts_with("jcode-desktop-"))
+        }
+    }
+
+    pub(crate) fn with_transport(
+        mut self,
+        mode: crate::BridgeMode,
+        client_name: Option<String>,
+        stored_result_supported: bool,
+    ) -> Self {
+        #[cfg(unix)]
+        {
+            self.owner_workspace = session_workspace::OwnerWorkspace::for_transport(mode);
+        }
+        self.client_name = client_name;
+        self.require_live = mode == crate::BridgeMode::LiveHandoff;
+        self.stored_result_supported =
+            mode == crate::BridgeMode::LocalSocket && stored_result_supported;
+        self
+    }
+
+    pub fn runtime_commands_available(&self) -> bool {
+        self.runtime_commands_supported
+    }
+
+    pub(super) fn stored_result_attached(&self, session_id: &str) -> bool {
+        self.stored_result_supported && self.confirmed_attachment(session_id)
+    }
+
+    /// Record a fresh daemon capability probe for runtime commands.
+    pub fn note_runtime_commands(&mut self, advertised: &[String]) {
+        self.runtime_commands_supported = advertised.iter().any(|cap| cap == "runtime_commands");
+        self.persistent_budget_supported = advertised
+            .iter()
+            .any(|cap| cap == jcode_harness_api::PERSISTENT_BUDGET_CAPABILITY);
+    }
+
     /// Record the session set the daemon reported, plus any working
     /// directory it mentioned. Kept separate so both the attach probe and an
     /// explicit history request feed the same list.

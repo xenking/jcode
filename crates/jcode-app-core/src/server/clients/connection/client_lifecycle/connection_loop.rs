@@ -8,6 +8,14 @@ mod owner_attachment;
 mod queue_control;
 
 impl ClientConnection {
+    // A sole editor can release a queued prompt on disconnect, with no peer
+    // left to see TurnReleased. Reattachment follows the same dispatch rule.
+    pub(super) async fn recheck_queued_prompt(&mut self) {
+        let yielded =
+            super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id);
+        dispatch_queued_prompt!(self, yielded != Some(true));
+    }
+
     /// Serve requests until the client goes away or the connection fails.
     pub(super) async fn run(
         &mut self,
@@ -104,13 +112,13 @@ impl ClientConnection {
                         // longer polls, so resend the snapshot rather than guess.
                         event @ Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             if !self.client_is_processing && !crate::turn_cancel_registry::has_active_turn(&self.client_session_id) {
-                                dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                self.recheck_queued_prompt().await;
                             }
                             self.forward_bus_update(event);
                         }
                         Ok(BusEvent::TurnReleased(session_id)) => {
                             if session_id == self.client_session_id && !self.client_is_processing {
-                                dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                self.recheck_queued_prompt().await;
                             }
                         }
                         Ok(BusEvent::RolloutAdmissionReleased(session_id)) => {
@@ -119,7 +127,7 @@ impl ClientConnection {
                                     hold: crate::turn_activity::global().rollout_hold(),
                                 }, "client_lifecycle: rollout admission released");
                                 if !self.client_is_processing {
-                                    dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                    self.recheck_queued_prompt().await;
                                 }
                             }
                         }
@@ -462,19 +470,11 @@ impl ClientConnection {
             // request. During heavy streaming, history replay, or client-side backpressure,
             // that writer can be busy long enough that an already-decoded cancel would sit
             // behind outbound bytes instead of signalling the agent's lock-free cancel
-            // handle. Queue the Ack through the event channel and signal cancellation first.
+            // handle. An Ack must follow cancellation dispatch.
             if let Request::Cancel { id } = request {
                 let stopping_own_turn = self.processing_task.is_some()
                     && self.processing_session_id.as_deref()
                         == Some(self.client_session_id.as_str());
-                let ack_queued = self.client_event_tx.send(ServerEvent::Ack { id }).is_ok();
-                crate::logging::info(&format!(
-                    "SERVER_INTERRUPT_CANCEL_PRE_ACK_DISPATCH id={} session={} ack_queued={} decoded_to_dispatch_ms={}",
-                    id,
-                    self.client_session_id,
-                    ack_queued,
-                    request_decoded_at.elapsed().as_millis()
-                ));
                 let cancel_dispatch_start = Instant::now();
                 cancel_processing_message(
                     &mut ProcessingState {
@@ -497,6 +497,7 @@ impl ClientConnection {
                     Some(&self.env.sessions),
                 )
                 .await;
+                let ack_queued = self.client_event_tx.send(ServerEvent::Ack { id }).is_ok();
                 if stopping_own_turn && !self.client_is_processing {
                     self.stopped_submission = super::super::run_blocking_io(|| {
                         crate::serverless_client::continuity::StoppedSubmission::capture(
@@ -505,9 +506,10 @@ impl ClientConnection {
                     });
                 }
                 crate::logging::info(&format!(
-                    "SERVER_INTERRUPT_CANCEL_PRE_ACK_DONE id={} session={} dispatch_ms={} total_since_decode_ms={}",
+                    "SERVER_INTERRUPT_CANCEL_DISPATCHED id={} session={} ack_queued={} dispatch_ms={} total_since_decode_ms={}",
                     id,
                     self.client_session_id,
+                    ack_queued,
                     cancel_dispatch_start.elapsed().as_millis(),
                     request_decoded_at.elapsed().as_millis()
                 ));
@@ -862,10 +864,8 @@ impl ClientConnection {
             }
             if self.client_subscribed {
                 let newly_attached = self.ensure_owner_attachment().await;
-                if newly_attached {
-                    if !self.client_is_processing {
-                        dispatch_queued_prompt!(self, true);
-                    }
+                if newly_attached && !self.client_is_processing {
+                    self.recheck_queued_prompt().await;
                 }
             }
             if let Some(Some(name)) = view_change

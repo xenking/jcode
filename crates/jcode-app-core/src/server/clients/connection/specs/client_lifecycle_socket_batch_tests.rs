@@ -194,6 +194,8 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
             prompt["active_skill"] = json!(skill);
         } else if client_id == "b" {
             prompt["content"] = json!("");
+        }
+        if mode == "queue" || (text_then_image && client_id == "b") {
             prompt["images"] = json!([[
                 "image/png",
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWZkAAAAASUVORK5CYII="
@@ -258,6 +260,19 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
             _ => false,
         })
         .await;
+        if mode == "queue" {
+            until(&mut peer_reader, |event| match event {
+                ServerEvent::UserImageIds {
+                    original_content, ..
+                } => {
+                    assert_eq!(original_content, expected_content);
+                    true
+                }
+                ServerEvent::SoftInterruptInjected { .. } => panic!("photo left its prompt"),
+                _ => false,
+            })
+            .await;
+        }
     }
     tokio::time::timeout(Duration::from_secs(2), async {
         while provider.calls.load(Ordering::SeqCst) < 2 {
@@ -370,6 +385,52 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
+    release_edit_after_yield(EditRelease::Stop).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_held_edit_after_yield_delivers_the_original_prompt_once() {
+    release_edit_after_yield(EditRelease::Cancel).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnecting_an_editor_releases_the_prompt_to_an_idle_peer() {
+    release_edit_after_yield(EditRelease::Disconnect).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopped_peer_sees_a_disconnected_edit_release_without_polling_or_delivery() {
+    release_edit_after_yield(EditRelease::StopAndDisconnect).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sole_editor_reconnects_after_yield_and_delivers_once() {
+    release_edit_after_yield(EditRelease::Reconnect).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_idle_queue_send_recovers_from_failure_without_replaying_the_backlog() {
+    release_edit_after_yield(EditRelease::RetryAfterFailure).await;
+}
+
+#[cfg(unix)]
+enum EditRelease {
+    Reconnect,
+    RetryAfterFailure,
+    Stop,
+    StopAndDisconnect,
+    Cancel,
+    Disconnect,
+}
+
+#[cfg(unix)]
+async fn release_edit_after_yield(release: EditRelease) {
+    let stopped = matches!(release, EditRelease::Stop | EditRelease::StopAndDisconnect);
     use serde_json::json;
 
     let _lock = crate::storage::lock_test_env();
@@ -381,6 +442,8 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
     .unwrap();
     crate::config::Config::invalidate_cache();
     let provider = TerminalSocketProvider::default();
+    let retry = matches!(release, EditRelease::RetryAfterFailure);
+    provider.reject_first.store(retry, Ordering::SeqCst);
     let socket = home._runtime.path().join("stop-queue.sock");
     let server = crate::server::Server::new_with_paths(
         Arc::new(provider.clone()),
@@ -432,7 +495,11 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
     .await;
     until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 4 })).await;
     provider.finish_first.notify_one();
-    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 2 })).await;
+    if retry {
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Error { .. })).await;
+    } else {
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 2 })).await;
+    }
     // Let the finished turn publish its outcome and release its reservation;
     // the next dispatch must read "yielded", not a cancellation race.
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -449,21 +516,92 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
         "the held prompt must not run with the turn"
     );
 
-    send_request(&mut writer, json!({"type":"cancel","id":5})).await;
-    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Interrupted)).await;
-    assert!(
-        crate::turn_activity::session_is_stopped(&session_id),
-        "Stop must fence the session"
-    );
-
-    // Releasing the edit makes the queue drain eligible. Admission must fail
-    // first, leaving the prompt untouched.
-    send_request(
+    if stopped {
+        send_request(&mut writer, json!({"type":"cancel","id":5})).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Interrupted)).await;
+        assert!(
+            crate::turn_activity::session_is_stopped(&session_id),
+            "Stop must fence the session"
+        );
+    }
+    if matches!(
+        release,
+        EditRelease::Disconnect | EditRelease::StopAndDisconnect | EditRelease::Reconnect
+    ) {
+        let reconnect = matches!(release, EditRelease::Reconnect);
+        if reconnect {
+            drop((reader, writer));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !server.handles.client_connections.read().await.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("editor did not disconnect");
+        }
+        let (peer, mut tx) = crate::transport::Stream::connect(&socket)
+            .await
+            .unwrap()
+            .into_split();
+        let mut rx = BufReader::new(peer);
+        send_request(
+            &mut tx,
+            json!({"type":"subscribe","id":10,"target_session_id":session_id}),
+        )
+        .await;
+        until_socket_event(&mut rx, |e| matches!(e, ServerEvent::Done { id: 10 })).await;
+        reader = rx;
+        writer = tx;
+        if !reconnect {
+            until_socket_event(&mut reader, |event| {
+                matches!(event, ServerEvent::QueuedPrompts { id: 0, prompts }
+                    if prompts.len() == 1 && prompts[0].client_id == "q" && !prompts[0].editing)
+            })
+            .await;
+        }
+    } else {
+        send_request(
         &mut writer,
         json!({"type":"set_queued_prompt_editing","id":6,"client_id":"q","prompt_id":"q","editing":false}),
     )
     .await;
-    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
+    }
+    if retry {
+        // Android submits even its idle messages via QueuePrompt.
+        send_request(&mut writer, json!({"type":"queue_prompt","id":7,"client_id":"retry","content":"explicit retry","mode":"queue"})).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 7 })).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+        let messages = provider.messages.lock().unwrap().clone();
+        assert!(
+            messages[1]
+                .iter()
+                .any(|text| text.contains("explicit retry"))
+        );
+        assert!(
+            !messages[1]
+                .iter()
+                .any(|text| text.contains("queued follow-up"))
+        );
+        // After the retry succeeds, normal delivery resumes.
+    }
+    if !stopped {
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+        let messages = provider.messages.lock().unwrap().clone();
+        assert_eq!(messages.len(), if retry { 3 } else { 2 }, "{messages:?}");
+        assert!(
+            messages
+                .last()
+                .unwrap()
+                .iter()
+                .any(|text| text.contains("queued follow-up"))
+        );
+        drop(writer);
+        drop(reader);
+        runtime.shutdown().await;
+        handle.await.unwrap();
+        return;
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(600), async {
             while provider.calls.load(Ordering::SeqCst) == 1 {

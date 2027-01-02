@@ -516,12 +516,10 @@ pub(super) async fn handle(
     // two accounts, even by the holder of both credentials.
     let verified = verify(account.expose().to_owned())
         .await
-        .inspect_err(|_| eprintln!("cloud account verification failed"))
-        .ok();
-    if !workspace_access::authenticated(
-        ctx.tenant_id().as_key(),
-        verified.as_ref().map(TenantId::as_key),
-    ) {
+        .inspect_err(|_| eprintln!("cloud account verification failed"));
+    if !verified.as_ref().is_ok_and(|tenant| {
+        workspace_access::authenticated(ctx.tenant_id().as_key(), Some(tenant.as_key()))
+    }) {
         return respond(
             stream,
             "403 Forbidden",

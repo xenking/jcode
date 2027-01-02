@@ -30,7 +30,7 @@ impl BridgeState {
                         "invalid file reference batch",
                     );
                 };
-                match SessionFiles::load(session_id) {
+                match Self::session_references(session_id) {
                     Ok(files) => vec![Outbound::Reply(ServerFrame::reply(
                         api_id,
                         ApiEvent::FileReferences {
@@ -47,7 +47,7 @@ impl BridgeState {
             "open_file_reference" => {
                 let session_id = request["session_id"].as_str().unwrap_or("");
                 let path = request["path"].as_str().unwrap_or("");
-                match SessionFiles::load(session_id).and_then(|files| files.open(path)) {
+                match Self::session_references(session_id).and_then(|files| files.open(path)) {
                     Ok(preview) => vec![Outbound::Reply(ServerFrame::reply(
                         api_id,
                         ApiEvent::FileReferenceOpened {
@@ -84,7 +84,7 @@ impl BridgeState {
     }
 }
 
-const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 256;
 
@@ -244,25 +244,27 @@ fn image_media_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-impl SessionFiles {
-    pub(super) fn load(session_id: &str) -> Result<Self, (ErrorCode, String)> {
-        let root = BridgeState::session_root(session_id).map_err(|(code, _)| {
+impl BridgeState {
+    fn session_references(session_id: &str) -> Result<SessionFiles, (ErrorCode, String)> {
+        let root = Self::session_root(session_id).map_err(|(code, _)| {
             (code, "The session working directory is unavailable. Reopen the session or ask the agent for the file's location.".into())
         })?;
         let home = jcode_env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(PathBuf::from);
-        let touched = if let Some(record) = BridgeState::session_record_path(session_id) {
+        let touched = if let Some(record) = Self::session_record_path(session_id) {
             TouchedPaths::load(&record, home.as_deref())
         } else {
             TouchedPaths::default()
         };
-        Ok(Self {
+        Ok(SessionFiles {
             root,
             home,
             touched,
         })
     }
+}
 
+impl SessionFiles {
     fn authorized(&self, path: &Path) -> Option<PathBuf> {
         let Ok(canonical) = path.canonicalize() else {
             return None;

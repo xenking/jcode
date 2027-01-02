@@ -12,6 +12,25 @@ use std::{
     time::Duration,
 };
 
+pub const SESSION_SOCKET_SUFFIX: &str = ".session.sock";
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDesktopRequest {
+    pub source_session_id: String,
+    pub request: DesktopRequest,
+}
+
+#[cfg(unix)]
+pub fn request_from_session(
+    path: &Path,
+    action: DesktopAction,
+    timeout: Duration,
+    source_session_id: &str,
+) -> io::Result<DesktopResponse> {
+    request_inner(path, action, timeout, Some(source_session_id))
+}
+
 /// Send one request and receive one response. WaitFor polls State on separate
 /// sockets so other clients can continue using the Desktop while waiting.
 #[cfg(unix)]
@@ -19,6 +38,16 @@ pub fn request(
     path: &Path,
     action: DesktopAction,
     timeout: Duration,
+) -> io::Result<DesktopResponse> {
+    request_inner(path, action, timeout, None)
+}
+
+#[cfg(unix)]
+fn request_inner(
+    path: &Path,
+    action: DesktopAction,
+    timeout: Duration,
+    source: Option<&str>,
 ) -> io::Result<DesktopResponse> {
     let action = match action {
         DesktopAction::WaitFor {
@@ -32,26 +61,48 @@ pub fn request(
                     "timeout_ms must be between 1 and 120000",
                 ));
             }
-            return wait_for(
+            return wait_for_inner(
                 path,
                 target,
                 condition,
                 timeout.min(Duration::from_millis(timeout_ms)),
+                source,
             );
         }
         action => action,
     };
     use std::os::unix::net::UnixStream;
+    let session = if path.file_name().is_some_and(|name| {
+        name.as_encoded_bytes()
+            .ends_with(SESSION_SOCKET_SUFFIX.as_bytes())
+    }) {
+        Some(source.filter(|id| !id.trim().is_empty()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Desktop endpoint requires a runtime session",
+            )
+        })?)
+    } else {
+        None
+    };
     let mut socket = UnixStream::connect(path)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
-    serde_json::to_writer(
-        &mut socket,
-        &DesktopRequest {
-            v: DESKTOP_CONTROL_VERSION,
-            action,
-        },
-    )?;
+    let request = DesktopRequest {
+        v: DESKTOP_CONTROL_VERSION,
+        action,
+    };
+    if let Some(id) = session {
+        serde_json::to_writer(
+            &mut socket,
+            &SessionDesktopRequest {
+                source_session_id: id.to_owned(),
+                request,
+            },
+        )?;
+    } else {
+        serde_json::to_writer(&mut socket, &request)?;
+    }
     socket.write_all(b"\n")?;
     let mut line = String::new();
     let n = BufReader::new(socket)
@@ -73,6 +124,17 @@ pub fn wait_for(
     target: DesktopTarget,
     condition: WaitCondition,
     timeout: Duration,
+) -> io::Result<DesktopResponse> {
+    wait_for_inner(path, target, condition, timeout, None)
+}
+
+#[cfg(unix)]
+fn wait_for_inner(
+    path: &Path,
+    target: DesktopTarget,
+    condition: WaitCondition,
+    timeout: Duration,
+    source: Option<&str>,
 ) -> io::Result<DesktopResponse> {
     if timeout.is_zero() || timeout > Duration::from_secs(120) {
         return Err(io::Error::new(
@@ -98,12 +160,13 @@ pub fn wait_for(
                 "wait_for timed out",
             ));
         }
-        let response = request(
+        let response = request_inner(
             path,
             DesktopAction::State {
                 target: target.clone(),
             },
             remaining.min(Duration::from_secs(5)),
+            source,
         )?;
         match &response {
             DesktopResponse::Ok { result } if !condition_met(&condition, result) => {}
@@ -164,7 +227,7 @@ pub fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
     if !meta.is_dir() || meta.uid() != jcode_sys::geteuid() || meta.mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "unsafe Desktop control directory",
+            "Desktop control directory has invalid ownership or permissions",
         ));
     }
     let mut paths = Vec::new();
@@ -186,6 +249,63 @@ pub fn endpoints() -> io::Result<Vec<std::path::PathBuf>> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn scoped_wait_repeats_the_runtime_session_on_every_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.session.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let timeout = Duration::from_secs(2);
+        assert_eq!(
+            request(&path, DesktopAction::List {}, timeout)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            request_from_session(&path, DesktopAction::List {}, timeout, "  ")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let server = std::thread::spawn(move || {
+            for status in ["running", "idle"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                let envelope: SessionDesktopRequest = serde_json::from_str(&line).unwrap();
+                assert_eq!(envelope.source_session_id, "source");
+                let DesktopAction::State { target } = envelope.request.action else {
+                    panic!()
+                };
+                assert_eq!(target.session_id, "target");
+                writeln!(
+                    stream,
+                    "{}",
+                    serde_json::json!({"status":"ok", "result":{"panel":{"status":status}}})
+                )
+                .unwrap();
+            }
+        });
+        let response = request_from_session(
+            &path,
+            DesktopAction::WaitFor {
+                target: DesktopTarget {
+                    window_id: "w".into(),
+                    session_id: "target".into(),
+                },
+                condition: WaitCondition::SessionIdle {},
+                timeout_ms: 1500,
+            },
+            timeout,
+            "source",
+        )
+        .unwrap();
+        assert!(
+            matches!(response,DesktopResponse::Ok{result} if result["panel"]["status"] == "idle")
+        );
+        server.join().unwrap();
+    }
 
     #[test]
     fn wait_polls_state_until_selector_is_visible() {

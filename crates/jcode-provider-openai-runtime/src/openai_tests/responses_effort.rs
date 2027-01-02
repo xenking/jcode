@@ -56,9 +56,8 @@ async fn responses_effort_send_output(
     text: &str,
     output: Vec<serde_json::Value>,
 ) {
-    let mut events = vec![
-        serde_json::json!({"type":"response.created","response":{"id":response_id}}),
-    ];
+    let mut events =
+        vec![serde_json::json!({"type":"response.created","response":{"id":response_id}})];
     if !text.is_empty() {
         events.push(serde_json::json!({
             "type": "response.output_text.delta",
@@ -165,7 +164,10 @@ async fn configuration_update_is_appended_once_before_the_next_user_turn() {
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
 
         let first = prefix_test_request(&mut socket).await;
-        assert_eq!(first["input"], serde_json::json!([responses_effort_user("first turn")]));
+        assert_eq!(
+            first["input"],
+            serde_json::json!([responses_effort_user("first turn")])
+        );
         assert_eq!(first["reasoning"]["effort"], "xhigh");
         responses_effort_send_output(
             &mut socket,
@@ -241,7 +243,7 @@ async fn configuration_update_is_appended_once_before_the_next_user_turn() {
     let answer_two = ChatMessage::assistant_text("answer two");
     let third = ChatMessage::user("third turn");
     let result = tokio::time::timeout(Duration::from_secs(10), async {
-        responses_effort_complete(&provider, &[first.clone()], "answer one").await;
+        responses_effort_complete(&provider, std::slice::from_ref(&first), "answer one").await;
         provider.set_reasoning_effort("high").unwrap();
         let telemetry_messages = [first.clone(), answer_one.clone(), second.clone()];
         let plan = provider.responses_effort_wire_plan(&telemetry_messages);
@@ -258,12 +260,7 @@ async fn configuration_update_is_appended_once_before_the_next_user_turn() {
             }),
             "telemetry must report the update the request will actually append"
         );
-        responses_effort_complete(
-            &provider,
-            &telemetry_messages,
-            "",
-        )
-        .await;
+        responses_effort_complete(&provider, &telemetry_messages, "").await;
         responses_effort_complete(
             &provider,
             &[
@@ -295,9 +292,7 @@ async fn configuration_update_is_appended_once_before_the_next_user_turn() {
     if result.is_err() {
         server.abort();
     }
-    (&mut server)
-        .await
-        .expect("effort-update wire assertions");
+    (&mut server).await.expect("effort-update wire assertions");
     result.expect("loopback completions");
 }
 
@@ -318,7 +313,10 @@ async fn configuration_update_keeps_its_position_when_a_stale_chain_reconnects()
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let first = prefix_test_request(&mut socket).await;
-        assert_eq!(first["input"], serde_json::json!([responses_effort_user("first turn")]));
+        assert_eq!(
+            first["input"],
+            serde_json::json!([responses_effort_user("first turn")])
+        );
         assert_eq!(first["reasoning"]["effort"], "xhigh");
         responses_effort_send_output(
             &mut socket,
@@ -379,14 +377,9 @@ async fn configuration_update_keeps_its_position_when_a_stale_chain_reconnects()
     let answer_one = ChatMessage::assistant_text("answer one");
     let second = ChatMessage::user("second turn");
     let result = tokio::time::timeout(Duration::from_secs(10), async {
-        responses_effort_complete(&provider, &[first.clone()], "answer one").await;
+        responses_effort_complete(&provider, std::slice::from_ref(&first), "answer one").await;
         provider.set_reasoning_effort("high").unwrap();
-        responses_effort_complete(
-            &provider,
-            &[first, answer_one, second],
-            "answer two",
-        )
-        .await;
+        responses_effort_complete(&provider, &[first, answer_one, second], "answer two").await;
     })
     .await;
     if result.is_err() {

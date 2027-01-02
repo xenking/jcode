@@ -26,7 +26,7 @@ pub(in crate::server) async fn handle_notify_session(
     session_id: String,
     message: String,
     ctx: NotifySessionContext<'_>,
-) {
+) -> bool {
     let kind = jcode_session_types::WakeKind::Scheduled;
     let ran_immediately = super::live_turn::accept_automatic_wake(
         &session_id,
@@ -89,18 +89,21 @@ pub(in crate::server) async fn handle_notify_session(
 
     if ran_immediately || notified || queued_interrupt {
         let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
+        true
     } else {
         let _ = ctx.client_event_tx.send(ServerEvent::Error {
             id,
             message: format!("Session '{}' is not currently live", session_id),
             retry_after_secs: None,
         });
+        false
     }
 }
 
 /// A user pressed something in an agent applet: store its state, publish, then
 /// resolve a waiting `applet` tool call or wake the agent that mounted it (a
 /// worker, for a card it showed here) like a notification.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::server) async fn handle_applet_action(
     id: u64,
     session_id: String,
@@ -108,25 +111,61 @@ pub(in crate::server) async fn handle_applet_action(
     action: jcode_applet_types::Action,
     state: serde_json::Value,
     source_key: Option<String>,
+    attachments: Option<(u64, Vec<crate::protocol::ReplyAttachment>)>,
     ctx: NotifySessionContext<'_>,
 ) {
+    let reject = |message| {
+        crate::server::client_writer::send_client_event_best_effort(
+            ctx.client_event_tx,
+            ServerEvent::Error {
+                id,
+                message,
+                retry_after_secs: None,
+            },
+            "applet action",
+        );
+    };
+    let (revision, files) = match attachments {
+        None => (None, None),
+        Some((revision, parts)) => {
+            match crate::attachment::reply::Files::prepare(&session_id, parts).await {
+                Ok(files) => (Some(revision), Some(files)),
+                Err(_) => {
+                    reject("Invalid or unavailable reply files.".into());
+                    return;
+                }
+            }
+        }
+    };
     let message_for = |inst: &jcode_applet_types::Instance, local: &str| {
-        crate::tool::applet::format_action_message(
+        let mut message = crate::tool::applet::format_action_message(
             local,
             &inst.document.title,
             &action,
             &inst.document.state,
             source_key.as_deref(),
-        )
+        );
+        if let Some(files) = &files {
+            let note = files.applet_note(
+                &inst.document.view,
+                &action,
+                source_key.as_deref(),
+                &inst.document.state,
+            )?;
+            message.push_str(&note);
+        }
+        Ok(message)
     };
-    let stored = match crate::applets::record_action(&session_id, &instance, state, message_for) {
+    let stored = match crate::applets::record_checked_action(
+        &session_id,
+        &instance,
+        state,
+        revision,
+        message_for,
+    ) {
         Ok(stored) => stored,
         Err(error) => {
-            let _ = ctx.client_event_tx.send(ServerEvent::Error {
-                id,
-                message: error.to_string(),
-                retry_after_secs: None,
-            });
+            reject(error.to_string());
             return;
         }
     };
@@ -134,6 +173,9 @@ pub(in crate::server) async fn handle_applet_action(
     crate::tool::applet::publish(&session_id, snapshot);
     match route {
         crate::applets::ActionRoute::OwnerWait => {
+            if let Some(files) = files {
+                files.commit();
+            }
             crate::tool::applet::wake_owner_waits();
             let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
         }
@@ -141,7 +183,11 @@ pub(in crate::server) async fn handle_applet_action(
             session_id: requester,
             message,
         } => {
-            handle_notify_session(id, requester, message, ctx).await;
+            if handle_notify_session(id, requester, message, ctx).await
+                && let Some(files) = files
+            {
+                files.commit();
+            }
         }
     }
 }

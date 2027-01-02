@@ -66,6 +66,11 @@ pub(super) struct SessionJournalMeta {
     pub(super) reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) speed_selection: Option<super::StoredSpeedSelection>,
+    #[serde(
+        default,
+        skip_serializing_if = "jcode_message_types::PersistentBudgets::is_empty"
+    )]
+    pub(super) persistent_budgets: jcode_message_types::PersistentBudgets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -198,6 +203,7 @@ impl Session {
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             speed_selection: self.speed_selection.clone(),
+            persistent_budgets: self.persistent_budgets.clone(),
             worker_speed: self.worker_speed.clone(),
             is_swarm_worker: self.is_swarm_worker,
             worker_model_approval: self.worker_model_approval.clone(),
@@ -285,6 +291,7 @@ impl Session {
         self.normalize_placeholder_model();
         self.reasoning_effort = meta.reasoning_effort;
         self.speed_selection = meta.speed_selection;
+        self.persistent_budgets = meta.persistent_budgets;
         self.worker_speed = meta.worker_speed;
         self.is_swarm_worker = meta.is_swarm_worker;
         self.worker_model_approval = meta.worker_model_approval;
@@ -348,6 +355,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.allow_model_fallback != current.allow_model_fallback
         || prev.reasoning_effort != current.reasoning_effort
         || prev.speed_selection != current.speed_selection
+        || prev.persistent_budgets != current.persistent_budgets
         || prev.worker_speed != current.worker_speed
         || prev.is_swarm_worker != current.is_swarm_worker
         || prev.agent_profile != current.agent_profile

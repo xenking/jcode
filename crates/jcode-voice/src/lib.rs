@@ -25,7 +25,9 @@ pub mod dictation;
 #[cfg(feature = "desktop-config")]
 mod upload;
 #[cfg(feature = "desktop-config")]
-pub use upload::{UploadRoute, transcribe_upload, upload_route, upload_supported};
+pub use upload::{
+    UploadRoute, live_soniox_plan, transcribe_upload, upload_route, upload_supported,
+};
 mod elevenlabs;
 #[cfg(feature = "desktop-config")]
 pub mod global;

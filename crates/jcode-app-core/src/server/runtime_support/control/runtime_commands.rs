@@ -451,7 +451,23 @@ pub(super) async fn execute(
         RuntimeCommand::FollowupPolicy => {
             return super::runtime_ssh_loops::followup_policy_command(agent.session_id(), args);
         }
+        RuntimeCommand::PersistentBudget => {
+            let minutes = match args {
+                [] => None,
+                [arg] if arg == "default" => {
+                    Some(jcode_message_types::PersistentBudgets::DEFAULT_MINUTES)
+                }
+                [arg] if !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit()) => {
+                    Some(arg.parse::<u16>()?)
+                }
+                _ => bail!("Usage: persistent_budget [minutes | default]"),
+            };
+            let budget =
+                jcode_harness_api::PersistentBudget::new(agent.persistent_minutes(minutes)?);
+            serde_json::to_value(budget)?
+        }
         RuntimeCommand::WorkerBudget => bail!("worker_budget requires an attached client"),
+        RuntimeCommand::StoredResult => bail!("stored_result requires an attached owner"),
         RuntimeCommand::SkillSuggestion => return skill_suggestion(agent.session_id(), args),
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity
@@ -609,6 +625,10 @@ fn skills_report(data: &Value) -> String {
     report.push_str("\nActivate a loaded skill using its slash command. Manage skills with the `skill_manage` tool.\n");
     report
 }
+
+#[cfg(test)]
+#[path = "persistent_budget_tests.rs"]
+mod persistent_budget_tests;
 
 #[cfg(test)]
 mod tests {
