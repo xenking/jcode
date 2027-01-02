@@ -1093,6 +1093,26 @@ async fn set_reasoning_effort_propagates_sibling_model_change() {
     )));
     let (tx, mut rx) = mpsc::unbounded_channel();
 
+    let session_id = "session_sibling_effort_change";
+    let (peer, mut updates) = mpsc::unbounded_channel();
+    let (other, unrelated) = mpsc::unbounded_channel();
+    let readers = [
+        (session_id, tx.clone()),
+        (session_id, peer),
+        ("another-session", other),
+    ]
+    .map(|(id, events)| {
+        let (requests, input) = mpsc::unbounded_channel();
+        let attachment = crate::tool::interactive::attach_connection(
+            id,
+            requests,
+            false,
+            "test".into(),
+            Some(events),
+        );
+        (attachment, input)
+    });
+
     handle_set_reasoning_effort(
         11,
         "high".to_string(),
@@ -1120,6 +1140,34 @@ async fn set_reasoning_effort_propagates_sibling_model_change() {
     assert_eq!(agent.lock().await.provider_model(), "gemini-4-neon-high");
     let saved = crate::session::Session::load("session_sibling_effort_change").unwrap();
     assert_eq!(saved.model(), Some("gemini-4-neon-high"));
+    assert!(
+        matches!(updates.try_recv(), Ok(ServerEvent::ReasoningEffortChanged {
+        id: 0, effort: Some(effort), model: Some(model), error: None,
+    }) if effort == "high" && model == "gemini-4-neon-high")
+    );
+
+    handle_set_model(
+        12,
+        "gemini-4-neon-low".into(),
+        false,
+        session_id,
+        &agent,
+        &tx,
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ServerEvent::ModelChanged {
+            id: 12,
+            error: None,
+            ..
+        })
+    ));
+    assert!(
+        matches!(updates.try_recv(), Ok(ServerEvent::ModelChanged { id: 0, model, error: None, .. }) if model == "gemini-4-neon-low")
+    );
+    assert!(rx.is_empty() && updates.is_empty() && unrelated.is_empty());
+    drop(readers);
 }
 
 #[path = "provider_control_busy_tests/model_deferral.rs"]

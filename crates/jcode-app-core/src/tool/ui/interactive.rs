@@ -1170,9 +1170,13 @@ pub(crate) fn answer_with_text(
     finish_answer(&mut state, &request_id, Ok(response), Answerer::Text).is_ok()
 }
 
-/// Send `event` to every live client attached to `session_id` that takes
-/// events. Returns how many were sent to.
-pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
+/// Notify the live attachments of this session. When one client already
+/// received a correlated reply, exclude that channel from the broadcast.
+pub(crate) fn tell_session(
+    session_id: &str,
+    event: &ServerEvent,
+    except: Option<&EventTx>,
+) -> usize {
     let state = state();
     state
         .clients
@@ -1181,6 +1185,7 @@ pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
         .flatten()
         .filter(|client| client.live())
         .filter_map(|client| client.events.as_ref())
+        .filter(|events| except.is_none_or(|sender| !sender.same_channel(events)))
         .filter(|events| events.send(event.clone()).is_ok())
         .count()
 }

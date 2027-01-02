@@ -84,6 +84,29 @@ use deferred_operations::{
     spawn_deferred_auth_refreshes, spawn_deferred_provider_operation,
 };
 
+// Request IDs belong to one connection. Notify the other clients as an
+// unsolicited change, including switches applied after a busy turn.
+fn send_setting_change(
+    session_id: &str,
+    sender: &mpsc::UnboundedSender<ServerEvent>,
+    mut event: ServerEvent,
+) {
+    let _ = sender.send(event.clone());
+    match &mut event {
+        ServerEvent::ModelChanged {
+            id,
+            provider_oauth_email,
+            ..
+        } => {
+            *id = 0;
+            *provider_oauth_email = None;
+        }
+        ServerEvent::ReasoningEffortChanged { id, .. } => *id = 0,
+        _ => return,
+    }
+    crate::tool::interactive::tell_session(session_id, &event, Some(sender));
+}
+
 fn send_model_changed_result(
     id: u64,
     result: anyhow::Result<(
@@ -107,20 +130,29 @@ fn send_model_changed_result(
                     ("provider", provider_name.clone()),
                 ],
             );
-            let _ = client_event_tx.send(ServerEvent::ModelChanged {
-                id,
-                model: updated,
-                provider_name: Some(provider_name),
-                context_window: Some(agent.provider_context_window() as u64),
-                error: None,
-                resolved_credential,
-                provider_oauth_email: super::provider_oauth_email(agent.provider_handle().as_ref()),
-                provider_oauth_masked_email: crate::provider_identity::provider_oauth_masked_email(
-                    agent.provider_handle().as_ref(),
-                ),
-                provider_oauth_account_label: agent.provider_handle().serving_oauth_account_label(),
-                reasoning_effort,
-            });
+            send_setting_change(
+                agent.session_id(),
+                client_event_tx,
+                ServerEvent::ModelChanged {
+                    id,
+                    model: updated,
+                    provider_name: Some(provider_name),
+                    context_window: Some(agent.provider_context_window() as u64),
+                    error: None,
+                    resolved_credential,
+                    provider_oauth_email: super::provider_oauth_email(
+                        agent.provider_handle().as_ref(),
+                    ),
+                    provider_oauth_masked_email:
+                        crate::provider_identity::provider_oauth_masked_email(
+                            agent.provider_handle().as_ref(),
+                        ),
+                    provider_oauth_account_label: agent
+                        .provider_handle()
+                        .serving_oauth_account_label(),
+                    reasoning_effort,
+                },
+            );
         }
         Err(error) => {
             crate::logging::event_error(
@@ -796,7 +828,7 @@ pub(super) async fn handle_set_reasoning_effort(
             .is_ok()
             .then(|| provider.model())
             .filter(|model| model != &prev_model);
-        send_reasoning_effort_result(id, result, updated_model, client_event_tx);
+        send_reasoning_effort_result(session_id, id, result, updated_model, client_event_tx);
         return;
     } else {
         // The running turn holds the agent lock, and the out-of-band provider
@@ -821,11 +853,17 @@ pub(super) async fn handle_set_reasoning_effort(
                 agent_guard.apply_pending_reasoning_effort();
             },
         );
-        send_reasoning_effort_result(id, Ok(current.map(str::to_owned)), None, client_event_tx);
+        send_reasoning_effort_result(
+            session_id,
+            id,
+            Ok(current.map(str::to_owned)),
+            None,
+            client_event_tx,
+        );
         return;
     };
 
-    send_reasoning_effort_result(id, result, updated_model, client_event_tx);
+    send_reasoning_effort_result(session_id, id, result, updated_model, client_event_tx);
 }
 
 fn apply_reasoning_effort(
@@ -840,6 +878,7 @@ fn apply_reasoning_effort(
 }
 
 fn send_reasoning_effort_result(
+    session_id: &str,
     id: u64,
     result: anyhow::Result<Option<String>>,
     model: Option<String>,
@@ -847,12 +886,16 @@ fn send_reasoning_effort_result(
 ) {
     match result {
         Ok(effort) => {
-            let _ = client_event_tx.send(ServerEvent::ReasoningEffortChanged {
-                id,
-                effort,
-                model,
-                error: None,
-            });
+            send_setting_change(
+                session_id,
+                client_event_tx,
+                ServerEvent::ReasoningEffortChanged {
+                    id,
+                    effort,
+                    model,
+                    error: None,
+                },
+            );
         }
         Err(e) => {
             let _ = client_event_tx.send(ServerEvent::ReasoningEffortChanged {
