@@ -73,7 +73,7 @@ mod attachments;
 pub use attachments::{
     Attachment, HISTORY_ATTACHMENT_LIMIT, HISTORY_ATTACHMENT_PREFIX,
     HISTORY_ATTACHMENTS_CAPABILITY, HistoryAttachment, MessageAttachments, StoredAttachment,
-    paste_label, paste_marker,
+    expand_pastes, expand_stored_pastes, paste_label, paste_marker,
 };
 
 /// Identifies a local or imported session to resume.

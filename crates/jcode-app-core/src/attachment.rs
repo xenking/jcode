@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use jcode_session_types::{Attachment, StoredAttachment, paste_marker};
+use jcode_session_types::{Attachment, StoredAttachment, expand_pastes};
 use std::{
     io::{Read, Write},
     path::Path,
@@ -25,24 +25,12 @@ pub(crate) struct PreparedAttachments {
 
 impl PreparedAttachments {
     pub fn apply_to(&self, content: &mut String) {
-        let mut replacements: Vec<(usize, usize, &str)> = Vec::new();
-        let mut unplaced = Vec::new();
-        for (anchor, block) in &self.positioned {
-            let marker = paste_marker(*anchor);
-            match content.find(&marker) {
-                Some(start) if !replacements.iter().any(|(at, ..)| *at == start) => {
-                    replacements.push((start, marker.len(), block));
-                }
-                _ => unplaced.push(block),
-            }
-        }
-        replacements.sort_unstable_by_key(|(start, ..)| *start);
-        for (start, width, block) in replacements.into_iter().rev() {
-            content.replace_range(start..start + width, block);
-        }
-        for block in unplaced {
-            content.push_str(block);
-        }
+        expand_pastes(
+            content,
+            self.positioned
+                .iter()
+                .map(|(id, block)| (Some(*id), block.as_str())),
+        );
         content.push_str(&self.text);
     }
 }
