@@ -1149,8 +1149,8 @@ pub(super) async fn start_processing_message_with_retry(
         // signal was unregistered and reset. Nothing else would disarm it, and
         // the next turn on this agent would then end before its first request.
         stop_signal.reset();
-        drop(turn_lease);
         drop(force_guard);
+        drop(turn_lease);
     });
     reuse
 }

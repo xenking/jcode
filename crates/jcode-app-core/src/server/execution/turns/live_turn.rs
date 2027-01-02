@@ -331,7 +331,7 @@ async fn spawn_turn(
     let (force_handle, force_registration) = futures::future::AbortHandle::new_pair();
     let force_guard = crate::turn_cancel_registry::register_force_stop(&session_id, force_handle);
     crate::runtime_activity::spawn_session(&session_id.clone(), async move {
-        let _force_guard = force_guard;
+        let mut force_guard = Some(force_guard);
         let start_message_index = agent.message_count();
         let review = swarm.elapsed_review_task.as_deref().map(|task_id| {
             (
@@ -454,6 +454,8 @@ async fn spawn_turn(
                     Some(&swarm.event_tx),
                 )
                 .await;
+                // A new send reacting to this failure must be eligible.
+                drop(force_guard.take());
                 let _ = event_tx.send(ServerEvent::TurnStopped {
                     reason: stop_reason,
                     message: message.clone(),
@@ -468,6 +470,9 @@ async fn spawn_turn(
         }
         drop(reservation);
         events.finish().await;
+        // TurnReleased can be the only wake available to a peer. Its
+        // dispatcher must no longer see this supervisor as active.
+        drop(force_guard);
         drop(turn_lease);
     })
     .map(|_| ())
@@ -936,6 +941,7 @@ mod durable_error_tests {
         .await
         .expect("failed live turn must terminate");
         assert!(stopped);
+        assert!(!crate::turn_cancel_registry::turn_in_progress(&session_id));
         assert_eq!(wake_entries, 1);
         assert_eq!(error_message, format!("mock HTTP 400: {FAILURE}"));
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
