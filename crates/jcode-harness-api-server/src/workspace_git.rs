@@ -1,12 +1,13 @@
 //! File rules shared by the session bridge and native local checkouts.
-//! Git processes use a clean environment. Carry over only file locations,
+//! Git processes use a clean environment. Carry over file paths and conversion settings,
 //! never global hooks, credential helpers, filters or external diff commands.
 use anyhow::{Context, Result, ensure};
-use std::{path::PathBuf, process::Command};
+use std::{collections::BTreeMap, fs::File, path::PathBuf, process::Command};
 
 pub struct FileRules {
     excludes: PathBuf,
     attributes: PathBuf,
+    conversions: BTreeMap<String, String>,
 }
 
 impl FileRules {
@@ -19,9 +20,10 @@ impl FileRules {
         let mut rules = Self {
             excludes: xdg.join("git/ignore"),
             attributes: xdg.join("git/attributes"),
+            conversions: BTreeMap::new(),
         };
         // Resolve ordinary includes from the user's config outside any
-        // checkout. Only forward the two path values, never Git programs.
+        // checkout. Only read specific file rules, never Git programs.
         let output = Command::new("/usr/bin/git")
             .current_dir("/")
             .env_clear()
@@ -34,7 +36,7 @@ impl FileRules {
                 "--null",
                 "--path",
                 "--get-regexp",
-                r"^core\.(excludesfile|attributesfile)$",
+                r"^core\.(excludesfile|attributesfile|autocrlf|eol|safecrlf|filemode)$",
             ])
             .output()?;
         ensure!(
@@ -49,13 +51,69 @@ impl FileRules {
             match key {
                 "core.excludesfile" => rules.excludes = path.into(),
                 "core.attributesfile" => rules.attributes = path.into(),
-                _ => unreachable!("Git keys are restricted by get-regexp"),
+                _ => rules.conversion(key, path)?,
             }
         }
         Ok(rules)
     }
 
+    fn conversion(&mut self, key: &str, value: &str) -> Result<()> {
+        let value = value.to_ascii_lowercase();
+        let valid = match (key, value.as_str()) {
+            ("core.autocrlf", "input") | ("core.safecrlf", "warn") => true,
+            ("core.eol", "crlf" | "lf" | "native") => true,
+            ("core.autocrlf" | "core.safecrlf" | "core.filemode", v) => matches!(
+                v,
+                "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+            ),
+            _ => false,
+        };
+        ensure!(valid, "Unsupported Git conversion setting for {key}");
+        self.conversions.insert(key.into(), value);
+        Ok(())
+    }
+
+    /// Local Git already reads these keys. Do not override them with global values.
+    pub fn prefer_checkout(&mut self, key: &str) {
+        self.conversions.remove(key);
+    }
+
+    /// The session bridge runs Git with a temporary admin directory. Read
+    /// the pinned checkout's conversion keys without resolving its includes.
+    pub(crate) fn read_checkout(&mut self, config: File, staging: bool) -> Result<()> {
+        let output = Command::new("/usr/bin/git")
+            .current_dir("/")
+            .env_clear()
+            .stdin(config)
+            .args([
+                "config", "--file", "-", "--no-includes", "--null", "--get-regexp",
+                r"^(core\.(attributesfile|autocrlf|eol|safecrlf|filemode)|extensions\.worktreeconfig|include(if\..*)?\.path)$",
+            ])
+            .output()?;
+        ensure!(
+            matches!(output.status.code(), Some(0 | 1)) && output.stderr.is_empty(),
+            "Cannot read checkout file rules"
+        );
+        for entry in std::str::from_utf8(&output.stdout)?.split_terminator('\0') {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+            if matches!(key, "core.attributesfile" | "extensions.worktreeconfig")
+                || key.starts_with("include")
+            {
+                ensure!(
+                    !staging,
+                    "Custom Git attributes or includes. Stage this file with Git in your terminal."
+                );
+            } else {
+                self.conversion(key, value)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(&self, command: &mut Command) -> Result<()> {
+        for (key, value) in &self.conversions {
+            command.arg("-c").arg(format!("{key}={value}"));
+        }
         for (key, path) in [
             ("core.excludesFile", &self.excludes),
             ("core.attributesFile", &self.attributes),

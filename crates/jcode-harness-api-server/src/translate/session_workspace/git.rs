@@ -151,7 +151,8 @@ impl Checkout {
         let basis = self.current()?;
         let (branch, head) = basis.clone();
         paths::checkout(root, &self.git, &mode.objects)?;
-        let git = Git::new(root, &head, &self.git)?;
+        let staging = matches!(action, Action::Stage { status, .. } if !status.ends_with('D'));
+        let git = Git::new(root, &head, &self.git, staging)?;
         let (changes, omitted) = status(&git, root)?;
         let result = match action {
             Action::Status => Outcome::Status {
@@ -199,7 +200,6 @@ impl Checkout {
                     // reappears while Git acquires its index lock.
                     git.run(&["update-index", "--force-remove", "--", path])?;
                 } else {
-                    Git::check_stage_config(&self.git)?;
                     let attributes = git.run(&["check-attr", "-z", "filter", "--", path])?;
                     crate::workspace_git::require_unfiltered(path, &attributes)?;
                     git.run(&["update-index", "--add", "--remove", "--", path])?;

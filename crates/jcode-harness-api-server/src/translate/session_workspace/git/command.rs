@@ -20,7 +20,7 @@ pub(super) struct Git<'a> {
 }
 
 impl<'a> Git<'a> {
-    pub(super) fn new(root: &'a File, head: &str, git: &File) -> Result<Self> {
+    pub(super) fn new(root: &'a File, head: &str, git: &File, staging: bool) -> Result<Self> {
         let admin = tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
             .tempdir()?;
@@ -38,41 +38,19 @@ impl<'a> Git<'a> {
                 "[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n",
             )?;
         }
-        Ok(Self {
-            admin,
-            rules: FileRules::read()?,
-            root,
-            deadline: Instant::now() + Duration::from_secs(5),
-        })
-    }
-
-    /// Never follow repository includes outside the grant or ignore a
-    /// checkout-specific attributes file when writing new index bytes.
-    pub(super) fn check_stage_config(git: &File) -> Result<()> {
         let (config, _) = super::super::access::bounded_file(
             git,
             std::path::Path::new("config"),
             OUTPUT_LIMIT as u64,
         )?;
-        let output = Command::new("/usr/bin/git")
-            .current_dir("/")
-            .env_clear()
-            .stdin(config)
-            .args([
-                "config",
-                "--file",
-                "-",
-                "--no-includes",
-                "--name-only",
-                "--get-regexp",
-                r"^(core\.attributesfile|extensions\.worktreeconfig|include(if\..*)?\.path)$",
-            ])
-            .output()?;
-        ensure!(
-            output.status.code() == Some(1) && output.stderr.is_empty(),
-            "Custom Git attributes or includes. Stage this file with Git in your terminal."
-        );
-        Ok(())
+        let mut rules = FileRules::read()?;
+        rules.read_checkout(config, staging)?;
+        Ok(Self {
+            admin,
+            rules,
+            root,
+            deadline: Instant::now() + Duration::from_secs(5),
+        })
     }
 
     pub(super) fn run(&self, args: &[&str]) -> Result<String> {

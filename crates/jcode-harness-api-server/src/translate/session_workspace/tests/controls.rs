@@ -256,6 +256,37 @@ fn exercise(mode: &str) {
     rejected(&mut state, &stage);
     fs::write(&config, "[include]\npath = local\n").unwrap();
     rejected(&mut state, &stage);
+    // Compare raw index bytes, not trimmed diff text. The temporary
+    // Git directory must retain local overrides over the user's defaults.
+    fs::write(dir.join("home/.gitconfig"), "[core]\nautocrlf = input\n").unwrap();
+    for (name, option, bytes) in [
+        ("global", "", "new\n"),
+        ("local", "autocrlf = true", "new\n"),
+        ("keep", "autocrlf = false", "new\r\n"),
+    ] {
+        fs::write(&config, format!("[core]\n{option}\n")).unwrap();
+        fs::write(repo.join(name), "new\r\n").unwrap();
+        let add = json!({"kind":"stage","path":name,"status":"??","expected_head":head});
+        assert!(matches!(
+            request(&mut state, &add),
+            ApiEvent::SessionGit { .. }
+        ));
+        let blob = Command::new("/usr/bin/git")
+            .current_dir(&repo)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["cat-file", "blob", &format!(":{name}")])
+            .output()
+            .unwrap();
+        assert!(blob.status.success());
+        assert_eq!(blob.stdout, bytes.as_bytes(), "{name}");
+        let undo = json!({"kind":"unstage","path":name,"status":"A ","expected_head":head});
+        assert!(matches!(
+            request(&mut state, &undo),
+            ApiEvent::SessionGit { .. }
+        ));
+        fs::remove_file(repo.join(name)).unwrap();
+    }
     fs::write(&config, before).unwrap();
     assert!(matches!(
         request(&mut state, &stage),
