@@ -401,15 +401,22 @@ async fn disconnecting_an_editor_releases_the_prompt_to_an_idle_peer() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn stopped_peer_sees_a_disconnected_edit_release_without_polling_or_delivery() {
+    release_edit_after_yield(EditRelease::StopAndDisconnect).await;
+}
+
+#[cfg(unix)]
 enum EditRelease {
     Stop,
+    StopAndDisconnect,
     Cancel,
     Disconnect,
 }
 
 #[cfg(unix)]
 async fn release_edit_after_yield(release: EditRelease) {
-    let stopped = matches!(release, EditRelease::Stop);
+    let stopped = matches!(release, EditRelease::Stop | EditRelease::StopAndDisconnect);
     use serde_json::json;
 
     let _lock = crate::storage::lock_test_env();
@@ -497,7 +504,10 @@ async fn release_edit_after_yield(release: EditRelease) {
             "Stop must fence the session"
         );
     }
-    if matches!(release, EditRelease::Disconnect) {
+    if matches!(
+        release,
+        EditRelease::Disconnect | EditRelease::StopAndDisconnect
+    ) {
         let (peer, mut tx) = crate::transport::Stream::connect(&socket)
             .await
             .unwrap()
@@ -512,6 +522,11 @@ async fn release_edit_after_yield(release: EditRelease) {
         // Drop both halves of the editor. Only the peer can deliver the prompt.
         reader = rx;
         writer = tx;
+        until_socket_event(&mut reader, |event| {
+            matches!(event, ServerEvent::QueuedPrompts { id: 0, prompts }
+                if prompts.len() == 1 && prompts[0].client_id == "q" && !prompts[0].editing)
+        })
+        .await;
     } else {
         send_request(
         &mut writer,

@@ -17,6 +17,34 @@ impl SessionControlHandle {
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         let previous = queue.clone();
+        let parked = Self::arm_for_update(&mut queue, active);
+        if parked
+            && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
+        {
+            *queue = previous;
+            return Err(error);
+        }
+        Ok(parked)
+    }
+
+    /// The original process can keep running if a later agent fails to
+    /// checkpoint. Arm only the copy going to the replacement process.
+    pub(crate) fn checkpoint_idle_queue(
+        session: &str,
+        pending: &[SoftInterruptMessage],
+    ) -> anyhow::Result<()> {
+        if !pending.is_empty()
+            && turn_stop_log::last_turn_yielded(session)
+            && !crate::turn_activity::stop_state(session)?
+        {
+            let mut next = pending.to_vec();
+            Self::arm_for_update(&mut next, false);
+            return crate::soft_interrupt_store::overwrite(session, &next);
+        }
+        crate::soft_interrupt_store::overwrite(session, pending)
+    }
+
+    fn arm_for_update(queue: &mut [SoftInterruptMessage], active: bool) -> bool {
         let mut parked = false;
         for message in queue.iter_mut().filter(|m| {
             m.source == SoftInterruptSource::User && m.client_id.is_some() && !m.mode.is_in_flight()
@@ -32,13 +60,7 @@ impl SessionControlHandle {
             message.urgent = true;
             parked = true;
         }
-        if parked
-            && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
-        {
-            *queue = previous;
-            return Err(error);
-        }
-        Ok(parked)
+        parked
     }
 
     #[expect(

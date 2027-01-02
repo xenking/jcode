@@ -331,8 +331,13 @@ impl SessionControlHandle {
             self.queue_available,
             "session queue unavailable while reconnecting"
         );
-        let queue = self
-            .soft_interrupt_queue
+        Self::queue_snapshot(&self.soft_interrupt_queue)
+    }
+
+    pub(super) fn queue_snapshot(
+        queue: &SoftInterruptQueue,
+    ) -> anyhow::Result<Vec<crate::protocol::QueuedPrompt>> {
+        let queue = queue
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         Ok(queue

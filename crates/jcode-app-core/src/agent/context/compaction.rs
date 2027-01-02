@@ -399,7 +399,7 @@ impl Agent {
             .soft_interrupt_queue
             .try_lock()
             .map_err(|_| anyhow::anyhow!("queued input is busy or poisoned"))?;
-        crate::soft_interrupt_store::overwrite(self.session_id(), &pending)?;
+        crate::server::SessionControlHandle::checkpoint_idle_queue(self.session_id(), &pending)?;
         Ok(())
     }
 

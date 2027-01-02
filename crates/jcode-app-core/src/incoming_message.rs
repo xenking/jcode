@@ -79,8 +79,10 @@ pub fn forget(session_id: &str) {
 }
 
 /// An edit in progress must not wake a wait until its owner releases it.
-pub(crate) fn release_edits(session_id: &str, queue: &SoftInterruptQueue, holder: &str) {
-    let Ok(mut items) = queue.lock() else { return };
+pub(crate) fn release_edits(session_id: &str, queue: &SoftInterruptQueue, holder: &str) -> bool {
+    let Ok(mut items) = queue.lock() else {
+        return false;
+    };
     let mut released = false;
     let mut wake = false;
     for item in items
@@ -96,12 +98,7 @@ pub(crate) fn release_edits(session_id: &str, queue: &SoftInterruptQueue, holder
         bind(session_id, queue);
         notify(session_id);
     }
-    // An editor can disconnect after the turn yielded. Notify the remaining
-    // connections so normal turn admission can claim the unblocked prompt.
-    if released {
-        crate::bus::Bus::global()
-            .publish(crate::bus::BusEvent::TurnReleased(session_id.to_owned()));
-    }
+    released
 }
 
 fn queue_has_user_message(entry: &Entry) -> bool {

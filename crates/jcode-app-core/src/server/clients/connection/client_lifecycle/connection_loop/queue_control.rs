@@ -194,10 +194,9 @@ impl ClientConnection {
                 );
                 (id, result)
             }
-            Request::GetQueuedPrompts { id } => {
-                dispatch_if_idle = true;
-                (id, Ok(()))
-            }
+            // Reading the queue during attach must never resume work left
+            // behind by a failed turn. Subscribe handles durable handoffs.
+            Request::GetQueuedPrompts { id } => (id, Ok(())),
             Request::RemoveQueuedPrompt {
                 id,
                 client_id: _,

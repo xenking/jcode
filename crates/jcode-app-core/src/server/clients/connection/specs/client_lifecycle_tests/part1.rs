@@ -148,7 +148,11 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     );
     assert!(control.remove_user_prompt("b", "conn-2").is_err());
     assert_eq!(control.queued_user_prompts().unwrap()[0].content, "text b");
-    crate::incoming_message::release_edits("queue_edit_test", &queue, "conn-2");
+    assert!(!crate::incoming_message::release_edits(
+        "queue_edit_test",
+        &queue,
+        "conn-2"
+    ));
     assert!(control.queued_user_prompts().unwrap()[0].editing);
 
     assert_eq!(
@@ -289,7 +293,7 @@ fn a_held_steer_wakes_waits_only_after_save_cancel_or_disconnect() {
             "cancel" => control
                 .set_user_prompt_editing("p", "owner", false)
                 .unwrap(),
-            _ => crate::incoming_message::release_edits(sid, &queue, "owner"),
+            _ => assert!(crate::incoming_message::release_edits(sid, &queue, "owner")),
         }
         // A delivered notification survives even if the queue changes before polling.
         control

@@ -302,3 +302,33 @@ async fn a_prompt_queued_behind_a_cancelled_turn_of_a_drain_waits_after_the_rest
     assert!(!saved[0].urgent);
     daemon.stop().await;
 }
+
+#[tokio::test]
+async fn reading_a_recovered_queue_does_not_send_unarmed_messages() {
+    let _lock = crate::storage::lock_test_env();
+    let home = isolated_home();
+    let id = queue_two_prompts_while_draining(&home, "queue", API_CLIENT).await;
+    // A failed turn leaves the next FIFO inputs on disk without handoff eligibility.
+    let mut saved = crate::soft_interrupt_store::load(&id).unwrap();
+    for message in &mut saved {
+        message.urgent = false;
+    }
+    crate::soft_interrupt_store::overwrite(&id, &saved).unwrap();
+
+    let provider = TerminalSocketProvider::default();
+    let mut daemon = Daemon::start(&home, "new", &provider, Some(&id), API_CLIENT).await;
+    send(
+        &mut daemon.writer,
+        json!({"type":"get_queued_prompts","id":8}),
+    )
+    .await;
+    until(
+        &mut daemon.reader,
+        |e| matches!(e, ServerEvent::QueuedPrompts { id: 8, prompts } if prompts.len() == 2),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(crate::soft_interrupt_store::load(&id).unwrap().len(), 2);
+    daemon.stop().await;
+}

@@ -18,6 +18,7 @@ type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<S
 
 /// Drop every editing hold this connection owns, keeping the prompts queued.
 async fn release_editing_holds(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     soft_interrupt_queues: &SessionInterruptQueues,
     session_id: &str,
     connection_id: &str,
@@ -26,7 +27,21 @@ async fn release_editing_holds(
     let Some(queue) = queue else {
         return;
     };
-    crate::incoming_message::release_edits(session_id, &queue, connection_id);
+    if !crate::incoming_message::release_edits(session_id, &queue, connection_id) {
+        return;
+    }
+    // A stopped or busy turn will not dispatch. Its peers still need to
+    // see that the editor left and can take over the same prompt.
+    if let Ok(prompts) = super::SessionControlHandle::queue_snapshot(&queue) {
+        super::state::fanout_peer_client_event(
+            swarm_members,
+            session_id,
+            connection_id,
+            crate::protocol::ServerEvent::QueuedPrompts { id: 0, prompts },
+        )
+        .await;
+    }
+    crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(session_id.to_owned()));
 }
 
 /// A sleeping observer holds the hosted session's OS lock until its next poll,
@@ -200,6 +215,7 @@ pub(super) async fn cleanup_client_connection(
     // A connection that dropped while editing a queued prompt must not strand
     // it: release the hold so the queue can deliver it again.
     release_editing_holds(
+        swarm_members,
         soft_interrupt_queues,
         client_session_id,
         client_connection_id,

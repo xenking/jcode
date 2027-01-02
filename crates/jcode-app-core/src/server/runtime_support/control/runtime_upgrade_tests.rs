@@ -204,7 +204,7 @@ fn checkpoint_preserves_blank_session_ids_overrides_and_queued_input() {
             source: jcode_agent_runtime::SoftInterruptSource::User,
             mode: jcode_agent_runtime::QueuedMessageMode::Steer,
             client_id: Some("follow-up-7".into()),
-            editing_by: None,
+            editing_by: Some("detached-editor".into()),
         });
     configured.checkpoint_idle_runtime_upgrade().unwrap();
     let restored = crate::session::Session::load(configured.session_id()).unwrap();
@@ -216,6 +216,10 @@ fn checkpoint_preserves_blank_session_ids_overrides_and_queued_input() {
     let pending = crate::soft_interrupt_store::load(configured.session_id()).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].client_id.as_deref(), Some("follow-up-7"));
+    assert!(pending[0].starts_after_stop());
+    assert!(pending[0].editing_by.is_none());
+    // The original daemon may continue if the checkpoint is aborted.
+    assert!(!queue.lock().unwrap()[0].urgent);
 }
 
 #[test]
