@@ -393,7 +393,7 @@ fn attention(
 ) -> Result<Tensor, Error> {
     let count = query.dim(2)?;
     if query.device().is_metal() && (count == 1 || count > 8) {
-        // Candle 0.9.2 uses the end of the whole query tile to bound
+        // Candle Metal 0.11.1 uses the end of the whole query tile to bound
         // the causal KV loop, even when that tile extends past K/V.
         const QUERY_TILE: usize = 32;
         const KV_TILE: usize = 16;
