@@ -1665,11 +1665,15 @@ impl BridgeState {
                 let id = event["id"].as_u64().unwrap_or(0);
                 self.pending_control_done_ids.remove(&id);
                 self.pending_activity_snapshots.remove(&id);
+                let busy = self.supports_session_busy
+                    && event["retry_after_secs"].as_u64().is_some_and(|n| n > 0);
                 if let Some((state_id, api_id, target)) = self.pending_attach_id.as_ref()
                     && (self.pending_attach_subscribe_id == Some(id) || *state_id == id)
                 {
                     let api_id = *api_id;
-                    let code = if target.is_some() {
+                    let code = if busy && target.is_some() {
+                        ErrorCode::SessionBusy
+                    } else if target.is_some() {
                         ErrorCode::UnknownSession
                     } else {
                         ErrorCode::Internal
@@ -1709,6 +1713,7 @@ impl BridgeState {
                 if fork_api_id.is_some() {
                     self.pending_fork_id = None;
                 }
+                let mut code = ErrorCode::Internal;
                 let reply_to = no_reply_api_id
                     .or(fork_api_id)
                     .or_else(|| {
@@ -1720,12 +1725,15 @@ impl BridgeState {
                         self.pending_simple
                             .iter()
                             .position(|(legacy_id, _, _)| *legacy_id == id)
-                            .map(|index| self.pending_simple.remove(index).1)
+                            .map(|index| {
+                                let (_, api_id, kind) = self.pending_simple.remove(index);
+                                if busy && matches!(kind, SimpleKind::RuntimeCommand) {
+                                    code = ErrorCode::SessionBusy;
+                                }
+                                api_id
+                            })
                     });
-                let frame_event = ApiEvent::Error {
-                    code: ErrorCode::Internal,
-                    message,
-                };
+                let frame_event = ApiEvent::Error { code, message };
                 let mut frames = vec![match reply_to {
                     Some(api_id) => ServerFrame::reply(api_id, frame_event),
                     None => ServerFrame::event(frame_event),

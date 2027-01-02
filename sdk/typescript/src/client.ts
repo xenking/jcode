@@ -456,6 +456,7 @@ export class JcodeClient extends EventEmitter {
       max_version: API_VERSION_MAJOR,
       client: clientName,
       supports_tool_output_delta: true,
+      supports_session_busy: true,
       supports_user_response: options.supportsUserResponse ?? false,
       supports_inline_html: options.supportsInlineHtml ?? false,
     });
@@ -2085,7 +2086,7 @@ export class JcodeClient extends EventEmitter {
         await child?.close();
         if (
           !stopped &&
-          !(error instanceof HarnessError && error.code === "unknown_session")
+          !(error instanceof HarnessError && (error.code === "unknown_session" || error.code === "session_busy"))
         ) {
           void finish(error instanceof Error ? error : new Error(String(error)));
         }

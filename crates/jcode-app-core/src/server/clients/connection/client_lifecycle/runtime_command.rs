@@ -277,7 +277,7 @@ impl ClientConnection {
                         } else { serde_json::json!({"signed_in": false, "status": "not_signed_in"}) };
                         return Ok((data.clone(), serde_json::to_string_pretty(&data)?));
                     }
-                    let mut guard = self.agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this runtime command after the current turn."))?;
+                    let mut guard = self.agent.try_lock().map_err(|e| anyhow::Error::new(e).context("Session is busy. Retry this runtime command after the current turn."))?;
                     if parsed == jcode_harness_api::RuntimeCommand::PersistentBudget {
                         anyhow::ensure!(self.client_subscribed && guard.session_id() == self.client_session_id,
                             "Persistent budget requires the attached session");
@@ -376,7 +376,9 @@ impl ClientConnection {
                             ServerEvent::Error {
                                 id,
                                 message: error.to_string(),
-                                retry_after_secs: None,
+                                retry_after_secs: error
+                                    .is::<tokio::sync::TryLockError>()
+                                    .then_some(1),
                             },
                             "client_lifecycle: Error",
                         );

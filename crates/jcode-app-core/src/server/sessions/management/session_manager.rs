@@ -7,6 +7,17 @@
 use crate::agent::{Agent, MobileReceipts, TurnObserver};
 use crate::provider::Provider;
 
+#[derive(Debug)]
+pub(super) struct SessionOwned(String);
+
+impl std::fmt::Display for SessionOwned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Session {} still has a runtime owner", self.0)
+    }
+}
+
+impl std::error::Error for SessionOwned {}
+
 /// Server-owned handles for lazy restoration, scoped to the publication authority.
 pub(super) struct WorkerReviveContext {
     pub provider: Arc<dyn crate::provider::Provider>,
@@ -535,7 +546,7 @@ impl SessionReservation<'_> {
             .and_then(Weak::upgrade)
             .is_some()
         {
-            bail!("Session {} still has a runtime owner", self.session_id);
+            bail!(SessionOwned(self.session_id.clone()));
         }
         Ok(())
     }
@@ -610,7 +621,7 @@ impl SessionReservation<'_> {
             if owner.try_lock().is_ok_and(|closed| closed.is_closed()) {
                 owners.remove(&self.session_id);
             } else {
-                bail!("Session {} still has a runtime owner", self.session_id);
+                bail!(SessionOwned(self.session_id.clone()));
             }
         }
         if let Some(owner) = agents.get(&self.session_id)

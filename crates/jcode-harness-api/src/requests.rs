@@ -308,6 +308,9 @@ pub enum ApiRequest {
         /// Explicit applet renderer capability. Absent retains legacy behavior.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_applets: Option<bool>,
+        /// Understand retryable session conflicts independently of server prose.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_session_busy: bool,
         /// Opt in only when this client can sandbox inline_html previews.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_inline_html: bool,

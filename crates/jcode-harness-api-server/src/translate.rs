@@ -153,6 +153,7 @@ pub struct BridgeState {
     /// Client-side inline response renderer, negotiated in Hello.
     pub(crate) supports_user_response: bool,
     pub(crate) supports_applets: Option<bool>,
+    pub(crate) supports_session_busy: bool,
     pub(crate) supports_tool_output_delta: bool,
     /// Client name from Hello, forwarded on subscribe (e.g. `jcode-ios/0.3.0`).
     client_name: Option<String>,

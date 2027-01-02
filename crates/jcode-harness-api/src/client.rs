@@ -122,6 +122,7 @@ impl<R: BufRead, W: Write> HarnessClient<R, W> {
             supports_tool_output_delta: true,
             supports_user_response: false,
             supports_applets: None,
+            supports_session_busy: false,
         })?;
         self.recv()
     }

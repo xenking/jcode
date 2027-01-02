@@ -108,7 +108,10 @@ pub(super) fn start_global_child(
     if let Err(error) = child.attach_session(&session_id) {
         if !matches!(
             error.kind,
-            ErrorKind::Harness(jcode_harness_api::ErrorCode::UnknownSession)
+            ErrorKind::Harness(
+                jcode_harness_api::ErrorCode::UnknownSession
+                    | jcode_harness_api::ErrorCode::SessionBusy
+            )
         ) {
             stop_global_stream(control, Some(error));
         }

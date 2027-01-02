@@ -139,6 +139,7 @@ impl ErrorKind {
             Self::Harness(code) => match code {
                 jcode_harness_api::ErrorCode::UnsupportedVersion => "unsupported_version",
                 jcode_harness_api::ErrorCode::UnknownRequest => "unknown_request",
+                jcode_harness_api::ErrorCode::SessionBusy => "session_busy",
                 jcode_harness_api::ErrorCode::UnknownSession => "unknown_session",
                 jcode_harness_api::ErrorCode::UnknownSkill => "unknown_skill",
                 jcode_harness_api::ErrorCode::InvalidRequest => "invalid_request",

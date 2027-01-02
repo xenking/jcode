@@ -1752,7 +1752,9 @@ pub(super) async fn handle_resume_session(
                         "Failed to restore session: {}",
                         crate::util::format_error_chain(&error)
                     ),
-                    retry_after_secs: None,
+                    retry_after_secs: error
+                        .is::<crate::server::session_manager::SessionOwned>()
+                        .then_some(1),
                 });
             }
             crate::logging::event_warn(

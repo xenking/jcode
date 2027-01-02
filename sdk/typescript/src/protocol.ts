@@ -345,6 +345,7 @@ export type ErrorCode =
   | "unsupported_version"
   | "unknown_request"
   | "unknown_session"
+  | "session_busy"
   | "unknown_skill"
   | "invalid_request"
   | "internal"
@@ -942,7 +943,7 @@ export type ApiRequest =
   | { req: "list_draft_skills"; working_dir?: string }
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
   | { req: "cancel_background_task"; session_id: string; task_id: string }
-  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
+  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_session_busy?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_project_directories"; directory: string }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
   | { req: "resolve_sessions"; session_ids: string[] }

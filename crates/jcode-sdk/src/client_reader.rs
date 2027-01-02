@@ -64,7 +64,14 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
     std::thread::spawn(move || {
         let mut order = 0u64;
         loop {
-            let frame = match read_frame::<_, ServerFrame>(&mut reader) {
+            // The first reply only carries handshake data. Do not accept the
+            // much larger history allowance before negotiating the protocol.
+            let next = if order == 0 {
+                read_frame::<_, ServerFrame>(&mut std::io::Read::take(&mut reader, 1024 * 1024))
+            } else {
+                read_frame(&mut reader)
+            };
+            let frame = match next {
                 Ok(frame) => frame,
                 Err(error) => {
                     if let Ok(mut reason) = inner.disconnect_reason.lock() {

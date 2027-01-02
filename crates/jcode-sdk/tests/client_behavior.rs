@@ -108,6 +108,43 @@ fn push(event: ApiEvent, writer: &mut dyn Write) {
     write_frame(&mut { writer }, &out).expect("push");
 }
 
+#[test]
+fn handshake_rejects_an_incompatible_envelope_or_negotiated_version() {
+    for (v, version) in [
+        (API_VERSION_MAJOR + 1, API_VERSION_MAJOR),
+        (API_VERSION_MAJOR, API_VERSION_MAJOR + 1),
+    ] {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            let hello: ClientFrame =
+                read_frame(&mut BufReader::new(peer.try_clone().unwrap())).unwrap();
+            write_frame(
+                &mut peer,
+                &ServerFrame {
+                    v,
+                    reply_to: Some(hello.id),
+                    event: ApiEvent::HelloOk {
+                        runtime_identity: None,
+                        version,
+                        server: "other".into(),
+                        capabilities: vec![],
+                    },
+                },
+            )
+            .unwrap();
+        });
+        let error =
+            JcodeClient::connect_with(Box::new(PairTransport(ours)), ConnectOptions::default())
+                .err()
+                .expect("incompatible version");
+        assert!(matches!(
+            error.kind,
+            jcode_sdk::ErrorKind::Harness(jcode_harness_api::ErrorCode::UnsupportedVersion)
+        ));
+        server.join().unwrap();
+    }
+}
+
 /// The handshake populates the server identity and capabilities, which is how
 /// a client decides what it may depend on.
 #[test]

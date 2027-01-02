@@ -209,3 +209,42 @@ fn rejected_ask_answer_reaches_the_client_as_an_error() {
         "an accepted answer replies Ok once the daemon delivers it, got {frames:?}"
     );
 }
+
+#[test]
+fn busy_refusals_are_typed_only_for_opted_in_clients_and_matching_requests() {
+    for enabled in [false, true] {
+        for (attach, retryable) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut state = BridgeState::open(
+                &Default::default(),
+                &json!({"supports_session_busy":enabled}),
+                "sdk",
+            );
+            if attach {
+                state.pending_attach_id = Some((4, 14, Some("target".to_owned())));
+            } else {
+                state
+                    .pending_simple
+                    .push((4, 14, SimpleKind::RuntimeCommand));
+            }
+            let frames = state.legacy_event_to_api(&json!({
+                "type":"error","id":4,"message":"changed server prose",
+                "retry_after_secs": retryable.then_some(1)
+            }));
+            assert_eq!(frames.len(), 1);
+            assert_eq!(frames[0].reply_to, Some(14));
+            let ApiEvent::Error { code, .. } = frames[0].event else {
+                panic!("missing error")
+            };
+            assert_eq!(
+                code,
+                if enabled && retryable {
+                    ErrorCode::SessionBusy
+                } else if attach {
+                    ErrorCode::UnknownSession
+                } else {
+                    ErrorCode::Internal
+                }
+            );
+        }
+    }
+}

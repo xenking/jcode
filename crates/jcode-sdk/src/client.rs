@@ -613,10 +613,19 @@ impl JcodeClient {
                 supports_tool_output_delta: true,
                 supports_user_response: options.supports_user_response,
                 supports_applets: Some(options.supports_applets),
+                supports_session_busy: true,
                 supports_inline_html: options.supports_inline_html,
             },
             hello_timeout,
         )?;
+        if frame.v != API_VERSION_MAJOR
+            || matches!(&frame.event, ApiEvent::HelloOk { version, .. } if *version != API_VERSION_MAJOR)
+        {
+            return Err(Error::new(
+                ErrorKind::Harness(jcode_harness_api::ErrorCode::UnsupportedVersion),
+                "Incompatible Harness protocol version",
+            ));
+        }
         match frame.event {
             ApiEvent::HelloOk {
                 server,

@@ -28,6 +28,7 @@ impl BridgeState {
             agent_messages_recipient_swarm_supported: daemon.agent_messages_recipient_swarm(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
             supports_applets: hello["supports_applets"].as_bool(),
+            supports_session_busy: hello["supports_session_busy"].as_bool().unwrap_or(false),
             supports_tool_output_delta: hello["supports_tool_output_delta"]
                 .as_bool()
                 .unwrap_or(false),
