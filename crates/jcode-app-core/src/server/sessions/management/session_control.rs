@@ -5,7 +5,8 @@
 use crate::provider::Provider;
 use anyhow::Context;
 use jcode_agent_runtime::{
-    InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
+    InterruptSignal, QueuedMessageMode, SoftInterruptMessage, SoftInterruptQueue,
+    SoftInterruptSource,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
@@ -354,7 +355,7 @@ impl SessionControlHandle {
                         jcode_agent_runtime::QueuedMessageMode::Steer => {
                             crate::protocol::QueuedPromptMode::Steer
                         }
-                        jcode_agent_runtime::QueuedMessageMode::AfterYield => {
+                        QueuedMessageMode::AfterYield | QueuedMessageMode::Interrupt => {
                             crate::protocol::QueuedPromptMode::AfterYield
                         }
                         jcode_agent_runtime::QueuedMessageMode::Queue => {
@@ -548,6 +549,7 @@ impl SessionControlHandle {
         client_id: &str,
         mode: jcode_agent_runtime::QueuedMessageMode,
         prioritize: bool,
+        connection: &str,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.queue_available,
@@ -567,8 +569,10 @@ impl SessionControlHandle {
             })
             .ok_or_else(|| anyhow::anyhow!("queued prompt not found"))?;
         let steer = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
+        require_edit_owner(&queue[index], connection)?;
+        let held = queue[index].editing_by.is_some();
         anyhow::ensure!(
-            queue[index].editing_by.is_none(),
+            !held || !prioritize,
             "Resume the held prompt before sending"
         );
         queue[index].mode = mode;
@@ -584,7 +588,7 @@ impl SessionControlHandle {
             return Err(error);
         }
         drop(queue);
-        if mode == jcode_agent_runtime::QueuedMessageMode::Steer {
+        if steer && !held {
             self.wake_blocking_waits(true, SoftInterruptSource::User);
         }
         Ok(())
@@ -642,7 +646,7 @@ impl SessionControlHandle {
                 && item.source == SoftInterruptSource::User
                 && !item.mode.is_in_flight()
         }) {
-            item.mode = jcode_agent_runtime::QueuedMessageMode::AfterYield;
+            item.mode = QueuedMessageMode::Interrupt;
             item.urgent = true;
         }
         if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
@@ -665,7 +669,15 @@ impl SessionControlHandle {
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         let mut batch = Vec::new();
+        // Only explicit interrupts can jump a FIFO entry, including a parked
+        // one. Never combine an interrupt with unrelated waiting prompts.
+        let interrupt = queue
+            .iter()
+            .any(|item| item.mode == QueuedMessageMode::Interrupt && item.editing_by.is_none());
         for item in queue.iter_mut() {
+            if interrupt && item.mode != QueuedMessageMode::Interrupt {
+                continue;
+            }
             if !interrupted_only
                 && item.source == SoftInterruptSource::User
                 && item.mode == jcode_agent_runtime::QueuedMessageMode::Queue
@@ -677,9 +689,7 @@ impl SessionControlHandle {
                 && item.client_id.is_some()
                 && item.editing_by.is_none()
                 && !item.mode.is_in_flight()
-                && (!interrupted_only
-                    || (item.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield
-                        && item.urgent))
+                && (!interrupted_only || item.starts_after_stop())
             {
                 if item.mode == jcode_agent_runtime::QueuedMessageMode::Queue {
                     if !batch.is_empty() {
@@ -714,9 +724,7 @@ impl SessionControlHandle {
                 && message.client_id.is_some()
                 && message.editing_by.is_none()
                 && !message.mode.is_in_flight()
-                && (!interrupted_only
-                    || (message.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield
-                        && message.urgent))
+                && (!interrupted_only || message.starts_after_stop())
         }) else {
             return Ok(None);
         };

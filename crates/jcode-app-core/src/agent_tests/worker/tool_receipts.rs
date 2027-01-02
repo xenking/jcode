@@ -596,15 +596,22 @@ async fn incomplete_duplicate_and_late_drafts_never_execute() {
 
 #[tokio::test]
 async fn steering_before_first_tool_closes_each_call_once_and_runs_no_side_effects() {
-    exercise_before_first_tool(false).await;
+    exercise_before_first_tool(jcode_agent_runtime::QueuedMessageMode::Steer).await;
 }
 
 #[tokio::test]
 async fn send_now_after_steer_blocks_new_tools_before_the_cancel_signal_arrives() {
-    exercise_before_first_tool(true).await;
+    exercise_before_first_tool(jcode_agent_runtime::QueuedMessageMode::Interrupt).await;
 }
 
-async fn exercise_before_first_tool(send_now: bool) {
+#[tokio::test]
+async fn parked_update_does_not_stop_tools_or_steer_the_current_turn() {
+    exercise_before_first_tool(jcode_agent_runtime::QueuedMessageMode::AfterYield).await;
+}
+
+async fn exercise_before_first_tool(mode: jcode_agent_runtime::QueuedMessageMode) {
+    let steering = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
+    let parked = mode == jcode_agent_runtime::QueuedMessageMode::AfterYield;
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let (mut agent, provider, effects) = setup().await;
     let queue = agent.soft_interrupt_queue();
@@ -627,11 +634,7 @@ async fn exercise_before_first_tool(send_now: bool) {
             author: None,
             active_skill: None,
             editing_by: None,
-            mode: if send_now {
-                jcode_agent_runtime::QueuedMessageMode::AfterYield
-            } else {
-                jcode_agent_runtime::QueuedMessageMode::Steer
-            },
+            mode,
         });
         provider.try_send(Ok(finish())).unwrap();
         drop(provider);
@@ -642,14 +645,14 @@ async fn exercise_before_first_tool(send_now: bool) {
     .await
     .unwrap();
     turn.unwrap();
-    assert!(effects.lock().unwrap().is_empty());
+    assert_eq!(effects.lock().unwrap().len(), if parked { 2 } else { 0 });
     let pending: Vec<_> = queue
         .lock()
         .unwrap()
         .iter()
         .map(|m| m.client_id.clone())
         .collect();
-    if send_now {
+    if !steering {
         assert_eq!(pending, [Some("steering-id".to_owned())]);
     } else {
         assert!(pending.is_empty());
@@ -672,7 +675,7 @@ async fn exercise_before_first_tool(send_now: bool) {
             _ => {}
         }
     }
-    assert_eq!(delivered, usize::from(!send_now));
+    assert_eq!(delivered, usize::from(steering));
     assert_eq!(closed, ["a", "b"]);
     let mut results = Vec::new();
     for message in agent.session.iter_messages() {
@@ -682,7 +685,7 @@ async fn exercise_before_first_tool(send_now: bool) {
             }
         }
         if message.id.starts_with("queued:") {
-            assert!(!send_now);
+            assert!(steering);
             assert_eq!(results, ["a", "b"]);
         }
     }

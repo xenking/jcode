@@ -550,11 +550,8 @@ impl Agent {
         // consume the selected prompt as ordinary steering.
         if self.is_graceful_shutdown()
             || queue.iter().any(|m| {
-                m.urgent
-                    && m.source == SoftInterruptSource::User
-                    && m.client_id.is_some()
+                m.mode == jcode_agent_runtime::QueuedMessageMode::Interrupt
                     && m.editing_by.is_none()
-                    && m.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield
             })
         {
             return Break(());
@@ -594,7 +591,7 @@ impl Agent {
                 Role::User,
                 vec![ContentBlock::ToolResult {
                     tool_use_id: call.id.clone(),
-                    content: "[Skipped: user interrupted]".to_owned(),
+                    content: "[Skipped before starting to apply user guidance]".to_owned(),
                     is_error: Some(true),
                 }],
             );

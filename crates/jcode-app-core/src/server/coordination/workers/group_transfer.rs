@@ -390,6 +390,12 @@ async fn handle_with_gate_and_events(
             };
             for id in &ids {
                 let session = crate::session::Session::load(id)?;
+                // Prepare repeats inspect after checkpointing the whole group.
+                // Reject local-only artifacts before writing the first lease.
+                ensure!(
+                    !session.has_native_context_digests(),
+                    "session {id} uses local context artifacts that cannot be transferred"
+                );
                 ensure!(
                     session.migration_lease_block().is_none(),
                     "session {id} is not owned here"

@@ -104,8 +104,12 @@ impl ClientConnection {
                 false,
             )
             .and_then(|_| {
-                self.session_control
-                    .set_user_prompt_mode(&client_id, AfterYield, true)
+                self.session_control.set_user_prompt_mode(
+                    &client_id,
+                    AfterYield,
+                    true,
+                    &self.client_connection_id,
+                )
             });
         if let Err(error) = queued {
             send_client_event_best_effort(

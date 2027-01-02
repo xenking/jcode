@@ -58,6 +58,60 @@ async fn register(
 }
 
 #[tokio::test]
+async fn reload_progresses_while_two_discoveries_publish() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let home = sandbox.root();
+    let gated = format!(
+        "touch \"$1.started\"; i=0; while [ ! -f \"$1.go\" ]; do i=$((i+1)); [ $i -lt 500 ] || exit 1; sleep .02; done\n{SERVER}"
+    );
+    let server = |name: &str| json!({"command":"/bin/sh", "args":["-c",gated,"fixture",home.join(name)], "shared":false});
+    let config: McpConfig = serde_json::from_value(json!({"servers": {
+        "fast": server("fast"), "slow": server("slow")
+    }}))
+    .unwrap();
+    config.save_to_file(&home.join("mcp.json")).unwrap();
+    let registry = Registry::empty();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    registry
+        .register_mcp_tools_for_dir(
+            Some(tx),
+            Some(Arc::new(SharedMcpPool::new(config))),
+            Some("fixture".into()),
+            Some(home.into()),
+        )
+        .await;
+    let manager = registry.mcp_manager.get().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !home.join("fast.started").exists() || !home.join("slow.started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Queue a reload between acquiring the handshake guards and
+        // registering the first result. Both readers must make progress.
+        let mut reload = std::pin::pin!(manager.write());
+        assert!(futures::poll!(&mut reload).is_pending());
+        std::fs::write(home.join("fast.go"), "").unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::fs::write(home.join("slow.go"), "").unwrap();
+        drop(reload.await);
+        while let Some(event) = rx.recv().await {
+            if let ServerEvent::McpReady {
+                tool_count,
+                failed_servers,
+                ..
+            } = event
+            {
+                assert!(failed_servers.is_empty(), "{failed_servers:?}");
+                assert_eq!(tool_count, 2);
+                return;
+            }
+        }
+        panic!("missing ready notification");
+    })
+    .await
+    .expect("MCP reload blocked startup discovery");
+}
+
+#[tokio::test]
 async fn independent_daemons_share_cold_discovery_and_defer_warm_calls() {
     let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let home = sandbox.root();

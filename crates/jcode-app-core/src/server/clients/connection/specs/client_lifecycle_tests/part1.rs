@@ -1503,6 +1503,33 @@ async fn terminal_reconciliation_waits_for_terminal_enqueue_for_done_and_error()
 }
 
 #[test]
+fn queue_preserves_separate_turns_during_update_handoff() {
+    use jcode_agent_runtime::QueuedMessageMode::{Queue, Steer};
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedReloadRecoveryEnv::new();
+    let control = SessionControlHandle::cancel_only(
+        "queue_park_test",
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        InterruptSignal::new(),
+    );
+    for (id, mode) in [("one", Queue), ("two", Queue), ("guide", Steer)] {
+        control
+            .enqueue_user_prompt(id.into(), id.into(), vec![], mode, None)
+            .unwrap();
+    }
+    assert!(control.park_for_update().unwrap());
+    for id in ["one", "two", "guide"] {
+        let batch = control.take_user_prompt_batch(true).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].client_id.as_deref(), Some(id));
+        assert_ne!(
+            batch[0].mode,
+            jcode_agent_runtime::QueuedMessageMode::Interrupt
+        );
+    }
+}
+
+#[test]
 fn steer_and_send_now_respect_holds_and_inflight_claims() {
     use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Queue, Steer};
     let _lock = crate::storage::lock_test_env();
@@ -1520,7 +1547,7 @@ fn steer_and_send_now_respect_holds_and_inflight_claims() {
     }
     assert!(queue.lock().unwrap()[1].urgent);
     control
-        .set_user_prompt_mode("selected", AfterYield, false)
+        .set_user_prompt_mode("selected", AfterYield, false, "editor")
         .unwrap();
     assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
     control
@@ -1530,14 +1557,16 @@ fn steer_and_send_now_respect_holds_and_inflight_claims() {
     assert!(control.interrupt_user_prompts(&ids).is_err());
     assert!(
         control
-            .set_user_prompt_mode("selected", Steer, false)
+            .set_user_prompt_mode("selected", Steer, false, "other")
             .is_err()
     );
     control
-        .set_user_prompt_editing("selected", "editor", false)
+        .set_user_prompt_mode("selected", Steer, false, "editor")
         .unwrap();
+    assert!(control.queued_user_prompts().unwrap()[1].editing);
+    assert!(control.interrupt_user_prompts(&ids).is_err());
     control
-        .set_user_prompt_mode("selected", Steer, false)
+        .set_user_prompt_editing("selected", "editor", false)
         .unwrap();
     assert!(queue.lock().unwrap()[1].urgent);
     assert_eq!(

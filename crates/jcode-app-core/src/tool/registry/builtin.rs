@@ -425,22 +425,30 @@ impl Registry {
             registry.mark_mcp_connecting(pending.iter().map(|(name, _)| name.clone()));
             drop(schema_cache);
             tokio::spawn(async move {
-                use futures::StreamExt;
-
                 crate::mcp::McpSchemaCache::prune(&configured);
-                let mut connections = futures::stream::FuturesUnordered::new();
+                // A reload queues a writer. Publication then waits for it to
+                // finish, so handshakes holding read guards must keep running
+                // even while this loop is waiting to publish a faster server.
+                let mut connections = tokio::task::JoinSet::new();
                 for (name, config) in pending {
                     let settled = registry.settle_on_drop(name.clone());
                     server_counts.remove(&name);
                     let manager = Arc::clone(&mcp_manager);
-                    connections.push(async move {
+                    connections.spawn(async move {
                         let result =
                             crate::mcp::McpManager::discover_tools(&manager, &name, &config).await;
                         (name, config, result, settled)
                     });
                 }
                 let mut failed_servers = Vec::new();
-                while let Some((name, config, result, _settled)) = connections.next().await {
+                while let Some(attempt) = connections.join_next().await {
+                    let (name, config, result, _settled) = match attempt {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            crate::logging::warn(&format!("MCP discovery task failed: {error}"));
+                            continue;
+                        }
+                    };
                     // A reload can win the race after either a cache hit or
                     // a connection. Serialize only publication with reload.
                     let current = mcp_manager.read().await;

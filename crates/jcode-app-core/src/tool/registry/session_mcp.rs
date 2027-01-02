@@ -17,7 +17,7 @@ impl ManagerSlot {
         *self.0.write().unwrap_or_else(|error| error.into_inner()) = Arc::downgrade(manager);
     }
 
-    fn get(&self) -> Option<Arc<Manager>> {
+    pub(super) fn get(&self) -> Option<Arc<Manager>> {
         self.0
             .read()
             .unwrap_or_else(|error| error.into_inner())

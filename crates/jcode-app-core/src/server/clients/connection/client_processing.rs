@@ -213,16 +213,10 @@ fn keep_startable_after_update(
     control: &SessionControlHandle,
     agent: &Arc<Mutex<Agent>>,
 ) {
-    let marked = control.queued_user_prompts().and_then(|prompts| {
-        let ids: Vec<String> = prompts
-            .into_iter()
-            .filter(|prompt| !prompt.editing)
-            .map(|prompt| prompt.client_id)
-            .collect();
-        if ids.is_empty() {
+    let marked = control.park_for_update().and_then(|parked| {
+        if !parked {
             return Ok(());
         }
-        control.interrupt_user_prompts(&ids)?;
         match agent.try_lock() {
             Ok(mut agent) => agent.persist_session_now(),
             Err(_) => Ok(()),

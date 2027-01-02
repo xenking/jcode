@@ -173,6 +173,68 @@ fn local_lease_value(transfer: &mut GroupTransferBundle) {
 }
 
 #[tokio::test]
+async fn group_transfer_rechecks_local_artifacts_before_fencing_any_member() {
+    use crate::message::{ContentBlock, Role};
+    let _home = TestHome::new();
+    save_session("first", 0);
+    let mut changed = save_session("last", 0);
+    let agents = agents();
+    let state = state();
+    let gate = crate::runtime_activity::ActivityGate::default();
+    let inspected = handle_with_gate(
+        r#"group_transfer:inspect:{"session_ids":["first","last"]}"#,
+        &agents,
+        &state,
+        &gate,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut expected: GroupTransferBundle = serde_json::from_str(&inspected).unwrap();
+    expected.destination_host = "cloud".into();
+
+    // A turn finishes after inspect but before prepare.
+    changed.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "tool".into(),
+            name: "bash".into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        }],
+    );
+    changed.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "tool".into(),
+            is_error: Some(false),
+            content: format!(
+                "Context digest (1024 bytes): result:{}. Use read_result.",
+                "a".repeat(64)
+            ),
+        }],
+    );
+    changed.save_prepared().unwrap();
+    assert!(changed.has_native_context_digests());
+    let command = format!(
+        "group_transfer:prepare:{}",
+        serde_json::json!({
+            "session_ids":["first","last"],"destination_host":"cloud","expected":expected,
+        })
+    );
+    let error = handle_with_gate(&command, &agents, &state, &gate)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("local context artifacts"),
+        "{error:#}"
+    );
+    for id in ["first", "last"] {
+        assert!(storage::read_session_lease(id).is_none());
+    }
+}
+
+#[tokio::test]
 async fn prepare_rejects_busy_gate_then_fences_and_abort_restores() {
     let _home = TestHome::new();
     let mut stale = save_session("independent", 0);

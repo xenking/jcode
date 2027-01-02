@@ -12,6 +12,13 @@ impl ClientConnection {
         let mut already_delivered = None;
         let mut removal = None;
         let mut edit_outcome = None;
+        let request = match request {
+            Request::InterruptQueuedPrompt { id, client_id } => Request::InterruptQueuedPrompts {
+                id,
+                ids: vec![client_id],
+            },
+            other => other,
+        };
         let (id, result) = match request {
             Request::QueuePrompt {
                 id,
@@ -179,19 +186,11 @@ impl ClientConnection {
                 };
                 (
                     id,
-                    self.session_control
-                        .set_user_prompt_mode(&client_id, mode, prioritize),
-                )
-            }
-            Request::InterruptQueuedPrompt { id, client_id } => {
-                interrupt = true;
-                explicit_send = true;
-                (
-                    id,
                     self.session_control.set_user_prompt_mode(
                         &client_id,
-                        jcode_agent_runtime::QueuedMessageMode::AfterYield,
-                        true,
+                        mode,
+                        prioritize,
+                        &self.client_connection_id,
                     ),
                 )
             }

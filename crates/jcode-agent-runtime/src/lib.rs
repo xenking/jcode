@@ -7,12 +7,28 @@ pub enum QueuedMessageMode {
     #[default]
     Steer,
     AfterYield,
+    /// A live cancellation was requested. On disk this becomes AfterYield:
+    /// a replacement process has no running turn left to cancel.
+    Interrupt,
     /// A distinct FIFO turn after the current turn completes.
     Queue,
     /// Reserved by a turn but still durable until its input is saved.
     InFlight,
     /// Reserved FIFO entry, retaining its mode across recovery.
     InFlightQueue,
+}
+
+impl SoftInterruptMessage {
+    /// The daemon can resume this prompt without a fresh user message.
+    pub fn starts_after_stop(&self) -> bool {
+        self.urgent
+            && matches!(
+                self.mode,
+                QueuedMessageMode::Interrupt
+                    | QueuedMessageMode::AfterYield
+                    | QueuedMessageMode::Queue
+            )
+    }
 }
 
 impl QueuedMessageMode {

@@ -2,6 +2,43 @@ use super::*;
 use jcode_agent_runtime::QueuedMessageMode;
 
 impl SessionControlHandle {
+    /// Carry dispatch eligibility across a runtime handoff. Keep FIFO prompts
+    /// separate and never request cancellation of the draining turn.
+    pub(in crate::server) fn park_for_update(&self) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            self.queue_available,
+            "session queue unavailable while reconnecting"
+        );
+        let mut queue = self
+            .soft_interrupt_queue
+            .lock()
+            .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
+        let previous = queue.clone();
+        let mut parked = false;
+        for message in queue.iter_mut().filter(|m| {
+            m.source == SoftInterruptSource::User && m.client_id.is_some() && !m.mode.is_in_flight()
+        }) {
+            if message.editing_by.is_some() {
+                if message.mode == QueuedMessageMode::Queue {
+                    break;
+                }
+                continue;
+            }
+            if message.mode == QueuedMessageMode::Steer {
+                message.mode = QueuedMessageMode::AfterYield;
+            }
+            message.urgent = true;
+            parked = true;
+        }
+        if parked
+            && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
+        {
+            *queue = previous;
+            return Err(error);
+        }
+        Ok(parked)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Keep queue insertion aligned with the request payload"
@@ -52,7 +89,7 @@ impl SessionControlHandle {
                     && existing.author == author
                     && (existing.mode == mode
                         || existing.mode.is_in_flight()
-                        || (existing.urgent && existing.mode == QueuedMessageMode::AfterYield)),
+                        || existing.starts_after_stop()),
                 "client_id already belongs to another prompt"
             );
         } else if self.user_prompt_was_delivered(&client_id)? {

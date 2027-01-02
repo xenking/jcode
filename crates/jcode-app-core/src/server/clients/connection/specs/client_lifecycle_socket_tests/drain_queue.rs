@@ -130,10 +130,26 @@ async fn prompts_queued_for_an_idle_session_during_a_drain_run_once_after_the_re
             matches!(e, ServerEvent::Done { id: 0 })
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        if mode == "queue" {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                until(&mut daemon.reader, |e| {
+                    matches!(e, ServerEvent::Done { id: 0 })
+                }),
+            )
+            .await
+            .expect("each FIFO prompt completes its own turn");
+        }
         let turns = provider.messages.lock().unwrap().clone();
-        assert_eq!(turns.len(), 1, "{mode}: {turns:?}");
-        let text = turns[0].join("\n");
+        assert_eq!(
+            turns.len(),
+            if mode == "queue" { 2 } else { 1 },
+            "{mode}: {turns:?}"
+        );
+        if mode == "queue" {
+            assert!(!turns[0].join("\n").contains("second prompt"));
+        }
+        let text = turns.last().unwrap().join("\n");
         assert_eq!(text.matches("first prompt").count(), 1, "{mode}: {text}");
         assert_eq!(text.matches("second prompt").count(), 1, "{mode}: {text}");
         assert!(
@@ -216,10 +232,20 @@ async fn a_prompt_queued_behind_the_last_turn_of_a_drain_runs_first_after_the_re
             matches!(e, ServerEvent::Done { id: 0 })
         })
         .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        if queue_later {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                until(&mut daemon.reader, |e| {
+                    matches!(e, ServerEvent::Done { id: 0 })
+                }),
+            )
+            .await
+            .expect("each FIFO prompt completes its own turn");
+        }
         let turns = provider.messages.lock().unwrap().clone();
-        assert_eq!(turns.len(), 1, "{turns:?}");
-        let text = turns[0].join("\n");
+        assert_eq!(turns.len(), 1 + usize::from(queue_later), "{turns:?}");
+        assert!(!turns[0].join("\n").contains("later prompt"));
+        let text = turns.last().unwrap().join("\n");
         assert_eq!(text.matches("earlier prompt").count(), 1, "{text}");
         assert_eq!(
             text.matches("later prompt").count(),
