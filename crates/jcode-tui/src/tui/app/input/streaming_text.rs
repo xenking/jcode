@@ -257,9 +257,7 @@ impl App {
             }
         }
     }
-}
 
-impl App {
     /// Remove reasoning display messages at the given (pre-removal) indices.
     /// Returns how many were removed.
     pub(super) fn remove_reasoning_trace_messages(
