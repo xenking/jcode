@@ -1588,9 +1588,27 @@ fn update_preserves_idle_backlog_without_a_witnessed_yield() {
     }
     assert!(control.park_for_update(Some("direct")).unwrap());
     *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
-    let batch = control.take_user_prompt_batch(true).unwrap();
-    assert_eq!(batch.len(), 1);
-    assert_eq!(batch[0].content, "direct");
+    // A new mobile submission must follow the parked request, even when the
+    // previous daemon's last outcome is unavailable after reload.
+    control
+        .enqueue_user_prompt_with_skill(
+            "fresh".into(),
+            "fresh".into(),
+            vec![],
+            Queue,
+            None,
+            None,
+            vec![],
+            None,
+            true,
+        )
+        .unwrap();
+    *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
+    for expected in ["direct", "fresh"] {
+        let batch = control.take_user_prompt_batch(true).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].content, expected);
+    }
     assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
     assert_eq!(queue.lock().unwrap()[0].content, "waiting");
 }

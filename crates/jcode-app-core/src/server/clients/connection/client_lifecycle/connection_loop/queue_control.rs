@@ -154,7 +154,7 @@ impl ClientConnection {
                         if delivered {
                             already_delivered = Some((vec![client_id], content));
                         } else {
-                            wake = Some(QueueWake::Submit);
+                            wake = Some(QueueWake::Recheck);
                         }
                     });
                 (id, result)

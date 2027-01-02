@@ -168,12 +168,12 @@ impl SessionControlHandle {
                 || (resume_stopped
                     && has_input
                     && !crate::turn_cancel_registry::has_active_turn(&self.session_id)
-                    && turn_stop_log::last_turn_yielded(&self.session_id) == Some(false));
+                    && turn_stop_log::last_turn_yielded(&self.session_id) != Some(true));
             let index = if start_now {
                 queue
                     .iter()
-                    .take_while(|m| m.mode.is_in_flight() || m.starts_after_stop())
-                    .count()
+                    .rposition(|m| m.mode.is_in_flight() || m.starts_after_stop())
+                    .map_or(0, |last| last + 1)
             } else {
                 queue.len()
             };

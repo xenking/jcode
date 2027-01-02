@@ -3,7 +3,6 @@
 use super::*;
 
 pub(super) enum QueueWake {
-    Submit,
     Recheck,
     Resume,
     Interrupt,
@@ -78,7 +77,6 @@ impl ClientConnection {
         let yielded =
             super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id);
         let armed_only = match wake {
-            QueueWake::Submit => yielded == Some(false),
             QueueWake::Recheck => yielded != Some(true),
             QueueWake::Resume | QueueWake::Interrupt => true,
         };
