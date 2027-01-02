@@ -140,20 +140,27 @@ impl SessionControlHandle {
             super::super::reload_recovery::supersede(&self.session_id)?;
         }
 
+        // Parked requests may follow unarmed backlog. Preserve their relative
+        // order when inserting a new submission or resuming a stopped one.
+        let after_eligible = |items: &[SoftInterruptMessage]| {
+            items
+                .iter()
+                .rposition(|m| m.mode.is_in_flight() || m.starts_after_stop())
+                .map_or(0, |last| last + 1)
+        };
         if let Some(index) = index {
             let existing = &queue[index];
             if after_stop
                 && existing.source == SoftInterruptSource::User
                 && !existing.mode.is_in_flight()
-                && (index != 0
-                    || !existing.urgent
-                    || existing.mode != QueuedMessageMode::AfterYield)
+                && !existing.starts_after_stop()
             {
                 let previous = queue.clone();
                 let mut prompt = queue.remove(index);
                 prompt.mode = QueuedMessageMode::AfterYield;
                 prompt.urgent = true;
-                queue.insert(0, prompt);
+                let slot = after_eligible(&queue);
+                queue.insert(slot, prompt);
                 if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
                 {
                     *queue = previous;
@@ -170,10 +177,7 @@ impl SessionControlHandle {
                     && !crate::turn_cancel_registry::has_active_turn(&self.session_id)
                     && turn_stop_log::last_turn_yielded(&self.session_id) != Some(true));
             let index = if start_now {
-                queue
-                    .iter()
-                    .rposition(|m| m.mode.is_in_flight() || m.starts_after_stop())
-                    .map_or(0, |last| last + 1)
+                after_eligible(&queue)
             } else {
                 queue.len()
             };

@@ -677,6 +677,7 @@ impl SessionControlHandle {
             if item.source == SoftInterruptSource::User
                 && item.mode == jcode_agent_runtime::QueuedMessageMode::Queue
                 && item.editing_by.is_some()
+                && (!interrupted_only || item.starts_after_stop())
             {
                 break;
             }

@@ -1604,6 +1604,9 @@ fn update_preserves_idle_backlog_without_a_witnessed_yield() {
         )
         .unwrap();
     *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
+    control
+        .set_user_prompt_editing("waiting", "editor", true)
+        .unwrap();
     for expected in ["direct", "fresh"] {
         let batch = control.take_user_prompt_batch(true).unwrap();
         assert_eq!(batch.len(), 1);
