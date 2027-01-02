@@ -40,6 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify native context fixtures and isolation
+        if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s scripts/native_context
 
       - uses: dtolnay/rust-toolchain@stable
