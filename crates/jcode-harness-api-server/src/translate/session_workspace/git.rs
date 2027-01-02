@@ -194,7 +194,12 @@ impl Checkout {
                 paths::changed(root, path, xy)?;
                 if staged {
                     git.run(&["restore", "--staged", "--", path])?;
+                } else if xy.ends_with('D') {
+                    // Never read file bytes on deletion, even if the path
+                    // reappears while Git acquires its index lock.
+                    git.run(&["update-index", "--force-remove", "--", path])?;
                 } else {
+                    Git::check_stage_config(&self.git)?;
                     let attributes = git.run(&["check-attr", "-z", "filter", "--", path])?;
                     crate::workspace_git::require_unfiltered(path, &attributes)?;
                     git.run(&["update-index", "--add", "--remove", "--", path])?;

@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn waiting_for_acceptance_ignores_a_late_error_from_another_request() {
+    let client = fake_harness(|frame, writer| {
+        if matches!(frame.request, ApiRequest::SendMessage { .. }) {
+            let late = ServerFrame {
+                v: API_VERSION_MAJOR,
+                reply_to: Some(frame.id + 2),
+                event: ApiEvent::Error {
+                    code: jcode_harness_api::ErrorCode::InvalidRequest,
+                    message: "stale history".into(),
+                },
+            };
+            write_frame(&mut &mut *writer, &late).unwrap();
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: "s1".into(),
+                },
+                writer,
+            );
+        }
+    });
+    client
+        .send_message("s1", "only once", vec![], Some(Duration::from_secs(1)))
+        .unwrap();
+}
+
+#[test]
 fn waiting_for_acceptance_rejects_foreign_ack_timeout_and_explicit_error() {
     use jcode_harness_api::ErrorCode;
     use jcode_sdk::ErrorKind;

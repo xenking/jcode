@@ -78,7 +78,7 @@ pub(super) fn same_directory(left: &File, right: File) -> Result<()> {
     Ok(())
 }
 
-fn bounded_file(parent: &File, file: &Path, cap: u64) -> Result<(File, u64)> {
+pub(super) fn bounded_file(parent: &File, file: &Path, cap: u64) -> Result<(File, u64)> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let f = File::from(openat(parent, file, flags, Mode::empty())?);
     let info = f.metadata()?;

@@ -68,9 +68,10 @@ fn session_git_requires_opt_in_and_rechecks_the_exact_change() {
     let home = dir.join("home");
     let head = fixture(&repo, &dir);
     fs::create_dir_all(&home).unwrap();
+    fs::write(home.join(".gitconfig"), "[include]\npath=shared.config\n").unwrap();
     fs::write(
-        home.join(".gitconfig"),
-        "[core]\nexcludesFile=~/global.ignore\nattributesFile=~/global.attributes\n",
+        home.join("shared.config"),
+        "[core]\nexcludesFile=../home/global.ignore\nattributesFile=~/global.attributes\n",
     )
     .unwrap();
     fs::write(home.join("global.ignore"), "ignored.txt\n").unwrap();
@@ -249,6 +250,13 @@ fn exercise(mode: &str) {
     fs::write(dir.join("home/global.attributes"), "").unwrap();
     rejected(&mut state, &image);
     assert_eq!(fs::read(&index).unwrap(), original);
+    let config = repo.join(".git/config");
+    let before = fs::read(&config).unwrap();
+    fs::write(&config, "[core]\nattributesFile = .local-attributes\n").unwrap();
+    rejected(&mut state, &stage);
+    fs::write(&config, "[include]\npath = local\n").unwrap();
+    rejected(&mut state, &stage);
+    fs::write(&config, before).unwrap();
     assert!(matches!(
         request(&mut state, &stage),
         ApiEvent::SessionGit { .. }
@@ -298,6 +306,14 @@ fn exercise(mode: &str) {
     assert!(!changes.iter().any(|c| c.path == "alias"));
     rejected(&mut state, &diff("alias", false));
     fs::remove_file(repo.join("alias")).unwrap();
+    fs::write(repo.join(".git/info/attributes"), "*.txt filter=blocked\n").unwrap();
+    fs::remove_file(repo.join(FILE)).unwrap();
+    let deleted = json!({"kind":"stage","path":FILE,"status":" D","expected_head":head});
+    assert!(matches!(
+        request(&mut state, &deleted),
+        ApiEvent::SessionGit { .. }
+    ));
+    assert!(patch(&mut state, FILE, true).contains("deleted file"));
     fs::rename(&index, dir.join("moved")).unwrap();
     symlink(dir.join("moved"), &index).unwrap();
     rejected(&mut state, &stage);

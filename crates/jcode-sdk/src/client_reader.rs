@@ -118,8 +118,13 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
             // so a leaked stream cannot grow the fan-out list forever.
             if let Ok(mut subs) = inner.subscribers.lock() {
                 let session = event_session(&frame.event);
-                subs.retain(|(_, filter, sink)| {
-                    match (filter, session) {
+                subs.retain(|sub| {
+                    if let (Some(request), Some(reply)) = (sub.request, frame.reply_to)
+                        && request != reply
+                    {
+                        return true;
+                    }
+                    match (&sub.session, session) {
                         // A filtered subscription only wants its own session's
                         // events. Events that name *no* session still go to it:
                         // `error` is the one that matters, since the harness
@@ -127,7 +132,7 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                         // leaves a turn waiting forever for an end that will
                         // never come.
                         (Some(want), Some(got)) if want != got => true,
-                        _ => sink.send((order, frame.event.clone())).is_ok(),
+                        _ => sub.sink.send((order, frame.event.clone())).is_ok(),
                     }
                 });
             }

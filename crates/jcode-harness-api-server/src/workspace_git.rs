@@ -2,10 +2,7 @@
 //! Git processes use a clean environment. Carry over only file locations,
 //! never global hooks, credential helpers, filters or external diff commands.
 use anyhow::{Context, Result, ensure};
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{path::PathBuf, process::Command};
 
 pub struct FileRules {
     excludes: PathBuf,
@@ -23,8 +20,8 @@ impl FileRules {
             excludes: xdg.join("git/ignore"),
             attributes: xdg.join("git/attributes"),
         };
-        // Read both XDG and ~/.gitconfig outside the workspace. Do not
-        // consult includes that depend on checkout-controlled paths.
+        // Resolve ordinary includes from the user's config outside any
+        // checkout. Only forward the two path values, never Git programs.
         let output = Command::new("/usr/bin/git")
             .current_dir("/")
             .env_clear()
@@ -33,7 +30,7 @@ impl FileRules {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args([
                 "config",
-                "--no-includes",
+                "--includes",
                 "--null",
                 "--path",
                 "--get-regexp",
@@ -46,10 +43,9 @@ impl FileRules {
         );
         for entry in std::str::from_utf8(&output.stdout)?.split_terminator('\0') {
             let (key, path) = entry.split_once('\n').context("Missing Git file path")?;
-            ensure!(
-                Path::new(path).is_absolute(),
-                "Expected an absolute Git file path"
-            );
+            // Leave relative paths relative: both check-attr and the index
+            // command run at the same pinned checkout root.
+            ensure!(!path.is_empty(), "Expected a Git file path");
             match key {
                 "core.excludesfile" => rules.excludes = path.into(),
                 "core.attributesfile" => rules.attributes = path.into(),

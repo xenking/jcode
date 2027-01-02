@@ -207,7 +207,7 @@ impl Iterator for EventStream {
 impl Drop for EventStream {
     fn drop(&mut self) {
         if let Ok(mut subs) = self.inner.subscribers.lock() {
-            subs.retain(|(id, _, _)| *id != self.id);
+            subs.retain(|sub| sub.id != self.id);
         }
     }
 }
@@ -351,8 +351,13 @@ fn stop_global_stream(control: &GlobalEventControl, error: Option<Error>) {
     drop(children);
 }
 
-/// A live subscription: (id, session filter, sink).
-type Subscriber = (u64, Option<String>, Sender<(u64, ApiEvent)>);
+struct Subscriber {
+    id: u64,
+    session: Option<String>,
+    /// Include uncorrelated events, but ignore late replies to other requests.
+    request: Option<u64>,
+    sink: Sender<(u64, ApiEvent)>,
+}
 
 struct Inner {
     writer: Mutex<Box<dyn Write + Send>>,
@@ -866,10 +871,19 @@ impl JcodeClient {
     /// Frames that arrive between reads are buffered, so a consumer that does
     /// slow work in the loop body does not silently drop deltas.
     pub fn events(&self, session_id: Option<&str>) -> EventStream {
+        self.subscribe(session_id, None)
+    }
+
+    fn subscribe(&self, session_id: Option<&str>, request: Option<u64>) -> EventStream {
         let (tx, rx) = channel();
         let id = self.inner.next_sub.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut subs) = self.inner.subscribers.lock() {
-            subs.push((id, session_id.map(str::to_string), tx));
+            subs.push(Subscriber {
+                id,
+                session: session_id.map(str::to_string),
+                request,
+                sink: tx,
+            });
         }
         EventStream {
             rx,
@@ -1204,10 +1218,7 @@ impl JcodeClient {
         system_reminder: Option<&str>,
         wait_for_accept: Option<Duration>,
     ) -> Result<()> {
-        // Subscribe *before* writing: an ack that lands between the write and
-        // the subscribe would otherwise be missed and time out a healthy turn.
-        let stream = wait_for_accept.map(|_| self.events(Some(session_id)));
-        self.notify(ApiRequest::SendMessage {
+        let request = ApiRequest::SendMessage {
             session_id: session_id.to_string(),
             content: content.to_string(),
             system_reminder: system_reminder
@@ -1218,7 +1229,11 @@ impl JcodeClient {
             attachments,
             no_reply: false,
             resume_cache_pause: false,
-        })?;
+        };
+        let id = self.request_id(&request);
+        // Install the listener before writing so a fast ack cannot race us.
+        let stream = wait_for_accept.map(|_| self.subscribe(Some(session_id), Some(id)));
+        self.write(&ClientFrame::new(id, request))?;
         if let (Some(stream), Some(timeout)) = (stream, wait_for_accept) {
             let deadline = std::time::Instant::now() + timeout;
             while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
