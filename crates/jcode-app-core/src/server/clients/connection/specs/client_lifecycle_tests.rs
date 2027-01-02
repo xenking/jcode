@@ -339,6 +339,8 @@ mod additional_identity_transport_negotiation_preserves_legacy_payload_shape;
 
 #[path = "client_lifecycle_tests/part1.rs"]
 mod part1;
+#[path = "client_lifecycle_tests/queue.rs"]
+mod queue;
 
 #[path = "client_lifecycle_tests/part2.rs"]
 mod part2;

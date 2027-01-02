@@ -237,13 +237,13 @@ pub fn redact_secrets(text: &str) -> String {
         "JCODE_OPENROUTER_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
     ] {
-        let Some(key_name) = jcode_env::var(source)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-        else {
+        let Ok(configured) = jcode_env::var(source) else {
             continue;
         };
+        let key_name = configured.trim();
+        if key_name.is_empty() {
+            continue;
+        }
 
         if !key_name
             .chars()
@@ -254,11 +254,11 @@ pub fn redact_secrets(text: &str) -> String {
             ));
             continue;
         }
-        if !redacted_keys.insert(key_name.clone()) {
+        if !redacted_keys.insert(key_name.to_owned()) {
             continue;
         }
 
-        let pattern = format!(r"(?m)^\s*({}\s*=\s*)[^\r\n]+", regex::escape(&key_name));
+        let pattern = format!(r"(?m)^\s*({}\s*=\s*)[^\r\n]+", regex::escape(key_name));
         if let Ok(re) = Regex::new(&pattern) {
             logging::debug(&format!(
                 "adding custom secret redaction pattern for key={key_name}"

@@ -265,7 +265,9 @@ impl Agent {
                     for event in
                         Self::build_soft_interrupt_events(injected, "C", Some(unstarted.len()))
                     {
-                        let _ = event_tx.send(event);
+                        if event_tx.send(event).is_err() {
+                            break;
+                        }
                     }
                     self.add_message_with_display_role(
                         Role::User,

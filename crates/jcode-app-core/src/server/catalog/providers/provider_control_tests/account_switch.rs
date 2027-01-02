@@ -1,3 +1,4 @@
+use super::super::route_binding::account_switch_selection;
 use super::*;
 
 struct PinnedAccountSwitchProvider {

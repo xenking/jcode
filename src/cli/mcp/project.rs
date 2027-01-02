@@ -32,7 +32,7 @@ fn tool_rows(tools: &[McpToolDef]) -> Vec<Tool> {
             description: t
                 .description
                 .as_deref()
-                .unwrap_or_default()
+                .unwrap_or("")
                 .chars()
                 .take(600)
                 .collect(),
@@ -68,7 +68,7 @@ impl Project {
                             enabled: cfg.is_enabled(),
                             transport: cfg.remote_transport().map_or("Local", |t| t.label()).into(),
                             revision: revision(),
-                            tools: tool_rows(cache.tools_for(name, cfg).unwrap_or_default()),
+                            tools: tool_rows(cache.tools_for(name, cfg).unwrap_or(&[])),
                             skills: Vec::new(),
                         },
                         fingerprint: fingerprint_config(cfg),

@@ -506,9 +506,10 @@ impl Agent {
     }
 
     pub(super) fn inject_soft_interrupts(&mut self) -> Vec<InjectedSoftInterrupt> {
-        self.inject_before_tools(&[])
-            .continue_value()
-            .unwrap_or_default()
+        match self.inject_before_tools(&[]) {
+            Continue(groups) => groups,
+            Break(()) => Vec::new(),
+        }
     }
 
     /// Check priority, close unstarted tool calls and record the steering

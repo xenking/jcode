@@ -14,7 +14,7 @@ fn selected(list: &Catalog, command: Command) -> Action {
 #[test]
 fn isolated_catalog_startup_and_explicit_verified_reads() {
     const FLAG: &str = "TEST_LOCAL_PROJECT_MCP";
-    if std::env::var_os(FLAG).is_none() {
+    if jcode_env::var_os(FLAG).is_none() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -37,7 +37,7 @@ fn isolated_catalog_startup_and_explicit_verified_reads() {
         assert!(root.join("passed").is_file());
         return;
     }
-    let root = std::path::PathBuf::from(std::env::var_os(FLAG).unwrap());
+    let root = std::path::PathBuf::from(jcode_env::var_os(FLAG).unwrap());
     let home = crate::storage::jcode_dir().unwrap();
     assert_eq!(home, root.join(".jcode"));
     fs::create_dir(&home).unwrap();

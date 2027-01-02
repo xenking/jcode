@@ -267,8 +267,7 @@ impl Agent {
         self.announce_late_skills();
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.message_count();
-        // Keep one slot per saved input, including text-only prompts. Separate
-        // receipts must follow their own live rows even for equal captions.
+        // Reserve a slot even for text-only inputs so equal captions stay distinct.
         let mut image_events = Vec::new();
         let mut queued_author = None;
         let mut queued_live_items = Vec::new();
@@ -389,6 +388,9 @@ impl Agent {
                 Some(crate::session::StoredDisplayRole::AutomaticWake(_))
             );
         let mut image_events = image_events.into_iter();
+        let emit_image = |event| {
+            let _ = event_tx.send(event);
+        };
         if let Some(client_ids) = queued_client_id {
             let mut queue = self
                 .soft_interrupt_queue
@@ -414,11 +416,10 @@ impl Agent {
             let separate = image_events.len() == queued_live_items.len();
             for (content, author, client_ids) in queued_live_items {
                 let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
-                    display_role: if author.is_some() {
-                        Some("system".into())
-                    } else {
-                        display_role.map(crate::session::StoredDisplayRole::wire_name)
-                    },
+                    display_role: author
+                        .as_ref()
+                        .map(|_| "system".into())
+                        .or_else(|| display_role.map(crate::session::StoredDisplayRole::wire_name)),
                     author,
                     content,
                     timestamp_ms,
@@ -427,13 +428,11 @@ impl Agent {
                     client_ids,
                 });
                 if separate && let Some(Some(event)) = image_events.next() {
-                    let _ = event_tx.send(event);
+                    emit_image(event);
                 }
             }
         }
-        for event in image_events.flatten() {
-            let _ = event_tx.send(event);
-        }
+        image_events.flatten().for_each(emit_image);
         if !posted_wake && !local_resume {
             let only_context = !continues_turn
                 && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);

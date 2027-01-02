@@ -25,7 +25,7 @@ type Factory = fn() -> Box<dyn ProjectMcp>;
 static INSTALLED: OnceLock<Factory> = OnceLock::new();
 
 pub fn install(create: Factory) {
-    let _ = INSTALLED.set(create);
+    INSTALLED.get_or_init(|| create);
 }
 
 pub(crate) struct ProjectRoot {
@@ -158,11 +158,14 @@ impl Connection {
     }
 
     pub async fn next(&mut self, state: &BridgeState) -> ServerFrame {
-        let (session, reply) = self.pending.as_mut().expect("busy connection").await;
+        let Some(work) = self.pending.as_mut() else {
+            return std::future::pending().await;
+        };
+        let (session, reply) = work.await;
         self.pending = None;
         if !session.root.current(state, &session.id) {
             return error(
-                reply.reply_to.unwrap_or_default(),
+                reply.reply_to.unwrap_or(0),
                 ErrorCode::PermissionDenied,
                 "The active project changed.",
             );

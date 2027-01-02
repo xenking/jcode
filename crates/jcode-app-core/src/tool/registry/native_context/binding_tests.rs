@@ -50,11 +50,9 @@ fn configured(home: &std::path::Path, weight: &str) -> CompactionManager {
 
 #[tokio::test]
 async fn passthrough_and_revoked_selection_record_only_the_guarded_view() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let home = NativeTestHome::new();
     let _trace = jcode_env::EnvVarGuard::set("JCODE_CONTEXT_SELECTION_TRACE", "1");
-    let manager = configured(home.path(), "lexical");
+    let manager = configured(home.dir.path(), "lexical");
     let ctx = context("rank-declined");
     let mut registry = bound(&ctx, "handleLeaseLoss", &manager).await;
     let raw = "unsummarizable fixture without a search header\n".repeat(140);
@@ -75,7 +73,8 @@ async fn passthrough_and_revoked_selection_record_only_the_guarded_view() {
     assert_eq!(first.output, second.output);
     assert!(!first.output.contains("Context digest ("));
     assert!(registry.take_last_selection().is_none());
-    let trace = std::fs::read_to_string(home.path().join("context_selection_v1.jsonl")).unwrap();
+    let trace =
+        std::fs::read_to_string(home.dir.path().join("context_selection_v1.jsonl")).unwrap();
     assert!(!trace.contains("unsummarizable"));
     assert!(!trace.contains("handleLeaseLoss"));
     let rows: Vec<crate::context_selection::Decision> = trace
@@ -92,16 +91,12 @@ async fn passthrough_and_revoked_selection_record_only_the_guarded_view() {
         assert_eq!(row.volumes.shown, first.output.len());
         assert_eq!(row.volumes.saved_vs_stock, Some(0));
     }
-    drop(state);
-    crate::config::invalidate_config_cache();
 }
 
 #[tokio::test]
 async fn parallel_reads_have_call_local_goals_and_true_line_coordinates() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
-    let manager = configured(home.path(), "lexical");
+    let home = NativeTestHome::new();
+    let manager = configured(home.dir.path(), "lexical");
     let a = context("rank-parallel");
     let mut b = a.clone();
     b.tool_call_id = "other".into();
@@ -149,16 +144,12 @@ async fn parallel_reads_have_call_local_goals_and_true_line_coordinates() {
     let wrong = left.execute("agentgrep", input, b).await.unwrap();
     assert_eq!(wrong.output, original);
     assert!(left.take_last_selection().is_none());
-    drop(state);
-    crate::config::invalidate_config_cache();
 }
 
 #[tokio::test]
 async fn empty_goal_reports_the_applied_digest_fallback_not_stock() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
-    let manager = configured(home.path(), "lexical");
+    let home = NativeTestHome::new();
+    let manager = configured(home.dir.path(), "lexical");
     let ctx = context("rank-no-goal");
     let mut registry = bound(&ctx, "fixture", &manager).await;
     let intent = CallIntent::capture("agentgrep", &json!({}), None, None);
@@ -183,17 +174,13 @@ async fn empty_goal_reports_the_applied_digest_fallback_not_stock() {
         .unwrap(),
         source().output
     );
-    drop(state);
-    crate::config::invalidate_config_cache();
 }
 
 #[tokio::test]
 async fn absent_checkpoint_records_fallback_and_keeps_reader_access() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let home = NativeTestHome::new();
     let _absent = jcode_env::EnvVarGuard::remove("JCODE_CONTEXT_SCORER_DIR");
-    let manager = configured(home.path(), "neural");
+    let manager = configured(home.dir.path(), "neural");
     let ctx = context("rank-fallback");
     let registry = bound(&ctx, "handleLeaseLoss", &manager).await;
     let output = registry
@@ -211,6 +198,4 @@ async fn absent_checkpoint_records_fallback_and_keeps_reader_access() {
             .unwrap(),
         source().output
     );
-    drop(state);
-    crate::config::invalidate_config_cache();
 }

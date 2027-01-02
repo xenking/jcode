@@ -7,6 +7,35 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::fmt::Write as _;
 
+// These current-thread fixtures share one process-wide home. Restore the
+// environment and invalidate its cached config before releasing ownership.
+struct NativeTestHome {
+    env: Option<jcode_env::EnvVarGuard>,
+    dir: tempfile::TempDir,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl NativeTestHome {
+    fn new() -> Self {
+        let lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let env = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+        crate::config::invalidate_config_cache();
+        Self {
+            env: Some(env),
+            dir,
+            _lock: lock,
+        }
+    }
+}
+
+impl Drop for NativeTestHome {
+    fn drop(&mut self) {
+        drop(self.env.take());
+        crate::config::invalidate_config_cache();
+    }
+}
+
 const ERROR: &str = "error[E0001]: fixture failed to compile";
 const LOCATION: &str = "  --> src/item_abcd.rs:50:23";
 const NOTE: &str = "   = note: verification id build_abcdef";
@@ -107,9 +136,7 @@ async fn execute_fixture(
 
 #[tokio::test]
 async fn bash_dispatch_keeps_a_persisted_receipt_and_recovers_exact_original() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _home = NativeTestHome::new();
     let registry = registry().await;
     registry
         .register("bash".into(), Arc::new(bash::BashTool::new()))
@@ -294,9 +321,7 @@ async fn bash_dispatch_keeps_a_persisted_receipt_and_recovers_exact_original() {
 
 #[tokio::test]
 async fn unadvertised_disallowed_and_programmatic_readers_use_original() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _home = NativeTestHome::new();
     let text = build_log(140);
     let out = ToolOutput::new(&text).with_structured(json!(text));
     let input = json!({"command":"cargo test"});
@@ -429,9 +454,7 @@ async fn unadvertised_disallowed_and_programmatic_readers_use_original() {
 
 #[tokio::test]
 async fn failed_publication_leaves_the_stock_model_result() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _home = NativeTestHome::new();
     let registry = registry().await;
     let ctx = context("p0-write-failure");
     let directory = crate::session::tool_result_dir(&ctx.session_id).unwrap();
@@ -615,9 +638,7 @@ fn search_and_wrappers_keep_exact_examples_and_completion() {
 
 #[tokio::test]
 async fn actual_agentgrep_output_keeps_paths_match_lines_and_counts() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let _home = NativeTestHome::new();
     let workspace = tempfile::tempdir().unwrap();
     for index in 0..15 {
         std::fs::write(
@@ -677,11 +698,9 @@ async fn actual_agentgrep_output_keeps_paths_match_lines_and_counts() {
 
 #[tokio::test]
 async fn effective_off_and_links_keep_stock_results() {
-    let _lock = crate::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let state = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let home = NativeTestHome::new();
     let mut registry = registry().await;
-    let path = home.path().join("config.toml");
+    let path = home.dir.path().join("config.toml");
     let original = build_log(130);
     let input = json!({"command":"cat diagnostics.txt"});
     let ctx = context("p0-config-modes");
@@ -711,8 +730,6 @@ async fn effective_off_and_links_keep_stock_results() {
             receipt_handle(&result.output);
         }
     }
-    drop(state);
-    crate::config::invalidate_config_cache();
 }
 
 #[test]

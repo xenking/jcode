@@ -126,7 +126,12 @@ fn sanitized_call_ids_keep_distinct_outputs_and_do_not_renumber_history() {
     assert_eq!(&items[..4], prefix.as_slice());
     assert_eq!(items.len(), 6);
     let mut seen = HashSet::new();
-    for (pair, output) in items.chunks_exact(2).zip(["first", "second", "third"]) {
+    for (pair, output) in items
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(["first", "second", "third"])
+    {
         let id = pair[0]["call_id"].as_str().unwrap();
         assert!(seen.insert(id));
         assert_eq!(sanitize_tool_id(id), id);

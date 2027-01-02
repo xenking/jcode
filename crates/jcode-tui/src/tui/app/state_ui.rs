@@ -14,25 +14,7 @@ use crate::tui::{TuiState, backend};
 use count_format::*;
 use serde::Deserialize;
 
-fn reload_field<T: serde::de::DeserializeOwned + Default>(
-    value: &serde_json::Value,
-    field: &str,
-) -> serde_json::Result<T> {
-    match value.get(field) {
-        None | Some(serde_json::Value::Null) => Ok(T::default()),
-        Some(value) => serde_json::from_value(value.clone()),
-    }
-}
-
-fn reload_strings(value: &serde_json::Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
+use reload_input::{reload_field, reload_strings};
 
 #[derive(Default)]
 pub(super) struct RestoredReloadInput {

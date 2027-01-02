@@ -212,3 +212,23 @@ impl App {
         }
     }
 }
+
+pub(super) fn reload_field<T: serde::de::DeserializeOwned + Default>(
+    value: &serde_json::Value,
+    field: &str,
+) -> serde_json::Result<T> {
+    match value.get(field) {
+        None | Some(serde_json::Value::Null) => Ok(T::default()),
+        Some(value) => serde_json::from_value(value.clone()),
+    }
+}
+
+pub(super) fn reload_strings(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}

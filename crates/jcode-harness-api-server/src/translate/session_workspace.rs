@@ -25,7 +25,7 @@ fn pin<T>(slot: &OnceLock<T>, name: &str, load: impl FnOnce() -> anyhow::Result<
     if slot.get().is_none() {
         match load() {
             Ok(Some(value)) => {
-                let _ = slot.set(value);
+                slot.get_or_init(|| value);
             }
             Ok(None) => {}
             Err(error) => diag!("Workspace {name} unavailable: {error}"),
@@ -175,13 +175,18 @@ impl BridgeState {
             return None;
         }
         let dir = std::path::PathBuf::from(self.session_dirs.get(id)?);
-        let grant = Grant::bound(
+        let grant = match Grant::bound(
             Permission::ProjectMcp,
             &Self::jcode_home()?,
             id.into(),
             dir.clone(),
-        )
-        .ok()?;
+        ) {
+            Ok(grant) => grant,
+            Err(error) => {
+                diag!("Project MCP unavailable: {error}");
+                return None;
+            }
+        };
         // Keep the original directory handles so a rename and replacement at
         // the same path cannot inherit the selected server revision.
         Some(crate::project_mcp::ProjectRoot {

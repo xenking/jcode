@@ -124,6 +124,7 @@ fn exercise_stdio(close_daemon_first: bool, cleanup_case: Option<(bool, bool)>) 
             supports_inline_html: false,
             supports_tool_output_delta: false,
             supports_user_response: false,
+            supports_session_busy: false,
             supports_applets: None,
         },
     );

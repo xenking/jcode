@@ -883,11 +883,7 @@ impl Default for McpManager {
 
 fn estimate_tool_bytes(tool: &McpToolDef) -> usize {
     tool.name.len()
-        + tool
-            .description
-            .as_ref()
-            .map(|value| value.len())
-            .unwrap_or(0)
+        + tool.description.as_deref().map_or(0, str::len)
         + crate::process_memory::estimate_json_bytes(&tool.input_schema)
 }
 
