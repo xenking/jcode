@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  JcodeClient, SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_VIEW, SESSION_GIT_INDEX,
+  JcodeClient, PROJECT_MCP, SESSION_FILE_REPLACE, SESSION_GIT_HEAD, SESSION_GIT_VIEW, SESSION_GIT_INDEX,
   type SessionGitAction, type SessionGitResult,
 } from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
@@ -150,15 +150,39 @@ test("an expired file save cannot end a streaming chat turn", async (t) => {
   assert.equal((await client.run("s1", "continue")).text, "before after");
 });
 
-test("late and unsolicited Git replies never enter SDK event listeners", async (t) => {
+test("project catalogs stay bound to the active session", async (t) => {
+  for (const enabled of [false, true]) {
+    let requests = 0;
+    const server = await startMockHarness({
+      capabilities: enabled ? [PROJECT_MCP] : [],
+      onRequest(request, send) {
+        requests++;
+        assert.equal(request.req, "project_mcp");
+        assert.deepEqual(request.action, { op: "list" });
+        assert.equal("working_dir" in request, false);
+        send({ v: 1, ev: "project_mcp", session_id: "first", reply_to: request.id,
+          catalog: { servers: [], notice: "Ready", preview: null } });
+      },
+    });
+    t.after(() => server.close());
+    const client = await JcodeClient.connect({ socketPath: server.socketPath });
+    t.after(() => client.close());
+    await assert.rejects(client.projectMcp("second", { op: "list" }), enabled ? /Invalid/ : /unavailable/);
+    if (enabled) assert.equal((await client.projectMcp("first", { op: "list" })).notice, "Ready");
+    assert.equal(requests, enabled ? 2 : 0);
+  }
+});
+
+test("late and unsolicited Git and MCP replies never enter SDK event listeners", async (t) => {
   const head = "d".repeat(40);
   const server = await startMockHarness({
     onRequest(request, send) {
-      if (request.req === "session_git_head" || request.req === "session_git") {
+      if (request.req === "project_mcp" || request.req === "session_git_head" || request.req === "session_git") {
         send({ v: 1, ev: "error", reply_to: request.id, code: "invalid_request", message: "late Git error" });
         return;
       }
       for (const event of [
+        { ev: "project_mcp", catalog: { servers: [], notice: "private", preview: null } },
         { ev: "session_git_head", branch: "feature/private", head },
         { ev: "session_git", result: { kind: "diff", head, patch: "private patch" } },
       ]) {
@@ -174,8 +198,9 @@ test("late and unsolicited Git replies never enter SDK event listeners", async (
   t.after(() => client.close());
   const seen: string[] = [];
   client.on("event", frame => seen.push(frame.ev));
-  for (const name of ["session_git_head", "session_git"]) client.on(name, () => seen.push(name));
-  // As after a timeout, there is no longer a pending waiter for either reply.
+  for (const name of ["project_mcp", "session_git_head", "session_git"]) client.on(name, () => seen.push(name));
+  // As after a timeout, there is no longer a pending waiter for these replies.
+  client.notify({ req: "project_mcp", session_id: "private", action: { op: "list" } });
   client.notify({ req: "session_git_head", session_id: "private" });
   client.notify({ req: "session_git", session_id: "private", action: { kind: "status" } });
   await client.ping();

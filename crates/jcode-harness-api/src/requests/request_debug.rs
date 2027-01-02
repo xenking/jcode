@@ -9,6 +9,9 @@ impl std::fmt::Debug for ApiRequest {
                 .field("count", &attachments.len())
                 .finish();
         }
+        if let Self::ProjectMcp { .. } = self {
+            return f.write_str("ProjectMcp(..)");
+        }
         if let Self::SessionGit { action, .. } = self {
             return f.debug_tuple("SessionGit").field(action).finish();
         }

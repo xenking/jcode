@@ -1,5 +1,8 @@
 //! Explicit MCP OAuth management. Listing never connects or refreshes tokens.
 
+#[cfg(unix)]
+pub(super) mod project;
+
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 

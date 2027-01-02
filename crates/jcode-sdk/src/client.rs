@@ -672,6 +672,7 @@ impl JcodeClient {
             request,
             ApiRequest::TranscribeAudio { .. }
                 | ApiRequest::TranscribeStream(_)
+                | ApiRequest::ProjectMcp { .. }
                 | ApiRequest::SessionGit { .. }
                 | ApiRequest::SessionGitHead { .. }
                 | ApiRequest::ReplaceSessionFile { .. }
@@ -697,6 +698,10 @@ impl JcodeClient {
                 .inner
                 .request_timeout
                 .map(|t| t.max(HISTORY_REPLY_TIMEOUT)),
+            ApiRequest::ProjectMcp { .. } => self
+                .inner
+                .request_timeout
+                .map(|t| t.max(Duration::from_secs(25))),
             ApiRequest::GetAccountUsage => self
                 .inner
                 .request_timeout

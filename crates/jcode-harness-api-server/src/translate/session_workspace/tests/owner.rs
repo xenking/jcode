@@ -84,6 +84,7 @@ fn owner_workspaces_are_scoped_to_confirmed_attachments() {
             ApiEvent::Error { .. }
         ));
     }
+    project_mcp_requires_an_unrestricted_local_attachment(&a, &b, &record);
     let mut left = attachment(BridgeMode::OwnerDevice, "a", &a);
     let mut right = attachment(BridgeMode::OwnerDevice, "b", &b);
     let mut caps = vec![];
@@ -218,4 +219,95 @@ fn owner_workspaces_are_scoped_to_confirmed_attachments() {
         call(&mut left, status("a")),
         ApiEvent::Error { .. }
     ));
+}
+
+fn project_mcp_requires_an_unrestricted_local_attachment(
+    a: &Path,
+    b: &Path,
+    record: &impl Fn(&str, &Path, bool),
+) {
+    use crate::project_mcp::{Connection, ProjectMcp, Reply};
+    use jcode_harness_api::{
+        ClientFrame,
+        desktop_control::LOCAL_SESSION_DAEMON_PREFIX,
+        project_mcp::{Action, CAPABILITY, Catalog},
+    };
+    struct Inert;
+    impl ProjectMcp for Inert {
+        fn apply<'a>(&'a mut self, _: &'a Path, _: Action) -> Reply<'a> {
+            Box::pin(async {
+                Ok(Catalog {
+                    servers: vec![],
+                    notice: None,
+                    preview: None,
+                })
+            })
+        }
+    }
+    let mut state = attachment(BridgeMode::LocalSocket, "a", a);
+    let list = || {
+        serde_json::to_value(ClientFrame::new(
+            41,
+            ApiRequest::ProjectMcp {
+                session_id: "a".into(),
+                action: Action::List,
+            },
+        ))
+        .unwrap()
+    };
+    let factory = || Box::new(Inert) as Box<dyn ProjectMcp>;
+    let claim = format!("{LOCAL_SESSION_DAEMON_PREFIX}42:demo");
+    for mode in [
+        BridgeMode::OwnerDevice,
+        BridgeMode::Standard,
+        BridgeMode::LiveHandoff,
+        BridgeMode::CleanupOnEof,
+        BridgeMode::LocalSocket,
+    ] {
+        let mut caps = if mode == BridgeMode::LocalSocket {
+            vec![]
+        } else {
+            vec![claim.clone()]
+        };
+        let mut connection = Connection::with_factory(mode, &mut caps, Some(factory));
+        assert!(!caps.iter().any(|c| c == CAPABILITY));
+        assert!(connection.start(&state, list()).is_err());
+    }
+    let mut caps = vec![claim];
+    let mut connection =
+        Connection::with_factory(BridgeMode::LocalSocket, &mut caps, Some(factory));
+    assert!(caps.iter().any(|c| c == CAPABILITY));
+    record("a", a, true);
+    assert!(connection.start(&state, list()).is_err());
+    record("a", b, false);
+    assert!(connection.start(&state, list()).is_err());
+    record("a", a, false);
+    state.pending_attach_id = Some((1, 2, None));
+    assert!(connection.start(&state, list()).is_err());
+    state.pending_attach_id = None;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    connection.start(&state, list()).unwrap();
+    assert!(connection.start(&state, list()).is_err());
+    state.confirm_session("b".into());
+    assert!(matches!(
+        runtime.block_on(connection.next(&state)).event,
+        ApiEvent::Error {
+            code: ErrorCode::PermissionDenied,
+            ..
+        }
+    ));
+    state.confirm_session("a".into());
+    connection.start(&state, list()).unwrap();
+    assert!(
+        matches!(runtime.block_on(connection.next(&state)).event,ApiEvent::ProjectMcp{session_id,..} if session_id=="a")
+    );
+    let original = state.project_mcp_root("a").unwrap();
+    let moved = a.with_file_name("saved-a");
+    fs::rename(a, &moved).unwrap();
+    fs::create_dir(a).unwrap();
+    assert!(!(original.authorized)("a"));
+    fs::remove_dir(a).unwrap();
+    fs::rename(&moved, a).unwrap();
 }

@@ -8,7 +8,8 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 36;
+export const API_VERSION_MINOR = 37;
+export const PROJECT_MCP = "project_mcp_v1";
 export const SESSION_GIT_HEAD = "session_git_head_v1";
 export const SESSION_GIT_VIEW = "session_git_view_v1";
 export const SESSION_GIT_INDEX = "session_git_index_v1";
@@ -938,7 +939,24 @@ export interface BackgroundTaskOutput {
   truncated: boolean;
 }
 
+export type ProjectMcpAction =
+  | { op: "list" }
+  | { op: "server"; name: string; revision: string; command:
+    | { kind: "startup"; enabled: boolean }
+    | { kind: "refresh" }
+    | { kind: "lookup" | "preview"; uri: string } };
+export type ProjectMcpCatalog = {
+  servers: Array<{
+    name: string; enabled: boolean; transport: string; revision: string;
+    tools: { name: string; description: string }[];
+    skills: { name: string; description: string; uri: string; dynamic: boolean }[];
+  }>;
+  notice: string | null;
+  preview: { uri: string; server: string; text: string; receipt: string } | null;
+};
+
 export type ApiRequest =
+  | { req: "project_mcp"; session_id: string; action: ProjectMcpAction }
   | { req: "list_draft_models" }
   | { req: "list_draft_skills"; working_dir?: string }
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
@@ -1341,6 +1359,7 @@ export type ApiEvent =
   | { ev: "user_image_ids"; session_id: string; original_content: string; content: string; image_ids: string[]; image_ordinals?: number[] }
   | { ev: "usage_limit"; session_id: string; provider: string; model: string; account: string | null; window: string; reset: string; action: string; target: string | null; message: string }
   | { ev: "tool_output_delta"; session_id: string; call_id: string; delta: string }
+  | { ev: "project_mcp"; session_id: string; catalog: ProjectMcpCatalog }
   | { ev: "tools"; session_id: string; tools: SessionToolDefinition[] }
   | { ev: "tool_call"; session_id: string; call_id: string; name: string; input: unknown }
   | {
@@ -1775,6 +1794,7 @@ export const KNOWN_EVENT_KINDS = [
   "provider_status_detail",
   "persistent_turn",
   "credential_updated",
+  "project_mcp",
   "session_git_head",
   "session_git",
   "file_content",
@@ -1859,6 +1879,7 @@ export const KNOWN_REQUEST_KINDS = [
   "clear_api_key",
   "notify_auth_changed",
   "invalidate_usage",
+  "project_mcp",
   "session_git_head",
   "session_git",
   "replace_session_file",

@@ -136,6 +136,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("set_routing_multiplier", "setRoutingMultiplier"),
     cap("configure_tools", "configureTools"),
     cap("list_tools", "listTools"),
+    cap("project_mcp", "projectMcp"),
     cap("submit_tool_result", "submitToolResult"),
     cap("set_reasoning_effort", "setReasoningEffort"),
     cap("set_speed_mode", "setSpeedMode"),

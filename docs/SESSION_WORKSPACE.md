@@ -1,4 +1,4 @@
-# Optional workspace requests in Harness API 1.34
+# Optional workspace requests in Harness API 1.37
 
 ## Owner devices
 
@@ -83,3 +83,15 @@ Only existing, owned, writable, single-link UTF-8 files up to 1 MiB are eligible
 ## OpenRig identity on a dedicated local Core
 
 Set `JCODE_OPENRIG_PORT` to the local Core's numeric port before starting the runtime. The identity check remains fixed to `http://127.0.0.1:<port>/healthz`, without proxying or redirects. Invalid values disable the lookup. The default port is 7433. An isolated runtime started with `JCODE_TEST_SESSION=1` skips discovery unless a port is supplied.
+
+## Local project servers
+
+The CLI socket bridge advertises `project_mcp_v1` only after checking the local daemon identity. A client can call Rust `project_mcp` or TypeScript `projectMcp` with the confirmed session ID and an action. SSH, Iroh, restricted workers, the standalone bridge and stdio do not offer this control.
+
+Listing returns cached tool descriptions and one revision per server. It neither starts a server nor imports settings. Use a listed name and its current revision for the remaining actions.
+
+* Change startup to enable or disable the server in future sessions for this project.
+* Refresh to contact a configured server and discover its tools and skills.
+* Preview a listed skill or look up an exact skill URI. The bridge verifies the selected file against the manifest. Review its content before adding it to a prompt.
+
+The bridge obtains the folder and launch settings locally. Reopen the list after changing projects, reconnecting or losing a response. A revision from an earlier connection cannot authorize a new action.

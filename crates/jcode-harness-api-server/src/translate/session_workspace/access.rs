@@ -13,6 +13,7 @@ use std::{
 pub(super) enum Permission {
     Git,
     Edit,
+    ProjectMcp,
 }
 
 pub(super) struct Grant {
@@ -104,6 +105,7 @@ impl Grant {
         let prefix = match kind {
             Permission::Git => "JCODE_HARNESS_GIT",
             Permission::Edit => "JCODE_HARNESS_EDIT",
+            Permission::ProjectMcp => return Ok(None),
         };
         let Some(id) = jcode_env::var_os(format!("{prefix}_SESSION")) else {
             return Ok(None);
@@ -195,6 +197,12 @@ impl Grant {
             record.id == self.id && record.working_dir == self.path,
             "session workspace changed"
         );
+        if self.kind == Permission::ProjectMcp {
+            ensure!(
+                record.worker_isolation.is_shared() && record.tool_allowlist.is_none(),
+                "restricted sessions cannot manage project servers"
+            );
+        }
         if self.kind == Permission::Edit && !record.permits_write(&["edit", "write"]) {
             bail!("session disallows editing");
         }

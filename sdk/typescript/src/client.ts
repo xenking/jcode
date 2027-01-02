@@ -44,6 +44,9 @@ import {
   type HistoryUsage,
   HISTORY_TRACE_CAPABILITY,
   SESSION_GIT_HEAD,
+  PROJECT_MCP,
+  type ProjectMcpCatalog,
+  type ProjectMcpAction,
   SESSION_GIT_VIEW,
   SESSION_GIT_INDEX,
   type SessionGitAction,
@@ -495,7 +498,7 @@ export class JcodeClient extends EventEmitter {
         continue;
       }
       if (typeof replyTo === "number" && replyTo % 2 === 0) continue;
-      if (frame.ev === "session_git" || frame.ev === "session_git_head"
+      if (frame.ev === "project_mcp" || frame.ev === "session_git" || frame.ev === "session_git_head"
         || frame.ev === "transcript_stream" || frame.ev === "audio_transcript") continue;
       if (frame.ev === "tool_call" && typeof frame.session_id === "string"
         && typeof frame.call_id === "string" && typeof frame.name === "string") {
@@ -537,7 +540,7 @@ export class JcodeClient extends EventEmitter {
   private requestId(request: ApiRequest): number {
     const seq = this.nextId++;
     const privateReply = request.req === "transcribe_audio" || request.req === "transcribe_stream"
-      || request.req === "session_git" || request.req === "session_git_head"
+      || request.req === "project_mcp" || request.req === "session_git" || request.req === "session_git_head"
       || request.req === "replace_session_file" || request.req === "read_file"
       || request.req === "resolve_file_references" || request.req === "open_file_reference"
       || request.req === "list_directory" || request.req === "find_files"
@@ -1477,6 +1480,14 @@ export class JcodeClient extends EventEmitter {
         : { req: "invalidate_usage", provider, account_label: accountLabel },
       "ok",
     );
+  }
+
+  /** Local attachment only. Listing never connects to a configured server. */
+  async projectMcp(sessionId: string, action: ProjectMcpAction): Promise<ProjectMcpCatalog> {
+    if (!this.supports(PROJECT_MCP)) throw new HarnessError("unsupported", "Project server controls unavailable");
+    const frame = await this.expectReply({ req: "project_mcp", session_id: sessionId, action }, "project_mcp");
+    if (frame.session_id !== sessionId) throw new HarnessError("protocol", "Invalid project server reply");
+    return frame.catalog;
   }
 
   /** The branch and HEAD of a confirmed session. No worktree status. */

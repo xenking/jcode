@@ -283,6 +283,11 @@ pub const MAX_TRANSCRIBE_WAV_BASE64_BYTES: usize = MAX_TRANSCRIBE_WAV_BYTES.div_
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "req", rename_all = "snake_case")]
 pub enum ApiRequest {
+    /// Inspect an attached local project's MCP catalog. Only List is passive.
+    ProjectMcp {
+        session_id: String,
+        action: crate::project_mcp::Action,
+    },
     /// Discover routes for a new local conversation without creating it.
     ListDraftModels,
     /// List the skills a new conversation in `working_dir` would offer,

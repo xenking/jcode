@@ -23,6 +23,7 @@ mod edit_stats;
 mod events;
 pub mod inline_html;
 mod memory_activity;
+pub mod project_mcp;
 pub use edit_stats::{
     enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats, record_session_edit,
 };
@@ -139,7 +140,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 36;
+pub const API_VERSION_MINOR: u32 = 37;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,

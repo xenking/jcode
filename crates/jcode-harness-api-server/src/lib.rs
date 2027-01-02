@@ -38,6 +38,7 @@ pub use remote::{
     PublishedSessions, RemoteAccess, RigSkillAccess, RigSkillGrant, RigSkillGrantSource,
     run_remote_bridge_stream,
 };
+pub mod project_mcp;
 mod transcribe;
 pub mod translate;
 mod usage_stats;
@@ -570,6 +571,7 @@ where
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let (mut capabilities, stored_result_supported) =
         desktop_owner::capabilities(mode, &mut legacy, &daemon_caps, &daemon).await?;
+    let mut project = project_mcp::Connection::new(mode, &mut capabilities);
     let mut live = transcribe::Live::new(transcriber.clone(), &mut capabilities);
     timing::log(&format!(
         "hello client={client_name} first_frame={:.1}ms daemon_connect={:.1}ms daemon_caps={:.1}ms",
@@ -626,6 +628,9 @@ where
             // Keep private dictation and local requests responsive during daemon broadcasts.
             biased;
             Some(frame) = live.next(), if live.active() => {
+                write_json_line(&mut write_half, &frame).await?;
+            }
+            frame = project.next(&state), if project.busy() => {
                 write_json_line(&mut write_half, &frame).await?;
             }
             n = read_frame_bytes(&mut reader, &mut api_frame) => {
@@ -800,6 +805,12 @@ where
                     let working_dir = request["working_dir"].as_str().map(str::to_owned);
                     let event = daemon_draft_skills(&legacy_socket, working_dir).await;
                     write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
+                    continue;
+                }
+                if request["req"] == "project_mcp" {
+                    if let Err(frame) = project.start(&state, request) {
+                        write_json_line(&mut write_half, &frame).await?;
+                    }
                     continue;
                 }
                 if request["req"] == "transcribe_stream" {

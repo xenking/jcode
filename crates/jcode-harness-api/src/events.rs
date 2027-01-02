@@ -13,6 +13,11 @@ pub mod history_trace;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum ApiEvent {
+    /// Private reply to ProjectMcp. Never part of session history.
+    ProjectMcp {
+        session_id: String,
+        catalog: crate::project_mcp::Catalog,
+    },
     /// Reply to `ListProjectDirectories`, with absolute paths on the runtime machine.
     ProjectDirectories {
         directory: String,

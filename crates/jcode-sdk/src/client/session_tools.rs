@@ -19,6 +19,37 @@ impl JcodeClient {
         }
     }
 
+    /// Inspect servers for a verified local attachment. The caller must
+    /// explicitly select a listed revision before contacting a server.
+    pub fn project_mcp(
+        &self,
+        session_id: &str,
+        action: jcode_harness_api::project_mcp::Action,
+    ) -> Result<jcode_harness_api::project_mcp::Catalog> {
+        if !self.supports(jcode_harness_api::project_mcp::CAPABILITY) {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "Project server controls unavailable",
+            ));
+        }
+        match self
+            .request_ok(ApiRequest::ProjectMcp {
+                session_id: session_id.into(),
+                action,
+            })?
+            .event
+        {
+            ApiEvent::ProjectMcp {
+                session_id: id,
+                catalog,
+            } if id == session_id => Ok(catalog),
+            _ => Err(Error::new(
+                ErrorKind::UnexpectedReply,
+                "Invalid project server reply",
+            )),
+        }
+    }
+
     /// List the effective tool definitions available to a session.
     pub fn list_tools(&self, session_id: &str) -> Result<Vec<SessionToolDefinition>> {
         match self

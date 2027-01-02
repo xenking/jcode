@@ -52,6 +52,11 @@ struct File {
 }
 
 impl McpSkill {
+    /// Validate before starting a server for an explicit lookup.
+    pub fn valid_uri(uri: &str) -> bool {
+        skill_directory(uri).is_ok()
+    }
+
     pub fn name(&self) -> &str {
         &self.entry.frontmatter.name
     }

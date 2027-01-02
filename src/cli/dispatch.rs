@@ -317,6 +317,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(jcode_harness_api_server::api_socket_path);
             let legacy_socket = jcode_harness_api_server::legacy_socket_path();
+            super::mcp::project::install();
             jcode_harness_api_server::run_bridge(api_socket, legacy_socket).await?;
         }
         Some(Command::Server { action }) => match action {

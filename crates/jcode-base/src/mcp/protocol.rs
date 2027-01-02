@@ -960,6 +960,13 @@ impl McpConfig {
     /// unrelated to the session's project, so the session working directory
     /// must be threaded through explicitly (issue #420).
     pub fn load_for_dir(project_dir: Option<&std::path::Path>) -> Self {
+        Self::import_from_codex_once();
+        Self::inspect_for_dir(project_dir)
+    }
+
+    /// Passive discovery. Inspectors and startup-policy checks must never
+    /// migrate external settings or copy credentials as a side effect.
+    pub fn inspect_for_dir(project_dir: Option<&std::path::Path>) -> Self {
         let mut merged = Self::load_declared_for_dir(project_dir);
         if let Ok(home) = crate::storage::jcode_dir() {
             for (name, server) in &mut merged.servers {
@@ -1001,9 +1008,6 @@ impl McpConfig {
         reason = "Import logic keeps source-specific MCP config merge order explicit"
     )]
     fn load_declared_for_dir(project_dir: Option<&std::path::Path>) -> Self {
-        // Codex CLI is a one-time migration. Claude Code remains a live source.
-        Self::import_from_codex_once();
-
         let mut merged = Self::default();
         let claude_mcp_enabled = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 

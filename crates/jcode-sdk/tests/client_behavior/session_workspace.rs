@@ -177,6 +177,7 @@ fn late_and_unsolicited_workspace_replies_never_reach_streams() {
             frame.request,
             ApiRequest::SessionGit { .. }
                 | ApiRequest::SessionGitHead { .. }
+                | ApiRequest::ProjectMcp { .. }
                 | ApiRequest::ReplaceSessionFile { .. }
                 | ApiRequest::ReadFile { .. }
         ) {
@@ -192,6 +193,14 @@ fn late_and_unsolicited_workspace_replies_never_reach_streams() {
         }
         let late = ClientFrame::new(frame.id + 100, ApiRequest::Ping);
         for event in [
+            ApiEvent::ProjectMcp {
+                session_id: "private".into(),
+                catalog: jcode_harness_api::project_mcp::Catalog {
+                    servers: Vec::new(),
+                    notice: Some("private catalog".into()),
+                    preview: None,
+                },
+            },
             ApiEvent::SessionGitHead {
                 session_id: "private".into(),
                 branch: Some("feature/private".into()),
@@ -220,6 +229,12 @@ fn late_and_unsolicited_workspace_replies_never_reach_streams() {
     let streams = [client.events(None), client.events(Some("other"))];
     // No pending waiter, just like after request timeout. Use the client's
     // real ID allocator, and wait on the ping barrier before checking events.
+    client
+        .notify(ApiRequest::ProjectMcp {
+            session_id: "private".into(),
+            action: jcode_harness_api::project_mcp::Action::List,
+        })
+        .unwrap();
     client
         .notify(ApiRequest::SessionGitHead {
             session_id: "private".into(),

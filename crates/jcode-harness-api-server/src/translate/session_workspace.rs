@@ -170,6 +170,26 @@ impl Grants {
 }
 
 impl BridgeState {
+    pub(crate) fn project_mcp_root(&self, id: &str) -> Option<crate::project_mcp::ProjectRoot> {
+        if !self.confirmed_attachment(id) {
+            return None;
+        }
+        let dir = std::path::PathBuf::from(self.session_dirs.get(id)?);
+        let grant = Grant::bound(
+            Permission::ProjectMcp,
+            &Self::jcode_home()?,
+            id.into(),
+            dir.clone(),
+        )
+        .ok()?;
+        // Keep the original directory handles so a rename and replacement at
+        // the same path cannot inherit the selected server revision.
+        Some(crate::project_mcp::ProjectRoot {
+            dir,
+            authorized: Box::new(move |id| grant.authorize(id).is_ok()),
+        })
+    }
+
     pub(crate) fn workspace_capabilities(&self, caps: &mut Vec<String>) {
         if self.owner_workspace.is_some() {
             caps.extend(

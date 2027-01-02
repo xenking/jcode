@@ -275,6 +275,19 @@ impl BridgeState {
             })
     }
 
+    pub(crate) fn project_mcp_matches(&self, id: &str, root: &std::path::Path) -> bool {
+        self.confirmed_attachment(id)
+            && self
+                .session_dirs
+                .get(id)
+                .is_some_and(|dir| std::path::Path::new(dir) == root)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn project_mcp_root(&self, _: &str) -> Option<crate::project_mcp::ProjectRoot> {
+        None
+    }
+
     pub(super) fn confirmed_attachment(&self, session_id: &str) -> bool {
         self.pending_attach_id.is_none()
             && self.session_id.as_deref() == Some(session_id)
