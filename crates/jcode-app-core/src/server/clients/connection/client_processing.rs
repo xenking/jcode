@@ -182,11 +182,15 @@ impl QueuedPromptClaimGuard {
         }
         Ok(())
     }
-}
 
-impl Drop for QueuedPromptClaimGuard {
-    fn drop(&mut self) {
+    // Committed IDs are already gone. A rejected input must stay editable,
+    // but neither completion nor a restart should retry it without a new send.
+    fn restore(&mut self, failed: bool) {
+        if self.client_ids.is_empty() {
+            return;
+        }
         if let Ok(mut queue) = self.queue.lock() {
+            let mut disarmed = false;
             for item in queue.iter_mut().filter(|item| {
                 item.source == jcode_agent_runtime::SoftInterruptSource::User
                     && item
@@ -195,13 +199,29 @@ impl Drop for QueuedPromptClaimGuard {
                         .is_some_and(|id| self.client_ids.contains(id))
                     && item.mode.is_in_flight()
             }) {
+                if failed && item.urgent {
+                    item.urgent = false;
+                    disarmed = true;
+                }
                 item.mode = if item.mode == jcode_agent_runtime::QueuedMessageMode::InFlightQueue {
                     jcode_agent_runtime::QueuedMessageMode::Queue
                 } else {
                     jcode_agent_runtime::QueuedMessageMode::AfterYield
                 };
             }
+            if disarmed
+                && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
+            {
+                crate::logging::error(&format!("Could not persist failed prompt hold: {error}"));
+            }
+            self.client_ids.clear();
         }
+    }
+}
+
+impl Drop for QueuedPromptClaimGuard {
+    fn drop(&mut self) {
+        self.restore(false);
     }
 }
 
@@ -254,7 +274,7 @@ pub(super) async fn start_next_queued_prompt(
     server_failover: bool,
     inline_html: bool,
 ) {
-    if *state.client_is_processing || crate::turn_cancel_registry::has_active_turn(session_id) {
+    if *state.client_is_processing || crate::turn_cancel_registry::turn_in_progress(session_id) {
         return;
     }
     let activity = crate::turn_activity::global();
@@ -835,8 +855,8 @@ pub(super) async fn start_processing_message_with_retry(
         session_id: client_session_id.to_owned(),
     };
     *state.task = crate::runtime_activity::spawn_session(client_session_id, async move {
-        let _force_guard = force_guard;
-        let queued_claim = queued_claim;
+        let mut force_guard = Some(force_guard);
+        let mut queued_claim = queued_claim;
         let event_tx = tx.clone();
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let outcome = std::panic::AssertUnwindSafe(futures::future::Abortable::new(
@@ -863,6 +883,7 @@ pub(super) async fn start_processing_message_with_retry(
         ))
         .catch_unwind()
         .await;
+        let aborted = matches!(&outcome, Ok(Err(_)));
         let mut result = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_aborted)) => {
@@ -912,6 +933,7 @@ pub(super) async fn start_processing_message_with_retry(
                 "Could not remove the cancelled prompt from the queue; it remains queued",
             ));
         }
+        queued_claim.restore(result.is_err());
         match &result {
             Ok(()) => crate::logging::info(&format!(
                 "Processing task completed OK for message id={}",
@@ -1058,6 +1080,11 @@ pub(super) async fn start_processing_message_with_retry(
         {
             crate::logging::debug("Client disconnected before account retry catalog delivery");
         }
+        // A peer can enqueue immediately upon seeing the terminal. Release
+        // the startup guard before fanout, except during force-stop cleanup.
+        if !aborted {
+            drop(force_guard.take());
+        }
         // Keep the terminal event on the same ordered fanout channel as the
         // stream. Sending it later from the owning client's event loop could
         // race ahead of the final MessageEnd for newly attached clients.
@@ -1123,6 +1150,7 @@ pub(super) async fn start_processing_message_with_retry(
         // the next turn on this agent would then end before its first request.
         stop_signal.reset();
         drop(turn_lease);
+        drop(force_guard);
     });
     reuse
 }

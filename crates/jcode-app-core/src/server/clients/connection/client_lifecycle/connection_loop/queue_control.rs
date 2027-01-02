@@ -71,41 +71,24 @@ impl ClientConnection {
                         }
                     }
                 } else if let Some(name) = active_skill.as_deref() {
-                    let working_dir = match queued_skill_working_dir(
-                        &self.client_session_id,
-                        &self.initial_working_dir,
-                    ) {
-                        Ok(working_dir) => working_dir,
-                        Err(error) => {
-                            if let Err(delivery_error) =
-                                self.client_event_tx.send(ServerEvent::Error {
-                                    id,
-                                    message: format!("Cannot validate queued skill: {error}"),
-                                    retry_after_secs: None,
-                                })
-                            {
-                                crate::logging::debug(&format!(
-                                    "Queue validation error receiver closed: {delivery_error}"
-                                ));
-                            }
-                            return;
-                        }
+                    let event = match self.known_queued_skill(name).await {
+                        Ok(true) => None,
+                        Ok(false) => Some(ServerEvent::QueuedPromptRejected {
+                            id,
+                            reason: crate::protocol::QueuedPromptRejection::UnknownSkill,
+                            skill: name.to_owned(),
+                        }),
+                        Err(error) => Some(ServerEvent::Error {
+                            id,
+                            message: format!("Cannot validate queued skill: {error}"),
+                            retry_after_secs: None,
+                        }),
                     };
-                    let skills = self.registry.skills();
-                    let global = skills.read().await;
-                    let effective = crate::skill::SkillRegistry::effective_for_working_dir(
-                        &global,
-                        Some(std::path::Path::new(&working_dir)),
-                    );
-                    if effective.get(name).is_none() {
+                    if let Some(event) = event {
                         send_client_event_best_effort(
                             &self.client_event_tx,
-                            ServerEvent::QueuedPromptRejected {
-                                id,
-                                reason: crate::protocol::QueuedPromptRejection::UnknownSkill,
-                                skill: name.to_owned(),
-                            },
-                            "client_lifecycle: QueuedPromptRejected",
+                            event,
+                            "client_lifecycle: queued skill",
                         );
                         return;
                     }

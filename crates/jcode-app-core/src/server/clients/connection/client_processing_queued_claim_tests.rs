@@ -119,3 +119,35 @@ fn failed_persistence_keeps_cancelled_and_other_prompts() {
 
 #[path = "queued_media_tests.rs"]
 mod media;
+
+#[test]
+fn failed_admission_disarms_only_the_rejected_prompt_across_restart() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_base::env::var_os("JCODE_HOME"));
+    jcode_base::env::set_var("JCODE_HOME", home.path());
+    let sid = "failed-admission";
+    let mut failed = message("failed", Mode::InFlight, SoftInterruptSource::User);
+    failed.urgent = true;
+    failed.active_skill = Some("deleted".into());
+    let mut later = message("next", Mode::Queue, SoftInterruptSource::User);
+    later.urgent = true;
+    let queue = Arc::new(Mutex::new(vec![failed, later]));
+    let mut guard = QueuedPromptClaimGuard {
+        queue: queue.clone(),
+        client_ids: vec!["failed".into()],
+        session_id: sid.into(),
+    };
+    guard.restore(true);
+    drop(guard);
+    for items in [
+        queue.lock().unwrap().clone(),
+        crate::soft_interrupt_store::load(sid).unwrap(),
+    ] {
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].mode, Mode::AfterYield);
+        assert_eq!(items[0].active_skill.as_deref(), Some("deleted"));
+        assert!(!items[0].starts_after_stop());
+        assert!(items[1].starts_after_stop());
+    }
+}

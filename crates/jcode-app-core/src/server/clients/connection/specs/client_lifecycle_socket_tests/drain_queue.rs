@@ -449,3 +449,53 @@ async fn recovered_queue_stays_held(edit: Option<bool>) {
     );
     daemon.stop().await;
 }
+
+#[tokio::test]
+async fn held_message_rejects_unknown_skill_but_keeps_existing_session_pin() {
+    let _lock = crate::storage::lock_test_env();
+    let home = isolated_home();
+    let mut session = crate::session::Session::create(None, None);
+    session.apply_workspace(crate::session::Workspace {
+        working_dir: Some(home._home.path().to_string_lossy().into_owned()),
+        ..session.workspace()
+    });
+    session.set_pinned_skill_names(vec!["previous-pin".into()]);
+    session.save().unwrap();
+    let provider = TerminalSocketProvider::default();
+    let mut daemon = Daemon::start(&home, "skill", &provider, Some(session.id()), API_CLIENT).await;
+    let drain = crate::turn_activity::global().close_admission().unwrap();
+    for (id, name) in [(2, "unknown-skill"), (3, "previous-pin")] {
+        send(
+            &mut daemon.writer,
+            json!({"type":"message","id":id,"active_skill":name,"content":"held with a skill"}),
+        )
+        .await;
+        let reply=until(&mut daemon.reader, |e|
+            matches!(e, ServerEvent::Error{id: got,..} | ServerEvent::QueuedPrompts{id: got,..} if *got==id)
+        ).await;
+        assert_eq!(
+            matches!(reply, ServerEvent::Error { .. }),
+            id == 2,
+            "{reply:?}"
+        );
+    }
+    let pending = crate::soft_interrupt_store::load(session.id()).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].active_skill.as_deref(), Some("previous-pin"));
+    drop(drain);
+    tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified())
+        .await
+        .unwrap();
+    provider.finish_first.notify_one();
+    until(&mut daemon.reader, |e| {
+        matches!(e, ServerEvent::Done { id: 0 })
+    })
+    .await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        crate::soft_interrupt_store::load(session.id())
+            .unwrap()
+            .is_empty()
+    );
+    daemon.stop().await;
+}

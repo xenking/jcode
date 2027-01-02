@@ -539,10 +539,10 @@ impl Agent {
         let Some(name) = active_skill else {
             return true;
         };
-        if self.current_skills_snapshot().get(&name).is_none() {
-            return false;
-        }
         if !self.session.pinned_skill_names().contains(&name) {
+            if self.current_skills_snapshot().get(&name).is_none() {
+                return false;
+            }
             crate::local_usage::record(
                 crate::local_usage::Kind::SkillActivation,
                 &name,

@@ -79,6 +79,28 @@ impl ClientConnection {
         }
     }
 
+    // Match direct sends. Existing pins survive registry refreshes, but
+    // never persist a new, unknown mode in the queue during an update.
+    pub(super) async fn known_queued_skill(&self, name: &str) -> anyhow::Result<bool> {
+        if self.agent.try_lock().is_ok_and(|agent| {
+            agent
+                .session_for_history()
+                .pinned_skill_names()
+                .iter()
+                .any(|pin| pin == name)
+        }) {
+            return Ok(true);
+        }
+        let dir = queued_skill_working_dir(&self.client_session_id, &self.initial_working_dir)?;
+        let skills = self.registry.skills();
+        let global = skills.read().await;
+        let registry = crate::skill::SkillRegistry::effective_for_working_dir(
+            &global,
+            Some(std::path::Path::new(&dir)),
+        );
+        Ok(registry.get(name).is_some())
+    }
+
     /// While a runtime update drains, a message for an idle session waits in the
     /// durable prompt queue instead of starting a turn the drain would have to
     /// wait for. The release, or a new daemon after the client reconnects,
@@ -100,6 +122,29 @@ impl ClientConnection {
         use jcode_agent_runtime::QueuedMessageMode::AfterYield;
         if !crate::turn_activity::global().new_turns_paused(&self.client_session_id) {
             return false;
+        }
+        if let Some(name) = active_skill.as_deref() {
+            let error = match self.known_queued_skill(name).await {
+                Ok(true) => None,
+                Ok(false) => Some(crate::skill::unknown_skill_message(name)),
+                Err(error) => Some(format!("Cannot validate queued skill: {error}")),
+            };
+            if let Some(message) = error {
+                send_client_event_best_effort(
+                    &self.client_event_tx,
+                    ServerEvent::Error {
+                        id,
+                        message,
+                        retry_after_secs: None,
+                    },
+                    "client_lifecycle: held skill",
+                );
+                return true;
+            }
+            // A registry read may yield until after the admission release.
+            if !crate::turn_activity::global().new_turns_paused(&self.client_session_id) {
+                return false;
+            }
         }
         let client_id = client_id.unwrap_or_else(|| crate::id::new_id("held"));
         let queued = self
