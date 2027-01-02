@@ -33,10 +33,17 @@ impl SessionControlHandle {
         session: &str,
         pending: &[SoftInterruptMessage],
     ) -> anyhow::Result<()> {
-        if !pending.is_empty()
-            && turn_stop_log::last_turn_yielded(session)
-            && !crate::turn_activity::stop_state(session)?
-        {
+        if turn_stop_log::last_turn_yielded(session) == Some(true) {
+            return Self::checkpoint_after_yield(session, pending);
+        }
+        crate::soft_interrupt_store::overwrite(session, pending)
+    }
+
+    pub(in crate::server) fn checkpoint_after_yield(
+        session: &str,
+        pending: &[SoftInterruptMessage],
+    ) -> anyhow::Result<()> {
+        if !pending.is_empty() && !crate::turn_activity::stop_state(session)? {
             let mut next = pending.to_vec();
             Self::arm_for_update(&mut next, false);
             return crate::soft_interrupt_store::overwrite(session, &next);

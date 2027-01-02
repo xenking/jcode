@@ -65,9 +65,9 @@ impl ClientConnection {
             dispatch_queued_prompt!(
                 self,
                 interrupt
-                    || !super::super::state::turn_stop_log::last_turn_yielded(
+                    || super::super::state::turn_stop_log::last_turn_yielded(
                         &self.client_session_id
-                    )
+                    ) == Some(false)
             );
         }
     }

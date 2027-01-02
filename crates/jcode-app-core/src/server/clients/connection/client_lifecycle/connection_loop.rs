@@ -104,13 +104,13 @@ impl ClientConnection {
                         // longer polls, so resend the snapshot rather than guess.
                         event @ Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                             if !self.client_is_processing && !crate::turn_cancel_registry::has_active_turn(&self.client_session_id) {
-                                dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                dispatch_queued_prompt!(self, super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id) != Some(true));
                             }
                             self.forward_bus_update(event);
                         }
                         Ok(BusEvent::TurnReleased(session_id)) => {
                             if session_id == self.client_session_id && !self.client_is_processing {
-                                dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                dispatch_queued_prompt!(self, super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id) != Some(true));
                             }
                         }
                         Ok(BusEvent::RolloutAdmissionReleased(session_id)) => {
@@ -119,7 +119,7 @@ impl ClientConnection {
                                     hold: crate::turn_activity::global().rollout_hold(),
                                 }, "client_lifecycle: rollout admission released");
                                 if !self.client_is_processing {
-                                    dispatch_queued_prompt!(self, !super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id));
+                                    dispatch_queued_prompt!(self, super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id) != Some(true));
                                 }
                             }
                         }

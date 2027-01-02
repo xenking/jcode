@@ -1084,13 +1084,29 @@ pub(super) async fn start_processing_message_with_retry(
         // The actor owns final status publication after this task finishes.
         // Retain the reservation in its completion queue, so another connection
         // cannot start work before old ready/failed bookkeeping is settled.
-        let _ = done_tx.send((
-            id,
-            result,
-            completion_report,
-            tokio::task::id(),
-            Some(turn_lease.publication_pin()),
-        ));
+        let yielded = result.is_ok();
+        let owner_gone = done_tx
+            .send((
+                id,
+                result,
+                completion_report,
+                tokio::task::id(),
+                Some(turn_lease.publication_pin()),
+            ))
+            .is_err();
+        // Shutdown can drop the owning connection before this turn finishes.
+        // Only a successful handoff may arm the next prompt for Subscribe.
+        if owner_gone
+            && yielded
+            && pending > 0
+            && let Ok(queue) = pending_queue.lock()
+            && let Err(error) =
+                SessionControlHandle::checkpoint_after_yield(&push_session_id, &queue)
+        {
+            crate::logging::warn(&format!(
+                "Could not checkpoint pending prompts after shutdown: {error}"
+            ));
+        }
         let _ = tx.send(terminal_event);
         events.finish().await;
         // A cancel can land while this turn is still cleaning up, after its own

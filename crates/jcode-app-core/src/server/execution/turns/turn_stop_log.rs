@@ -15,15 +15,13 @@ static LAST_OUTCOME: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, &'static str>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// Whether the last finished turn of `session` ended in a way that lets
-/// after-yield prompts follow. A cancel, failure or crash keeps them queued
-/// for the user; any turn with no recorded outcome counts as a yield.
-pub(crate) fn last_turn_yielded(session: &str) -> bool {
+/// None means that this process has not witnessed a completed turn.
+/// Recovery may only promote ordinary prompts on a confirmed yield.
+pub(crate) fn last_turn_yielded(session: &str) -> Option<bool> {
     let outcomes = LAST_OUTCOME.lock().unwrap_or_else(|e| e.into_inner());
-    !matches!(
-        outcomes.get(session).copied(),
-        Some("interrupted" | "failure" | "crash")
-    )
+    outcomes
+        .get(session)
+        .map(|reason| !matches!(*reason, "interrupted" | "failure" | "crash"))
 }
 
 /// A new turn supersedes the previous outcome until it records its own.

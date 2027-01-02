@@ -216,8 +216,18 @@ fn checkpoint_preserves_blank_session_ids_overrides_and_queued_input() {
     let pending = crate::soft_interrupt_store::load(configured.session_id()).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].client_id.as_deref(), Some("follow-up-7"));
-    assert!(pending[0].starts_after_stop());
     assert!(pending[0].editing_by.is_none());
+    assert!(
+        !pending[0].starts_after_stop(),
+        "unknown outcome must stay held across upgrades"
+    );
+    crate::server::SessionControlHandle::checkpoint_after_yield(
+        configured.session_id(),
+        &queue.lock().unwrap(),
+    )
+    .unwrap();
+    let armed = crate::soft_interrupt_store::load(configured.session_id()).unwrap();
+    assert!(armed[0].starts_after_stop());
     // The original daemon may continue if the checkpoint is aborted.
     assert!(!queue.lock().unwrap()[0].urgent);
 }
