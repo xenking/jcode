@@ -306,23 +306,22 @@ async fn update_parks_a_fresh_send_without_releasing_failed_fifo_work() {
             .await;
         } else {
             daemon.queue_prompt(4, "fresh", mode).await;
-            daemon.queue_prompt(5, "later", mode).await;
         }
+        daemon.queue_prompt(5, "later", "queue").await;
         daemon.stop().await;
         drop(hold);
         let stored = crate::soft_interrupt_store::load(&session).unwrap();
-        assert_eq!(stored.len(), if mode == "queue" { 3 } else { 2 });
+        assert_eq!(stored.len(), 3);
         assert_eq!(
             stored
                 .iter()
-                .filter(|m| m.starts_after_stop())
-                .map(|m| m.content.as_str())
+                .map(|m| (m.content.as_str(), m.starts_after_stop()))
                 .collect::<Vec<_>>(),
-            if mode == "queue" {
-                vec!["fresh prompt", "later prompt"]
-            } else {
-                vec!["fresh prompt"]
-            },
+            [
+                ("fresh prompt", true),
+                ("later prompt", true),
+                ("waiting prompt", false)
+            ],
             "{mode}"
         );
         let next = TerminalSocketProvider::default();

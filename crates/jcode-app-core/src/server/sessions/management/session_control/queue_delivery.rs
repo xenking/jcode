@@ -4,31 +4,20 @@ use jcode_agent_runtime::QueuedMessageMode;
 impl SessionControlHandle {
     /// Carry dispatch eligibility across a runtime handoff. Keep FIFO prompts
     /// separate and never request cancellation of the draining turn.
-    pub(in crate::server) fn park_for_update(&self, fresh: Option<&str>) -> anyhow::Result<bool> {
+    pub(in crate::server) fn park_for_update(&self) -> anyhow::Result<bool> {
         anyhow::ensure!(
             self.queue_available,
             "session queue unavailable while reconnecting"
         );
         // A peer can submit during another connection's active turn.
         // Keep its Steer prompts eligible for the next safe point.
-        let active = crate::turn_cancel_registry::has_active_turn(&self.session_id);
+        let active = crate::turn_cancel_registry::turn_in_progress(&self.session_id);
         let mut queue = self
             .soft_interrupt_queue
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         let previous = queue.clone();
-        // A direct message can arrive while a failed or unobserved turn
-        // still has a backlog. Only a witnessed yield resumes that backlog.
-        let parked = if let Some(id) = fresh
-            && turn_stop_log::last_turn_yielded(&self.session_id) != Some(true)
-        {
-            queue
-                .iter_mut()
-                .find(|m| m.client_id.as_deref() == Some(id))
-                .is_some_and(|m| Self::arm_for_update(std::slice::from_mut(m), active))
-        } else {
-            Self::arm_for_update(&mut queue, active)
-        };
+        let parked = Self::arm_for_update(&mut queue, active);
         if parked
             && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
         {
@@ -174,7 +163,7 @@ impl SessionControlHandle {
             let start_now = after_stop
                 || (resume_stopped
                     && has_input
-                    && !crate::turn_cancel_registry::has_active_turn(&self.session_id)
+                    && !crate::turn_cancel_registry::turn_in_progress(&self.session_id)
                     && turn_stop_log::last_turn_yielded(&self.session_id) != Some(true));
             let index = if start_now {
                 after_eligible(&queue)

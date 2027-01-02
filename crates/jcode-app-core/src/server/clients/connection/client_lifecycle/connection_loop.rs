@@ -10,7 +10,7 @@ mod queue_control;
 impl ClientConnection {
     // A sole editor can release a queued prompt on disconnect, with no peer
     // left to see TurnReleased. Reattachment follows the same dispatch rule.
-    async fn recheck_queued_prompt(&mut self) {
+    pub(super) async fn recheck_queued_prompt(&mut self) {
         let yielded =
             super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id);
         dispatch_queued_prompt!(self, yielded != Some(true));

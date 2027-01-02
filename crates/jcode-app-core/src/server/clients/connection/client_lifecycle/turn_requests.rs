@@ -71,28 +71,29 @@ impl ClientConnection {
             .await;
         }
 
-        // A new submission can start the first turn. Releasing an edit or
-        // changing lanes can only continue a witnessed yield. On restart the
-        // outcome is unknown, so only explicitly armed work can run.
-        let yielded =
-            super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id);
-        let armed_only = match wake {
-            QueueWake::Recheck => yielded != Some(true),
-            QueueWake::Resume | QueueWake::Interrupt => true,
-        };
-        dispatch_queued_prompt!(self, armed_only);
+        match wake {
+            QueueWake::Recheck => self.recheck_queued_prompt().await,
+            QueueWake::Resume | QueueWake::Interrupt => {
+                dispatch_queued_prompt!(self, true);
+            }
+        }
     }
 
     /// While a runtime update drains, a message for an idle session waits in the
     /// durable prompt queue instead of starting a turn the drain would have to
     /// wait for. The release, or a new daemon after the client reconnects,
     /// delivers it exactly once. Returns whether the message was taken.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Preserve the message payload during handoff"
+    )]
     async fn park_behind_update(
         &mut self,
         id: u64,
         content: &str,
         images: &[(String, String)],
         system_reminder: Option<String>,
+        active_skill: Option<String>,
         client_id: Option<String>,
         attachments: Vec<jcode_session_types::Attachment>,
     ) -> bool {
@@ -104,18 +105,26 @@ impl ClientConnection {
         let queued = self
             .session_control
             .enqueue_user_prompt_with_skill(
-                client_id.clone(),
+                client_id,
                 content.to_owned(),
                 images.to_vec(),
                 AfterYield,
                 system_reminder,
-                None,
+                active_skill,
                 attachments,
                 None,
-                false,
+                !crate::todo::is_auto_poke_message(content),
             )
-            // Preserve arrival order across handoff, just as for queue_prompt.
-            .and_then(|_| self.session_control.park_for_update(Some(&client_id)));
+            .and_then(|_| {
+                // Explicit fresh input is already armed at insertion. Only an
+                // observed yield allows the pre-existing FIFO to follow it.
+                if super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id)
+                    == Some(true)
+                {
+                    self.session_control.park_for_update()?;
+                }
+                Ok(())
+            });
         if let Err(error) = queued {
             send_client_event_best_effort(
                 &self.client_event_tx,
@@ -250,6 +259,7 @@ impl ClientConnection {
                             &content,
                             &images,
                             system_reminder.clone(),
+                            active_skill.clone(),
                             None,
                             queued,
                         )
@@ -361,6 +371,7 @@ impl ClientConnection {
                             &content,
                             &images,
                             system_reminder.clone(),
+                            active_skill.clone(),
                             None,
                             Vec::new(),
                         )
@@ -653,6 +664,7 @@ impl ClientConnection {
                             id,
                             &content,
                             &images,
+                            None,
                             None,
                             client_id.clone(),
                             Vec::new(),

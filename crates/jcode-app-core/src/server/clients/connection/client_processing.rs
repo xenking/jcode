@@ -219,7 +219,7 @@ fn keep_startable_after_update(
     let ready = if armed_only {
         Ok(true)
     } else {
-        control.park_for_update(None)
+        control.park_for_update()
     };
     let marked = ready.and_then(|parked| {
         if !parked {
@@ -752,6 +752,10 @@ pub(super) async fn start_processing_message_with_retry(
     }
     let sessions = sessions.map(Arc::downgrade);
     let status_title = agent_guard.session_display_title_or_name();
+    // Publish acceptance to peer writers before yielding or releasing the agent.
+    let (force_handle, force_registration) = futures::future::AbortHandle::new_pair();
+    let force_guard =
+        crate::turn_cancel_registry::register_force_stop(client_session_id, force_handle);
     drop(agent_guard);
 
     for message in deferred {
@@ -830,9 +834,6 @@ pub(super) async fn start_processing_message_with_retry(
         client_ids: queued_client_id.clone().unwrap_or_default(),
         session_id: client_session_id.to_owned(),
     };
-    let (force_handle, force_registration) = futures::future::AbortHandle::new_pair();
-    let force_guard =
-        crate::turn_cancel_registry::register_force_stop(client_session_id, force_handle);
     *state.task = crate::runtime_activity::spawn_session(client_session_id, async move {
         let _force_guard = force_guard;
         let queued_claim = queued_claim;

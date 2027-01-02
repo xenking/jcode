@@ -1559,7 +1559,7 @@ fn queue_preserves_separate_turns_during_update_handoff() {
     control
         .set_user_prompt_editing("guide", "editor", true)
         .unwrap();
-    assert!(control.park_for_update(None).unwrap());
+    assert!(control.park_for_update().unwrap());
     assert!(queue.lock().unwrap()[0].editing_by.is_some());
     *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
     for id in ["guide", "one", "two"] {
@@ -1574,6 +1574,37 @@ fn queue_preserves_separate_turns_during_update_handoff() {
 }
 
 #[test]
+fn accepted_turn_keeps_pipelined_steer_and_queue_until_provider_registration() {
+    use jcode_agent_runtime::QueuedMessageMode::{Queue, Steer};
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedReloadRecoveryEnv::new();
+    let sid = "pipeline_start";
+    let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let control = SessionControlHandle::cancel_only(sid, queue.clone(), InterruptSignal::new());
+    let (handle, _registration) = futures::future::AbortHandle::new_pair();
+    let _supervisor = crate::turn_cancel_registry::register_force_stop(sid, handle);
+    for (id, mode) in [("guide", Steer), ("waiting", Queue)] {
+        control
+            .enqueue_user_prompt_with_skill(
+                id.into(),
+                id.into(),
+                vec![],
+                mode,
+                None,
+                None,
+                vec![],
+                None,
+                true,
+            )
+            .unwrap();
+    }
+    let pending = queue.lock().unwrap();
+    assert_eq!(pending[0].mode, Steer);
+    assert_eq!(pending[1].mode, Queue);
+    assert!(!pending[1].starts_after_stop());
+}
+
+#[test]
 fn update_preserves_idle_backlog_without_a_witnessed_yield() {
     use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Queue};
     let _lock = crate::storage::lock_test_env();
@@ -1581,12 +1612,22 @@ fn update_preserves_idle_backlog_without_a_witnessed_yield() {
     let sid = "update_idle_unknown";
     let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
     let control = SessionControlHandle::cancel_only(sid, queue.clone(), InterruptSignal::new());
-    for (id, mode) in [("waiting", Queue), ("direct", AfterYield)] {
-        control
-            .enqueue_user_prompt(id.into(), id.into(), vec![], mode, None)
-            .unwrap();
-    }
-    assert!(control.park_for_update(Some("direct")).unwrap());
+    control
+        .enqueue_user_prompt("waiting".into(), "waiting".into(), vec![], Queue, None)
+        .unwrap();
+    control
+        .enqueue_user_prompt_with_skill(
+            "direct".into(),
+            "direct".into(),
+            vec![],
+            AfterYield,
+            None,
+            None,
+            vec![],
+            None,
+            true,
+        )
+        .unwrap();
     *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
     // A new mobile submission must follow the parked request, even when the
     // previous daemon's last outcome is unavailable after reload.
@@ -1607,13 +1648,17 @@ fn update_preserves_idle_backlog_without_a_witnessed_yield() {
     control
         .set_user_prompt_editing("waiting", "editor", true)
         .unwrap();
-    for expected in ["direct", "fresh"] {
-        let batch = control.take_user_prompt_batch(true).unwrap();
+    for (expected, armed_only) in [("direct", true), ("fresh", false)] {
+        let batch = control.take_user_prompt_batch(armed_only).unwrap();
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].content, expected);
     }
     assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
-    assert_eq!(queue.lock().unwrap()[0].content, "waiting");
+    let pending = queue.lock().unwrap();
+    assert_eq!(pending.len(), 3);
+    assert!(pending[..2].iter().all(|m| m.mode.is_in_flight()));
+    assert_eq!(pending[2].content, "waiting");
+    assert!(!pending[2].starts_after_stop());
 }
 
 #[test]
@@ -1633,7 +1678,7 @@ fn update_parks_direct_messages_behind_edits_without_downgrading_a_live_steer() 
     control
         .set_user_prompt_editing("held", "editor", true)
         .unwrap();
-    assert!(control.park_for_update(None).unwrap());
+    assert!(control.park_for_update().unwrap());
     {
         let q = queue.lock().unwrap();
         assert_eq!(q[0].mode, Steer);
