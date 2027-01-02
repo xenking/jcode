@@ -16,7 +16,7 @@ Reference documentation for the jcode codebase.
 - Architecture: `SERVER_ARCHITECTURE.md`, `MODULAR_ARCHITECTURE_RFC.md`, `CRATE_OWNERSHIP_BOUNDARIES.md`
 - Swarm: `SWARM_ARCHITECTURE.md`
 - Memory: `MEMORY_ARCHITECTURE.md`, `MEMORY_BUDGET.md`, `MEMORY_INCIDENT_RUNBOOK.md`
-- Refactoring and quality: `REFACTORING.md`, `plans/CODE_QUALITY_10_10_PLAN.md`
+- Refactoring and quality: `REFACTORING.md`
 - Providers: `PROVIDER_DOCTOR.md`, `AWS_BEDROCK_PROVIDER.md`
 - CLI and TUI: [Run in CI, review Git changes, and start in a worktree](CLI_GIT_WORKFLOWS.md)
 - MCP servers: `MCP_REMOTE.md`

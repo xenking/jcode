@@ -49,9 +49,11 @@ change branches.
 The bridge runs only fixed operations through `/usr/bin/git` in the
 pinned directory. A private temporary Git directory isolates repository
 configuration, external helpers and hooks. It respects the owner's XDG
-ignore and attribute files, direct global file settings and the checkout’s
-info/exclude and info/attributes. Stage filtered files with your normal
-Git client so LFS and encryption can run. Index writes still update the
+ignore and attribute files, global file settings and their unconditional
+includes, plus the checkout's info/exclude and info/attributes. Relative
+paths resolve from the project root. Use Git to stage filtered content or
+content in repositories with local attribute overrides, worktree config
+or config includes. Deletions need no conversion. Index writes still update the
 real checkout and can add Git objects. An unrelated writer can race an
 operation after the HEAD and status checks. The owner should use this only
 with cooperating writers. Inspection peers receive no workspace grants.

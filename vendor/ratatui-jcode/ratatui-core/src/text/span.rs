@@ -343,7 +343,8 @@ impl<'a> Span<'a> {
     }
 
     #[allow(clippy::wrong_self_convention)]
-    #[deprecated = "use `into_left_aligned_line()` instead"]
+    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
+    #[deprecated(since = "0.1.0", note = "use `into_left_aligned_line()` instead")]
     pub fn to_left_aligned_line(self) -> Line<'a> {
         self.into_left_aligned_line()
     }
@@ -363,7 +364,8 @@ impl<'a> Span<'a> {
     }
 
     #[allow(clippy::wrong_self_convention)]
-    #[deprecated = "use `into_centered_line()` instead"]
+    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
+    #[deprecated(since = "0.1.0", note = "use `into_centered_line()` instead")]
     pub fn to_centered_line(self) -> Line<'a> {
         self.into_centered_line()
     }
@@ -383,7 +385,8 @@ impl<'a> Span<'a> {
     }
 
     #[allow(clippy::wrong_self_convention)]
-    #[deprecated = "use `into_right_aligned_line()` instead"]
+    // ratatui-jcode: deprecated in the vendored 0.1.0 API.
+    #[deprecated(since = "0.1.0", note = "use `into_right_aligned_line()` instead")]
     pub fn to_right_aligned_line(self) -> Line<'a> {
         self.into_right_aligned_line()
     }

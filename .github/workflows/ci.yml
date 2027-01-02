@@ -39,6 +39,9 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Verify native context fixtures and isolation
+        run: python3 -m unittest discover -s scripts/native_context
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

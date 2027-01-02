@@ -4,6 +4,8 @@ Goal: decide whether the jcode harness is efficient today, whether prompts and t
 
 Source SHA: `a1ad56731f03190654e9c5a62f6d173d82442b57`. Usage window: 2026-11-08 to 2026-12-08 UTC. The request ledger only covers 2026-11-26 onward (12 days).
 
+This is a historical baseline. The accompanying log and reports are archived in Git history. The runnable measurement tools remain in `scripts/`.
+
 ## Verdict
 
 The harness is cache-efficient and context-heavy. The talks point at the zero-turn prompt. The owner's data points somewhere else.
@@ -143,7 +145,7 @@ Ordered by expected effect per unit of work. Effects are guesses until measured.
 2. Pick one hypothesis from the list. Write the decision and the result that would change it before running.
 3. Change it through config where possible (`agent_profile`, `model_prompts`), not code.
 4. Replay a fixed set of 10 to 20 past tasks on both arms, same model and route. Record success, tokens per solved task, round trips and wall time.
-5. The owner accepts or rejects. Append the result to `log.md` in this folder, negative results included.
+5. The owner accepts or rejects. Record the result in the change under review, including negative results.
 6. Rerun the script after a week of normal use and compare.
 
 ## What was checked
