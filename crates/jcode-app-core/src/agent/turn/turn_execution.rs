@@ -267,6 +267,8 @@ impl Agent {
         self.announce_late_skills();
         self.emit_context_messages_since(announcement_start, &event_tx);
         let input_start = self.session.message_count();
+        // Keep one slot per saved input, including text-only prompts. Separate
+        // receipts must follow their own live rows even for equal captions.
         let mut image_events = Vec::new();
         let mut queued_author = None;
         let mut queued_live_items = Vec::new();
@@ -344,7 +346,7 @@ impl Agent {
                                         },
                                     )
                                 };
-                                image_events.extend(self.append_user_context_message_unpersisted(
+                                image_events.push(self.append_user_context_message_unpersisted(
                                     &item.content,
                                     item.images,
                                     display_role,
@@ -364,7 +366,7 @@ impl Agent {
                         }
                         result
                     } else {
-                        image_events.extend(self.append_user_context_message_with_display_role(
+                        image_events.push(self.append_user_context_message_with_display_role(
                             &user_message,
                             images,
                             display_role,
@@ -386,6 +388,7 @@ impl Agent {
                 display_role,
                 Some(crate::session::StoredDisplayRole::AutomaticWake(_))
             );
+        let mut image_events = image_events.into_iter();
         if let Some(client_ids) = queued_client_id {
             let mut queue = self
                 .soft_interrupt_queue
@@ -408,6 +411,7 @@ impl Agent {
             if queued_live_items.is_empty() {
                 queued_live_items.push((user_message.to_string(), queued_author, client_ids));
             }
+            let separate = image_events.len() == queued_live_items.len();
             for (content, author, client_ids) in queued_live_items {
                 let _ = event_tx.send(ServerEvent::SoftInterruptInjected {
                     display_role: if author.is_some() {
@@ -422,9 +426,12 @@ impl Agent {
                     tools_skipped: None,
                     client_ids,
                 });
+                if separate && let Some(Some(event)) = image_events.next() {
+                    let _ = event_tx.send(event);
+                }
             }
         }
-        for event in image_events {
+        for event in image_events.flatten() {
             let _ = event_tx.send(event);
         }
         if !posted_wake && !local_resume {

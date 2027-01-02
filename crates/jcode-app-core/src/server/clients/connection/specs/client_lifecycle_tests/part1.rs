@@ -1567,6 +1567,40 @@ fn queue_preserves_separate_turns_during_update_handoff() {
 }
 
 #[test]
+fn update_parks_direct_messages_behind_edits_without_downgrading_a_live_steer() {
+    use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Queue, Steer};
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedReloadRecoveryEnv::new();
+    let sid = "park_behind_edit";
+    let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let control = SessionControlHandle::cancel_only(sid, queue.clone(), InterruptSignal::new());
+    let _active = crate::turn_cancel_registry::register_active_turn(sid, InterruptSignal::new());
+    for (id, mode) in [("guide", Steer), ("held", Queue), ("direct", AfterYield)] {
+        control
+            .enqueue_user_prompt(id.into(), id.into(), vec![], mode, None)
+            .unwrap();
+    }
+    control
+        .set_user_prompt_editing("held", "editor", true)
+        .unwrap();
+    assert!(control.park_for_update().unwrap());
+    {
+        let q = queue.lock().unwrap();
+        assert_eq!(q[0].mode, Steer);
+        assert!(q[2].starts_after_stop());
+    }
+    assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
+    control
+        .set_user_prompt_editing("held", "editor", false)
+        .unwrap();
+    for name in ["held", "direct"] {
+        let batch = control.take_user_prompt_batch(true).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].content, name);
+    }
+}
+
+#[test]
 fn steer_and_send_now_respect_holds_and_inflight_claims() {
     use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Queue, Steer};
     let _lock = crate::storage::lock_test_env();

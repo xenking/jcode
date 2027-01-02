@@ -221,14 +221,19 @@ impl ClientConnection {
                 client_id: _,
                 prompt_id,
                 editing,
-            } => (
-                id,
-                self.session_control.set_user_prompt_editing(
-                    &prompt_id,
-                    &self.client_connection_id,
-                    editing,
-                ),
-            ),
+            } => {
+                // A turn can finish while the editor owns the prompt. Cancel
+                // releases the original input under the same stop fence as Save.
+                dispatch_if_idle = !editing;
+                (
+                    id,
+                    self.session_control.set_user_prompt_editing(
+                        &prompt_id,
+                        &self.client_connection_id,
+                        editing,
+                    ),
+                )
+            }
             Request::EditQueuedPrompt {
                 id,
                 client_id: _,

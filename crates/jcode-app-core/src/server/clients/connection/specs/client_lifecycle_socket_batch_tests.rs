@@ -194,6 +194,8 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
             prompt["active_skill"] = json!(skill);
         } else if client_id == "b" {
             prompt["content"] = json!("");
+        }
+        if mode == "queue" || (text_then_image && client_id == "b") {
             prompt["images"] = json!([[
                 "image/png",
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWZkAAAAASUVORK5CYII="
@@ -258,6 +260,19 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
             _ => false,
         })
         .await;
+        if mode == "queue" {
+            until(&mut peer_reader, |event| match event {
+                ServerEvent::UserImageIds {
+                    original_content, ..
+                } => {
+                    assert_eq!(original_content, expected_content);
+                    true
+                }
+                ServerEvent::SoftInterruptInjected { .. } => panic!("photo left its prompt"),
+                _ => false,
+            })
+            .await;
+        }
     }
     tokio::time::timeout(Duration::from_secs(2), async {
         while provider.calls.load(Ordering::SeqCst) < 2 {
@@ -370,6 +385,17 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
+    release_edit_after_yield(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_held_edit_after_yield_delivers_the_original_prompt_once() {
+    release_edit_after_yield(false).await;
+}
+
+#[cfg(unix)]
+async fn release_edit_after_yield(stopped: bool) {
     use serde_json::json;
 
     let _lock = crate::storage::lock_test_env();
@@ -449,21 +475,36 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
         "the held prompt must not run with the turn"
     );
 
-    send_request(&mut writer, json!({"type":"cancel","id":5})).await;
-    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Interrupted)).await;
-    assert!(
-        crate::turn_activity::session_is_stopped(&session_id),
-        "Stop must fence the session"
-    );
-
-    // Releasing the edit makes the queue drain eligible. Admission must fail
-    // first, leaving the prompt untouched.
+    if stopped {
+        send_request(&mut writer, json!({"type":"cancel","id":5})).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Interrupted)).await;
+        assert!(
+            crate::turn_activity::session_is_stopped(&session_id),
+            "Stop must fence the session"
+        );
+    }
+    // Only a stopped session should keep the released prompt pending.
     send_request(
         &mut writer,
         json!({"type":"set_queued_prompt_editing","id":6,"client_id":"q","prompt_id":"q","editing":false}),
     )
     .await;
     until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
+    if !stopped {
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+        let messages = provider.messages.lock().unwrap().clone();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[1]
+                .iter()
+                .any(|text| text.contains("queued follow-up"))
+        );
+        drop(writer);
+        drop(reader);
+        runtime.shutdown().await;
+        handle.await.unwrap();
+        return;
+    }
     assert!(
         tokio::time::timeout(Duration::from_millis(600), async {
             while provider.calls.load(Ordering::SeqCst) == 1 {

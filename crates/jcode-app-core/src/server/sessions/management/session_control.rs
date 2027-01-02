@@ -669,8 +669,7 @@ impl SessionControlHandle {
             if interrupt && item.mode != QueuedMessageMode::Interrupt {
                 continue;
             }
-            if !interrupted_only
-                && item.source == SoftInterruptSource::User
+            if item.source == SoftInterruptSource::User
                 && item.mode == jcode_agent_runtime::QueuedMessageMode::Queue
                 && item.editing_by.is_some()
             {

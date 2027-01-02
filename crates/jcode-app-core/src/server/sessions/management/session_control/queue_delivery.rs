@@ -9,6 +9,9 @@ impl SessionControlHandle {
             self.queue_available,
             "session queue unavailable while reconnecting"
         );
+        // A peer can submit during another connection's active turn.
+        // Keep its Steer prompts eligible for the next safe point.
+        let active = crate::turn_cancel_registry::has_active_turn(&self.session_id);
         let mut queue = self
             .soft_interrupt_queue
             .lock()
@@ -18,13 +21,12 @@ impl SessionControlHandle {
         for message in queue.iter_mut().filter(|m| {
             m.source == SoftInterruptSource::User && m.client_id.is_some() && !m.mode.is_in_flight()
         }) {
-            if message.editing_by.is_some() {
-                if message.mode == QueuedMessageMode::Queue {
-                    break;
-                }
-                continue;
-            }
+            // Holds are connection-local. Persist the FIFO positions behind a
+            // hold too, so a replacement daemon can resume the full queue.
             if message.mode == QueuedMessageMode::Steer {
+                if active || message.editing_by.is_some() {
+                    continue;
+                }
                 message.mode = QueuedMessageMode::AfterYield;
             }
             message.urgent = true;
