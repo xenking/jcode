@@ -2663,6 +2663,28 @@ fn test_setting_context_limit_also_syncs_the_compaction_budget() {
     );
 }
 
+#[test]
+fn peer_model_notice_keeps_email_only_on_the_same_account() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    app.is_remote = true;
+    app.remote_provider_model = Some("gpt-5.6-terra".into());
+    app.remote_provider_name = Some("OpenAI".into());
+    app.remote_provider_oauth_account_label = Some("first".into());
+    app.remote_provider_oauth_email = Some(crate::protocol::ProviderOAuthEmail::new("demo@example.org"));
+    for label in ["first", "second"] {
+        let mut event = model_changed_event(None, None);
+        if let crate::protocol::ServerEvent::ModelChanged { provider_oauth_account_label, .. } = &mut event {
+            *provider_oauth_account_label = Some(label.into());
+        }
+        app.handle_server_event(event, &mut remote);
+        assert_eq!(app.remote_provider_oauth_email.is_some(), label == "first");
+    }
+}
+
 /// The server re-sends ModelChanged on resume so the client learns the resolved
 /// context window. Re-reporting the model the client already runs must adopt the
 /// window without announcing a phantom "Switched to model" line.

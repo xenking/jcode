@@ -467,10 +467,22 @@ pub(super) fn handle_model_changed_event(
         if let Some(session_id) = app.remote_session_id.as_deref() {
             app.remote_context_meter_request = remote.request_context_meter(session_id);
         }
-        let identity_changed = app.remote_provider_oauth_account_label
-            != provider_oauth_account_label
-            || app.remote_provider_oauth_email != provider_oauth_email
-            || app.remote_resolved_credential != resolved_credential;
+        let same_account = app.remote_provider_oauth_account_label == provider_oauth_account_label
+            && app.remote_resolved_credential == resolved_credential;
+        // A peer's change omits the email. Keep it only for an identified
+        // account on the same provider, never across an account switch.
+        let provider_oauth_email = if id == 0
+            && provider_oauth_email.is_none()
+            && same_account
+            && provider_oauth_account_label.is_some()
+            && app.remote_provider_name == provider_name
+        {
+            app.remote_provider_oauth_email.clone()
+        } else {
+            provider_oauth_email
+        };
+        let identity_changed =
+            !same_account || app.remote_provider_oauth_email != provider_oauth_email;
         let account_actually_changed = !app.remote_session_facts_provisional
             && app.remote_provider_model.is_some()
             && identity_changed;

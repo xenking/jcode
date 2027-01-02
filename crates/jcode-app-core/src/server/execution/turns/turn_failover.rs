@@ -342,20 +342,7 @@ pub(super) fn capture_transcript_model(agent: &Agent) -> Option<String> {
         .then(|| agent.transcript_model())
 }
 fn emit_model_changed(agent: &Agent, event_tx: &mpsc::UnboundedSender<ServerEvent>) {
-    let _ = event_tx.send(ServerEvent::ModelChanged {
-        id: 0,
-        model: agent.provider_model(),
-        provider_name: Some(agent.provider_name()),
-        context_window: Some(agent.provider_context_window() as u64),
-        error: None,
-        resolved_credential: agent.active_resolved_credential(),
-        provider_oauth_email: super::provider_oauth_email(agent.provider_handle().as_ref()),
-        provider_oauth_masked_email: crate::provider_identity::provider_oauth_masked_email(
-            agent.provider_handle().as_ref(),
-        ),
-        provider_oauth_account_label: agent.provider_handle().serving_oauth_account_label(),
-        reasoning_effort: agent.provider_reasoning_effort(),
-    });
+    let _ = event_tx.send(agent.current_model_changed_event());
 }
 
 /// Run a message turn, and when enabled, transparently fail over to the next

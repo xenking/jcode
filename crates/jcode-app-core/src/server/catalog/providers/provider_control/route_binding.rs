@@ -23,18 +23,8 @@ pub(in super::super) fn bind_oauth_account(
         }
         _ => {}
     }
-    let current = agent.provider_model();
     let selection = account_switch_selection(agent, provider_kind, account_label)?;
-    agent.bind_routed_account_selection(&selection)?;
-    agent.reset_provider_session();
-    let summary = (
-        agent.provider_model(),
-        agent.provider_name(),
-        agent.active_resolved_credential(),
-        agent.provider_reasoning_effort(),
-    );
-    send_model_changed_result(0, Ok(summary), current, agent, client_event_tx);
-    Ok(())
+    bind_turn_route(agent, &selection, client_event_tx)
 }
 
 /// Binds this session to the provider's API-key route (`claude`, `openai` in
@@ -67,7 +57,6 @@ pub(in super::super) fn bind_api_key_route(
         jcode_provider_core::parse_provider_hint(provider.name()) == Some(target),
         "this session does not run on {provider_label}, cannot move onto its API-key route"
     );
-    let current = agent.provider_model();
     // A same-provider move must not silently select another model.
     let selection = RouteSelection {
         model: provider.model(),
@@ -76,14 +65,18 @@ pub(in super::super) fn bind_api_key_route(
         provider_label: provider_label.to_string(),
         detail: String::new(),
     };
-    agent.bind_routed_account_selection(&selection)?;
+    bind_turn_route(agent, &selection, client_event_tx)
+}
+
+fn bind_turn_route(
+    agent: &mut Agent,
+    selection: &RouteSelection,
+    events: &mpsc::UnboundedSender<ServerEvent>,
+) -> anyhow::Result<()> {
+    agent.bind_routed_account_selection(selection)?;
     agent.reset_provider_session();
-    let summary = (
-        agent.provider_model(),
-        agent.provider_name(),
-        agent.active_resolved_credential(),
-        agent.provider_reasoning_effort(),
-    );
-    send_model_changed_result(0, Ok(summary), current, agent, client_event_tx);
+    crate::telemetry::record_model_switch();
+    // The turn's event channel already reaches every attached client.
+    let _ = events.send(agent.current_model_changed_event());
     Ok(())
 }

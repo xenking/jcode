@@ -407,7 +407,21 @@ async fn stopped_peer_sees_a_disconnected_edit_release_without_polling_or_delive
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn sole_editor_reconnects_after_yield_and_delivers_once() {
+    release_edit_after_yield(EditRelease::Reconnect).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_idle_queue_send_recovers_from_failure_without_replaying_the_backlog() {
+    release_edit_after_yield(EditRelease::RetryAfterFailure).await;
+}
+
+#[cfg(unix)]
 enum EditRelease {
+    Reconnect,
+    RetryAfterFailure,
     Stop,
     StopAndDisconnect,
     Cancel,
@@ -428,6 +442,8 @@ async fn release_edit_after_yield(release: EditRelease) {
     .unwrap();
     crate::config::Config::invalidate_cache();
     let provider = TerminalSocketProvider::default();
+    let retry = matches!(release, EditRelease::RetryAfterFailure);
+    provider.reject_first.store(retry, Ordering::SeqCst);
     let socket = home._runtime.path().join("stop-queue.sock");
     let server = crate::server::Server::new_with_paths(
         Arc::new(provider.clone()),
@@ -479,7 +495,11 @@ async fn release_edit_after_yield(release: EditRelease) {
     .await;
     until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 4 })).await;
     provider.finish_first.notify_one();
-    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 2 })).await;
+    if retry {
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Error { .. })).await;
+    } else {
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 2 })).await;
+    }
     // Let the finished turn publish its outcome and release its reservation;
     // the next dispatch must read "yielded", not a cancellation race.
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -506,8 +526,19 @@ async fn release_edit_after_yield(release: EditRelease) {
     }
     if matches!(
         release,
-        EditRelease::Disconnect | EditRelease::StopAndDisconnect
+        EditRelease::Disconnect | EditRelease::StopAndDisconnect | EditRelease::Reconnect
     ) {
+        let reconnect = matches!(release, EditRelease::Reconnect);
+        if reconnect {
+            drop((reader, writer));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !server.handles.client_connections.read().await.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("editor did not disconnect");
+        }
         let (peer, mut tx) = crate::transport::Stream::connect(&socket)
             .await
             .unwrap()
@@ -519,14 +550,15 @@ async fn release_edit_after_yield(release: EditRelease) {
         )
         .await;
         until_socket_event(&mut rx, |e| matches!(e, ServerEvent::Done { id: 10 })).await;
-        // Drop both halves of the editor. Only the peer can deliver the prompt.
         reader = rx;
         writer = tx;
-        until_socket_event(&mut reader, |event| {
-            matches!(event, ServerEvent::QueuedPrompts { id: 0, prompts }
-                if prompts.len() == 1 && prompts[0].client_id == "q" && !prompts[0].editing)
-        })
-        .await;
+        if !reconnect {
+            until_socket_event(&mut reader, |event| {
+                matches!(event, ServerEvent::QueuedPrompts { id: 0, prompts }
+                    if prompts.len() == 1 && prompts[0].client_id == "q" && !prompts[0].editing)
+            })
+            .await;
+        }
     } else {
         send_request(
         &mut writer,
@@ -535,12 +567,32 @@ async fn release_edit_after_yield(release: EditRelease) {
     .await;
         until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
     }
+    if retry {
+        // Android submits even its idle messages via QueuePrompt.
+        send_request(&mut writer, json!({"type":"queue_prompt","id":7,"client_id":"retry","content":"explicit retry","mode":"queue"})).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 7 })).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+        let messages = provider.messages.lock().unwrap().clone();
+        assert!(
+            messages[1]
+                .iter()
+                .any(|text| text.contains("explicit retry"))
+        );
+        assert!(
+            !messages[1]
+                .iter()
+                .any(|text| text.contains("queued follow-up"))
+        );
+        // After the retry succeeds, normal delivery resumes.
+    }
     if !stopped {
         until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
         let messages = provider.messages.lock().unwrap().clone();
-        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert_eq!(messages.len(), if retry { 3 } else { 2 }, "{messages:?}");
         assert!(
-            messages[1]
+            messages
+                .last()
+                .unwrap()
                 .iter()
                 .any(|text| text.contains("queued follow-up"))
         );

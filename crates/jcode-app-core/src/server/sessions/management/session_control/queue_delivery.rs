@@ -151,7 +151,15 @@ impl SessionControlHandle {
                 }
             }
         } else {
-            let index = if after_stop { 0 } else { queue.len() };
+            // An idle mobile send also arrives as QueuePrompt. A failure holds
+            // the previous backlog, not this new explicit request. A retry
+            // with a known client ID must never promote an older prompt.
+            let start_now = after_stop
+                || (resume_stopped
+                    && has_message
+                    && !crate::turn_cancel_registry::has_active_turn(&self.session_id)
+                    && turn_stop_log::last_turn_yielded(&self.session_id) == Some(false));
+            let index = if start_now { 0 } else { queue.len() };
             queue.insert(
                 index,
                 SoftInterruptMessage {
@@ -160,10 +168,10 @@ impl SessionControlHandle {
                     system_reminder,
                     content,
                     images,
-                    urgent: after_stop || mode == QueuedMessageMode::Steer,
+                    urgent: start_now || mode == QueuedMessageMode::Steer,
                     source: SoftInterruptSource::User,
                     author,
-                    mode: if after_stop {
+                    mode: if start_now {
                         QueuedMessageMode::AfterYield
                     } else {
                         mode
