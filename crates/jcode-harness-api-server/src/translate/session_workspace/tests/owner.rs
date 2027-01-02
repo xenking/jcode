@@ -158,6 +158,29 @@ fn owner_workspaces_are_scoped_to_confirmed_attachments() {
         call(&mut right, git("b", json!({"kind":"status"}))),
         ApiEvent::SessionGit { .. }
     ));
+    // Isolation can change after attachment. It overrides tool choices,
+    // including an absent allowlist. Inspection should remain available.
+    for tools in [None, Some(json!(["bash", "edit", "write"]))] {
+        let mut denied = json!({"id":"b","working_dir":b,"worker_isolation":"read-only"});
+        if let Some(tools) = tools {
+            denied["tool_allowlist"] = tools;
+        }
+        fs::write(temp.join("home/sessions/b.json"), denied.to_string()).unwrap();
+        assert!(matches!(
+            call(&mut right, status("b")),
+            ApiEvent::SessionGit { .. }
+        ));
+        assert!(matches!(
+            call(&mut right, replace("b", "wrong")),
+            ApiEvent::Error { .. }
+        ));
+        assert!(matches!(
+            call(&mut right, stage("b")),
+            ApiEvent::Error { .. }
+        ));
+        assert_eq!(fs::read(b.join(".git/index")).unwrap(), b_index);
+        assert_eq!(fs::read_to_string(b.join("main.rs")).unwrap(), "before");
+    }
     record("b", &b, true);
     assert!(matches!(
         call(&mut right, replace("b", "wrong")),

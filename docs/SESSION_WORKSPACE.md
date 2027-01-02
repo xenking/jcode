@@ -4,7 +4,7 @@
 
 On Unix, a trusted owner device with full Iroh access may use Git and save files in the working directory of each confirmed chat. Zeron requests the same access on its SSH stdio command with `JCODE_HARNESS_OWNER_STDIO=1`. The SSH SDK option `owner_workspaces` defaults to false. Keep the variable out of login profiles. The server must support these requests.
 
-The server derives the directory from the attached session and verifies the on-disk record. The client supplies only a session ID and relative paths. Each attachment pins its own directory handles on first use, clears them on a new attachment and rejects operations during attach or detach. The handshake announces available operations. The session policy and checkout determine which can run. Inspection-only peers cannot use workspace requests. Generic bridges and the local socket have no automatic grants.
+The server derives the directory from the attached session and verifies the on-disk record. The client supplies only a session ID and relative paths. Each attachment pins its own directory handles on first use, clears them on a new attachment and rejects operations during attach or detach. The handshake announces available operations. The session policy and checkout determine which can run. Read-only workers may inspect changes but cannot replace files or change the Git index, even with an unrestricted tool list. Inspection-only peers cannot use workspace requests. Generic bridges and the local socket have no automatic grants.
 
 ## Explicitly scoped bridges
 

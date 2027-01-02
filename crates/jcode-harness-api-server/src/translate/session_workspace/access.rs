@@ -28,7 +28,19 @@ pub(super) struct Grant {
 struct Record {
     id: String,
     working_dir: PathBuf,
+    #[serde(default)]
+    worker_isolation: jcode_session_types::WorkerIsolation,
     tool_allowlist: Option<Vec<String>>,
+}
+
+impl Record {
+    fn permits_write(&self, required: &[&str]) -> bool {
+        self.worker_isolation != jcode_session_types::WorkerIsolation::ReadOnly
+            && self
+                .tool_allowlist
+                .as_ref()
+                .is_none_or(|tools| tools.iter().any(|tool| required.contains(&tool.as_str())))
+    }
 }
 
 fn directory(path: &Path) -> Result<File> {
@@ -148,12 +160,7 @@ impl Grant {
         );
         let record = self.check()?;
         if index {
-            ensure!(
-                record
-                    .tool_allowlist
-                    .is_none_or(|tools| tools.iter().any(|t| t == "bash")),
-                "index updates not granted"
-            );
+            ensure!(record.permits_write(&["bash"]), "index updates not granted");
         }
         Ok(self.root.try_clone()?)
     }
@@ -188,13 +195,7 @@ impl Grant {
             record.id == self.id && record.working_dir == self.path,
             "session workspace changed"
         );
-        if self.kind == Permission::Edit
-            && record.tool_allowlist.as_ref().is_some_and(|names| {
-                !names
-                    .iter()
-                    .any(|name| matches!(name.as_str(), "edit" | "write"))
-            })
-        {
+        if self.kind == Permission::Edit && !record.permits_write(&["edit", "write"]) {
             bail!("session disallows editing");
         }
         same_directory(&self.root, directory(&self.path)?)?;
