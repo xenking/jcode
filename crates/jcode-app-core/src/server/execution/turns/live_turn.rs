@@ -367,6 +367,7 @@ async fn spawn_turn(
             )
             .await
         }), force_registration).await;
+        let aborted = outcome.is_err();
         let (result, stop_reason) = match outcome {
             Ok(result) => result,
             Err(_) => {
@@ -420,6 +421,11 @@ async fn spawn_turn(
                     Some(&swarm.event_tx),
                 )
                 .await;
+                // A peer can send immediately on Done, even when the model
+                // never yielded. Only a forced stop still has cleanup to do.
+                if !aborted {
+                    drop(force_guard.take());
+                }
                 let _ = event_tx.send(ServerEvent::Done { id: 0 });
             }
             Err(error) => {
