@@ -49,7 +49,7 @@ impl FileRules {
         ])?;
         for entry in paths.split_terminator('\0') {
             let (key, path) = entry.split_once('\n').context("Missing Git file path")?;
-            ensure!(!path.is_empty(), "Expected a Git file path");
+            // An explicit empty path disables the default XDG file.
             match key {
                 "core.excludesfile" => rules.excludes = path.into(),
                 "core.attributesfile" => rules.attributes = path.into(),
@@ -65,18 +65,16 @@ impl FileRules {
     }
 
     fn conversion(&mut self, key: &str, value: &str) -> Result<()> {
-        let value = if value.is_empty() { "false" } else { value }.to_ascii_lowercase();
-        let valid = match (key, value.as_str()) {
-            ("core.autocrlf", "input") | ("core.safecrlf", "warn") => true,
-            ("core.eol", "crlf" | "lf" | "native") => true,
-            ("core.autocrlf" | "core.safecrlf" | "core.filemode", v) => matches!(
-                v,
-                "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+        // Pass only these non-executable settings. Let Git parse the value
+        // itself (including empty, numeric and named boolean forms).
+        ensure!(
+            matches!(
+                key,
+                "core.autocrlf" | "core.safecrlf" | "core.eol" | "core.filemode"
             ),
-            _ => false,
-        };
-        ensure!(valid, "Unsupported Git conversion setting for {key}");
-        self.conversions.insert(key.into(), value);
+            "Unsupported Git conversion setting"
+        );
+        self.conversions.insert(key.into(), value.into());
         Ok(())
     }
 

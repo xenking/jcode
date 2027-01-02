@@ -176,23 +176,11 @@ impl ClientConnection {
                     }
                 };
                 dispatch_if_idle = true;
-                // Delaying a message must never resume a stopped session.
-                explicit_send = mode == jcode_agent_runtime::QueuedMessageMode::Steer
-                    && crate::turn_activity::session_is_stopped(&self.client_session_id);
-                let (mode, prioritize) = if explicit_send {
-                    (jcode_agent_runtime::QueuedMessageMode::AfterYield, true)
-                } else {
-                    (mode, false)
-                };
-                (
-                    id,
-                    self.session_control.set_user_prompt_mode(
-                        &client_id,
-                        mode,
-                        prioritize,
-                        &self.client_connection_id,
-                    ),
-                )
+                let result = self
+                    .session_control
+                    .set_user_prompt_mode(&client_id, mode, &self.client_connection_id)
+                    .map(|resume| explicit_send = resume);
+                (id, result)
             }
             Request::InterruptQueuedPrompts { id, ids } => {
                 let result = self.session_control.interrupt_user_prompts(&ids).map(

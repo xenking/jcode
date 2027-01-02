@@ -93,12 +93,20 @@ impl BridgeState {
                 })]
             }
             "user_image_ids" => {
+                // Like peer_user_message, the daemon receipt has no owner ID.
+                let Some(session_id) = self
+                    .session_id
+                    .as_ref()
+                    .filter(|id| !id.is_empty() && self.pending_attach_id.is_none())
+                else {
+                    return vec![];
+                };
                 let image_ids = match Self::daemon_list(event, "image_ids") {
                     Ok(ids) => ids,
                     Err(error) => return Self::invalid_daemon_event(None, error),
                 };
                 vec![ServerFrame::event(ApiEvent::UserImageIds {
-                    session_id: self.session_id.clone().unwrap_or_default(),
+                    session_id: session_id.clone(),
                     original_content: event["original_content"]
                         .as_str()
                         .unwrap_or_default()

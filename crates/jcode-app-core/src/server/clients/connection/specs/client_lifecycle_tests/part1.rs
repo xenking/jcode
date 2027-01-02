@@ -96,7 +96,7 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     let _env = IsolatedReloadRecoveryEnv::new();
     let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
     let control =
-        SessionControlHandle::cancel_only("queue_edit_test", queue, InterruptSignal::new());
+        SessionControlHandle::cancel_only("queue_edit_test", queue.clone(), InterruptSignal::new());
     for (id, mode) in [
         ("a", jcode_agent_runtime::QueuedMessageMode::Steer),
         ("b", jcode_agent_runtime::QueuedMessageMode::AfterYield),
@@ -148,7 +148,7 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     );
     assert!(control.remove_user_prompt("b", "conn-2").is_err());
     assert_eq!(control.queued_user_prompts().unwrap()[0].content, "text b");
-    control.release_user_prompt_edits("conn-2");
+    crate::incoming_message::release_edits("queue_edit_test", &queue, "conn-2");
     assert!(control.queued_user_prompts().unwrap()[0].editing);
 
     assert_eq!(
@@ -261,6 +261,43 @@ fn enqueue_does_not_hide_corrupt_delivery_history() {
             .is_err()
     );
     assert!(queue.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_held_steer_wakes_waits_only_after_save_cancel_or_disconnect() {
+    use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Steer};
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedReloadRecoveryEnv::new();
+    let sid = "session_held_steer";
+    let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let control = SessionControlHandle::cancel_only(sid, queue.clone(), InterruptSignal::new());
+    crate::incoming_message::bind(sid, &queue);
+    control
+        .enqueue_user_prompt("p".into(), "follow".into(), vec![], AfterYield, None)
+        .unwrap();
+    for release in ["save", "cancel", "disconnect"] {
+        let watch = crate::incoming_message::watch(sid);
+        control.set_user_prompt_editing("p", "owner", true).unwrap();
+        control.set_user_prompt_mode("p", Steer, "owner").unwrap();
+        assert!(!watch.is_pending(), "an unfinished edit woke a wait");
+        match release {
+            "save" => {
+                control
+                    .edit_user_prompt("p", "owner", "edited".into(), vec![], vec![])
+                    .unwrap();
+            }
+            "cancel" => control
+                .set_user_prompt_editing("p", "owner", false)
+                .unwrap(),
+            _ => crate::incoming_message::release_edits(sid, &queue, "owner"),
+        }
+        // A delivered notification survives even if the queue changes before polling.
+        control
+            .set_user_prompt_mode("p", AfterYield, "owner")
+            .unwrap();
+        assert!(watch.is_pending(), "{release} did not wake the wait");
+    }
+    crate::incoming_message::forget(sid);
 }
 
 #[test]
@@ -1547,7 +1584,7 @@ fn steer_and_send_now_respect_holds_and_inflight_claims() {
     }
     assert!(queue.lock().unwrap()[1].urgent);
     control
-        .set_user_prompt_mode("selected", AfterYield, false, "editor")
+        .set_user_prompt_mode("selected", AfterYield, "editor")
         .unwrap();
     assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
     control
@@ -1557,18 +1594,32 @@ fn steer_and_send_now_respect_holds_and_inflight_claims() {
     assert!(control.interrupt_user_prompts(&ids).is_err());
     assert!(
         control
-            .set_user_prompt_mode("selected", Steer, false, "other")
+            .set_user_prompt_mode("selected", Steer, "other")
             .is_err()
     );
-    control
-        .set_user_prompt_mode("selected", Steer, false, "editor")
-        .unwrap();
+    drop(
+        crate::turn_activity::global()
+            .stop("steer_claim_test")
+            .unwrap(),
+    );
+    assert!(
+        !control
+            .set_user_prompt_mode("selected", Steer, "editor")
+            .unwrap()
+    );
+    assert_eq!(queue.lock().unwrap()[1].mode, Steer);
     assert!(control.queued_user_prompts().unwrap()[1].editing);
     assert!(control.interrupt_user_prompts(&ids).is_err());
     control
         .set_user_prompt_editing("selected", "editor", false)
         .unwrap();
     assert!(queue.lock().unwrap()[1].urgent);
+    assert!(
+        control
+            .set_user_prompt_mode("selected", Steer, "editor")
+            .unwrap()
+    );
+    assert_eq!(queue.lock().unwrap()[0].mode, AfterYield);
     assert_eq!(
         control.interrupt_user_prompts(&ids).unwrap(),
         (true, vec![])

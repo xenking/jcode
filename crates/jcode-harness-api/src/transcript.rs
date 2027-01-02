@@ -19,6 +19,21 @@ pub fn history_role<'a>(role: &'a str, text: &str) -> &'a str {
     role
 }
 
+/// Only server-issued session image handles may be resolved lazily.
+pub fn is_session_image_id(id: &str) -> bool {
+    id.len() == 36 && id.starts_with("img_") && id[4..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A live receipt is one ordered attachment group. Older peers omit ordinals.
+pub fn valid_user_images(ids: &[String], ordinals: &[usize]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    !ids.is_empty()
+        && (ordinals.is_empty() || ordinals.len() == ids.len())
+        && ids
+            .iter()
+            .all(|id| is_session_image_id(id) && seen.insert(id))
+}
+
 /// Machine injections never consume the client's queue. Older servers didn't
 /// send a role for ordinary human input.
 pub fn confirms_input(display_role: Option<&str>) -> bool {
@@ -46,6 +61,17 @@ pub fn user_prompt_text(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_images_require_unique_handles_and_aligned_ordinals() {
+        let ids = [format!("img_{:032x}", 1), format!("img_{:032x}", 2)];
+        assert!(valid_user_images(&ids, &[]));
+        assert!(valid_user_images(&ids, &[2, 4]));
+        assert!(!valid_user_images(&[], &[]));
+        assert!(!valid_user_images(&ids, &[2]));
+        assert!(!valid_user_images(&[ids[0].clone(), ids[0].clone()], &[]));
+        assert!(!valid_user_images(&["file:///local.png".into()], &[]));
+    }
     #[test]
     fn transcript_display_provenance_matches_gateway_and_legacy() {
         let report = "Agent Release checks completed their work.

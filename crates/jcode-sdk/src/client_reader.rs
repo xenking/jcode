@@ -53,6 +53,50 @@ pub(super) fn event_session(event: &ApiEvent) -> Option<&str> {
         | Models { session_id, .. }
         | Compacted { session_id, .. }
         | SessionRenamed { session_id, .. }
+        | ProjectMcp { session_id, .. }
+        | RuntimeCommandResult { session_id, .. }
+        | SessionClosed { session_id, .. }
+        | HistoryPage { session_id, .. }
+        | PromptPreviews { session_id, .. }
+        | HistoryImageChunk { session_id, .. }
+        | SessionImages { session_id, .. }
+        | SessionImage { session_id, .. }
+        | ShakeTools { session_id, .. }
+        | CompactedHistory { session_id, .. }
+        | QueuedPrompts { session_id, .. }
+        | RolloutAdmission { session_id, .. }
+        | QueuedPromptRemoved { session_id, .. }
+        | QueuedPromptEdited { session_id, .. }
+        | ToolReceipts { session_id, .. }
+        | ToolTokenUsage { session_id, .. }
+        | SidePaneImages { session_id, .. }
+        | AppletState { session_id, .. }
+        | RoutingDecision { session_id, .. }
+        | RoutingGate { session_id, .. }
+        | RoutingGateClosed { session_id, .. }
+        | ProviderGuardrailRetry { session_id, .. }
+        | WakeRequested { session_id, .. }
+        | FocusRequested { session_id, .. }
+        | SkillAdvice { session_id, .. }
+        | CompactionDivider { session_id, .. }
+        | AgentMessageSent { session_id, .. }
+        | UserImageIds { session_id, .. }
+        | ClientAskState { session_id, .. }
+        | ClientAsks { session_id, .. }
+        | ClientAskResolved { session_id, .. }
+        | AskSettled { session_id, .. }
+        | AskClosed { session_id, .. }
+        | UsageLimit { session_id, .. }
+        | FileReferences { session_id, .. }
+        | FileReferenceOpened { session_id, .. }
+        | SessionGitHead { session_id, .. }
+        | SessionGit { session_id, .. }
+        | FileContent { session_id, .. }
+        | DirectoryEntries { session_id, .. }
+        | Files { session_id, .. }
+        | TextMatches { session_id, .. }
+        | FileStatus { session_id, .. }
+        | TodoState { session_id, .. }
         | History { session_id, .. } => Some(session_id.as_str()),
         Attached { session, .. } => Some(session.session_id.as_str()),
         _ => None,

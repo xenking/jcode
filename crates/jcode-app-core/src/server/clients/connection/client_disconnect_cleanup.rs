@@ -26,14 +26,7 @@ async fn release_editing_holds(
     let Some(queue) = queue else {
         return;
     };
-    let Ok(mut queue) = queue.lock() else {
-        return;
-    };
-    for item in queue.iter_mut() {
-        if item.editing_by.as_deref() == Some(connection_id) {
-            item.editing_by = None;
-        }
-    }
+    crate::incoming_message::release_edits(session_id, &queue, connection_id);
 }
 
 /// A sleeping observer holds the hosted session's OS lock until its next poll,

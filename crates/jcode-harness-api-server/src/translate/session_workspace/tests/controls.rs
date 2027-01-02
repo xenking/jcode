@@ -258,7 +258,18 @@ fn exercise(mode: &str) {
     rejected(&mut state, &stage);
     // Compare raw index bytes, not trimmed diff text. The temporary
     // Git directory must retain local overrides over the user's defaults.
+    let defaults = dir.join("home/.config/git");
+    fs::create_dir_all(&defaults).unwrap();
+    fs::write(defaults.join("ignore"), "no-defaults\n").unwrap();
+    fs::write(defaults.join("attributes"), "no-defaults filter=custom\n").unwrap();
     for (name, global, option, bytes) in [
+        (
+            "no-defaults",
+            "excludesFile =\nattributesFile =",
+            "",
+            "new\r\n",
+        ),
+        ("numeric", "autocrlf = 2", "", "new\n"),
         ("global", "autocrlf = input", "", "new\n"),
         ("local", "autocrlf = input", "autocrlf = true", "new\n"),
         ("keep", "autocrlf = input", "autocrlf = false", "new\r\n"),

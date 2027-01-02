@@ -398,8 +398,10 @@ impl SessionControlHandle {
             "queued prompt was already claimed for delivery"
         );
         require_edit_owner(item, holder)?;
+        let resume = !editing && item.editing_by.is_some() && item.mode == QueuedMessageMode::Steer;
         item.editing_by = editing.then(|| holder.to_owned());
         drop(queue);
+        self.wake_blocking_waits(resume, SoftInterruptSource::User);
         Ok(())
     }
 
@@ -451,21 +453,10 @@ impl SessionControlHandle {
             queue[index].attachments = previous_attachments;
             return Err(error);
         }
+        let resume = previous_editor.is_some() && queue[index].mode == QueuedMessageMode::Steer;
+        drop(queue);
+        self.wake_blocking_waits(resume, SoftInterruptSource::User);
         Ok(Outcome::Edited)
-    }
-
-    /// Release every editing hold owned by a connection that went away, so a
-    /// dropped client can never strand a queued prompt.
-    #[cfg(test)]
-    pub(crate) fn release_user_prompt_edits(&self, holder: &str) {
-        let Ok(mut queue) = self.soft_interrupt_queue.lock() else {
-            return;
-        };
-        for item in queue.iter_mut() {
-            if item.editing_by.as_deref() == Some(holder) {
-                item.editing_by = None;
-            }
-        }
     }
 
     pub(super) fn remove_user_prompt(
@@ -544,13 +535,14 @@ impl SessionControlHandle {
         Ok(())
     }
 
+    /// Return true only when a user explicitly steers an unheld prompt
+    /// into a stopped session. Editing or delaying must not resume it.
     pub(super) fn set_user_prompt_mode(
         &self,
         client_id: &str,
         mode: jcode_agent_runtime::QueuedMessageMode,
-        prioritize: bool,
         connection: &str,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         anyhow::ensure!(
             self.queue_available,
             "session queue unavailable while reconnecting"
@@ -571,15 +563,14 @@ impl SessionControlHandle {
         let steer = mode == jcode_agent_runtime::QueuedMessageMode::Steer;
         require_edit_owner(&queue[index], connection)?;
         let held = queue[index].editing_by.is_some();
-        anyhow::ensure!(
-            !held || !prioritize,
-            "Resume the held prompt before sending"
-        );
-        queue[index].mode = mode;
-        // Steer at the next tool boundary. Switching back to Delay must
-        // also revoke that priority, including on a subsequent Stop.
-        queue[index].urgent = prioritize || steer;
-        if prioritize {
+        let resume = steer && !held && crate::turn_activity::session_is_stopped(&self.session_id);
+        queue[index].mode = if resume {
+            jcode_agent_runtime::QueuedMessageMode::AfterYield
+        } else {
+            mode
+        };
+        queue[index].urgent = steer;
+        if resume {
             let selected = queue.remove(index);
             queue.insert(0, selected);
         }
@@ -588,10 +579,10 @@ impl SessionControlHandle {
             return Err(error);
         }
         drop(queue);
-        if steer && !held {
+        if steer && !held && !resume {
             self.wake_blocking_waits(true, SoftInterruptSource::User);
         }
-        Ok(())
+        Ok(resume)
     }
 
     /// Return whether any selected prompt still needs to interrupt the turn.

@@ -100,8 +100,22 @@ async fn queue_two_prompts_while_draining(
     let mut daemon = Daemon::start(home, "old", &provider, None, client_name).await;
     let session_id = daemon.session_id().await;
     let drain = crate::turn_activity::global().close_admission().unwrap();
-    daemon.queue_prompt(2, "first", mode).await;
-    daemon.queue_prompt(3, "second", mode).await;
+    for (id, name) in [(2, "first"), (3, "second")] {
+        if mode == "message" {
+            send(
+                &mut daemon.writer,
+                json!({"type":"message","id":id,"client_id":name,"content":format!("{name} prompt")}),
+            )
+            .await;
+            until(
+                &mut daemon.reader,
+                |e| matches!(e, ServerEvent::QueuedPrompts { id: got, .. } if *got == id),
+            )
+            .await;
+        } else {
+            daemon.queue_prompt(id, name, mode).await;
+        }
+    }
     daemon.stop().await;
     drop(drain);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
@@ -112,6 +126,7 @@ async fn queue_two_prompts_while_draining(
 async fn prompts_queued_for_an_idle_session_during_a_drain_run_once_after_the_restart() {
     let _lock = crate::storage::lock_test_env();
     for (mode, client_name) in [
+        ("message", API_CLIENT),
         ("after_yield", API_CLIENT),
         ("queue", API_CLIENT),
         ("steer", API_CLIENT),
