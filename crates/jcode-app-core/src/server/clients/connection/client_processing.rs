@@ -213,7 +213,7 @@ fn keep_startable_after_update(
     control: &SessionControlHandle,
     agent: &Arc<Mutex<Agent>>,
 ) {
-    let marked = control.park_for_update().and_then(|parked| {
+    let marked = control.park_for_update(None).and_then(|parked| {
         if !parked {
             return Ok(());
         }

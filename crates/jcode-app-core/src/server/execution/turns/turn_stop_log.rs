@@ -21,7 +21,7 @@ pub(crate) fn last_turn_yielded(session: &str) -> Option<bool> {
     let outcomes = LAST_OUTCOME.lock().unwrap_or_else(|e| e.into_inner());
     outcomes
         .get(session)
-        .map(|reason| !matches!(*reason, "interrupted" | "failure" | "crash"))
+        .map(|reason| matches!(*reason, "normal" | "limit" | "guardrail"))
 }
 
 /// A new turn supersedes the previous outcome until it records its own.

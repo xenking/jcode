@@ -1559,7 +1559,7 @@ fn queue_preserves_separate_turns_during_update_handoff() {
     control
         .set_user_prompt_editing("guide", "editor", true)
         .unwrap();
-    assert!(control.park_for_update().unwrap());
+    assert!(control.park_for_update(None).unwrap());
     assert!(queue.lock().unwrap()[0].editing_by.is_some());
     *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
     for id in ["guide", "one", "two"] {
@@ -1571,6 +1571,28 @@ fn queue_preserves_separate_turns_during_update_handoff() {
             jcode_agent_runtime::QueuedMessageMode::Interrupt
         );
     }
+}
+
+#[test]
+fn update_preserves_idle_backlog_without_a_witnessed_yield() {
+    use jcode_agent_runtime::QueuedMessageMode::{AfterYield, Queue};
+    let _lock = crate::storage::lock_test_env();
+    let _env = IsolatedReloadRecoveryEnv::new();
+    let sid = "update_idle_unknown";
+    let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let control = SessionControlHandle::cancel_only(sid, queue.clone(), InterruptSignal::new());
+    for (id, mode) in [("waiting", Queue), ("direct", AfterYield)] {
+        control
+            .enqueue_user_prompt(id.into(), id.into(), vec![], mode, None)
+            .unwrap();
+    }
+    assert!(control.park_for_update(Some("direct")).unwrap());
+    *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
+    let batch = control.take_user_prompt_batch(true).unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].content, "direct");
+    assert!(control.take_user_prompt_batch(true).unwrap().is_empty());
+    assert_eq!(queue.lock().unwrap()[0].content, "waiting");
 }
 
 #[test]
@@ -1590,7 +1612,7 @@ fn update_parks_direct_messages_behind_edits_without_downgrading_a_live_steer() 
     control
         .set_user_prompt_editing("held", "editor", true)
         .unwrap();
-    assert!(control.park_for_update().unwrap());
+    assert!(control.park_for_update(None).unwrap());
     {
         let q = queue.lock().unwrap();
         assert_eq!(q[0].mode, Steer);

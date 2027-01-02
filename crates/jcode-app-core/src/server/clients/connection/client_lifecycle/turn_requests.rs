@@ -106,7 +106,7 @@ impl ClientConnection {
         let queued = self
             .session_control
             .enqueue_user_prompt_with_skill(
-                client_id,
+                client_id.clone(),
                 content.to_owned(),
                 images.to_vec(),
                 AfterYield,
@@ -117,7 +117,7 @@ impl ClientConnection {
                 false,
             )
             // Preserve arrival order across handoff, just as for queue_prompt.
-            .and_then(|_| self.session_control.park_for_update());
+            .and_then(|_| self.session_control.park_for_update(Some(&client_id)));
         if let Err(error) = queued {
             send_client_event_best_effort(
                 &self.client_event_tx,

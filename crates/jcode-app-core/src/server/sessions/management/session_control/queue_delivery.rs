@@ -4,7 +4,7 @@ use jcode_agent_runtime::QueuedMessageMode;
 impl SessionControlHandle {
     /// Carry dispatch eligibility across a runtime handoff. Keep FIFO prompts
     /// separate and never request cancellation of the draining turn.
-    pub(in crate::server) fn park_for_update(&self) -> anyhow::Result<bool> {
+    pub(in crate::server) fn park_for_update(&self, fresh: Option<&str>) -> anyhow::Result<bool> {
         anyhow::ensure!(
             self.queue_available,
             "session queue unavailable while reconnecting"
@@ -17,7 +17,18 @@ impl SessionControlHandle {
             .lock()
             .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
         let previous = queue.clone();
-        let parked = Self::arm_for_update(&mut queue, active);
+        // A direct message can arrive while a failed or unobserved turn
+        // still has a backlog. Only a witnessed yield resumes that backlog.
+        let parked = if let Some(id) = fresh
+            && turn_stop_log::last_turn_yielded(&self.session_id) != Some(true)
+        {
+            queue
+                .iter_mut()
+                .find(|m| m.client_id.as_deref() == Some(id))
+                .is_some_and(|m| Self::arm_for_update(std::slice::from_mut(m), active))
+        } else {
+            Self::arm_for_update(&mut queue, active)
+        };
         if parked
             && let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
         {
@@ -91,10 +102,9 @@ impl SessionControlHandle {
             "session queue unavailable while reconnecting"
         );
         anyhow::ensure!(!client_id.trim().is_empty(), "client_id must not be empty");
-        let has_message = !content.trim().is_empty() || !images.is_empty();
-        let has_input = has_message || !attachments.is_empty();
+        let has_input = !content.trim().is_empty() || !images.is_empty() || !attachments.is_empty();
         let (delivery, after_stop) = crate::turn_activity::global()
-            .admit_queue_write(&self.session_id, resume_stopped && has_message)?;
+            .admit_queue_write(&self.session_id, resume_stopped && has_input)?;
         if !has_input
             && let Some(reminder) = system_reminder.as_deref()
             && super::super::reload_recovery::is_delivered_continuation(&self.session_id, reminder)?
@@ -156,10 +166,17 @@ impl SessionControlHandle {
             // with a known client ID must never promote an older prompt.
             let start_now = after_stop
                 || (resume_stopped
-                    && has_message
+                    && has_input
                     && !crate::turn_cancel_registry::has_active_turn(&self.session_id)
                     && turn_stop_log::last_turn_yielded(&self.session_id) == Some(false));
-            let index = if start_now { 0 } else { queue.len() };
+            let index = if start_now {
+                queue
+                    .iter()
+                    .take_while(|m| m.mode.is_in_flight() || m.starts_after_stop())
+                    .count()
+            } else {
+                queue.len()
+            };
             queue.insert(
                 index,
                 SoftInterruptMessage {
@@ -171,7 +188,7 @@ impl SessionControlHandle {
                     urgent: start_now || mode == QueuedMessageMode::Steer,
                     source: SoftInterruptSource::User,
                     author,
-                    mode: if start_now {
+                    mode: if start_now && (after_stop || mode != QueuedMessageMode::Queue) {
                         QueuedMessageMode::AfterYield
                     } else {
                         mode

@@ -278,6 +278,71 @@ async fn a_prompt_queued_behind_the_last_turn_of_a_drain_runs_first_after_the_re
 }
 
 #[tokio::test]
+async fn update_parks_a_fresh_send_without_releasing_failed_fifo_work() {
+    let _lock = crate::storage::lock_test_env();
+    for mode in ["message", "queue"] {
+        let home = isolated_home();
+        let provider = TerminalSocketProvider::default();
+        provider.reject_first.store(true, Ordering::SeqCst);
+        let (mut daemon, session, hold) = run_turn_until_drain(&home, &provider).await;
+        daemon.queue_prompt(3, "waiting", "queue").await;
+        provider.finish_first.notify_one();
+        until(&mut daemon.reader, |e| {
+            matches!(e, ServerEvent::Error { id: 2, .. })
+        })
+        .await;
+        crate::turn_activity::global()
+            .wait_until_idle(&session)
+            .await;
+        if mode == "message" {
+            send(
+                &mut daemon.writer,
+                json!({"type":"message","id":4,"content":"fresh prompt","client_id":"fresh"}),
+            )
+            .await;
+            until(&mut daemon.reader, |e| {
+                matches!(e, ServerEvent::QueuedPrompts { id: 4, .. })
+            })
+            .await;
+        } else {
+            daemon.queue_prompt(4, "fresh", mode).await;
+            daemon.queue_prompt(5, "later", mode).await;
+        }
+        daemon.stop().await;
+        drop(hold);
+        let stored = crate::soft_interrupt_store::load(&session).unwrap();
+        assert_eq!(stored.len(), if mode == "queue" { 3 } else { 2 });
+        assert_eq!(
+            stored
+                .iter()
+                .filter(|m| m.starts_after_stop())
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            if mode == "queue" {
+                vec!["fresh prompt", "later prompt"]
+            } else {
+                vec!["fresh prompt"]
+            },
+            "{mode}"
+        );
+        let next = TerminalSocketProvider::default();
+        let daemon = Daemon::start(&home, "restart", &next, Some(&session), API_CLIENT).await;
+        tokio::time::timeout(Duration::from_secs(5), next.first_started.notified())
+            .await
+            .unwrap();
+        let sent = next.messages.lock().unwrap()[0].join("\n");
+        assert!(
+            sent.contains("fresh prompt")
+                && !sent.contains("waiting prompt")
+                && !sent.contains("later prompt"),
+            "{sent}"
+        );
+        next.finish_first.notify_one();
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn a_prompt_queued_behind_a_cancelled_turn_of_a_drain_waits_after_the_restart() {
     let _lock = crate::storage::lock_test_env();
     let home = isolated_home();
