@@ -139,14 +139,7 @@ impl SshConnectOptions {
         if self.port == Some(0) {
             return Err(invalid("SSH port must be between 1 and 65535"));
         }
-        if self.remote_binary.is_empty()
-            || self.remote_binary.starts_with('-')
-            || self.remote_binary.chars().any(char::is_control)
-        {
-            return Err(invalid(
-                "remote_binary must be an executable name or literal path without control characters",
-            ));
-        }
+        validate_binary(&self.remote_binary)?;
         for (name, path) in [
             ("identity_file", &self.identity_file),
             ("known_hosts_file", &self.known_hosts_file),
@@ -189,15 +182,7 @@ impl SshConnectOptions {
         &self,
         control: Option<(&std::path::Path, ControlRole)>,
     ) -> Result<Command> {
-        let workspace = if self.owner_workspaces {
-            "export JCODE_HARNESS_OWNER_STDIO=1; "
-        } else {
-            ""
-        };
-        let remote = format!(
-            "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; {workspace}exec {} --no-update api --stdio",
-            shell_quote(&self.remote_binary)
-        );
+        let remote = api_command(&self.remote_binary, self.owner_workspaces);
         self.command_for(control, &remote)
     }
 
@@ -583,6 +568,28 @@ impl SharedSshTransport {
         process.was_shared = true;
         Ok(transport)
     }
+}
+
+pub(crate) fn validate_binary(binary: &str) -> Result<()> {
+    if binary.is_empty() || binary.starts_with('-') || binary.chars().any(char::is_control) {
+        return Err(Error::new(
+            ErrorKind::InvalidOption,
+            "remote_binary must be an executable name or literal path without control characters",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn api_command(binary: &str, owner_workspaces: bool) -> String {
+    let workspace = if owner_workspaces {
+        "export JCODE_HARNESS_OWNER_STDIO=1; "
+    } else {
+        ""
+    };
+    format!(
+        "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH; {workspace}exec {} --no-update api --stdio",
+        shell_quote(binary)
+    )
 }
 
 pub(crate) fn shell_quote(value: &str) -> String {
