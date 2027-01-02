@@ -305,6 +305,17 @@ async fn a_prompt_queued_behind_a_cancelled_turn_of_a_drain_waits_after_the_rest
 
 #[tokio::test]
 async fn reading_a_recovered_queue_does_not_send_unarmed_messages() {
+    recovered_queue_stays_held(None).await;
+}
+
+#[tokio::test]
+async fn cancelling_or_saving_a_recovered_edit_keeps_fifo_prompts_held() {
+    for save in [false, true] {
+        recovered_queue_stays_held(Some(save)).await;
+    }
+}
+
+async fn recovered_queue_stays_held(edit: Option<bool>) {
     let _lock = crate::storage::lock_test_env();
     let home = isolated_home();
     let id = queue_two_prompts_while_draining(&home, "queue", API_CLIENT).await;
@@ -327,8 +338,50 @@ async fn reading_a_recovered_queue_does_not_send_unarmed_messages() {
         |e| matches!(e, ServerEvent::QueuedPrompts { id: 8, prompts } if prompts.len() == 2),
     )
     .await;
+    if let Some(save) = edit {
+        let editing = |id, value| {
+            json!({
+                "type":"set_queued_prompt_editing", "id":id, "client_id":"test",
+                "prompt_id":"first", "editing":value,
+            })
+        };
+        send(&mut daemon.writer, editing(9, true)).await;
+        until(&mut daemon.reader, |e| {
+            matches!(e, ServerEvent::Ack { id: 9 })
+        })
+        .await;
+        if save {
+            send(
+                &mut daemon.writer,
+                json!({
+                    "type":"edit_queued_prompt", "id":10, "client_id":"test",
+                    "prompt_id":"first", "content":"edited",
+                }),
+            )
+            .await;
+            until(&mut daemon.reader, |e| {
+                matches!(e, ServerEvent::QueuedPromptEdited { id: 10, .. })
+            })
+            .await;
+        } else {
+            send(&mut daemon.writer, editing(10, false)).await;
+            until(&mut daemon.reader, |e| {
+                matches!(e, ServerEvent::Ack { id: 10 })
+            })
+            .await;
+        }
+    }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(crate::soft_interrupt_store::load(&id).unwrap().len(), 2);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0, "save: {edit:?}");
+    let stored = crate::soft_interrupt_store::load(&id).unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(
+        stored[0].content,
+        if edit == Some(true) {
+            "edited"
+        } else {
+            "first prompt"
+        }
+    );
     daemon.stop().await;
 }

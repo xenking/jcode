@@ -1,3 +1,4 @@
+use super::super::turn_requests::QueueWake;
 use super::*;
 
 impl ClientConnection {
@@ -6,9 +7,7 @@ impl ClientConnection {
         request: Request,
         request_decoded_at: Instant,
     ) {
-        let mut interrupt = false;
-        let mut dispatch_if_idle = false;
-        let mut explicit_send = false;
+        let mut wake = None;
         let mut already_delivered = None;
         let mut removal = None;
         let mut edit_outcome = None;
@@ -130,7 +129,6 @@ impl ClientConnection {
                     }
                     other => other,
                 };
-                dispatch_if_idle = true;
                 let result = self
                     .session_control
                     .enqueue_user_prompt_with_skill(
@@ -155,6 +153,8 @@ impl ClientConnection {
                         }
                         if delivered {
                             already_delivered = Some((vec![client_id], content));
+                        } else {
+                            wake = Some(QueueWake::Submit);
                         }
                     });
                 (id, result)
@@ -175,18 +175,22 @@ impl ClientConnection {
                         jcode_agent_runtime::QueuedMessageMode::Queue
                     }
                 };
-                dispatch_if_idle = true;
                 let result = self
                     .session_control
                     .set_user_prompt_mode(&client_id, mode, &self.client_connection_id)
-                    .map(|resume| explicit_send = resume);
+                    .map(|resume| {
+                        wake = Some(if resume {
+                            QueueWake::Resume
+                        } else {
+                            QueueWake::Recheck
+                        })
+                    });
                 (id, result)
             }
             Request::InterruptQueuedPrompts { id, ids } => {
                 let result = self.session_control.interrupt_user_prompts(&ids).map(
                     |(pending, delivered)| {
-                        interrupt = pending;
-                        explicit_send = pending;
+                        wake = pending.then_some(QueueWake::Interrupt);
                         if !delivered.is_empty() {
                             already_delivered = Some((delivered, String::new()));
                         }
@@ -223,7 +227,7 @@ impl ClientConnection {
             } => {
                 // A turn can finish while the editor owns the prompt. Cancel
                 // releases the original input under the same stop fence as Save.
-                dispatch_if_idle = !editing;
+                wake = (!editing).then_some(QueueWake::Recheck);
                 (
                     id,
                     self.session_control.set_user_prompt_editing(
@@ -258,7 +262,7 @@ impl ClientConnection {
                 };
                 // A saved edit is an ordinary queued prompt again: if the
                 // turn that was running has already ended, deliver it now.
-                dispatch_if_idle = true;
+                wake = Some(QueueWake::Recheck);
                 let result = self
                     .session_control
                     .edit_user_prompt(
@@ -334,21 +338,10 @@ impl ClientConnection {
                     )
                     .await;
                 }
-                if explicit_send
-                    && let Err(error) =
-                        crate::turn_activity::global().resume_after_exit(&self.client_session_id)
-                {
-                    crate::logging::warn(&format!(
-                        "Explicit send left the session stopped: {error}"
-                    ));
+                if let Some(wake) = wake {
+                    self.dispatch_after_queue_change(wake, id, request_decoded_at)
+                        .await;
                 }
-                self.dispatch_after_queue_change(
-                    interrupt,
-                    dispatch_if_idle,
-                    id,
-                    request_decoded_at,
-                )
-                .await;
             }
             Err(error) => {
                 send_client_event_best_effort(

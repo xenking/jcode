@@ -2,15 +2,27 @@
 
 use super::*;
 
+pub(super) enum QueueWake {
+    Submit,
+    Recheck,
+    Resume,
+    Interrupt,
+}
+
 impl ClientConnection {
     pub(super) async fn dispatch_after_queue_change(
         &mut self,
-        interrupt: bool,
-        dispatch_if_idle: bool,
+        wake: QueueWake,
         id: u64,
         request_decoded_at: Instant,
     ) {
-        if interrupt
+        if matches!(wake, QueueWake::Resume | QueueWake::Interrupt)
+            && let Err(error) =
+                crate::turn_activity::global().resume_after_exit(&self.client_session_id)
+        {
+            crate::logging::warn(&format!("Explicit send left the session stopped: {error}"));
+        }
+        if matches!(wake, QueueWake::Interrupt)
             && (self.client_is_processing
                 || crate::turn_cancel_registry::has_active_turn(&self.client_session_id))
         {
@@ -58,18 +70,19 @@ impl ClientConnection {
                 },
             )
             .await;
-            dispatch_queued_prompt!(self, true);
-        } else if interrupt || dispatch_if_idle {
-            // After a Stop or failure the queue stays held: only
-            // prompts the user explicitly sends now may start.
-            dispatch_queued_prompt!(
-                self,
-                interrupt
-                    || super::super::state::turn_stop_log::last_turn_yielded(
-                        &self.client_session_id
-                    ) == Some(false)
-            );
         }
+
+        // A new submission can start the first turn. Releasing an edit or
+        // changing lanes can only continue a witnessed yield. On restart the
+        // outcome is unknown, so only explicitly armed work can run.
+        let yielded =
+            super::super::state::turn_stop_log::last_turn_yielded(&self.client_session_id);
+        let armed_only = match wake {
+            QueueWake::Submit => yielded == Some(false),
+            QueueWake::Recheck => yielded != Some(true),
+            QueueWake::Resume | QueueWake::Interrupt => true,
+        };
+        dispatch_queued_prompt!(self, armed_only);
     }
 
     /// While a runtime update drains, a message for an idle session waits in the
