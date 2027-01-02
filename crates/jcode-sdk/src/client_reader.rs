@@ -96,7 +96,6 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                     let _ = waiter.send((frame, order));
                     continue;
                 }
-                // See request_id. Do not let a late voice or Git error end a chat turn.
                 if reply_to.is_multiple_of(2)
                     || matches!(frame.event, ApiEvent::RuntimeCommandResult { .. })
                 {

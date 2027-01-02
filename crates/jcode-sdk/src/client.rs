@@ -667,8 +667,6 @@ impl JcodeClient {
     }
 
     fn request_id(&self, request: &ApiRequest) -> u64 {
-        // Preserve monotonic IDs. Voice and Git requests use even IDs so late
-        // errors keep their origin after the request waiter has timed out.
         let seq = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let private = matches!(
             request,
@@ -676,6 +674,14 @@ impl JcodeClient {
                 | ApiRequest::TranscribeStream(_)
                 | ApiRequest::SessionGit { .. }
                 | ApiRequest::SessionGitHead { .. }
+                | ApiRequest::ReplaceSessionFile { .. }
+                | ApiRequest::ReadFile { .. }
+                | ApiRequest::ResolveFileReferences { .. }
+                | ApiRequest::OpenFileReference { .. }
+                | ApiRequest::ListDirectory { .. }
+                | ApiRequest::FindFiles { .. }
+                | ApiRequest::SearchText { .. }
+                | ApiRequest::FileStatus { .. }
         );
         seq * 2 - 1 + u64::from(private)
     }

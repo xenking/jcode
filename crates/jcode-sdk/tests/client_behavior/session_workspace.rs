@@ -171,17 +171,20 @@ fn session_git_is_gated_and_matches_the_attachment_head_and_operation() {
 }
 
 #[test]
-fn late_and_unsolicited_session_git_replies_never_reach_streams() {
+fn late_and_unsolicited_workspace_replies_never_reach_streams() {
     let client = fake_harness(|frame, writer| {
         if matches!(
             frame.request,
-            ApiRequest::SessionGit { .. } | ApiRequest::SessionGitHead { .. }
+            ApiRequest::SessionGit { .. }
+                | ApiRequest::SessionGitHead { .. }
+                | ApiRequest::ReplaceSessionFile { .. }
+                | ApiRequest::ReadFile { .. }
         ) {
             reply(
                 frame,
                 ApiEvent::Error {
                     code: jcode_harness_api::ErrorCode::InvalidRequest,
-                    message: "late Git error".into(),
+                    message: "late workspace error".into(),
                 },
                 writer,
             );
@@ -226,6 +229,21 @@ fn late_and_unsolicited_session_git_replies_never_reach_streams() {
         .notify(ApiRequest::SessionGit {
             session_id: "private".into(),
             action: SessionGitAction::Status,
+        })
+        .unwrap();
+    client
+        .notify(ApiRequest::ReplaceSessionFile {
+            session_id: "private".into(),
+            path: "report.md".into(),
+            expected_sha256: "a".repeat(64),
+            content: Some("updated".into()),
+        })
+        .unwrap();
+    client
+        .notify(ApiRequest::ReadFile {
+            session_id: "private".into(),
+            path: "report.md".into(),
+            max_bytes: None,
         })
         .unwrap();
     client.ping().unwrap();

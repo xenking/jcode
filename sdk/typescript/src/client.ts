@@ -494,7 +494,6 @@ export class JcodeClient extends EventEmitter {
         waiter.resolve(frame);
         continue;
       }
-      // Voice and Git requests use even IDs. Late errors must not end a turn.
       if (typeof replyTo === "number" && replyTo % 2 === 0) continue;
       if (frame.ev === "session_git" || frame.ev === "session_git_head"
         || frame.ev === "transcript_stream" || frame.ev === "audio_transcript") continue;
@@ -538,7 +537,11 @@ export class JcodeClient extends EventEmitter {
   private requestId(request: ApiRequest): number {
     const seq = this.nextId++;
     const privateReply = request.req === "transcribe_audio" || request.req === "transcribe_stream"
-      || request.req === "session_git" || request.req === "session_git_head";
+      || request.req === "session_git" || request.req === "session_git_head"
+      || request.req === "replace_session_file" || request.req === "read_file"
+      || request.req === "resolve_file_references" || request.req === "open_file_reference"
+      || request.req === "list_directory" || request.req === "find_files"
+      || request.req === "search_text" || request.req === "file_status";
     return seq * 2 - 1 + Number(privateReply);
   }
 

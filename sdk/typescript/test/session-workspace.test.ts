@@ -125,6 +125,31 @@ test("sessionGit validates literal paths and rejects stale or unrelated replies"
   }
 });
 
+test("an expired file save cannot end a streaming chat turn", async (t) => {
+  let expired: number | undefined;
+  const server = await startMockHarness({
+    capabilities: [SESSION_FILE_REPLACE],
+    onRequest(request, send) {
+      if (request.req === "replace_session_file") {
+        expired = request.id;
+      } else if (request.req === "send_message") {
+        assert.ok(expired);
+        send({ v: 1, reply_to: request.id, ev: "ok" });
+        send({ v: 1, ev: "message_accepted", session_id: "s1" });
+        send({ v: 1, ev: "text_delta", session_id: "s1", text: "before " });
+        send({ v: 1, ev: "error", reply_to: expired, code: "invalid_request", message: "late save error" });
+        send({ v: 1, ev: "text_delta", session_id: "s1", text: "after" });
+        send({ v: 1, ev: "turn_done", session_id: "s1" });
+      }
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath, requestTimeoutMs: 200 });
+  t.after(() => client.close());
+  await assert.rejects(client.replaceSessionFile("s1", "report.md", "a".repeat(64), "updated"), { code: "timeout" });
+  assert.equal((await client.run("s1", "continue")).text, "before after");
+});
+
 test("late and unsolicited Git replies never enter SDK event listeners", async (t) => {
   const head = "d".repeat(40);
   const server = await startMockHarness({
