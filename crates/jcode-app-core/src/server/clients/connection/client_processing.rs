@@ -212,8 +212,16 @@ fn keep_startable_after_update(
     session_id: &str,
     control: &SessionControlHandle,
     agent: &Arc<Mutex<Agent>>,
+    armed_only: bool,
 ) {
-    let marked = control.park_for_update(None).and_then(|parked| {
+    // Even a fresh CLI session needs its first snapshot for the replacement
+    // daemon to attach. Persist it without promoting an unarmed backlog.
+    let ready = if armed_only {
+        Ok(true)
+    } else {
+        control.park_for_update(None)
+    };
+    let marked = ready.and_then(|parked| {
         if !parked {
             return Ok(());
         }
@@ -259,11 +267,11 @@ pub(super) async fn start_next_queued_prompt(
         .queued_user_prompts()
         .map_or(0, |queued| queued.len());
     if start_reservation.is_err() {
-        if !interrupted_only
+        if queued > 0
             && activity.new_turns_paused(session_id)
             && !crate::turn_activity::session_is_stopped(session_id)
         {
-            keep_startable_after_update(session_id, control, agent);
+            keep_startable_after_update(session_id, control, agent, interrupted_only);
         }
         if queued > 0
             && let Some(announce) = activity.defer_if_held(session_id, queued)
