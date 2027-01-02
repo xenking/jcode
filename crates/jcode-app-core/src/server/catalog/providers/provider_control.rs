@@ -761,14 +761,21 @@ pub(super) async fn handle_set_reasoning_effort(
     provider: Option<Arc<dyn Provider>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    let (result, updated_model) = if let Ok(mut agent_guard) = agent.try_lock() {
+    if let Ok(mut agent_guard) = agent.try_lock() {
         let prev_model = agent_guard.provider_model();
         let result = apply_reasoning_effort(&mut agent_guard, &effort, is_swarm_worker);
         let updated_model = result
             .is_ok()
             .then(|| agent_guard.provider_model())
             .filter(|model| model != &prev_model);
-        (result, updated_model)
+        // A newer switch must not publish before this one.
+        send_reasoning_effort_result(
+            agent_guard.session_id(),
+            id,
+            result,
+            updated_model,
+            client_event_tx,
+        );
     } else if let Some(provider) = provider.filter(|provider| {
         !is_swarm_worker
             || (provider.speed_mode() == jcode_provider_core::SpeedMode::Standard
@@ -829,7 +836,6 @@ pub(super) async fn handle_set_reasoning_effort(
             .then(|| provider.model())
             .filter(|model| model != &prev_model);
         send_reasoning_effort_result(session_id, id, result, updated_model, client_event_tx);
-        return;
     } else {
         // The running turn holds the agent lock, and the out-of-band provider
         // registration can be a stale weak reference that no longer upgrades.
@@ -860,10 +866,7 @@ pub(super) async fn handle_set_reasoning_effort(
             None,
             client_event_tx,
         );
-        return;
-    };
-
-    send_reasoning_effort_result(session_id, id, result, updated_model, client_event_tx);
+    }
 }
 
 fn apply_reasoning_effort(

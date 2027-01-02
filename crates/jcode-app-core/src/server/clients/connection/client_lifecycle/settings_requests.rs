@@ -14,6 +14,7 @@ impl ClientConnection {
     pub(super) async fn settings_requests(&mut self, request: Request) -> Result<Outcome> {
         match request {
             Request::CycleModel { id, direction } => {
+                let _order = self.env.sessions.reserve(&self.client_session_id).await;
                 let turn_running = self.turn_running();
                 handle_cycle_model(
                     id,
@@ -32,6 +33,7 @@ impl ClientConnection {
                 handle_set_premium_mode(id, mode, &self.agent, &self.client_event_tx).await;
             }
             Request::SetModel { id, model } => {
+                let _order = self.env.sessions.reserve(&self.client_session_id).await;
                 self.account_retry = Default::default();
                 let turn_running = self.turn_running();
                 handle_set_model(
@@ -57,6 +59,7 @@ impl ClientConnection {
                 automatic_failover,
                 retry_failed_input,
             } => {
+                let _order = self.env.sessions.reserve(&self.client_session_id).await;
                 let turn_running = self.turn_running();
                 self.account_retry
                     .select(&selection, automatic_failover || retry_failed_input);
@@ -133,6 +136,9 @@ impl ClientConnection {
                 let effective_target = target_session_id
                     .as_deref()
                     .unwrap_or(&self.client_session_id);
+                // Unlike idle changes, live effort writes can bypass the agent lock.
+                // Order them with route/model requests through publication.
+                let _order = self.env.sessions.reserve(effective_target).await;
                 let is_swarm_worker = self
                     .env
                     .swarm_members
