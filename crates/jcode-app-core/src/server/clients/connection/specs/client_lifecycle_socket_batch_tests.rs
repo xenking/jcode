@@ -385,17 +385,31 @@ async fn interrupt_batch(mode: &str, text_then_image: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
-    release_edit_after_yield(true).await;
+    release_edit_after_yield(EditRelease::Stop).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelling_a_held_edit_after_yield_delivers_the_original_prompt_once() {
-    release_edit_after_yield(false).await;
+    release_edit_after_yield(EditRelease::Cancel).await;
 }
 
 #[cfg(unix)]
-async fn release_edit_after_yield(stopped: bool) {
+#[tokio::test]
+async fn disconnecting_an_editor_releases_the_prompt_to_an_idle_peer() {
+    release_edit_after_yield(EditRelease::Disconnect).await;
+}
+
+#[cfg(unix)]
+enum EditRelease {
+    Stop,
+    Cancel,
+    Disconnect,
+}
+
+#[cfg(unix)]
+async fn release_edit_after_yield(release: EditRelease) {
+    let stopped = matches!(release, EditRelease::Stop);
     use serde_json::json;
 
     let _lock = crate::storage::lock_test_env();
@@ -483,13 +497,29 @@ async fn release_edit_after_yield(stopped: bool) {
             "Stop must fence the session"
         );
     }
-    // Only a stopped session should keep the released prompt pending.
-    send_request(
+    if matches!(release, EditRelease::Disconnect) {
+        let (peer, mut tx) = crate::transport::Stream::connect(&socket)
+            .await
+            .unwrap()
+            .into_split();
+        let mut rx = BufReader::new(peer);
+        send_request(
+            &mut tx,
+            json!({"type":"subscribe","id":10,"target_session_id":session_id}),
+        )
+        .await;
+        until_socket_event(&mut rx, |e| matches!(e, ServerEvent::Done { id: 10 })).await;
+        // Drop both halves of the editor. Only the peer can deliver the prompt.
+        reader = rx;
+        writer = tx;
+    } else {
+        send_request(
         &mut writer,
         json!({"type":"set_queued_prompt_editing","id":6,"client_id":"q","prompt_id":"q","editing":false}),
     )
     .await;
-    until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
+        until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
+    }
     if !stopped {
         until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
         let messages = provider.messages.lock().unwrap().clone();

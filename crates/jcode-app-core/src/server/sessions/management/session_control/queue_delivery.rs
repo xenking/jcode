@@ -24,7 +24,7 @@ impl SessionControlHandle {
             // Holds are connection-local. Persist the FIFO positions behind a
             // hold too, so a replacement daemon can resume the full queue.
             if message.mode == QueuedMessageMode::Steer {
-                if active || message.editing_by.is_some() {
+                if active {
                     continue;
                 }
                 message.mode = QueuedMessageMode::AfterYield;

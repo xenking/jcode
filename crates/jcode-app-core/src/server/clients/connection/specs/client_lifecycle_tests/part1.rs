@@ -1544,18 +1544,21 @@ fn queue_preserves_separate_turns_during_update_handoff() {
     use jcode_agent_runtime::QueuedMessageMode::{Queue, Steer};
     let _lock = crate::storage::lock_test_env();
     let _env = IsolatedReloadRecoveryEnv::new();
-    let control = SessionControlHandle::cancel_only(
-        "queue_park_test",
-        Arc::new(std::sync::Mutex::new(Vec::new())),
-        InterruptSignal::new(),
-    );
-    for (id, mode) in [("one", Queue), ("two", Queue), ("guide", Steer)] {
+    let sid = "queue_park_test";
+    let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let control = SessionControlHandle::cancel_only(sid, queue.clone(), InterruptSignal::new());
+    for (id, mode) in [("guide", Steer), ("one", Queue), ("two", Queue)] {
         control
             .enqueue_user_prompt(id.into(), id.into(), vec![], mode, None)
             .unwrap();
     }
+    control
+        .set_user_prompt_editing("guide", "editor", true)
+        .unwrap();
     assert!(control.park_for_update().unwrap());
-    for id in ["one", "two", "guide"] {
+    assert!(queue.lock().unwrap()[0].editing_by.is_some());
+    *queue.lock().unwrap() = crate::soft_interrupt_store::load(sid).unwrap();
+    for id in ["guide", "one", "two"] {
         let batch = control.take_user_prompt_batch(true).unwrap();
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].client_id.as_deref(), Some(id));
