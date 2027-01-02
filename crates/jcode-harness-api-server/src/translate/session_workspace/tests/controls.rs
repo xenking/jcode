@@ -258,12 +258,15 @@ fn exercise(mode: &str) {
     rejected(&mut state, &stage);
     // Compare raw index bytes, not trimmed diff text. The temporary
     // Git directory must retain local overrides over the user's defaults.
-    fs::write(dir.join("home/.gitconfig"), "[core]\nautocrlf = input\n").unwrap();
-    for (name, option, bytes) in [
-        ("global", "", "new\n"),
-        ("local", "autocrlf = true", "new\n"),
-        ("keep", "autocrlf = false", "new\r\n"),
+    for (name, global, option, bytes) in [
+        ("global", "autocrlf = input", "", "new\n"),
+        ("local", "autocrlf = input", "autocrlf = true", "new\n"),
+        ("keep", "autocrlf = input", "autocrlf = false", "new\r\n"),
+        ("implicit", "autocrlf\nsafecrlf =\nfilemode", "", "new\n"),
+        ("empty", "autocrlf =\nfilemode =", "", "new\r\n"),
+        ("empty-local", "autocrlf", "autocrlf =", "new\r\n"),
     ] {
+        fs::write(dir.join("home/.gitconfig"), format!("[core]\n{global}\n")).unwrap();
         fs::write(&config, format!("[core]\n{option}\n")).unwrap();
         fs::write(repo.join(name), "new\r\n").unwrap();
         let add = json!({"kind":"stage","path":name,"status":"??","expected_head":head});

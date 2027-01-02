@@ -24,41 +24,48 @@ impl FileRules {
         };
         // Resolve ordinary includes from the user's config outside any
         // checkout. Only read specific file rules, never Git programs.
-        let output = Command::new("/usr/bin/git")
-            .current_dir("/")
-            .env_clear()
-            .env("HOME", home)
-            .env("XDG_CONFIG_HOME", xdg)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args([
-                "config",
-                "--includes",
-                "--null",
-                "--path",
-                "--get-regexp",
-                r"^core\.(excludesfile|attributesfile|autocrlf|eol|safecrlf|filemode)$",
-            ])
-            .output()?;
-        ensure!(
-            matches!(output.status.code(), Some(0 | 1)) && output.stderr.is_empty(),
-            "Cannot read Git file rules"
-        );
-        for entry in std::str::from_utf8(&output.stdout)?.split_terminator('\0') {
+        // Git's path parser rejects implicit booleans. Keep the distinction
+        // between a bare key (true) and key = (false) in conversion settings.
+        let read = |args: &[&str]| -> Result<String> {
+            let output = Command::new("/usr/bin/git")
+                .current_dir("/")
+                .env_clear()
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", &xdg)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(["config", "--includes", "--null"])
+                .args(args)
+                .output()?;
+            ensure!(
+                matches!(output.status.code(), Some(0 | 1)) && output.stderr.is_empty(),
+                "Cannot read Git file rules"
+            );
+            Ok(String::from_utf8(output.stdout)?)
+        };
+        let paths = read(&[
+            "--path",
+            "--get-regexp",
+            r"^core\.(excludesfile|attributesfile)$",
+        ])?;
+        for entry in paths.split_terminator('\0') {
             let (key, path) = entry.split_once('\n').context("Missing Git file path")?;
-            // Leave relative paths relative: both check-attr and the index
-            // command run at the same pinned checkout root.
             ensure!(!path.is_empty(), "Expected a Git file path");
             match key {
                 "core.excludesfile" => rules.excludes = path.into(),
                 "core.attributesfile" => rules.attributes = path.into(),
-                _ => rules.conversion(key, path)?,
+                _ => anyhow::bail!("Unexpected Git file rule"),
             }
+        }
+        let conversions = read(&["--get-regexp", r"^core\.(autocrlf|eol|safecrlf|filemode)$"])?;
+        for entry in conversions.split_terminator('\0') {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+            rules.conversion(key, value)?;
         }
         Ok(rules)
     }
 
     fn conversion(&mut self, key: &str, value: &str) -> Result<()> {
-        let value = value.to_ascii_lowercase();
+        let value = if value.is_empty() { "false" } else { value }.to_ascii_lowercase();
         let valid = match (key, value.as_str()) {
             ("core.autocrlf", "input") | ("core.safecrlf", "warn") => true,
             ("core.eol", "crlf" | "lf" | "native") => true,
